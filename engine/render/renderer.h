@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <functional>
 #include <thread>
+#include <unordered_map>
 
 #include "engine/meshing/chunk_mesher.h"
 #include "engine/streaming/streamer.h"
@@ -534,10 +535,20 @@ public:
     void set_body_room(bool on) { body_room_ = on; }
     float body_room_ms() const { return body_room_ms_; }   // CPU, this frame
     // How much harder a flame at `p` gutters than it would in still air:
-    // 1 indoors or in a dead calm, up to 3 in a strong wind. The weather
+    // 1 indoors or in a dead calm, up to 2.5 in a strong wind. The weather
     // reaching a fire, sheltered by what is built. --leak-test asks it
-    // either side of a wall.
-    float flame_draught(const float p[3]) const;
+    // either side of a wall. `id` caches the shelter per light (~0u: ask).
+    float flame_draught(const float p[3], uint32_t id = ~0u) const;
+    // The share of the wind that reaches a flame at `p`: 0 with built
+    // pieces within 5 m along three or more of the four horizontal axes,
+    // 0.5 along two, else 1.
+    float flame_shelter(uint32_t id, const float p[3]) const;
+    // How many of the four horizontal axes from a flame meet a built piece
+    // within 5 m, and how far along each (-1: none). flame_shelter's rule.
+    int flame_walls(const float p[3], float dist[4]) const;
+    // Where a flame's wander has taken it at clock `t` (the GPU record's
+    // `wob`), returning its draught. For the shot report.
+    float flame_offset(const LocalLight& L, float t, float out[3]) const;
     // How much the wind is allowed to make a flame gutter. 1 ships; 0
     // takes the weather out of it and leaves every flame at its
     // authored flicker, which is the A/B.
@@ -909,6 +920,7 @@ public:
         uint32_t faces_drawn = 0;     // shadow faces redrawn this frame
         uint32_t chunk_draws = 0;     // terrain chunk draws in those faces
         uint32_t body_redraws = 0;    // lights whose faces were redrawn for the player's body alone
+        uint32_t flame_redraws = 0;   // wandering flames whose faces were redrawn this frame (their own budget)
         uint32_t body_faces = 0;      // faces the body was drawn into
         // From the cluster pass, read back a couple of frames late.
         uint32_t overflowed = 0, max_in_cluster = 0, clusters_lit = 0, cluster_items = 0;
@@ -1442,7 +1454,8 @@ private:
     struct ShadowSlot {
         uint32_t light = 0xFFFFFFFFu;     // light id; 0 is the carried torch
         bool     ready = false;
-        float    pos[3] = {0, 0, 0};
+        float    pos[3] = {0, 0, 0};      // where its faces were drawn from (a flame's wander included)
+        float    base[3] = {0, 0, 0};     // the light's own position then, without the wander
         unsigned long long drawn = 0;     // post_frame_ when its faces were drawn
         int      faces = 6;
         unsigned long long fast_until = 0;   // the near field traces its probes on the timer until then
@@ -1607,6 +1620,8 @@ private:
     void light_bodies(const ViewConstants& view);
     float flame_draught_ = 1.0f;
     float flame_wander_ = 1.0f;
+    struct FlameShelter { float pos[3]; uint64_t gen; float open; };
+    mutable std::unordered_map<uint32_t, FlameShelter> flame_shelter_;
     float build_dir_ = kBgDir;
     float build_emit_ = kBgEmit;   // --no-build-emit, and a tunable
     // The share of open sky at the eye that the AIR is lit by: the

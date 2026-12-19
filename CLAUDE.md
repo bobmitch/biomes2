@@ -1344,6 +1344,14 @@ last run's.
   `--blend-report`) were missing from the headless list, so the failure put
   up the invisible modal box the gotcha above warns about. They are headless
   now.
+- **An A/B that stashes the SOURCES must REBUILD after `git stash pop`.**
+  The engine compiles its shaders from `engine/**/*.hlsl` at startup, so an
+  exe built from the stash runs the popped shaders and nothing says so. On
+  2026-12-18 a change that grew `LocalLightGpu` 64 -> 80 bytes was A/B'd
+  that way: the old exe read the new shaders' light list at the wrong
+  stride, every local light lost its shadow, a player played the build in
+  that state, and four measurements (a 4K profile, the lights report, a
+  GIF) were of the mismatch. Pop, then build, then measure.
 - **The stale-report trap caught this session too.** A flight that failed at
   init left the PREVIOUS run's `flight.txt` in place, and its numbers were
   read as the failed variant's. Delete the report before the run and check
@@ -6048,15 +6056,18 @@ nearest the crosshair and the way to pick another is to point at it.
     speed and **the fire flares as it passes**, with no clock of its own
     and nothing stored. `kFlameWind` is 1/8 per m/s, capped at 2.5x the
     still-air amount.
-  - **SHELTERED BY WHAT THE PLAYER HAS BUILT**, through the very
-    enclosure a room's own sky already uses (1 open, 0 sealed, a doorway
-    between) -- so a candle in a closed room is exactly as steady as it
-    was and there is no second notion of indoors to keep in step. The
-    boxes are the build field's, gathered round the CAMERA, so the
-    question is only asked of a light WITHIN that gather: further off it
-    would be tested against a building it is nowhere near and pay 32 rays
-    for it. **A fire in a CAVE is not sheltered**: that cover lives in the
-    near field's top map on the GPU and this is a CPU decision (gaps.md).
+  - **SHELTERED BY WALLS ROUND IT** (since 2026-12-18, `flame_shelter`):
+    built pieces within 5 m of the flame along at least THREE of the four
+    horizontal axes are a room and the flame feels no wind at all; two is a
+    corner and halves it. Each axis is cast at three heights (0.3 m under the
+    flame, 0.5 and 1.2 m over it) through the build BVH -- one height missed
+    a wall standing on a rise behind a fire by 7 cm. Cached per light by
+    position and the structures' generation. It used to be the build field's
+    32-ray SKY share, which answers another question (an open-roofed yard is
+    out of the wind and open to the sky) and only near the camera. **A fire in
+    a CAVE is not sheltered**: terrain is not asked (gaps.md). The shot report
+    has a `flame` line per flame near the eye: shelter, the wall along each
+    axis, draught and where the wander has it at the still's clock.
   - **Measured** (`--leak-test`): the draught at the flame is **1.00x in
     the sealed room in a calm AND 1.00x in a 12 m/s blow**, where 14 m
     away in the open the same weather gives 1.00x and **2.50x**. The
@@ -6085,29 +6096,54 @@ nearest the crosshair and the way to pick another is to point at it.
     rather than as a brightness; three incommensurate rates per axis, so the
     path is a wander and not a circle; and a LEAN the way the air goes, so a
     fire in a draught throws its shadows downwind.
-  - **ONLY THE GPU RECORD WANDERS, and that is what makes it free.** A
-    light the engine believes has MOVED redraws all six of its shadow faces
-    -- the carried torch's own cost, 72 chunk draws a frame -- and at twelve
-    faces a frame in the whole budget, every campfire jittering would
-    thrash. But the faces are drawn at the SLOT'S CACHED POSITION already
-    (`face_of(L, sl.pos, ...)`), and the move test reads the CPU light, so
-    writing the wander into `g.pos` alone moves the light for every shader
-    and tells the cache nothing. 255 campfires 8.80 ms against 8.81;
-    walking 6.54 / 6.56 against 6.52 / 6.53 with it pinned.
-  - **THE CAP IS THE SHADOW BIAS** (`kFlameWanderMax`, 2 cm). The cube was
-    rendered from the cached position and is sampled from the wandered one,
-    so the stored depth is wrong by up to the offset -- which the bias (3 cm
-    plus a tenth of a texel) absorbs while the offset stays well under it,
-    and would not past it. That shear IS the trick. A campfire would wander
-    15 cm on the law alone and is held to 2, which still swings a shadow
-    far: the throw is the offset times the receiver's distance over the
-    occluder's, so 2 cm past something half a metre away onto a wall four
-    metres off is fourteen.
-  - **Measured** (`--leak-test`, the candle's own room): two captures a
-    tenth of a second apart differ on **52,663 channels by more than 8
-    levels, against 10,314 with the wander pinned** -- the pinned pair being
-    the intensity flicker on its own. The dial is "Flame wander" (the
-    tuning panel's Lighting group, `--flame-wander <k>`, 0 pins it).
+  - **THE WANDER IS A REAL MOVE: the flame's shadow faces are redrawn
+    FROM the wandered point** (2026-12-19, `record_lights`). Two cheaper
+    versions came first and are worth knowing. ONLY THE GPU RECORD wandered
+    (2026-12-05), the faces drawn at the slot's home -- and the shader
+    projected through the home face's matrix, so the lookup answered for
+    home and for two weeks the wander moved the shading and not one shadow
+    (*"the campfire shadow is static"*). Then the shadow ray was MARCHED from
+    the flame through the cube cached at home (four taps on one segment):
+    honest only to a fraction of the wander, and at a post's silhouette that
+    error showed as the shadow BROKEN INTO STEPS in play, which stills had
+    not shown (*"the breaks in the shadows are too obvious"*). Now the
+    `kMovingFlames` (4) most important shadowed flames wander for real, with
+    a face budget of their OWN (`kFlameFacesPerFrame` 12, beside the
+    lights' twelve for genuine moves), longest-waiting first -- one fire
+    redraws at 60 Hz, two at 30 -- and **between redraws a flame HOLDS where
+    its faces were drawn**, so its light and its shadows agree on every
+    frame. `ShadowSlot::base` is the light's own position, which is what
+    "moved" means everywhere else (a real move's redraw, the near field's
+    fast lights), so a wandering campfire is not a moving light to them. A
+    flame with no shadow slot wanders for its light alone; the rest keep a
+    fixed light and shadow. The record is 64 bytes again.
+  - **What made it affordable was the TREES, not the faces.** Every light
+    face culled EVERY tree in the list -- 135k, read out of an upload heap --
+    so a face's tree cull was ~0.35 ms at 4K, and even a still torch paid
+    1.7 ms for it on a player's save. `TreeRenderer::record_light_shadow`
+    now gathers the trees within the light's range + 35 m once a frame per
+    light into a list of its own (`local_up_`, 65,536 at most, the whole
+    list past that) and the face culls only those: the faces' tree cull
+    4.2 -> 0.35 ms. **On that save at 4K the GPU frame is 16.5 ms with the
+    flames wandering against 16.1 pinned, where before any of this it was
+    17.3 pinned** -- the real move costs +0.4 ms and the frame is cheaper
+    than the static shadow was. `--lights-report` (720p): the torch held
+    4.46 against 4.29 pinned, 64 campfires 6.79 against 6.22, 255 7.90
+    against 7.34. Still air sways 0.2 of the width (a campfire +-10 cm), a
+    draught doubles it and LEANS the flame downwind by up to half its width
+    (25 cm at 12 m/s), never more than 0.6 of it from home (`kFlameWander`,
+    `kFlameLean`, `kFlameWanderMax`); up and down by the still-air sway
+    only, so a bent flame does not bob into its logs.
+  - **Measured** at 22:00, a campfire among three posts (`--still-t <s>`,
+    new: a still's own clock): in a 9 m/s wind the flame stands 30 cm off
+    home at one moment and 13 cm at another, and the posts' shadows swing
+    as whole shapes; two stills 0.1 s apart differ on 47,221 channels over
+    8 levels. Three walls round the same fire read shelter 0.00 and sway as
+    in a calm. `--leak-test`'s candle swing 692k channels against 9k pinned;
+    its other FAILs (the candle's 4x, the sealed hut's verdict) are the same
+    as on the committed build -- the world moved under that test with v49.
+  - The dial is "Flame wander" (the tuning panel's Lighting group,
+    `--flame-wander <k>`, 0 pins it).
   - **A CAPTURE CARRIES TAA HISTORY INTO THE NEXT ONE, and the first
     reading came out backwards because of it**: 52,149 channels moving with
     the wander PINNED against 6,666 with it on, which reads as the feature

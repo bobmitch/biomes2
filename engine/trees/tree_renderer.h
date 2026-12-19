@@ -69,6 +69,10 @@ struct TreeShadowInputs {
     float light_right[3], light_up[3];
     float time;
     float far_plane;
+    // A LOCAL LIGHT'S face: only the trees that can reach its sphere are
+    // culled (radius 0 for a sun cascade, which takes them all).
+    float light_pos[3];
+    float light_range;
 };
 
 class TreeRenderer {
@@ -193,6 +197,24 @@ private:
     void cull(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_VIRTUAL_ADDRESS cb);
     void bind_draw(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_VIRTUAL_ADDRESS cb,
                    D3D12_GPU_VIRTUAL_ADDRESS shadow_cb);
+    // The instance list a pass culls and draws: the whole list, or a light's
+    // own few (record_light_shadow). Set by cull_and_draw's caller.
+    D3D12_GPU_VIRTUAL_ADDRESS pass_inst_ = 0;
+    UINT pass_count_ = 0;
+    // THE TREES NEAR EACH LOCAL LIGHT. A face used to cull every tree in
+    // the world -- 135k of them, read out of an upload heap -- so a light
+    // redrawing its six faces paid for six passes over the whole list:
+    // 0.35 ms a face at 4K, and a flame that wanders redraws its faces
+    // every frame. A light's trees are gathered once a frame into a list of
+    // their own, and its faces cull only those.
+    static const UINT kLocalInstances = 65536;
+    ComPtr<ID3D12Resource> local_up_[2];
+    void* local_cpu_[2] = {};
+    UINT local_used_ = 0;
+    unsigned long long local_frame_ = ~0ull;
+    float local_key_[4] = {0, 0, 0, -1};
+    unsigned long long local_version_ = 0;
+    UINT local_first_ = 0, local_count_ = 0;
     void draw_meshes(ID3D12GraphicsCommandList* cmd, ID3D12PipelineState* pso, const char* label);
     bool bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error);
 public:

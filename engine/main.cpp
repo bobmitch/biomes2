@@ -19852,7 +19852,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (ln != std::string::npos) scatter_lights(std::atoi(cl.c_str() + ln + 9));
         }
         engine::ViewConstants v = {};
-        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+        // --still-t <s>: the still's own clock -- what a flame's flicker and
+        // wander read. Two stills a tenth of a second apart are how a
+        // moving shadow is measured (0 by default, as every still was).
+        float still_t = 0.0f;
+        {
+            const std::string cl = cmdline ? cmdline : "";
+            const size_t st = cl.find("--still-t ");
+            if (st != std::string::npos) still_t = float(std::atof(cl.c_str() + st + 10));
+        }
+        fill_view(g_camera, g_res_w, g_res_h, still_t, v);
 
         // --splats <n> (docs/adr-018 phase 4): n splats of blood laid on the
         // edited ground in a 6 m patch 6 m ahead -- what --gpu-profile needs
@@ -22687,6 +22696,39 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              g_renderer.build_capped() ? " (CAPPED)" : "",
                              double(g_renderer.build_cam_enclosure()), g_renderer.build_emitters(),
                              double(elux[0] + elux[1] + elux[2]) / 3.0);
+            }
+            {
+                // The flames near the eye: how hard the wind reaches each
+                // (the draught, after the shelter of the walls round it) and
+                // where its wander has taken it at the still's own clock --
+                // what moves its shadows (local_lights.hlsli's march).
+                int shown = 0;
+                for (const engine::LocalLight& L : g_renderer.lights()) {
+                    if (L.flicker <= 0.0f || shown >= 4) continue;
+                    const float dx = L.pos[0] - g_camera.x, dz = L.pos[2] - g_camera.z;
+                    if (dx * dx + dz * dz > 60.0f * 60.0f) continue;
+                    float wob[3];
+                    const float dr = g_renderer.flame_offset(L, still_t, wob);
+                    const float lat = std::sqrt(wob[0] * wob[0] + wob[2] * wob[2]);
+                    // The wall along each axis, as flame_shelter sees it.
+                    char walls[96] = "";
+                    {
+                        static const char* kName[4] = {"+x", "-x", "+z", "-z"};
+                        float wd[4];
+                        g_renderer.flame_walls(L.pos, wd);
+                        int at = 0;
+                        for (int k = 0; k < 4; ++k)
+                            at += std::snprintf(walls + at, sizeof walls - size_t(at), wd[k] >= 0.0f ? " %s %.1f m" : " %s none",
+                                                kName[k], double(wd[k]));
+                    }
+                    std::fprintf(f, "flame %u at (%.1f, %.1f, %.1f): %.0f lm, shelter %.2f (walls within 5 m:%s), "
+                                    "draught %.2fx, wandered (%.3f, %.3f, %.3f) m, %.0f cm across the ground\n",
+                                 L.id, double(L.pos[0]), double(L.pos[1]), double(L.pos[2]),
+                                 double(L.lumens), double(g_renderer.flame_shelter(L.id, L.pos)), walls,
+                                 double(dr), double(wob[0]), double(wob[1]), double(wob[2]),
+                                 double(lat * 100.0f));
+                    ++shown;
+                }
             }
             {
                 // The cascades as configured, and what a texel of each

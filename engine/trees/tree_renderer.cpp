@@ -615,6 +615,10 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
                          D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, inst_up_[f],
                          error, "tree instances")) return false;
         inst_up_[f]->Map(0, nullptr, &inst_cpu_[f]);
+        if (!make_buffer(device_, UINT64(kLocalInstances) * sizeof(TreeGpuInstance), D3D12_HEAP_TYPE_UPLOAD,
+                         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, local_up_[f],
+                         error, "tree light instances")) return false;
+        local_up_[f]->Map(0, nullptr, &local_cpu_[f]);
         if (!make_buffer(device_, kCbStride * kCbPerFrame, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
                          D3D12_RESOURCE_STATE_GENERIC_READ, frame_cb_[f], error, "tree frame cb")) return false;
         frame_cb_[f]->Map(0, nullptr, &frame_cb_cpu_[f]);
@@ -1132,10 +1136,49 @@ void TreeRenderer::record_light_shadow(ID3D12GraphicsCommandList* cmd, UINT fram
     }
     tf.time = in.time;
     tf.far_plane = in.far_plane;
-    fill_common(tf, static_cast<UINT>(cpu_instances_.size()), static_cast<UINT>(models_.size()),
-                quad_first_, quad_base_, s);
+    const UINT f = frame & 1u;
+    // This light's trees: gathered once a frame per light (its faces come
+    // one after another with the same sphere). A tree reaches the sphere if
+    // its base is within the range plus its own reach -- a crown leans out
+    // and a felled trunk lies along the ground from its base -- for which
+    // 35 m is a generous bound (the tallest trees are ~40 m and a felled
+    // one's band is its height). Past the list's room, the whole list.
+    bool local = in.light_range > 0.0f;
+    if (local) {
+        if (local_frame_ != frame) { local_frame_ = frame; local_used_ = 0; local_key_[3] = -1.0f; }
+        const bool same = local_key_[3] == in.light_range && local_version_ == cpu_version_ &&
+                          local_key_[0] == in.light_pos[0] && local_key_[1] == in.light_pos[1] &&
+                          local_key_[2] == in.light_pos[2];
+        if (!same) {
+            const float r = in.light_range + 35.0f, r2 = r * r;
+            TreeGpuInstance* out = static_cast<TreeGpuInstance*>(local_cpu_[f]);
+            const UINT first = local_used_;
+            UINT n = first;
+            bool full = false;
+            for (size_t i = 0; i < cpu_instances_.size(); ++i) {
+                const TreeGpuInstance& t = cpu_instances_[i];
+                const float dx = t.pos[0] - in.light_pos[0], dz = t.pos[2] - in.light_pos[2];
+                if (dx * dx + dz * dz > r2) continue;
+                if (n >= kLocalInstances) { full = true; break; }
+                out[n++] = t;
+            }
+            for (int k = 0; k < 3; ++k) local_key_[k] = in.light_pos[k];
+            local_key_[3] = in.light_range;
+            local_version_ = cpu_version_;
+            if (full) { local_first_ = 0; local_count_ = ~0u; }
+            else { local_first_ = first; local_count_ = n - first; local_used_ = n; }
+        }
+        local = local_count_ != ~0u;
+    }
+    if (local) {
+        pass_inst_ = local_up_[f]->GetGPUVirtualAddress() + UINT64(local_first_) * sizeof(TreeGpuInstance);
+        pass_count_ = local_count_;
+    }
+    fill_common(tf, local ? pass_count_ : static_cast<UINT>(cpu_instances_.size()),
+                static_cast<UINT>(models_.size()), quad_first_, quad_base_, s);
     tf.shadow_pass = 1.0f;   // the first cascade's floor: full detail, real leaves
     cull_and_draw(cmd, frame, 1 + kSunCascades + face, &tf, true, 0, "light face trees");
+    pass_inst_ = 0;
 }
 
 void TreeRenderer::upload_instances(UINT f) {
@@ -1158,10 +1201,10 @@ D3D12_GPU_VIRTUAL_ADDRESS TreeRenderer::cb_address(UINT f, UINT cb_index) const 
 }
 
 void TreeRenderer::cull(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_VIRTUAL_ADDRESS cb) {
-    const UINT count = static_cast<UINT>(cpu_instances_.size());
+    const UINT count = pass_inst_ ? pass_count_ : static_cast<UINT>(cpu_instances_.size());
     cmd->SetComputeRootSignature(cull_root_.Get());
     cmd->SetComputeRootConstantBufferView(0, cb);
-    cmd->SetComputeRootShaderResourceView(1, inst_up_[f]->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(1, pass_inst_ ? pass_inst_ : inst_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(2, model_buf_->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(3, slot_buf_->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(4, counters_->GetGPUVirtualAddress());
@@ -1190,7 +1233,7 @@ void TreeRenderer::bind_draw(ID3D12GraphicsCommandList* cmd, UINT f, D3D12_GPU_V
     bind_shader_heaps(cmd);
     cmd->SetGraphicsRootConstantBufferView(1, cb);
     cmd->SetGraphicsRootShaderResourceView(2, vb_->GetGPUVirtualAddress());
-    cmd->SetGraphicsRootShaderResourceView(3, inst_up_[f]->GetGPUVirtualAddress());
+    cmd->SetGraphicsRootShaderResourceView(3, pass_inst_ ? pass_inst_ : inst_up_[f]->GetGPUVirtualAddress());
     cmd->SetGraphicsRootShaderResourceView(4, visible_->GetGPUVirtualAddress());
     cmd->SetGraphicsRootShaderResourceView(5, model_buf_->GetGPUVirtualAddress());
     cmd->SetGraphicsRootShaderResourceView(6, look_buf_->GetGPUVirtualAddress());
@@ -1337,6 +1380,7 @@ void TreeRenderer::overdraw_end() { od_on_ = false; }
 void TreeRenderer::shutdown() {
     for (int f = 0; f < 2; ++f) {
         if (inst_up_[f] && inst_cpu_[f]) inst_up_[f]->Unmap(0, nullptr);
+        if (local_up_[f] && local_cpu_[f]) local_up_[f]->Unmap(0, nullptr);
         if (frame_cb_[f] && frame_cb_cpu_[f]) frame_cb_[f]->Unmap(0, nullptr);
         inst_cpu_[f] = frame_cb_cpu_[f] = nullptr;
     }

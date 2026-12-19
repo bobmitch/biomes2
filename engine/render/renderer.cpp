@@ -7,6 +7,7 @@
 #include "engine/render/atmosphere.h"
 #include "worldgen/assign/json_lite.h"
 #include "engine/render/clouds.h"
+#include <array>
 #include "engine/build/structures.h"
 #include "engine/render/build_gi.h"
 #include "engine/render/wind.h"
@@ -2467,10 +2468,24 @@ namespace {
 // past that a candle would really be out.
 const float kFlameWind = 1.0f / 8.0f;      // per m/s
 const float kFlameWindMax = 1.5f;          // so at most 2.5x the still air
-// How far the luminous centre wanders, as a share of the flames own
-// width -- and never further than the shadow bias can absorb.
-const float kFlameWander = 0.3f;
-const float kFlameWanderMax = 0.02f;       // metres
+// How far the luminous centre wanders, as shares of the flame's own
+// width: its sway in still air, how far a full wind bends it downwind, and
+// the most it may be from home. The faces are redrawn from the wandered
+// point (record_lights), so the cap is the look's, not the bias's.
+const float kFlameWander = 0.2f;
+const float kFlameLean = 0.5f;
+const float kFlameWanderMax = 0.6f;
+// How many shadowed flames may wander at once (record_lights): the nearest
+// and brightest, by the light list's own importance order. The rest keep a
+// fixed light and a fixed shadow, which past the first few fires nobody is
+// close enough to see swing.
+const int kMovingFlames = 4;
+// Faces a frame spent redrawing wandering flames, on top of the twelve the
+// lights already have for what really moved, was placed or went stale.
+const uint32_t kFlameFacesPerFrame = 12;
+// The shelter: walls within this far of a flame, along the four
+// horizontal axes. Three or more is indoors; two is a corner.
+const float kShelterReach = 5.0f;
 // A flame's flicker: three incommensurate sines, about +-20% at worst. A
 // light with flicker 0 is steady.
 //
@@ -2518,40 +2533,45 @@ float flame(float t, uint32_t seed, float amount, float lumens) {
 // radius spark_frame scatters its sparks over, so a campfire is half a
 // metre across and a candle five centimetres and neither is typed twice.
 // Three incommensurate rates per axis, so the path is a wander and not a
-// circle, and a LEAN the way the air goes, so a fire in a draught throws
-// its shadows downwind.
+// circle.
 //
-// IT IS CAPPED, AND THE CAP IS THE SHADOW BIAS. The cube was rendered
-// from the light's CACHED position and is sampled from the wandered one,
-// so the stored depth is wrong by up to the offset -- which the bias
-// (3 cm plus a tenth of a texel) absorbs while the offset stays well
-// under it, and would not past it. That shear is the whole trick: it
-// moves the shadow without redrawing one face, where a light the engine
-// believes has MOVED redraws all six every frame, which is what a
-// carried torch costs. A campfire would wander 15 cm on the law alone
-// and is held to 2 -- which still swings a shadow far, since the throw
-// is the offset times the receiver's distance over the occluder's: 2 cm
-// past something half a metre away, onto a wall four metres off, is
-// fourteen.
+// AND THE WIND BENDS IT. `draught` is flame_draught's answer -- 1 in still
+// air or behind walls, up to 1 + kFlameWindMax in a gale -- and it does two
+// things: the sway grows (a draught tears a flame about), and the whole
+// flame LEANS downwind, by up to half its width, wavering as the gusts
+// do. So a fire in the open throws its shadows upwind of everything and
+// swings them as the gusts cross it; the same fire inside a hut sways and
+// does not lean.
+//
+// The wander is a REAL move: record_lights redraws the flame's shadow
+// faces from the wandered point, and between redraws the light holds where
+// its faces were drawn.
 void flame_wander(float t, uint32_t seed, float amount, float lumens, float draught,
                   float wx, float wz, float gain, float out[3]) {
     out[0] = out[1] = out[2] = 0.0f;
     if (amount <= 0.0f || gain <= 0.0f) return;
     const float f = flame_freq(lumens);
     const float width = 0.5f * std::sqrt((lumens > 1.0f ? lumens : 1.0f) / 1500.0f);
-    const float amp = kFlameWander * width * amount * draught * gain;
+    float gust = (draught - 1.0f) / kFlameWindMax;
+    gust = gust < 0.0f ? 0.0f : (gust > 1.0f ? 1.0f : gust);
+    const float still = kFlameWander * width * amount * gain;
+    const float amp = still * (1.0f + gust);
     const float s = float(seed % 991u) * 0.41f;
     out[0] = amp * (0.7f * std::sin(t * 6.1f * f + s) +
                     0.3f * std::sin(t * 17.3f * f + s * 2.1f));
     out[2] = amp * (0.7f * std::sin(t * 7.9f * f + s * 1.3f) +
                     0.3f * std::sin(t * 19.7f * f + s * 2.9f));
-    out[1] = amp * 0.6f * std::sin(t * 11.3f * f + s * 1.7f);
-    const float lean = amp * (draught - 1.0f) * 0.5f;
+    // Up and down by the still-air sway only: a flame bent by the wind
+    // does not bob into the logs under it.
+    out[1] = still * 0.4f * std::sin(t * 11.3f * f + s * 1.7f);
+    const float lean = kFlameLean * width * gust * gain *
+                       (0.8f + 0.2f * std::sin(t * 2.3f * f + s * 0.7f));
     out[0] += wx * lean;
     out[2] += wz * lean;
+    const float cap = kFlameWanderMax * width * (gain > 1.0f ? gain : 1.0f);
     const float d2 = out[0] * out[0] + out[1] * out[1] + out[2] * out[2];
-    if (d2 > kFlameWanderMax * kFlameWanderMax) {
-        const float k = kFlameWanderMax / std::sqrt(d2);
+    if (d2 > cap * cap) {
+        const float k = cap / std::sqrt(d2);
         out[0] *= k; out[1] *= k; out[2] *= k;
     }
 }
@@ -2566,32 +2586,78 @@ void flame_wander(float t, uint32_t seed, float amount, float lumens, float drau
 // air at one speed and the fire flares as it passes, with no clock of
 // its own and nothing stored.
 //
-// SHELTERED BY WHAT THE PLAYER HAS BUILT, through the enclosure a room's
-// own sky already uses: 1 under open sky, 0 sealed, a doorway between.
-// So a candle in a closed room is exactly as steady as it was before any
-// of this, and there is no second notion of indoors to keep in step. The
-// boxes are the build field's, gathered round the CAMERA, so a light far
-// off reads open -- which costs nothing, since nobody can see it gutter.
-// A fire in a CAVE is NOT sheltered: that cover lives in the near
-// field's top map on the GPU and this is a CPU decision (gaps.md).
-float Renderer::flame_draught(const float p[3]) const {
+// SHELTERED BY WALLS ROUND IT (flame_shelter): built pieces within 5 m of
+// the flame along at least three of the four horizontal axes are a room,
+// and a flame in a room does not feel the weather at all; two is a corner
+// and halves it. It used to be the build field's 32-ray SKY share, which
+// answered a different question -- an open-roofed courtyard is sheltered
+// from wind and wide open to the sky -- and only within the camera's
+// gather. A fire in a CAVE is still not sheltered (gaps.md).
+float Renderer::flame_shelter(uint32_t id, const float p[3]) const {
+    if (!structures_ || structures_->pieces().empty()) return 1.0f;
+    const uint64_t gen = structures_->generation();
+    if (id != ~0u) {
+        auto it = flame_shelter_.find(id);
+        if (it != flame_shelter_.end() && it->second.gen == gen && it->second.pos[0] == p[0] &&
+            it->second.pos[1] == p[1] && it->second.pos[2] == p[2])
+            return it->second.open;
+    }
+    float dist[4];
+    const int walls = flame_walls(p, dist);
+    const float open = walls >= 3 ? 0.0f : (walls == 2 ? 0.5f : 1.0f);
+    if (id != ~0u) {
+        if (flame_shelter_.size() > 4096) flame_shelter_.clear();
+        FlameShelter& c = flame_shelter_[id];
+        c.pos[0] = p[0]; c.pos[1] = p[1]; c.pos[2] = p[2];
+        c.gen = gen;
+        c.open = open;
+    }
+    return open;
+}
+
+// THREE HEIGHTS AN AXIS, not one: a wall on a rise behind a fire stands
+// with its foot above the flame, and a ray at the flame's own height passes
+// under it -- the first measurement of this missed a wall by 7 cm. A wall
+// that low over the fire still takes the wind, so an axis counts if a ray
+// just under the flame, half a metre over it or 1.2 m over it meets a piece
+// within 5 m.
+int Renderer::flame_walls(const float p[3], float dist[4]) const {
+    for (int k = 0; k < 4; ++k) dist[k] = -1.0f;
+    if (!structures_ || structures_->pieces().empty()) return 0;
+    const build::BuildBvh& bvh = structures_->gi_bvh();
+    static const float kDirs[4][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+    static const float kLift[3] = {-0.3f, 0.5f, 1.2f};
+    int walls = 0;
+    for (int k = 0; k < 4; ++k) {
+        float best = -1.0f;
+        for (int h = 0; h < 3; ++h) {
+            const float q[3] = {p[0], p[1] + kLift[h], p[2]};
+            float tm = kShelterReach;
+            int face = -1;
+            if (bvh.nearest(q, kDirs[k], tm, face) >= 0 && (best < 0.0f || tm < best)) best = tm;
+        }
+        dist[k] = best;
+        if (best >= 0.0f) ++walls;
+    }
+    return walls;
+}
+
+float Renderer::flame_draught(const float p[3], uint32_t id) const {
     if (flame_draught_ <= 0.0f || weather_now_.wind_speed <= 0.0f) return 1.0f;
     float u = weather_now_.wind_speed *
               wind_gust_at(p[0], p[2], weather_now_.wind_dir[0], weather_now_.wind_dir[1],
                            weather_now_.gust, weather_now_.drift[0], weather_now_.drift[1],
                            float(weather_t_));
-    // THE BOXES ARE GATHERED ROUND THE CAMERA, so this is only an answer
-    // about a light NEAR it -- further off it would be tested against a
-    // building it is nowhere near, and pay 32 rays for the privilege.
-    // Outside the gather a flame is taken as in the open, which is what
-    // it almost always is and which nobody is close enough to see.
-    if (build_gi_ && build_field_.boxes() > 0) {
-        const float dx = p[0] - cur_cam_[0], dy = p[1] - cur_cam_[1], dz = p[2] - cur_cam_[2];
-        if (dx * dx + dy * dy + dz * dz < BuildField::kGather * BuildField::kGather)
-            u *= build_field_.enclosure_at(p, build_floor_);
-    }
+    u *= flame_shelter(id, p);
     const float k = u * kFlameWind * flame_draught_;
     return 1.0f + (k > kFlameWindMax ? kFlameWindMax : k);
+}
+
+float Renderer::flame_offset(const LocalLight& L, float t, float out[3]) const {
+    const float dr = L.flicker > 0.0f ? flame_draught(L.pos, L.id) : 1.0f;
+    flame_wander(t, L.id * 2654435761u + 29u, L.flicker, L.lumens, dr,
+                 weather_now_.wind_dir[0], weather_now_.wind_dir[1], flame_wander_, out);
+    return dr;
 }
 
 void Renderer::record_lights(const ViewConstants& view) {
@@ -2784,6 +2850,42 @@ void Renderer::record_lights(const ViewConstants& view) {
     }
     for (UINT s = 0; s < kMaxShadowLights; ++s) if (!wanted[s]) shadow_slots_[s] = ShadowSlot();
 
+    // A FLAME'S WANDER IS A REAL MOVE (2026-12-19). Its shadow faces are
+    // redrawn FROM the wandered point, as the carried torch's always were,
+    // and between redraws the light HOLDS where its faces were drawn, so the
+    // light and its shadows can never disagree. The first version moved only
+    // the record and marched the shadow ray through the cube drawn at home;
+    // a march is honest only to a fraction of the wander, and at a post's
+    // silhouette that fraction showed as the shadow broken into steps.
+    // `base` is each light's own position: what "has this light moved"
+    // means everywhere else (the near field's fast lights, a genuine move's
+    // redraw), so a wandering campfire is not a moving light to them.
+    std::vector<std::array<float, 3>> base(act.size()), wpos(act.size());
+    std::vector<char> is_flame(act.size(), 0);
+    std::vector<float> draught(act.size(), 1.0f);
+    {
+        int moving = 0;
+        for (size_t i = 0; i < act.size(); ++i) {
+            LocalLight& L = act[i].l;
+            for (int k = 0; k < 3; ++k) base[i][k] = wpos[i][k] = L.pos[k];
+            if (L.flicker <= 0.0f) continue;
+            draught[i] = flame_draught(L.pos, L.id);
+            float wob[3];
+            flame_wander(view.time, L.id * 2654435761u + 29u, L.flicker, L.lumens, draught[i],
+                         weather_now_.wind_dir[0], weather_now_.wind_dir[1], flame_wander_, wob);
+            if (wob[0] == 0.0f && wob[1] == 0.0f && wob[2] == 0.0f) continue;
+            if (slot_of[i] < 0) {
+                // No shadow to keep in step: it wanders for its light alone.
+                for (int k = 0; k < 3; ++k) L.pos[k] += wob[k];
+                continue;
+            }
+            if (moving >= kMovingFlames) continue;
+            ++moving;
+            is_flame[i] = 1;
+            for (int k = 0; k < 3; ++k) wpos[i][k] = base[i][k] + wob[k];
+        }
+    }
+
     // Which slots draw their faces this frame: never drawn or moved first
     // (most important first, as `act` is sorted), then the stalest -- a
     // static light's faces are redrawn every few seconds so a dug hole or a
@@ -2802,15 +2904,15 @@ void Renderer::record_lights(const ViewConstants& view) {
         for (size_t i = 0; i < act.size(); ++i) {
             if (slot_of[i] < 0) continue;
             ShadowSlot& sl = shadow_slots_[slot_of[i]];
-            const float dx = act[i].l.pos[0] - sl.pos[0], dy = act[i].l.pos[1] - sl.pos[1], dz = act[i].l.pos[2] - sl.pos[2];
+            const float dx = base[i][0] - sl.base[0], dy = base[i][1] - sl.base[1], dz = base[i][2] - sl.base[2];
             const bool moved = sl.ready && dx * dx + dy * dy + dz * dz > 1e-4f;
             if (!sl.ready || moved) sl.fast_until = post_frame_ + 60;
             if (moved) sl.moving_until = post_frame_ + 60;
             if (sl.moving_until > post_frame_) is_moving[i] = 1;
             if (sl.fast_until <= post_frame_) continue;
-            fast.push_back(act[i].l.pos[0]);
-            fast.push_back(act[i].l.pos[1]);
-            fast.push_back(act[i].l.pos[2]);
+            fast.push_back(base[i][0]);
+            fast.push_back(base[i][1]);
+            fast.push_back(base[i][2]);
             fast.push_back(act[i].l.range);
         }
         near_.set_fast_lights(fast);
@@ -2838,15 +2940,18 @@ void Renderer::record_lights(const ViewConstants& view) {
     std::vector<size_t> redraw;
     {
         UINT budget = kMaxFacesPerFrame;
-        std::vector<size_t> stale;
+        std::vector<size_t> stale, wander;
         for (size_t i = 0; i < act.size(); ++i) {
             if (slot_of[i] < 0) continue;
             ShadowSlot& sl = shadow_slots_[slot_of[i]];
-            const float dx = act[i].l.pos[0] - sl.pos[0], dy = act[i].l.pos[1] - sl.pos[1], dz = act[i].l.pos[2] - sl.pos[2];
+            const float dx = base[i][0] - sl.base[0], dy = base[i][1] - sl.base[1], dz = base[i][2] - sl.base[2];
             const bool moved = dx * dx + dy * dy + dz * dz > 1e-4f;
             const int faces = act[i].l.type == 1 ? 1 : 6;
             if (!sl.ready || moved || sl.dirty) {
                 if (UINT(faces) <= budget) { redraw.push_back(i); budget -= faces; }
+            } else if (is_flame[i]) {
+                const float wx = wpos[i][0] - sl.pos[0], wy = wpos[i][1] - sl.pos[1], wz = wpos[i][2] - sl.pos[2];
+                if (wx * wx + wy * wy + wz * wz > 4e-6f) wander.push_back(i);   // 2 mm
             } else if (post_frame_ - sl.drawn > 240 && (sl.world_gen != world_gen_ || light_poll_)) {
                 stale.push_back(i);
             }
@@ -2857,6 +2962,31 @@ void Renderer::record_lights(const ViewConstants& view) {
         for (size_t q = 0; q < stale.size(); ++q) {
             const int faces = act[stale[q]].l.type == 1 ? 1 : 6;
             if (UINT(faces) <= budget) { redraw.push_back(stale[q]); budget -= faces; }
+        }
+        // The wandering flames take a budget of their own, the longest
+        // waiting first: two fires share it, rather than the brighter one
+        // redrawn every frame and the other never.
+        std::sort(wander.begin(), wander.end(), [&](size_t x, size_t y) {
+            return shadow_slots_[slot_of[x]].drawn < shadow_slots_[slot_of[y]].drawn;
+        });
+        UINT fbudget = kFlameFacesPerFrame;
+        for (size_t q = 0; q < wander.size(); ++q) {
+            const int faces = act[wander[q]].l.type == 1 ? 1 : 6;
+            if (UINT(faces) <= fbudget) { redraw.push_back(wander[q]); fbudget -= faces; }
+        }
+        light_stats_.flame_redraws = UINT(kFlameFacesPerFrame - fbudget) / 6u;
+    }
+    // A flame redrawn this frame goes to where its wander has it; one that
+    // is not HOLDS where its faces were drawn, so its light and its
+    // shadows agree on every frame.
+    {
+        std::vector<char> drawn_now(act.size(), 0);
+        for (size_t q = 0; q < redraw.size(); ++q) drawn_now[redraw[q]] = 1;
+        for (size_t i = 0; i < act.size(); ++i) {
+            if (!is_flame[i]) continue;
+            const ShadowSlot& sl = shadow_slots_[slot_of[i]];
+            for (int k = 0; k < 3; ++k)
+                act[i].l.pos[k] = drawn_now[i] ? wpos[i][k] : (sl.ready ? sl.pos[k] : base[i][k]);
         }
     }
 
@@ -2917,7 +3047,10 @@ void Renderer::record_lights(const ViewConstants& view) {
         }
         ShadowSlot& sl = shadow_slots_[s];
         sl.ready = true;
-        for (int k = 0; k < 3; ++k) sl.pos[k] = L.pos[k];
+        for (int k = 0; k < 3; ++k) {
+            sl.pos[k] = L.pos[k];
+            sl.base[k] = base[redraw[q]][k];
+        }
         sl.drawn = post_frame_;
         sl.world_gen = world_gen_;
         sl.dirty = false;
@@ -2974,18 +3107,12 @@ void Renderer::record_lights(const ViewConstants& view) {
     for (size_t i = 0; i < act.size(); ++i) {
         const LocalLight& L = act[i].l;
         LocalLightGpu g = {};
-        const float dr = L.flicker > 0.0f ? flame_draught(L.pos) : 1.0f;
+        const float dr = draught[i];
         const float amt = L.flicker * dr;
         const float cd = L.lumens / (4.0f * 3.14159265f) *
                          flame(view.time, L.id * 2654435761u + 17u, amt, L.lumens);
-        // ONLY THE RECORD WANDERS. The slot keeps the light own position,
-        // so nothing decides a face is stale and no shadow is redrawn.
-        float wob[3];
-        flame_wander(view.time, L.id * 2654435761u + 29u, amt, L.lumens, dr,
-                     weather_now_.wind_dir[0], weather_now_.wind_dir[1],
-                     flame_wander_, wob);
         for (int k = 0; k < 3; ++k) {
-            g.pos[k] = L.pos[k] + wob[k];
+            g.pos[k] = L.pos[k];
             g.intensity[k] = L.color[k] * cd;
             g.spot_dir[k] = L.spot_dir[k];
         }
@@ -3139,6 +3266,8 @@ void Renderer::record_lights(const ViewConstants& view) {
             }
             si.time = view.time;
             si.far_plane = kFarPlane;
+            for (int k = 0; k < 3; ++k) si.light_pos[k] = d.pos[k];
+            si.light_range = d.range;
             trees_.record_light_shadow(cmd_.Get(), frame_, UINT(q), si, tree_settings_);
             // The tree pass sets its own targets' state; put ours back.
             cmd_->OMSetRenderTargets(0, nullptr, FALSE, &dsv);

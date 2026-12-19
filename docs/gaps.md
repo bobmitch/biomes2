@@ -544,16 +544,24 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   Worth it only if a red wall throwing red daylight is worth 128 MB.
   [Building; ADR-012]
 - **A FIRE IN A CAVE DOES NOT KNOW IT IS SHELTERED.** How hard a flame
-  gutters is the wind at it, and that wind is taken down by what the
-  player has BUILT (the build field's enclosure, on the CPU) and by
-  nothing else -- so a campfire 40 m inside a tunnel flickers exactly as
-  one in an open meadow does. The cover that would answer it is the near
-  field's own (`pt_cover` over the top map, or `nf_cover`), and both live
-  on the GPU where this decision is made on the CPU, a frame before the
-  lights are written. A readback or a CPU-side top-surface march is the
-  lever if it ever reads wrong; nothing in the game lights a fire
+  gutters -- and since 2026-12-18 how far it LEANS, which swings every
+  shadow it throws -- is the wind at it, and that wind is taken down by
+  what the player has BUILT (`flame_shelter`: pieces within 5 m along
+  three of the four horizontal axes, through the build BVH) and by nothing
+  else -- so a campfire 40 m inside a tunnel leans in a gale exactly as one
+  in an open meadow does. The same four axes asked of the TERRAIN would
+  answer it (the application's physics ray, or a march of the edited
+  field), but the physics ray also meets trunks, which would call a wood a
+  room; it wants terrain only. Nothing in the game lights a fire
   underground yet except the player's own torch, which is carried.
   [Lighting; ADR-005]
+- **ONLY FOUR FLAMES WANDER, and they share twelve faces a frame**
+  (`kMovingFlames`, `kFlameFacesPerFrame` in renderer.cpp). The fifth fire
+  in importance keeps a fixed light and shadow, and with three or four
+  wandering their shadows update at 15-20 Hz, each light holding still
+  between its redraws. Played with one campfire and the torch, not with a
+  camp of them; if a camp's shadows read as stepping in time, the budget
+  is the dial. [Lighting]
 - **A FLICKERING LIGHT'S BOUNCE THROUGH THE CACHE IS STEADY**, and only
   that share of it. A candle's direct light flickers, and so does
   `local_fill_irradiance`'s 20% wrapped bounce, which reads the light's
@@ -2434,6 +2442,13 @@ rather than in the square root of it. Retuning the threshold to make a
 world change look green is the one thing not to do.
 
 ## ADR-015 phase 1: `--leak-test`'s flame-wander check
+
+**2026-12-18: it reads PASS (692,152 channels against 9,087 pinned on
+2026-12-19, the flame's faces now redrawn from where it has wandered), and
+until 2026-12-18 it was measuring the candle's SHADING, not its shadows** --
+the shader looked the cube up from its own centre, so no shadow moved at
+all (CLAUDE.md, Building, "THE WANDER IS A REAL MOVE"). The
+note below is kept for the measurement lesson.
 
 `--leak-test` reads RED since generator_version 23 on ONE sub-check,
 which the hut verdict then carries (`ok_dir`): "its shadows swing with
