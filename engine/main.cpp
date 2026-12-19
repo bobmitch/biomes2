@@ -51,6 +51,7 @@
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
 #include "engine/character/bird.h"
+#include "engine/guide/guide.h"
 #include "engine/character/ragdoll.h"
 #include "engine/particles/env_probe.h"
 #include "engine/particles/particle_test.h"
@@ -2466,6 +2467,8 @@ bool bed_is_mine(uint32_t id);
 // Talking (ADR-022), defined with the creatures below.
 bool talk_open();
 void talk_next();
+bool guide_can_listen();
+void guide_listen_now();
 bool aim_npc(uint32_t& id);
 void talk_to(uint32_t id);
 std::string npc_name(uint32_t id);
@@ -2475,6 +2478,7 @@ std::string npc_name(uint32_t id);
 void pick_up() {
     // A conversation open: E is the next line, and nothing else.
     if (talk_open()) { talk_next(); return; }
+    if (guide_can_listen()) { guide_listen_now(); return; }
     {
         uint32_t npc = 0;
         if (aim_npc(npc)) { talk_to(npc); return; }
@@ -2623,6 +2627,10 @@ void update_prompt() {
     }
     // The dialogue panel says how to go on; the prompt line stays quiet.
     if (talk_open()) return;
+    if (guide_can_listen()) {
+        g_prompt = "[E] Listen to Aetos Dios";
+        return;
+    }
     {
         uint32_t npc = 0;
         if (aim_npc(npc)) {
@@ -2869,6 +2877,8 @@ struct Talk {
     uint32_t creature = 0;    // who speaks; 0 for a place
     float at[3] = {0, 0, 0};  // where the speaker stands, followed while it lives
     int player = 1;
+    bool guide = false;       // Aetos Dios speaking (ADR-022 phase 4)
+    float leave = 0.0f;       // how far off abandons it, if more than leave_m
 };
 Talk g_talk;
 uint64_t g_talks_heard = 0, g_talks_abandoned = 0;   // this session, for the tests
@@ -2900,6 +2910,8 @@ bool talk_start(int player, const std::string& id, uint32_t creature, const floa
     return true;
 }
 
+void guide_heard();   // the eagle's visit was heard: below, with the guide
+
 // `heard`: to its last line. Only then does the script hear of it.
 void talk_close(bool heard) {
     if (!g_talk.open) return;
@@ -2907,6 +2919,7 @@ void talk_close(bool heard) {
     g_talk = Talk();
     if (!heard) { ++g_talks_abandoned; return; }
     ++g_talks_heard;
+    if (t.guide) guide_heard();
     if (g_progress_ok) g_progress.dialogue_done(t.id, t.player, t.creature, t.at);
 }
 
@@ -2930,7 +2943,8 @@ void talk_frame() {
     }
     float me[3];
     player_at(me);
-    const float dx = me[0] - g_talk.at[0], dz = me[2] - g_talk.at[2], r = g_dialogue.leave_m();
+    const float dx = me[0] - g_talk.at[0], dz = me[2] - g_talk.at[2],
+                r = (std::max)(g_dialogue.leave_m(), g_talk.leave);
     if (dx * dx + dz * dz > r * r || (g_surv_ok && g_surv.dead())) talk_close(false);
 }
 
@@ -2963,6 +2977,31 @@ bool aim_npc(uint32_t& id) {
 std::string npc_name(uint32_t id) {
     const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
     return m ? g_creature_table.kinds[size_t(m->kind)].name : std::string();
+}
+
+// --- Aetos Dios's visits (ADR-022 phase 4, engine/guide/guide.h) -------------
+// guide.json's visits and flight, the visits themselves, and the one body he
+// is drawn as (g_guide_bodies, which publish_creatures draws).
+engine::guide::GuideTable g_guide_table;
+bool g_guide_ok = false;
+std::string g_guide_table_err;
+engine::guide::Guide g_guide;
+engine::BirdAnimator g_guide_live;     // his animator while a visit is under way
+bool g_guide_drawn = false;            // g_guide_bodies holds the visit's body
+
+// E beside him, perched: his visit's conversation, spoken where he stands,
+// and walking off it is judged from there (he lands up to land_max away,
+// past dialogue.json's leave_m).
+bool guide_listen() {
+    if (!g_guide.can_listen(g_feet) || talk_open()) return false;
+    std::string why;
+    if (!talk_start(g_guide.player(), g_guide.conversation(), 0, g_guide.pos(), why)) {
+        hud_say("Aetos Dios says nothing (" + why + ")");
+        return true;
+    }
+    g_talk.guide = true;
+    g_talk.leave = g_guide_table.flight().land_max + g_dialogue.leave_m();
+    return true;
 }
 
 // E beside an npc: the script decides what is said (on_npc_talk).
@@ -3443,6 +3482,151 @@ void stamp_trample() {
 
 // The nearest live creatures, posed and handed to the character renderer,
 // and after them the bodies of quadrupeds that died a moment ago.
+// --- The guide's world (ADR-022 phase 4): what Aetos Dios asks of the game ------
+
+bool guide_can_listen() { return g_walk && !talk_open() && g_guide.can_listen(g_feet); }
+void guide_listen_now() { guide_listen(); }
+
+// The eagle's conversation was heard to its end: he leaves.
+void guide_heard() { g_guide.heard(); }
+
+// Something over the head: the edited ground above it (an overhang, a cave,
+// a pit's roof) or a built piece within 40 m straight up.
+bool guide_covered(const float feet[3]) {
+    const float head[3] = {feet[0], feet[1] + 1.6f, feet[2]};
+    const float top = g_renderer.ground_below(head[0], head[2], head[1] + 150.0f);
+    if (top > head[1] + 0.3f) return true;
+    if (g_build_ok) {
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        if (g_structures.gi_bvh().occluded(head, up, 40.0f)) return true;
+    }
+    return false;
+}
+
+// A creature that hunts the player, within 30 m, that has noticed them in
+// the last few seconds: a fight is on.
+bool guide_in_fight() {
+    if (!g_creatures_ok || !g_walk) return false;
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        if (!K.hunts.player || K.npc) continue;
+        const float dx = m.pos[0] - g_feet[0], dz = m.pos[2] - g_feet[2];
+        if (dx * dx + dz * dz > 30.0f * 30.0f) continue;
+        if (g_minds_ok && g_minds.unaware_s(m) < 5.0) return true;
+    }
+    return false;
+}
+
+// Why he cannot come now, or "" (for the tests and the log).
+std::string guide_held_by() {
+    if (!g_walk || !g_surv_ok || g_surv.dead()) return "not on foot";
+    if (g_physics.medium() == engine::Medium::Swimming) return "swimming";
+    if (guide_covered(g_feet)) return "under cover";
+    if (guide_in_fight()) return "in a fight";
+    return "";
+}
+
+// Somewhere to land near the player (decision 4): in their view, 4-8 m off,
+// dry and above the sea, level, clear of trunks, rocks and pieces, with open
+// air over it. Rings of candidates ahead of the camera first.
+bool guide_landing_spot(const float feet[3], const float fwd[3], const engine::guide::Flight& f, float out[3]) {
+    const float sea = g_renderer.world().table().sea_level;
+    const float base = std::atan2(fwd[0], fwd[2]);
+    const float mid = 0.5f * (f.land_min + f.land_max);
+    const float radii[5] = {mid, mid - 1.0f, mid + 1.0f, f.land_min + 0.3f, f.land_max - 0.3f};
+    // Within 40 degrees of where they look: further round is the edge of a
+    // 16:9 view or past it (the first stills had him in the corner).
+    const float angles[7] = {0.0f, 0.2f, -0.2f, 0.4f, -0.4f, 0.6f, -0.6f};
+    for (float a : angles)
+        for (float r : radii) {
+            const float x = feet[0] + std::sin(base + a) * r, z = feet[2] + std::cos(base + a) * r;
+            const float gy = g_renderer.ground_below(x, z, feet[1] + 25.0f);
+            if (std::fabs(gy - feet[1]) > 2.5f || gy < sea + 0.3f) continue;
+            float lo = gy, hi = gy;
+            for (int k = 0; k < 4; ++k) {
+                const float h = g_renderer.ground_below(x + (k & 1 ? 0.6f : -0.6f), z + (k & 2 ? 0.6f : -0.6f), gy + 3.0f);
+                lo = (std::min)(lo, h);
+                hi = (std::max)(hi, h);
+            }
+            if (hi - lo > 0.45f) continue;
+            if (trees_within(x, z, 2.2f)) continue;
+            const float p[3] = {x, gy, z};
+            if (guide_covered(p)) continue;
+            // A rock or a log (a prop) where he would stand.
+            {
+                const float from[3] = {x, gy + 3.0f, z}, down[3] = {0.0f, -1.0f, 0.0f};
+                int prop = 0;
+                const float t = g_physics.probe_ray(from, down, 3.5f, prop);
+                if (t >= 0.0f && prop) continue;
+            }
+            if (g_build_ok) {
+                std::vector<uint32_t> close_by;
+                const float c[3] = {x, gy + 0.8f, z};
+                g_structures.gi_bvh().in_sphere(c, 1.2f, close_by);
+                if (!close_by.empty()) continue;
+            }
+            out[0] = x;
+            out[1] = gy;
+            out[2] = z;
+            return true;
+        }
+    return false;
+}
+
+engine::guide::World guide_world() {
+    engine::guide::World w;
+    w.player = [](float feet[3], float fwd[3]) {
+        if (!g_walk || !g_surv_ok || g_surv.dead()) return false;
+        for (int k = 0; k < 3; ++k) feet[k] = g_feet[k];
+        float rt[3], up[3];
+        g_camera.basis(fwd, rt, up);
+        const float l = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+        if (l < 1e-4f) { fwd[0] = 0.0f; fwd[2] = 1.0f; }
+        else { fwd[0] /= l; fwd[2] /= l; }
+        fwd[1] = 0.0f;
+        return true;
+    };
+    w.can_come = [] { return guide_held_by().empty(); };
+    w.daylight = [] { return g_renderer.sky_frame().sun_elevation_deg > -1.0f; };
+    w.ground = [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); };
+    w.landing_spot = [](const float feet[3], const float fwd[3], const engine::guide::Flight& f, float out[3]) {
+        return guide_landing_spot(feet, fwd, f, out);
+    };
+    return w;
+}
+
+// A frame of the guide: the visit moves on, his body is posed, and a visit
+// heard is told to the script.
+void guide_frame(float dt) {
+    if (!g_guide_ok) return;
+    g_guide.update(dt, guide_world());
+    for (const auto& d : g_guide.take_done())
+        if (g_progress_ok) g_progress.guide_done(d.second, d.first);
+    if (!g_guide.visible() || !g_guide_model) {
+        if (g_guide_drawn) g_guide_bodies.clear();
+        g_guide_drawn = false;
+        return;
+    }
+    if (!g_guide_drawn) {
+        g_guide_live = engine::BirdAnimator();
+        g_guide_live.bind(g_guide_model.get(), g_guide_rig);
+        g_guide_live.set_scale(g_guide_scale);
+        g_guide_live.set_flap_hz(g_guide_table.flight().flap_hz);
+        g_guide_live.snap(g_guide.pose());
+    }
+    const bool speaking = talk_open() && g_talk.guide;
+    g_guide_live.update(dt, g_guide.pose(), speaking);
+    GuideBody gb;
+    gb.anim = g_guide_live;
+    for (int k = 0; k < 3; ++k) gb.pos[k] = g_guide.pos()[k];
+    gb.yaw = g_guide.yaw();
+    gb.pitch = g_guide.pitch();
+    gb.roll = g_guide.roll();
+    g_guide_bodies.clear();
+    g_guide_bodies.push_back(gb);
+    g_guide_drawn = true;
+}
+
 void publish_creatures(float dt, const float from[3]) {
     engine::CharacterRenderer& cr = g_renderer.character();
     if (!g_creatures_ok || !cr.can_draw()) return;
@@ -6193,6 +6377,9 @@ Enter enter_session(const std::string& world_in, const std::string& char_in, boo
     g_session.pristine = false;
     g_session.active = true;
     g_session.message.clear();
+    // What this character is owed here (ADR-022): the script asks the eagle.
+    g_guide.clear();
+    if (g_progress_ok) g_progress.session_start(1);
     // Saved at once, so a world or character made just now is on the menu's
     // lists even if the game dies before the first autosave.
     std::string serr;
@@ -7485,6 +7672,7 @@ void watch_data_files() {
     g_watch.watch("progression", "game/scripts/progression.lua");
     g_watch.watch("progression", "game/data/dialogue.json");
     g_watch.watch("progression", "game/data/prefabs.json");
+    g_watch.watch("progression", "game/data/guide.json");
     // The UI's scripts and its documents are one reload (one Lua state
     // owns the documents); the creature minds are another. The shared
     // modules under game/scripts are watched by both, since either side
@@ -7732,6 +7920,17 @@ int reload_data(std::vector<std::string>& lines) {
                     g_dialogue = trial_d;
                     g_dialogue_ok = true;
                     g_prefabs_ok = g_build_ok && g_prefabs.load("game/data/prefabs.json", g_pieces, g_prefabs_err);
+                    // The guide's table refers to conversations: after them.
+                    {
+                        engine::guide::GuideTable gt;
+                        std::string gerr;
+                        if (gt.load("game/data/guide.json", &g_dialogue, gerr)) {
+                            g_guide_table = gt;
+                            g_guide_ok = true;
+                        } else {
+                            note += "; " + gerr;
+                        }
+                    }
                     g_progress.set_dialogue(&g_dialogue);
                     g_progress_ok = g_progress.init("game/scripts/progression.lua", &g_site_meanings, &g_site_info,
                                                     &g_world_state, progression_verbs(), perr);
@@ -8183,6 +8382,11 @@ engine::progress::Verbs progression_verbs() {
     v.dialogue_start = [](int who, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
         return talk_start(who, id, creature, at, why);
     };
+    v.guide_visit = [](int who, const std::string& id, std::string& why) {
+        if (who != 1) { why = "no such player"; return false; }
+        if (!g_guide_ok) { why = "guide.json did not load: " + g_guide_table_err; return false; }
+        return g_guide.visit(who, id, why);
+    };
     v.prefab = [](const std::string& id, const float pos[3], float yaw_deg,
                   engine::progress::Verbs::PrefabBuilt& out, std::string& why) {
         return build_prefab(id, pos, yaw_deg, out, why);
@@ -8218,6 +8422,9 @@ void init_progression() {
     g_dialogue_ok = load_dialogue(g_dialogue, g_dialogue_err);
     g_prefabs_err.clear();
     g_prefabs_ok = g_build_ok && g_prefabs.load("game/data/prefabs.json", g_pieces, g_prefabs_err);
+    g_guide_table_err.clear();
+    g_guide_ok = g_guide_table.load("game/data/guide.json", g_dialogue_ok ? &g_dialogue : nullptr, g_guide_table_err);
+    g_guide.set_table(g_guide_ok ? &g_guide_table : nullptr);
     if (!g_build_ok) g_prefabs_err = "pieces.json did not load";
     g_progress.set_dialogue(g_dialogue_ok ? &g_dialogue : nullptr);
     g_progress_err.clear();
@@ -8242,6 +8449,9 @@ void init_progression() {
                          si.x, si.y, si.z, std::hypot(si.x - g_spawn.x, si.z - g_spawn.z) / 1000.0f, cx,
                          g_renderer.world().height(cx, cz) + 1.7f, cz, std::atan2(-fx, -fz));
         }
+        std::fprintf(sf, "           guide: %s\n",
+                     g_guide_ok ? (std::to_string(g_guide_table.size()) + " visits in game/data/guide.json").c_str()
+                                : g_guide_table_err.c_str());
         std::fprintf(sf, "         prefabs: %s\n",
                      g_prefabs_ok ? (std::to_string(g_prefabs.size()) + " in game/data/prefabs.json").c_str()
                                   : g_prefabs_err.c_str());
@@ -17270,6 +17480,224 @@ int run_guide_test() {
             g_guide_bodies.clear();
             g_renderer.set_time_of_day(hour0);
         }
+    }
+
+    // --- G. the visits (phase 4): through guide_frame, E and the script -------
+    std::fprintf(f, "\nG. Aetos Dios's visits, on simulated time (1/30 s a step)\n");
+    {
+        check(g_guide_ok && g_guide_table.size() == 3, "guide.json loads: 3 visits " + g_guide_table_err);
+        {
+            const std::string gp = root + "/guide_fixture.json";
+            std::string why;
+            engine::guide::GuideTable gt;
+            write_text(gp, "{\"visits\": {\"v\": {\"conversation\": \"no_such\"}}}");
+            const bool r1 = gt.load(gp.c_str(), &g_dialogue, why);
+            check(!r1 && why.find("no_such") != std::string::npos, "a visit naming no conversation is refused: " + why);
+            write_text(gp, "{\"flight\": {\"land_min\": 8, \"land_max\": 4}, \"visits\": {}}");
+            const bool r2 = gt.load(gp.c_str(), &g_dialogue, why);
+            check(!r2 && why.find("land_max") != std::string::npos, "land_max under land_min is refused: " + why);
+        }
+        const float hour0 = g_renderer.time_of_day();
+        g_renderer.set_time_of_day(11.0f);
+        g_world_state.clear();
+        g_surv.new_game(11.0f);
+        g_guide.clear();
+        g_guide_bodies.clear();
+        g_guide_drawn = false;
+        stand_at(g_spawn.x, g_spawn.z);
+        g_camera.pitch = 0.0f;
+        g_camera.yaw = 0.5f;
+        const float dt = 1.0f / 30.0f;
+        // Run the guide until `done` (or `secs` of game time): the seconds it took, or -1.
+        auto run = [&](float secs, const std::function<bool()>& done) {
+            for (int k = 0; k < int(secs / dt); ++k) {
+                guide_frame(dt);
+                talk_frame();
+                if (done()) return float(k + 1) * dt;
+            }
+            return -1.0f;
+        };
+        auto fwd_flat = [&](float out[3]) {
+            float rt[3], up[3];
+            g_camera.basis(out, rt, up);
+            const float l = std::hypot(out[0], out[2]);
+            out[0] /= l; out[1] = 0.0f; out[2] /= l;
+        };
+        auto perched = [&] { return g_guide.state() == engine::guide::Guide::State::Perched; };
+        auto landed_ok = [&](std::string& said) {
+            float fw[3];
+            fwd_flat(fw);
+            const float* p = g_guide.pos();
+            const float dx = p[0] - g_feet[0], dz = p[2] - g_feet[2], d = std::hypot(dx, dz);
+            const float ang = std::acos((std::max)(-1.0f, (std::min)(1.0f, (dx * fw[0] + dz * fw[2]) / (d > 1e-3f ? d : 1.0f))));
+            const float gy = g_renderer.ground_below(p[0], p[2], p[1] + 5.0f);
+            char b[200];
+            std::snprintf(b, sizeof b, "%.1f m off, %.0f degrees from where the player looks, %.3f m over the ground", d,
+                          ang * 57.29578f, p[1] - gy);
+            said = b;
+            const engine::guide::Flight& fl = g_guide_table.flight();
+            return d >= fl.land_min - 0.05f && d <= fl.land_max + 0.05f && ang < 0.7f && std::fabs(p[1] - gy) < 0.05f;
+        };
+        const uint32_t fid_g = fid;
+        auto pstate = [&](const std::string& k) {
+            const engine::progress::WorldState* ws = g_surv.player_state_of(fid_g);
+            return ws ? ws->get(k) : nullptr;
+        };
+
+        // G1. A session begins: the first morning is owed, and promised.
+        g_progress.session_start(1);
+        check(g_guide.queued("first_morning") && pstate("guide.pending.first_morning"),
+              "a session's start asks for the first morning's visit, and it is promised on the character");
+        // G2. He waits out the delay, appears behind the camera, and lands in view.
+        float first[3] = {0, 0, 0}, first_d = -1.0f, first_dot = 2.0f;
+        const float t_land = run(150.0f, [&] {
+            if (g_guide.visible() && first_d < 0.0f) {
+                for (int k = 0; k < 3; ++k) first[k] = g_guide.pos()[k];
+                float fw[3];
+                fwd_flat(fw);
+                const float dx = first[0] - g_feet[0], dz = first[2] - g_feet[2];
+                first_d = std::hypot(dx, dz);
+                first_dot = (dx * fw[0] + dz * fw[2]) / (first_d > 1e-3f ? first_d : 1.0f);
+            }
+            return perched();
+        });
+        check(first_d > 150.0f && first_dot < -0.7f,
+              num("he appears %.0f m off and BEHIND the camera (facing %.2f; -1 is straight behind)", first_d, first_dot));
+        std::string said;
+        const bool ok_land = t_land > 0.0f && landed_ok(said);
+        check(ok_land, num("he is down %.0f s after the session began: ", t_land) + said);
+        check(!g_guide_bodies.empty() && g_guide_drawn, "and he is drawn");
+        // G3. Perched: E listens; he talks, beak and all; heard, he leaves.
+        update_prompt();
+        check(g_prompt == "[E] Listen to Aetos Dios", "the prompt beside him: " + g_prompt);
+        pick_up();
+        const bool talking = talk_open() && g_talk.guide && g_talk.id == "eagle_first_morning";
+        float jaw = 0.0f;
+        for (int k = 0; k < 30; ++k) { guide_frame(dt); jaw = (std::max)(jaw, g_guide_live.jaw_open()); }
+        check(talking && jaw > 0.1f, num("E: he speaks the first morning, his beak working (%.2f rad)", jaw));
+        int presses = 0;
+        while (talk_open() && presses < 20) { pick_up(); ++presses; }
+        guide_frame(dt);
+        check(pstate("guide.done.first_morning") && !pstate("guide.pending.first_morning") &&
+                  g_guide.state() == engine::guide::Guide::State::Leaving,
+              num("heard to its end (%.0f presses): the promise is kept, and he takes off", presses));
+        const float t_gone = run(40.0f, [&] { return !g_guide.visible(); });
+        check(t_gone > 0.0f && g_guide_bodies.empty(), num("... and is gone %.0f s later", t_gone));
+
+        // G4. The pick: the hermit's visit. Ignored within follow_m he waits;
+        // further, he follows and lands beside the player again.
+        const int horn = g_items.find("horn_pick");
+        g_surv.give(horn, 1);
+        check(g_guide.queued("hermit") && pstate("guide.pending.hermit"), "holding the horn pick asks for the hermit's visit");
+        // A still of him flaring in to land, and one perched: from the
+        // player's own eye, as the window would draw it.
+        auto shoot = [&](const char* path) {
+            g_camera.x = g_feet[0];
+            g_camera.y = g_feet[1] + 1.7f;
+            g_camera.z = g_feet[2];
+            const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
+            publish_creatures(0.0f, from);
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+            std::string e2;
+            const bool ok = g_renderer.capture(v, path, e2);
+            std::fprintf(f, "  %s: %s %s\n", path, ok ? "written" : "NOT written", e2.c_str());
+        };
+        bool flare_shot = false;
+        const float t_h = run(150.0f, [&] {
+            if (!flare_shot && g_guide.state() == engine::guide::Guide::State::Landing && g_guide.pose() ==
+                    engine::BirdAnimator::kFlare && g_guide.state_time() > 0.5f) {
+                const float* p = g_guide.pos();
+                const float* sp = g_guide.landing();
+                if (std::hypot(p[0] - sp[0], p[2] - sp[2]) < 3.0f) {
+                    flare_shot = true;
+                    g_walk = true;
+                    shoot("build/guide_visit_flare.bmp");
+                }
+            }
+            return perched();
+        });
+        check(t_h > 0.0f, num("he is down for the hermit's visit after %.0f s", t_h));
+        for (int k = 0; k < 20; ++k) guide_frame(dt);
+        shoot("build/guide_visit_perched.bmp");
+        float fw[3];
+        fwd_flat(fw);
+        const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+        stand_at(home[0] + fw[0] * 60.0f, home[2] + fw[2] * 60.0f);
+        g_camera.pitch = 0.0f;
+        run(10.0f, [] { return false; });
+        check(perched() && g_guide.follows() == 0, "60 m off and ignored, he waits where he landed");
+        const int f0 = g_guide.follows();
+        const float d1s[2] = {150.0f, 400.0f};
+        for (int leg = 0; leg < 2; ++leg) {
+            stand_at(home[0] + fw[0] * d1s[leg], home[2] + fw[2] * d1s[leg]);
+            g_camera.pitch = 0.0f;
+            bool left = false;
+            const float t_f = run(150.0f, [&] {
+                if (!perched()) left = true;
+                return left && perched();
+            });
+            const bool ok_f = t_f > 0.0f && landed_ok(said);
+            check(ok_f && g_guide.follows() == f0 + leg + 1,
+                  num("moved %.0f m off, he follows and is down beside them %.0f s later: ", d1s[leg], t_f) + said);
+        }
+        // G5. Heard: the hermit's hut is on the map.
+        pick_up();
+        presses = 0;
+        while (talk_open() && presses < 20) { pick_up(); ++presses; }
+        guide_frame(dt);
+        const engine::progress::SiteInfo* hut = nullptr;
+        for (const engine::progress::SiteInfo& si : g_site_info)
+            if (si.kind_name == "hermit_hut") hut = &si;
+        bool marked = false;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
+            if (hut && m.site == hut->id && m.kind == "hut") marked = true;
+        check(marked && pstate("guide.done.hermit"), "the hermit's visit heard: his hut is marked on the map");
+        run(40.0f, [&] { return !g_guide.visible(); });
+
+        // G6. Held off under cover, promised through a save, down once out.
+        const int t_floor = g_pieces.find("wood_floor_2x2");
+        float roof[3] = {g_feet[0], g_feet[1] + 2.6f, g_feet[2]};
+        const float q0[4] = {0, 0, 0, 1};
+        const uint32_t roof_id = t_floor >= 0 ? g_structures.place(t_floor, roof, q0, 0.0) : 0u;
+        build_world_changed();
+        const std::string held = guide_held_by();
+        check(roof_id && held == "under cover", "a floor 2.6 m overhead: he is held off (" + held + ")");
+        // The Satyr Lord's death, as progression.lua hears it.
+        const engine::progress::SiteInfo* shrine = nullptr;
+        for (const engine::progress::SiteInfo& si : g_site_info)
+            if (si.kind_name == "satyr_shrine") shrine = &si;
+        if (shrine) {
+            g_world_state.set("summoned.4242", [&] {
+                engine::progress::WorldState::Value v;
+                v.type = engine::progress::WorldState::Value::Number;
+                v.num = double(shrine->id);
+                return v;
+            }());
+            g_progress.creature_killed("satyr_lord", g_feet, 4242u, 1);
+        }
+        check(g_guide.queued("after_satyr") && pstate("guide.pending.after_satyr"),
+              "the Satyr Lord's death asks for his visit");
+        run(30.0f, [] { return false; });
+        check(!g_guide.visible(), "30 s under the roof: he has not come");
+        // A save and a load: the promise is the character's.
+        const std::string cp = root + "/guide_char.txt";
+        std::string e;
+        g_surv.save(cp.c_str(), e);
+        g_surv.new_character();
+        g_surv.load(cp.c_str(), e);
+        g_guide.clear();
+        g_progress.session_start(1);
+        check(g_guide.queued("after_satyr") && !g_guide.queued("first_morning"),
+              "through a save, the next session asks for it again (and not the first morning, heard)");
+        if (roof_id) g_structures.remove(roof_id);
+        build_world_changed();
+        const float t_out = run(150.0f, perched);
+        check(t_out > 0.0f && landed_ok(said), num("the roof gone, he is down %.0f s later: ", t_out) + said);
+        g_guide.clear();
+        g_guide_bodies.clear();
+        g_guide_drawn = false;
+        g_renderer.set_time_of_day(hour0);
     }
 
     g_captured = was_cap;
@@ -36508,6 +36936,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         build_frame(float(dt));
         station_frame();
         talk_frame();
+        guide_frame(float(dt));
         cpu.lap("building (ghost, lights, fuel)");
         for (const engine::TreeFelling::Impact& im : g_felling.impacts())
             if (im.felled) hud_say("Timber! -- it took another down with it");

@@ -224,6 +224,21 @@ int b_prefab(lua_State* L) {
     return 1;
 }
 
+// --- guide -----------------------------------------------------------------
+int g_visit(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const std::string id = luaL_checkstring(L, 2);
+    const Verbs& V = self(L)->verbs();
+    std::string why = "no guide";
+    if (!V.guide_visit || !V.guide_visit(who, id, why)) {
+        lua_pushnil(L);
+        lua_pushstring(L, why.c_str());
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 int d_exists(lua_State* L) {
     const DialogueTable* D = self(L)->dialogue();
     lua_pushboolean(L, D && D->find(luaL_checkstring(L, 1)) != nullptr);
@@ -549,6 +564,7 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     static const luaL_Reg kRocks[] = {{"nearest", r_nearest}, {nullptr, nullptr}};
     static const luaL_Reg kDialogue[] = {{"start", d_start}, {"npc", d_npc}, {"exists", d_exists}, {nullptr, nullptr}};
     static const luaL_Reg kBuild[] = {{"prefab", b_prefab}, {nullptr, nullptr}};
+    static const luaL_Reg kGuide[] = {{"visit", g_visit}, {nullptr, nullptr}};
     static const luaL_Reg kGlobals[] = {
         {"players_within", v_players_within}, {"player_pos", v_player_pos}, {"give", v_give},
         {"spawn_creature", v_spawn_creature}, {"say", v_say}, {"journal", v_journal},
@@ -556,7 +572,7 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     struct Lib { const char* name; const luaL_Reg* fns; };
     const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites},
                         {"items", kItems}, {"player_state", kPlayerState}, {"rocks", kRocks},
-                        {"dialogue", kDialogue}, {"build", kBuild}};
+                        {"dialogue", kDialogue}, {"build", kBuild}, {"guide", kGuide}};
     for (const Lib& lib : libs) {
         lua_newtable(L_);
         set_funcs(L_, this, lib.fns);
@@ -656,6 +672,19 @@ void Progression::npc_talk(const std::string& kind, uint32_t id, int player, con
     lua_pushinteger(L_, player);
     push_pos(L_, pos);
     call(4, "on_npc_talk");
+}
+
+void Progression::session_start(int player) {
+    if (!push_hook("on_session_start")) return;
+    lua_pushinteger(L_, player);
+    call(1, "on_session_start");
+}
+
+void Progression::guide_done(const std::string& id, int player) {
+    if (!push_hook("on_guide_done")) return;
+    lua_pushstring(L_, id.c_str());
+    lua_pushinteger(L_, player);
+    call(2, "on_guide_done");
 }
 
 void Progression::dialogue_done(const std::string& id, int player, uint32_t creature, const float pos[3]) {

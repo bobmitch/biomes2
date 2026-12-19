@@ -3375,6 +3375,11 @@ threshold) before the second is timed, rather than a fixed delay.
   nothing moves the tail's fan or the feathers in the wind; the upper wing
   reads paler tawny than the body in full sun (the coverts' shading, left as
   it is: a real golden eagle's are paler).
+- **Phase 4's visits are not played.** No sound (a wingbeat and a cry need
+  audio.json rows and files); his flight ignores tree crowns; swimming and a
+  fight holding him off are coded and untested; a visit under way is not
+  saved (the promise is, so he comes again next session); where he cannot
+  land he circles rather than waiting on the nearest open ground.
 - **An npc's death is not impossible, only unreached**: no blow lands, but
   anything that sets health directly (a script, a future fall or fire)
   could still kill him. Nothing does today.

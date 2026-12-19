@@ -22,6 +22,30 @@
         "Take what you need and leave the rest. And do not bring the goat-lord's kin to my door."
       ]
     },
+    "eagle_first_morning": {
+      "speaker": "Aetos Dios",
+      "lines": [
+        "Be still. I am Aetos Dios, the eagle of Zeus, and the Father of the gods has his eye on you.",
+        "Beside the place you woke stands an old stone, cut by those who came before you. Read it.",
+        "It will show you where the satyrs leave their offerings. Go there when you are ready, and go armed."
+      ]
+    },
+    "eagle_after_satyr": {
+      "speaker": "Aetos Dios",
+      "lines": [
+        "The goat-lord is dead, and his horns are yours. Zeus saw it done.",
+        "Horn is harder than any stone you have held. Bind it to a haft at a workbench and you will have a pick.",
+        "With a pick, the rock itself will give up what it hides."
+      ]
+    },
+    "eagle_hermit": {
+      "speaker": "Aetos Dios",
+      "lines": [
+        "You have made a pick. Good. But a pick is nothing to one who does not know where to dig.",
+        "An old man lives alone in the dark woods. He has walked these hills longer than anyone. I have marked his hut on your map.",
+        "Show him what you carry. He will not speak to those who have not earned it."
+      ]
+    },
     "hermit_again": {
       "speaker": "Old hermit",
       "lines": [

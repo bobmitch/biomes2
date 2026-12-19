@@ -1,5 +1,18 @@
 {
-  "_note": "Aetos Dios, Zeus's great golden eagle (docs/adr-022-guide-and-hermit.md). Gameplay and presentation data, outside the golden hash. `body` is the bird at a real golden eagle's size, in metres, built into a skeleton and a skinned mesh at startup (engine/character/bird.h) -- no model files; `scale` is how much bigger he is DRAWN (1.45: a 2.1 m span becomes about 3 m, the god's bird, and big enough to be seen landing). Colours are sRGB as typed. Phase 4's visits will add their own blocks here.",
+  "_note": "Aetos Dios, Zeus's great golden eagle (docs/adr-022-guide-and-hermit.md). Gameplay and presentation data, outside the golden hash. `body` is the bird at a real golden eagle's size, in metres, built into a skeleton and a skinned mesh at startup (engine/character/bird.h) -- no model files; `scale` is how much bigger he is DRAWN (1.45: a 2.1 m span becomes about 3 m, the god's bird, and big enough to be seen landing). Colours are sRGB as typed.",
+  "_note_flight": "His visits (docs/adr-022 decision 4, engine/guide/guide.h). He appears arrive_m behind the camera and arrive_up_m up, flies at cruise m/s to a circle of circle_r metres circle_up over the player, looks for a landing spot every retry_s seconds (land_min..land_max metres off, in their view), glides in at glide m/s and flares; E within listen_m listens. Ignored and further than follow_m off, he takes off and lands beside the player again. Heard, he flies off and is gone after leave_s. flap_hz is his wingbeat, turn his turning rate in rad/s.",
+  "flight": {
+    "arrive_m": 220.0, "arrive_up_m": 90.0, "cruise": 13.0, "glide": 9.0,
+    "circle_r": 22.0, "circle_up": 14.0, "land_min": 4.0, "land_max": 8.0,
+    "follow_m": 100.0, "listen_m": 10.0, "retry_s": 2.0, "leave_s": 18.0,
+    "flap_hz": 2.2, "turn": 1.6
+  },
+  "_note_visits": "Each visit progression.lua may ask for (guide.visit), the conversation it is (dialogue.json's), whether he may come in the dark (night), and how long after it is asked he comes at the earliest (delay_s). What a visit DOES when heard -- a mark on the map -- is the script's (on_guide_done).",
+  "visits": {
+    "first_morning": {"conversation": "eagle_first_morning", "night": false, "delay_s": 25.0},
+    "after_satyr": {"conversation": "eagle_after_satyr", "night": true, "delay_s": 8.0},
+    "hermit": {"conversation": "eagle_hermit", "night": false, "delay_s": 6.0}
+  },
   "scale": 1.45,
   "body": {
     "span": 2.1, "length": 0.86, "body_r": 0.12, "head_r": 0.055, "beak": 0.08,

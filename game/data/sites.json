@@ -4,7 +4,7 @@
     "satyr_shrine": {
       "name": "Satyr shrine", "map_icon": "shrine",
       "tier": 1,
-      "boss": "satyr_lord", "gift": "naiads_breath", "trophy": "satyr_horns", "gift_radius_m": 40.0, "breach": false,
+      "boss": "satyr_lord", "gift": "naiads_breath", "trophy": "satyr_horns", "gift_radius_m": 40.0, "breach": false, "guide_after": "after_satyr",
       "interact": {"verb": "offer", "prompt": "Make an offering", "accepts": ["satyr_offering"]}
     },
     "ruin": {

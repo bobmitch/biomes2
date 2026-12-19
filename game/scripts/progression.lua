@@ -18,6 +18,22 @@
 
 local P = {}
 
+-- AETOS DIOS (ADR-022 decision 9): the eagle comes at gated points. A visit
+-- asked for is a PROMISE kept on the character for this world
+-- (player_state guide.pending.<id>) until it is heard (guide.done.<id>); the
+-- visit itself is session state, so on_session_start asks again for every
+-- promise still open. Each is owed once per character per world.
+local function ask_guide(player, id)
+  if player_state.get(player, "guide.done." .. id) then return end
+  player_state.set(player, "guide.pending." .. id, true)
+  local ok, why = guide.visit(player, id)
+  if not ok and not tostring(why):find("already") then log("guide.visit " .. id .. ": " .. tostring(why)) end
+end
+
+-- What a visit puts on the map when it is heard: a site kind, marked at the
+-- nearest of its kind to the player.
+local GUIDE_MARKS = {hermit = "hermit_hut"}
+
 -- One word per key, so a key is `prefix.part.part`.
 local function bump(key)
   local n = world_state.get(key) or 0
@@ -75,6 +91,8 @@ function P.on_creature_killed(kind, pos, ev)
     if meaning.gift then give(p, meaning.gift, 1) end
     if meaning.trophy then give(p, meaning.trophy, 1) end
     journal(p, "The " .. kind:gsub("_", " ") .. " is dead.")
+    -- ... and Zeus' eagle comes down to say what the trophy is for.
+    if meaning.guide_after then ask_guide(p, meaning.guide_after) end
   end
   -- THE BREACH, once a world: Zeus' bolt on the ring nearest the shrine.
   if meaning.breach and site and not world_state.get("breach.done") then
@@ -155,6 +173,11 @@ end
 -- world and the clue (or the nearest), marked but not explored. They know
 -- where, not the way.
 function P.on_item_received(item, count, player)
+  -- The first pick held: the eagle comes to tell of the hermit.
+  local hermit = dialogue.npc("hermit")
+  for _, it in ipairs(hermit and hermit.earned_by or {}) do
+    if it == item then ask_guide(player, "hermit") break end
+  end
   local clue = items.clue(item)
   if not clue then return end
   -- Each one is a clue: two scraps picked up together reveal two places,
@@ -229,6 +252,35 @@ function P.on_dialogue_done(convo, player, ev)
   end
   log(string.format("%s told player %d of %d %s nodes", kind, player, #nodes, r.rock))
   if #nodes == 0 then journal(player, "He knew of nothing near enough to tell you.") end
+end
+
+-- A SESSION BEGAN in this world (the menu's Play or Continue): every visit
+-- promised and not yet heard is asked for again, and a character's first
+-- morning here is owed one.
+function P.on_session_start(player)
+  for _, k in ipairs(player_state.keys(player)) do
+    local id = k:match("^guide%.pending%.(.+)$")
+    if id then guide.visit(player, id) end
+  end
+  ask_guide(player, "first_morning")
+end
+
+-- A visit HEARD: the promise kept, and what it puts on the map.
+function P.on_guide_done(id, player)
+  player_state.set(player, "guide.pending." .. id, nil)
+  player_state.set(player, "guide.done." .. id, true)
+  local kind = GUIDE_MARKS[id]
+  if kind then
+    local at = player_pos(player)
+    local site = at and sites.nearest(kind, at)
+    if site then
+      local m = sites.meaning(kind) or {}
+      map.mark(site, site.name, {player = player, kind = m.map_icon or "mark", site = site.id})
+    else
+      log("on_guide_done " .. id .. ": no " .. kind .. " in this world")
+    end
+  end
+  log("the eagle's visit '" .. id .. "' was heard by player " .. player)
 end
 
 return P

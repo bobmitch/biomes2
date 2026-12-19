@@ -23,6 +23,11 @@
 //                                            `npc` (ADR-022): ev.x, ev.y, ev.z where
 //                                            it stands. The script starts a
 //                                            conversation, or does not
+//   on_session_start(player)                 a session began in this world (the
+//                                            menu's Play or Continue): what is
+//                                            owed this character here
+//   on_guide_done(id, player)                one of Aetos Dios's visits was heard
+//                                            to its end (ADR-022 decision 9)
 //   on_dialogue_done(id, player, ev)         a conversation was heard to its LAST
 //                                            line: ev.creature (0 for none) and
 //                                            where the speaker stood. One walked
@@ -87,6 +92,9 @@
 //                                     spoken by that creature or at that place;
 //                                     true, or nil and why
 //   dialogue.npc(kind)                that kind's whole `npcs` row, or nil
+//   guide.visit(player, id)           ask Aetos Dios for guide.json's visit `id`:
+//                                     true, or nil and why (already asked, no
+//                                     such visit). He comes when he can
 //   build.prefab(id, pos[, yaw])      put up game/data/prefabs.json's `id`, the
 //                                     WORLD's (no damage, no hammer, no refund),
 //                                     its frame at pos turned yaw degrees:
@@ -176,6 +184,7 @@ struct Verbs {
     };
     std::function<bool(const std::string& id, const float pos[3], float yaw_deg, PrefabBuilt& out, std::string& why)>
         prefab;
+    std::function<bool(int player, const std::string& id, std::string& why)> guide_visit;
 };
 
 class Progression {
@@ -196,6 +205,8 @@ public:
     void item_received(const std::string& item, int count, int player);
     void npc_talk(const std::string& kind, uint32_t id, int player, const float pos[3]);
     void dialogue_done(const std::string& id, int player, uint32_t creature, const float pos[3]);
+    void session_start(int player);
+    void guide_done(const std::string& id, int player);
     // dialogue.json, for dialogue.npc / dialogue.exists; may be null.
     void set_dialogue(const DialogueTable* d) { dialogue_ = d; }
     const DialogueTable* dialogue() const { return dialogue_; }

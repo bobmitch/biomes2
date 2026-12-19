@@ -307,6 +307,7 @@ if(BIOMES2_ENGINE)
     engine/character/character_model.cpp
     engine/character/quadruped.cpp
     engine/character/bird.cpp
+    engine/guide/guide.cpp
     engine/character/ragdoll.cpp
     engine/character/character_renderer.cpp
     engine/ui/ui.cpp

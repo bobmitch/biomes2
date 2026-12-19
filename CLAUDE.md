@@ -102,8 +102,8 @@ ten valleys nearest the spawn.
 Dios, the eagle who guides, and the hermit who marks the copper. Phases 1
 (talking, `player_state`, `rocks.nearest`, the hermit's rules) and 2 (his
 hut, a v50 layer 11 site 1-4 km from the spawn, put up from WORLD-OWNED
-pieces) and 3 (the eagle's procedural body and animator) are built; see
-"Talking" below.
+pieces), 3 (the eagle's procedural body and animator) and 4 (his visits,
+the three story gates) are built -- not yet played; see "Talking" below.
 
 ## Layout
 
@@ -1400,8 +1400,8 @@ beyond trees.bin, the clock's own weather.
 
 ### Talking: the hermit, and the eagle to come (ADR-022)
 
-`docs/adr-022-guide-and-hermit.md`; **phases 1-3 are built** (2026-12-19),
-4 (the eagle's visits) is not. `--guide-test` is the guard.
+`docs/adr-022-guide-and-hermit.md`; **all four phases are built**
+(2026-12-19), not yet played. `--guide-test` is the guard.
 
 - **What is said is `game/data/dialogue.json`** (`engine/progress/dialogue.h`):
   conversations (a speaker and lines) and an `npcs` block handed WHOLE to
@@ -1448,6 +1448,19 @@ beyond trees.bin, the clock's own weather.
   (a rigid membrane folded at elbow and wrist read as a shield). Guide bodies
   in `g_guide_bodies` draw beside the creatures; `--shot ... --guide-pose
   perch 3.2 2 0 1` stands one in a still. `--guide-test` F measures it.
+- **His VISITS** (phase 4, `engine/guide/guide.h`, the game reached through
+  a `World` of callbacks): progression.lua asks `guide.visit(player, id)`
+  (guide.json's `visits`) and hears `on_guide_done`. He waits until the
+  player is on foot, dry, under open sky (`guide_covered`) and not in a
+  fight, appears 220 m BEHIND the camera, circles, lands 4-8 m off within 40
+  degrees of their gaze (`guide_landing_spot`), and waits: `[E] Listen to
+  Aetos Dios`. Ignored past 100 m he follows and lands beside them again.
+  The gates: `on_session_start` (raised by `enter_session`) asks for
+  `first_morning` and every promise still open (`guide.pending.<id>` in
+  player state); the Satyr Lord's death asks for `after_satyr` (sites.json's
+  `guide_after`); the first pick asks for `hermit`, whose `on_guide_done`
+  marks the hermit's hut. `--guide-test` G flies all of it on simulated
+  time.
 
 ### Sound (ADR-020)
 

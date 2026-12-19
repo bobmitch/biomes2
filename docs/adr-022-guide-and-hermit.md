@@ -1,8 +1,7 @@
 # ADR-022: Aetos Dios, the guide, and the hermit who knows where the copper is
 
-Status: **proposed**, 2026-12-19; **phases 1, 2 and 3 built** the same day
-(`--guide-test`; see "Phase 1 as built", "Phase 2 as built" and "Phase 3 as
-built" at the end). Written with Mitch in a design session
+Status: **built**, 2026-12-19 -- all four phases the same day, NOT YET
+PLAYED (`--guide-test`; see each "Phase N as built" at the end). Written with Mitch in a design session
 (questions asked and answered; no code changed). Meant to be built a phase
 at a time by a session that can run the test suites.
 
@@ -397,4 +396,58 @@ Each phase leaves the game playable and has its own guard.
   primaries are rigid slats; nothing animates the tail's fan or the
   feathers in the wind; the eagle casts into the cascades but not into a
   local light's faces unless they are redrawn anyway (the creatures' rule).
+
+## Phase 4 as built (2026-12-19)
+
+- **`engine/guide/guide.{h,cpp}`**: the visits, with no GPU and no engine
+  globals -- what the eagle asks of the game is a `World` of callbacks, so
+  the test drives the code the window runs. `GuideTable` reads guide.json's
+  `flight` (arrive_m 220, arrive_up_m 90, cruise 13 m/s, circle_r 22,
+  circle_up 14, land 4-8 m, follow_m 100, listen_m 10, leave_s 18) and
+  `visits` (each a conversation, whether he may come at night, a delay),
+  refusing a conversation dialogue.json has not got.
+- **The states**: WAITING (queued; comes once the delay is up, the player is
+  on foot, out of the water, under open sky and not in a fight, and -- for
+  a day visit -- the sun is up), ARRIVING (appears 220 m BEHIND the camera
+  and 90 m up), CIRCLING (round the player, a landing spot looked for every
+  2 s), LANDING (a glide to 12 m out and 5 m up along his own line, then
+  down it, flaring over the last 6 m), PERCHED (faces the player; E within
+  10 m listens; ignored past 100 m he FOLLOWS -- takes off, flies to them,
+  lands again), LEAVING (takeoff, then away, gone after 18 s). He banks into
+  turns and pitches with his climb (`BirdAnimator::skin`'s roll and pitch).
+- **"Under open sky"** is the edited ground over the head (an overhang, a
+  cave, a pit) or a built piece within 40 m straight up; **a fight** is a
+  creature that hunts the player within 30 m that noticed them in the last
+  5 s; **daylight** the sun over -1 degree. The **landing spot** is the
+  first of a fan of candidates within 40 degrees of the player's gaze, 4-8 m
+  off: dry, within 2.5 m of their height, level to 0.45 m, no trunk within
+  2.2 m, no prop under it, nothing built within 1.2 m, open overhead.
+- **The conversation** is the visit's, spoken where he stands, and its walk-
+  away distance is land_max + leave_m (he may be 8 m off). Heard, the talk
+  closes into `Guide::heard` and the script hears `on_guide_done`. He talks
+  with his beak (the animator's talking flag) while it is open.
+- **progression.lua**: a visit asked for is a promise on the character
+  (`guide.pending.<id>`, then `guide.done.<id>`); `on_session_start` (raised
+  by `enter_session`) asks again for every open promise and for
+  `first_morning`; the Satyr Lord's death asks for its shrine row's
+  `guide_after` (`after_satyr`) for every player given the trophy; the first
+  pick held (the hermit row's `earned_by`) asks for `hermit`; `on_guide_done`
+  for `hermit` marks the nearest hermit's hut. Lines are placeholders in
+  dialogue.json (`eagle_first_morning`, `eagle_after_satyr`, `eagle_hermit`).
+- **Guard**: `--guide-test` G -- the table's refusals; the session's start
+  asking for the first morning; he appears 220 m off straight BEHIND the
+  camera and is down 45 s after the session began, 6 m off and in view; E,
+  the beak working, heard in three presses, the promise kept, gone 18 s
+  later; the pick asking for the hermit's visit; ignored 60 m off he waits;
+  150 m and 400 m off he follows and is down beside them 16 s and 24 s
+  later; the hut marked when heard; a floor overhead holds him off for 30 s,
+  the promise survives a save into the next session, and he is down 28 s
+  after the roof goes. Stills `build/guide_visit_flare.bmp` and
+  `guide_visit_perched.bmp`.
+- **Not done**: not played; no sound (a wingbeat and a cry want audio.json
+  rows and files); his flight ignores tree crowns (they are not colliders);
+  swimming and a fight holding him off are coded and untested; a visit in
+  progress is not saved (the promise is, and he comes again next session);
+  the 'nearest open ground to wait on' the decision described is circling
+  overhead instead.
 
