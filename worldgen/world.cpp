@@ -3662,7 +3662,9 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                     const float d = std::sqrt(dx * dx + dz * dz);
                     if (!cand[m].ridge) continue;
                     if (d < lo || d > hi) continue;
-                    if (widen < 2 && landmass_at(w, comp, cand[m].x, cand[m].z) != spawn_home) continue;
+                    if (widen < 2 && !k.anchor_any_landmass &&
+                        landmass_at(w, comp, cand[m].x, cand[m].z) != spawn_home)
+                        continue;
                     // The anchored pick is still a PLACEMENT and obeys the
                     // spacing rule: without this it was the one site that
                     // could land on top of another, and the overlap counter

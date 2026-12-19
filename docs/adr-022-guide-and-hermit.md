@@ -1,7 +1,7 @@
 # ADR-022: Aetos Dios, the guide, and the hermit who knows where the copper is
 
-Status: **proposed**, 2026-12-19; **phase 1 built** the same day
-(`--guide-test`, 41 checks; see "Phase 1 as built" at the end). Written with Mitch in a design session
+Status: **proposed**, 2026-12-19; **phases 1 and 2 built** the same day
+(`--guide-test`; see "Phase 1 as built" and "Phase 2 as built" at the end). Written with Mitch in a design session
 (questions asked and answered; no code changed). Meant to be built a phase
 at a time by a session that can run the test suites.
 
@@ -312,3 +312,41 @@ Each phase leaves the game playable and has its own guard.
 - The journal has a `dialogue` category (the Spoken tab).
 - `--shot ... --talk <conversation> [line]` opens one for a still; add
   `--ui "dialogue.update(false)"` to draw the panel.
+
+## Phase 2 as built (2026-12-19, v50)
+
+- **The site**: `hermit_hut` in archetypes.json's `sites`, appended last:
+  one a world, forest at 0.5, a 9 m `pad`, anchored to the spawn 1000-4000 m
+  out. The anchor took a new option, `landmass: "any"`: without it the pick
+  keeps to the spawn's own landmass until its last rung, which is the
+  shrine's rule. The pick is the NEAREST candidate in range, so the hut is
+  usually a little over a kilometre out. Measured over 200 seeds: placed on
+  all of them, in range on all of them, on the spawn's landmass on 117 (the
+  rest across water, as asked). Seed 0: (-895, 59.9, 616), 1.28 km. validate's
+  `sites` line now prints every anchored kind's distances from the spawn.
+- **v50**: the pad and the site's claim move trees, rocks and forage, so
+  the golden hashes moved. **Every world made before v50 -- bob1 included --
+  is outdated and the main menu offers Regenerate.**
+- **The hut** is `game/data/prefabs.json`'s `hermit_hut`: four floors, seven
+  2 m walls (the doorway front left), four thatch roof slopes with the ridge
+  along x, four gables, a candle inside and his campfire 5 m out front,
+  and a `hermit` mark beside the fire. `build.prefab(id, pos, yaw)` (main.cpp
+  `build_prefab`) lays the deck at the highest ground under every piece that
+  does not stand on the ground itself, turns the frame by `yaw`, and hands
+  the marks back on the ground.
+- **World-owned pieces** (`Placed::world`, structures.bin `BUILD004`, a flags
+  byte; 001-003 still load): `damage` takes nothing, the hammer says "That is
+  not yours to take down", nothing refunds, and a world-owned fire is always
+  full and never goes out.
+- **When**: sites.json's row names the `prefab` and the `npc`, and
+  progression.lua's `settle` puts both up from `on_site_discovered` -- the
+  first time anyone comes within map.json's discover_m (100 m) ON FOOT --
+  turned `(site.id % 4) x 90` degrees, once a world (`built.<id>` and
+  `npc.<id>` in world state).
+- `startup.txt` names the hut with a `--cam` in front of its door.
+- **Not done**: he does not go into the hut at night (decision 8 said he
+  would); the hut is put up 100 m off, which in a wood is out of sight but
+  is still a pop if someone is watching that way; a world built before the
+  script could put it up (no pieces table) never tries again for a character
+  who already discovered the site.
+

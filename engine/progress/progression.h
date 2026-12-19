@@ -87,6 +87,11 @@
 //                                     spoken by that creature or at that place;
 //                                     true, or nil and why
 //   dialogue.npc(kind)                that kind's whole `npcs` row, or nil
+//   build.prefab(id, pos[, yaw])      put up game/data/prefabs.json's `id`, the
+//                                     WORLD's (no damage, no hammer, no refund),
+//                                     its frame at pos turned yaw degrees:
+//                                     {placed, deck, marks = {name = pos}}, or
+//                                     nil and why
 //   dialogue.exists(id)               whether dialogue.json has that conversation
 //   say(player, text)                 the HUD's message line
 //   journal(player, text)             an entry in their journal (a toast)
@@ -164,6 +169,13 @@ struct Verbs {
     // `creature` 0 and `at` the place, for a speaker that is not a creature.
     std::function<bool(int player, const std::string& id, uint32_t creature, const float at[3], std::string& why)>
         dialogue_start;
+    struct PrefabBuilt {
+        int placed = 0;
+        float deck = 0.0f;
+        std::vector<std::pair<std::string, std::vector<float> > > marks;   // name, {x, y, z}
+    };
+    std::function<bool(const std::string& id, const float pos[3], float yaw_deg, PrefabBuilt& out, std::string& why)>
+        prefab;
 };
 
 class Progression {

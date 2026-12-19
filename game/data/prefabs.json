@@ -1,0 +1,38 @@
+{
+  "_note": "Buildings the WORLD puts up (docs/adr-022-guide-and-hermit.md decision 7), from ordinary pieces.json pieces, placed by progression.lua through build.prefab(id, pos, yaw). A prefab's frame: x across, z forward, y UP FROM ITS DECK -- the deck is laid at the highest ground under every piece that does not say `ground`, so a hut never has terrain through its floor. A `ground` piece stands on the ground under its own x and z instead (a campfire out front). Pieces are in pieces.json's own conventions: a wall stands on the middle of its foot, a floor lies with its top at its thickness, a roof's plate rises from its low eave at -z, a gable is a triangle low at -x. Every piece is the world's: no blow takes it down, the hammer will not take it back, nothing refunds it, and its fire never burns out. `marks` are named places in the same frame (y is ignored: a mark stands on the ground), handed back to the script.",
+  "prefabs": {
+    "hermit_hut": {
+      "_note": "The hermit's hut: 4 x 4 m, one course of 2 m walls with a doorway at the front left, a gabled thatch roof with its ridge along x, a candle inside and his campfire out in front of the door.",
+      "pieces": [
+        {"piece": "wood_floor_2x2", "at": [-1.0, 0.0, -1.0]},
+        {"piece": "wood_floor_2x2", "at": [ 1.0, 0.0, -1.0]},
+        {"piece": "wood_floor_2x2", "at": [-1.0, 0.0,  1.0]},
+        {"piece": "wood_floor_2x2", "at": [ 1.0, 0.0,  1.0]},
+
+        {"piece": "wood_wall_2x2", "at": [ 1.0, 0.12, -2.0], "yaw": 0},
+        {"piece": "wood_wall_2x2", "at": [-1.0, 0.12,  2.0], "yaw": 0},
+        {"piece": "wood_wall_2x2", "at": [ 1.0, 0.12,  2.0], "yaw": 0},
+        {"piece": "wood_wall_2x2", "at": [-2.0, 0.12, -1.0], "yaw": 90},
+        {"piece": "wood_wall_2x2", "at": [-2.0, 0.12,  1.0], "yaw": 90},
+        {"piece": "wood_wall_2x2", "at": [ 2.0, 0.12, -1.0], "yaw": 90},
+        {"piece": "wood_wall_2x2", "at": [ 2.0, 0.12,  1.0], "yaw": 90},
+
+        {"piece": "wood_roof_2x2", "at": [-1.0, 2.12, -1.0], "yaw": 0},
+        {"piece": "wood_roof_2x2", "at": [ 1.0, 2.12, -1.0], "yaw": 0},
+        {"piece": "wood_roof_2x2", "at": [-1.0, 2.12,  1.0], "yaw": 180},
+        {"piece": "wood_roof_2x2", "at": [ 1.0, 2.12,  1.0], "yaw": 180},
+
+        {"piece": "wood_gable_2x2", "at": [-2.0, 2.12, -1.0], "yaw": -90},
+        {"piece": "wood_gable_2x2", "at": [-2.0, 2.12,  1.0], "yaw": 90},
+        {"piece": "wood_gable_2x2", "at": [ 2.0, 2.12, -1.0], "yaw": -90},
+        {"piece": "wood_gable_2x2", "at": [ 2.0, 2.12,  1.0], "yaw": 90},
+
+        {"piece": "candle", "at": [1.4, 0.12, 1.4]},
+        {"piece": "campfire", "at": [0.0, 0.0, -5.2], "ground": true}
+      ],
+      "marks": {
+        "hermit": [1.8, 0.0, -4.6]
+      }
+    }
+  }
+}

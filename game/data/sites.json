@@ -58,6 +58,12 @@
       "name": "Karst ruin",
       "tier": 3
     },
+    "hermit_hut": {
+      "name": "Hermit's hut", "map_icon": "hut",
+      "prefab": "hermit_hut", "npc": "hermit",
+      "tier": 1,
+      "_note": "ADR-022: the old hermit's hut in the dark woods. `prefab` is put up from world-owned pieces by progression.lua the first time a player comes within discover_m (game/data/prefabs.json), and `npc` (a creatures.json kind) is put down at the prefab's mark of the same name -- once a world, both remembered in world_state. E on HIM talks; the site itself does nothing."
+    },
     "arch": {
       "name": "Wind-carved arch",
       "tier": 4

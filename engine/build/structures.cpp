@@ -185,6 +185,7 @@ bool Structures::damage(uint32_t id, float hp) {
     std::unordered_map<uint32_t, size_t>::iterator it = at_.find(id);
     if (it == at_.end()) return false;
     Placed& q = p_[it->second];
+    if (q.world) return false;   // the world's: nothing a blow can take down
     q.health -= hp;
     if (q.health > 0.0f) return false;
     remove(id);
@@ -933,12 +934,27 @@ void Structures::boxes_in_reach(const float hand[3], float reach, std::vector<Ai
     }
 }
 
+bool Structures::set_world_owned(uint32_t id) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return false;
+    Placed& q = p_[it->second];
+    q.world = true;
+    if ((*table_)[q.type].fuelled() && q.out) { q.out = false; ++fuel_gen_; }
+    return true;
+}
+
+bool Structures::world_owned(uint32_t id) const {
+    const auto it = at_.find(id);
+    return it != at_.end() && p_[it->second].world;
+}
+
 float Structures::fuel_left(uint32_t id, double now) const {
     const auto it = at_.find(id);
     if (it == at_.end()) return 0.0f;
     const Placed& q = p_[it->second];
     const PieceDef& d = (*table_)[q.type];
     if (!d.fuelled()) return 0.0f;
+    if (q.world) return float(d.fuel_max);   // the world's fire never burns down
     const double left = (q.burns_until - now) / kFuelDay * double(d.fuel_per_day);
     return left > 0.0 ? float(left) : 0.0f;
 }
@@ -963,7 +979,7 @@ bool Structures::tick_fuel(double now) {
     bool changed = false;
     for (Placed& q : p_) {
         if (!(*table_)[q.type].fuelled()) continue;
-        const bool out = now >= q.burns_until;
+        const bool out = !q.world && now >= q.burns_until;
         if (out != q.out) { q.out = out; changed = true; }
     }
     if (changed) ++fuel_gen_;
@@ -1064,8 +1080,9 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
     if (!f) { error = std::string("cannot write ") + path; return false; }
     // 002 added the fuel's burns_until after `grounded`; 003 what a spit
     // has on it (per slot its RAW item's id, by name, and the seconds it
-    // has cooked). 001 and 002 still load.
-    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '3'};
+    // has cooked); 004 a flags byte after it (bit 0: the world's, ADR-022).
+    // 001, 002 and 003 still load.
+    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '4'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     const uint32_t n = uint32_t(p_.size());
@@ -1092,6 +1109,8 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
             if (rl) std::fwrite(raw.data(), 1, rl, f);
             std::fwrite(&q.cook_t[k], 4, 1, f);
         }
+        const uint8_t flags = q.world ? 1 : 0;
+        std::fwrite(&flags, 1, 1, f);
     }
     std::fclose(f);
     return true;
@@ -1105,7 +1124,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
     uint64_t id = 0;
     uint32_t n = 0;
     const bool v1 = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "BUILD001", 8) == 0;
-    const bool v3 = std::memcmp(magic, "BUILD003", 8) == 0;
+    const bool v4 = std::memcmp(magic, "BUILD004", 8) == 0;
+    const bool v3 = v4 || std::memcmp(magic, "BUILD003", 8) == 0;
     if (!v1 && !v3 && std::memcmp(magic, "BUILD002", 8) != 0) {
         std::fclose(f);
         error = std::string(path) + " is not a structures save";
@@ -1151,6 +1171,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
             cook_ok = cook_ok && std::fread(&cook_t[k], 4, 1, f) == 1;
         }
         if (!cook_ok) break;
+        uint8_t flags = 0;
+        if (v4 && std::fread(&flags, 1, 1, f) != 1) break;
         const int type = table_->find(pid);
         if (type < 0) continue;      // a piece the table no longer has
         const uint32_t made = place(type, pos, rot, placed);
@@ -1170,6 +1192,7 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
                 p_[it->second].cook_rule[k] = int8_t(rule);
                 p_[it->second].cook_t[k] = rule >= 0 ? cook_t[k] : 0.0f;
             }
+            p_[it->second].world = (flags & 1) != 0;
         }
     }
     std::fclose(f);

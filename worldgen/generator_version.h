@@ -740,7 +740,12 @@ namespace worldgen {
 //      forest 0.4-2.4, wetland and taiga 0.5-2.0), so a biome has smooth
 //      lawns and broken hummocky ground; and the fine band's fourth octave,
 //      2 m, four voxels at LOD 0. `roughness=0` / validate --no-roughness.
-static const int kGeneratorVersion = 49;
+//  50  ADR-022 phase 2: the HERMIT'S HUT, a layer 11 site (appended last):
+//      one a world in forest, anchored to the spawn 1000-4000 m out on ANY
+//      landmass (a new anchor option, `landmass: any`), its pad levelled for
+//      the hut the engine builds on it. Its pad and its claim move trees,
+//      rocks and forage off it, so the hashes move.
+static const int kGeneratorVersion = 50;
 
 }  // namespace worldgen
 

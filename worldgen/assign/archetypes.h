@@ -540,6 +540,11 @@ struct SiteKind {
     bool  anchor_spawn = false;
     float anchor_min_m = 0.0f;    // never nearer than this: a pad over the
     float anchor_max_m = 0.0f;    // spawn would move the ground under it
+    // ADR-022: `anchor.landmass` "any" -- the pick may be on any landmass
+    // (the hermit's hut: if the nearest qualifying forest is across water,
+    // getting there is part of the journey). "home", the default, keeps the
+    // spawn's own landmass until the last rung, which is the shrine's rule.
+    bool  anchor_any_landmass = false;
 
     // How many a world. Either an absolute count drawn per seed from
     // [count_min, count_max], or a density over the kind's own biomes' land.

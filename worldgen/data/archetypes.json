@@ -257,7 +257,13 @@
       {"name": "arch", "radius_m": 6.0, "count": [6, 10],
        "where": "either", "biomes": {"badlands": 0.40},
        "needs": {"max_slope": 0.35, "above_sea_m": 2.0},
-       "stamp": {"kind": "arch", "length_m": 26.0, "half_width_m": 2.4, "segments": 1, "turn": 0.0}}
+       "stamp": {"kind": "arch", "length_m": 26.0, "half_width_m": 2.4, "segments": 1, "turn": 0.0}},
+      {"_note": "v50, ADR-022: the HERMIT'S HUT, the old man who knows where the copper is. One a world, ANCHORED to the spawn 1000-4000 m out -- the anchor's pick is the NEAREST candidate in range, so it is usually a little over a kilometre -- on ANY landmass (anchor.landmass any: if the nearest qualifying forest is across water, getting there is part of the journey), well inside the dark woods (forest 0.5), levelled by a pad the engine builds his hut and fire on (game/data/prefabs.json, through progression.lua). Appended LAST so every older kind keeps its index and its candidates."},
+      {"name": "hermit_hut", "radius_m": 9.0, "shoulder_min_m": 6.0, "count": [1, 1],
+       "anchor": {"to": "spawn", "min_m": 1000.0, "max_m": 4000.0, "landmass": "any"},
+       "where": "either", "biomes": {"forest": 0.50},
+       "needs": {"max_slope": 0.22, "above_sea_m": 3.0},
+       "stamp": {"kind": "pad"}}
     ]
   },
   "_note_ground": "Ground cover -- grass, flowers, bushes -- drawn by the engine on the GPU from the seed. Presentation only: nothing here reaches the golden hash or a save, and a missing block means bare ground. grass is blade density at full patch (1 = the engine's maximum), cover the share of the biome inside a grass patch, dry how far the colour leans to dry_color, narrow 1 for reeds; flowers and bushes are chances per 1 m cell. Grass thins under a tree canopy by the same patch noise layer 8 plants trees with.",

@@ -186,6 +186,7 @@ struct SeedResult {
     int   site_shrine_offshore = 0; // ... or none on the spawn's own landmass
     int   site_shrine_wild = 0;     // ... or one past twice the anchor
     float site_shrine_m = -1.0f;    // ... and how far the nearest one was
+    std::vector<float> site_anchor_d;   // per kind: the nearest to the spawn, -1 unanchored or none
     float site_worst_pad = 0.0f;    // metres of range over any pad or sunken floor
     float site_worst_3d = 0.0f;     // ... and the same measured in 3D, through
                                     // terrain_density, which layer 6 can lump
@@ -1799,6 +1800,7 @@ static SeedResult eval_seed(uint64_t world_seed,
 
         // Decision 6's own guarantee: a satyr shrine within its anchor of the
         // spawn, on the spawn's landmass. The kinds that ask for it say so.
+        out.site_anchor_d.assign(nk, -1.0f);
         for (size_t k = 0; k < nk; ++k) {
             if (!sit.kinds[k].anchor_spawn) continue;
             float best = -1.0f, best_home = -1.0f;
@@ -1820,6 +1822,7 @@ static SeedResult eval_seed(uint64_t world_seed,
             // The worst over every anchored kind, not the last one's: the
             // tablet's 32 m was reported in place of the shrine's own worst.
             if (best > out.site_shrine_m) out.site_shrine_m = best;
+            out.site_anchor_d[k] = best;
             if (best < 0.0f) ++out.site_shrine_none;
             if (best < 0.0f || best > sit.kinds[k].anchor_max_m) ++out.site_shrine_far;
             if (best > 2.0f * sit.kinds[k].anchor_max_m) ++out.site_shrine_wild;
@@ -1986,6 +1989,7 @@ struct Summary {
     std::vector<double> site_per_seed, site_home_per_seed, site_relaxed;
     std::vector<float>  site_foot_near;      // nearest on foot, over the seeds that had one
     std::vector<int>    site_foot_seeds, site_short;
+    std::vector<std::vector<float> > site_anchor_ds;   // per kind, every seed's distance from the spawn
     double mean_sites = 0.0;
     int    site_failures = 0;
     int    site_overlaps = 0, site_spacing_fails = 0, site_spread_fails = 0;
@@ -2263,6 +2267,9 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
         sm.site_lip_n += r.site_lip_n;
         sm.site_lip_of += r.site_lip_of;
         sm.site_shrine_wild += r.site_shrine_wild;
+        if (sm.site_anchor_ds.size() < r.site_anchor_d.size()) sm.site_anchor_ds.resize(r.site_anchor_d.size());
+        for (size_t k = 0; k < r.site_anchor_d.size(); ++k)
+            if (r.site_anchor_d[k] >= 0.0f) sm.site_anchor_ds[k].push_back(r.site_anchor_d[k]);
         if (r.site_shrine_m > sm.site_shrine_max) sm.site_shrine_max = r.site_shrine_m;
         sm.site_worst_pad = std::max(sm.site_worst_pad, r.site_worst_pad);
         sm.site_worst_3d = std::max(sm.site_worst_3d, r.site_worst_3d);
@@ -4651,6 +4658,19 @@ int main(int argc, char** argv) {
                 if (nf >= 0.0f) {
                     std::snprintf(q, sizeof(q), " (nearest on foot %.1f km on %d/%d seeds)",
                                   nf / 1000.0f, s.site_foot_seeds[k], nseeds);
+                    per += q;
+                }
+                // An anchored kind: how far from the spawn its nearest stood,
+                // min / median / max over the seeds, and how many in range.
+                if (k < s.site_anchor_ds.size() && !s.site_anchor_ds[k].empty()) {
+                    std::vector<float> ds = s.site_anchor_ds[k];
+                    std::sort(ds.begin(), ds.end());
+                    const worldgen::SiteKind& sk = table.sites.kinds[k];
+                    int in = 0;
+                    for (float d0 : ds) in += (d0 >= sk.anchor_min_m - 1.0f && d0 <= sk.anchor_max_m) ? 1 : 0;
+                    std::snprintf(q, sizeof(q), " {from the spawn %.0f/%.0f/%.0f m, in %.0f-%.0f on %d/%zu}",
+                                  ds.front(), ds[ds.size() / 2], ds.back(), sk.anchor_min_m, sk.anchor_max_m, in,
+                                  ds.size());
                     per += q;
                 }
                 if (s.site_relaxed[k] > 0.0) {

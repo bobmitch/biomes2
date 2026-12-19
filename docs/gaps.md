@@ -3364,6 +3364,12 @@ threshold) before the second is timed, rather than a fixed delay.
   two answers are two conversations. Choices wait until one is needed.
 - **The lines are placeholders** (dialogue.json says so): the eagle's and
   the hermit's voices are Mitch's to write.
+- **Phase 2's hut (v50) is put up 100 m off on foot**, by discovery: out of
+  sight in a wood, but a pop if someone is watching that way. And a character
+  who discovered the site in a session where the pieces did not load never
+  triggers it again (discovery is once per character).
+- **The hermit does not go into his hut at night** (ADR-022 decision 8); he
+  potters by the fire round the clock.
 - **An npc's death is not impossible, only unreached**: no blow lands, but
   anything that sets health directly (a script, a future fall or fire)
   could still kill him. Nothing does today.

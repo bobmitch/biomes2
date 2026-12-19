@@ -119,8 +119,32 @@ end
 -- it, so it is theirs to remove, and since discovery is raised once a pin
 -- they remove stays gone. Ruins and the like are discovered and not pinned;
 -- which kinds earn a pin is decided here, and is still open.
+-- A site that is a PLACE SOMEONE LIVES (ADR-022 decision 7): its row's
+-- `prefab` is put up the first time anyone comes near, the world's own
+-- pieces, turned by the site's id so no two worlds' huts face one way; its
+-- `npc` is put down at the prefab's mark of the same name. Once a world.
+local function settle(site, meaning)
+  if not meaning.prefab or world_state.get("built." .. site.id) then return end
+  local yaw = (site.id % 4) * 90
+  local made, why = build.prefab(meaning.prefab, site, yaw)
+  if not made then
+    log("could not put up " .. meaning.prefab .. " at site " .. site.id .. ": " .. tostring(why))
+    return
+  end
+  world_state.set("built." .. site.id, true)
+  if meaning.npc then
+    local at = made.marks[meaning.npc] or site
+    local id = spawn_creature(meaning.npc, at)
+    if id then world_state.set("npc." .. site.id, id)
+    else log("could not put the " .. meaning.npc .. " at site " .. site.id) end
+  end
+  log(string.format("put up %s at site %d (%d pieces, deck %.2f, yaw %d)", meaning.prefab, site.id,
+                    made.placed, made.deck, yaw))
+end
+
 function P.on_site_discovered(site, player)
   local meaning = sites.meaning(site.kind) or {}
+  settle(site, meaning)
   if meaning.map_icon then
     map.mark(site, site.name, {player = player, kind = meaning.map_icon, site = site.id, own = true})
   end

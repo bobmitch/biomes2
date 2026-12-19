@@ -196,6 +196,34 @@ int d_npc(lua_State* L) {
     push_json(L, *r);
     return 1;
 }
+// --- build ---------------------------------------------------------------------
+int b_prefab(lua_State* L) {
+    const std::string id = luaL_checkstring(L, 1);
+    float p[3];
+    read_pos(L, 2, p);
+    const float yaw = float(luaL_optnumber(L, 3, 0.0));
+    const Verbs& V = self(L)->verbs();
+    Verbs::PrefabBuilt out;
+    std::string why = "no building layer";
+    if (!V.prefab || !V.prefab(id, p, yaw, out, why)) {
+        self(L)->log("build.prefab '" + id + "': " + why);
+        lua_pushnil(L);
+        lua_pushstring(L, why.c_str());
+        return 2;
+    }
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, out.placed); lua_setfield(L, -2, "placed");
+    lua_pushnumber(L, out.deck);    lua_setfield(L, -2, "deck");
+    lua_createtable(L, 0, int(out.marks.size()));
+    for (const auto& m : out.marks) {
+        const float q[3] = {m.second[0], m.second[1], m.second[2]};
+        push_pos(L, q);
+        lua_setfield(L, -2, m.first.c_str());
+    }
+    lua_setfield(L, -2, "marks");
+    return 1;
+}
+
 int d_exists(lua_State* L) {
     const DialogueTable* D = self(L)->dialogue();
     lua_pushboolean(L, D && D->find(luaL_checkstring(L, 1)) != nullptr);
@@ -520,6 +548,7 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     static const luaL_Reg kPlayerState[] = {{"get", ps_get}, {"set", ps_set}, {"keys", ps_keys}, {nullptr, nullptr}};
     static const luaL_Reg kRocks[] = {{"nearest", r_nearest}, {nullptr, nullptr}};
     static const luaL_Reg kDialogue[] = {{"start", d_start}, {"npc", d_npc}, {"exists", d_exists}, {nullptr, nullptr}};
+    static const luaL_Reg kBuild[] = {{"prefab", b_prefab}, {nullptr, nullptr}};
     static const luaL_Reg kGlobals[] = {
         {"players_within", v_players_within}, {"player_pos", v_player_pos}, {"give", v_give},
         {"spawn_creature", v_spawn_creature}, {"say", v_say}, {"journal", v_journal},
@@ -527,7 +556,7 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     struct Lib { const char* name; const luaL_Reg* fns; };
     const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites},
                         {"items", kItems}, {"player_state", kPlayerState}, {"rocks", kRocks},
-                        {"dialogue", kDialogue}};
+                        {"dialogue", kDialogue}, {"build", kBuild}};
     for (const Lib& lib : libs) {
         lua_newtable(L_);
         set_funcs(L_, this, lib.fns);

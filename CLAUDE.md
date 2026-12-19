@@ -99,9 +99,10 @@ a site's `needs.near_river_m`. `validate --site-list <seed>` also lists the
 ten valleys nearest the spawn.
 
 **ADR-022 (`docs/adr-022-guide-and-hermit.md`, 2026-12-19)** adds Aetos
-Dios, the eagle who guides, and the hermit who marks the copper. Phase 1
-(talking, `player_state`, `rocks.nearest`, the hermit's rules) is built;
-see "Talking" below.
+Dios, the eagle who guides, and the hermit who marks the copper. Phases 1
+(talking, `player_state`, `rocks.nearest`, the hermit's rules) and 2 (his
+hut, a v50 layer 11 site 1-4 km from the spawn, put up from WORLD-OWNED
+pieces) are built; see "Talking" below.
 
 ## Layout
 
@@ -1398,9 +1399,9 @@ beyond trees.bin, the clock's own weather.
 
 ### Talking: the hermit, and the eagle to come (ADR-022)
 
-`docs/adr-022-guide-and-hermit.md`; **phase 1 is built** (2026-12-19), phases
-2-4 (the hut as a v50 site, the eagle's body, its visits) are not.
-`--guide-test` is the guard.
+`docs/adr-022-guide-and-hermit.md`; **phases 1 and 2 are built**
+(2026-12-19), 3-4 (the eagle's body, its visits) are not. `--guide-test` is
+the guard.
 
 - **What is said is `game/data/dialogue.json`** (`engine/progress/dialogue.h`):
   conversations (a speaker and lines) and an `npcs` block handed WHOLE to
@@ -1426,6 +1427,17 @@ beyond trees.bin, the clock's own weather.
   nearest HIM (`ore` icon, the script's marks).
 - `--shot ... --creature hermit 2.5 --talk hermit_copper 2 --ui
   "dialogue.update(false)"` draws the panel.
+- **His hut is a layer 11 site (v50)**, `hermit_hut`: one a world in forest,
+  anchored to the spawn 1000-4000 m out on ANY landmass (the anchor's new
+  `landmass: "any"`), levelled by a pad. Seed 0's is at (-895, 59.9, 616),
+  1.28 km; `startup.txt` gives a `--cam` at its door. sites.json's row names
+  a `prefab` and an `npc`, and progression.lua puts both up the first time
+  anyone comes within discover_m on foot (`build.prefab`,
+  `game/data/prefabs.json`).
+- **A prefab's pieces are the WORLD'S** (`Placed::world`, structures.bin
+  BUILD004): no blow takes them down, the hammer refuses ("That is not yours
+  to take down"), nothing refunds, and a world-owned fire never burns out.
+  `--guide-test` E shoots `build/guide_hut.bmp` and `guide_hut_dusk.bmp`.
 
 ### Sound (ADR-020)
 

@@ -63,6 +63,7 @@
 #include "engine/build/piece_table.h"
 #include "engine/build/placement.h"
 #include "engine/build/structures.h"
+#include "engine/build/prefabs.h"
 #include "engine/build/build_bvh.h"
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
@@ -2137,6 +2138,11 @@ void build_remove() {
     float dist = 0.0f;
     if (!g_structures.aim(eye, fwd, hand, kBuildReach, id, dist)) {
         hud_say("Nothing of yours in reach");
+        return;
+    }
+    // The world's (ADR-022): a hut the world put up is not yours to take down.
+    if (g_structures.world_owned(id)) {
+        hud_say("That is not yours to take down");
         return;
     }
     const engine::build::Placed* q = g_structures.find(id);
@@ -4388,6 +4394,79 @@ void build_piece_down(uint32_t id, const float where[3], float fuel_left = -1.0f
 // whether it took the blow -- `Structures::damage` has always meant that
 // and this follows it. A caller asking "did the piece take it" wants the
 // health, not this.
+// --- Prefabs (ADR-022 decision 7): a building the world puts up -----------------
+engine::build::PrefabTable g_prefabs;
+bool g_prefabs_ok = false;
+std::string g_prefabs_err;
+uint64_t g_prefab_pieces = 0;   // world-owned pieces placed this session, for the tests
+
+// Put up prefab `id` with its frame at `pos` turned `yaw_deg` about y: every
+// piece the world's. The deck is laid at the highest ground under every
+// piece that does not stand on the ground itself, so no terrain comes
+// through the floor; a `ground` piece stands on the ground under its own
+// (x, z). Marks come back on the ground. False and `why` on anything that
+// would leave it half built: the pieces table, the prefab, a refused piece.
+bool build_prefab(const std::string& id, const float pos[3], float yaw_deg,
+                  engine::progress::Verbs::PrefabBuilt& out, std::string& why) {
+    out = engine::progress::Verbs::PrefabBuilt();
+    if (!g_build_ok) { why = "pieces.json did not load"; return false; }
+    if (!g_prefabs_ok) { why = "prefabs.json did not load: " + g_prefabs_err; return false; }
+    const engine::build::Prefab* pf = g_prefabs.find(id);
+    if (!pf) { why = "prefabs.json has no prefab '" + id + "'"; return false; }
+    const float r = yaw_deg * 3.14159265f / 180.0f, c = std::cos(r), s = std::sin(r);
+    // The prefab's frame to the world's: x' = x c + z s, z' = -x s + z c,
+    // which is what the quaternion (0, sin r/2, 0, cos r/2) does.
+    auto to_world = [&](float x, float z, float& wx, float& wz) {
+        wx = pos[0] + x * c + z * s;
+        wz = pos[2] - x * s + z * c;
+    };
+    const float probe = pos[1] + 30.0f;
+    float deck = -1e30f;
+    for (const engine::build::PrefabPiece& pp : pf->pieces) {
+        if (pp.ground) continue;
+        const engine::build::PieceDef& d = g_pieces[pp.type];
+        const float pr = pp.yaw_deg * 3.14159265f / 180.0f, pc = std::cos(pr), ps = std::sin(pr);
+        for (int k = 0; k < 5; ++k) {
+            // Its middle and the four corners of its footprint, in its frame.
+            const float lx = k == 0 ? 0.0f : ((k & 1) ? d.lo[0] : d.hi[0]);
+            const float lz = k == 0 ? 0.0f : ((k & 2) ? d.lo[2] : d.hi[2]);
+            const float fx = pp.at[0] + lx * pc + lz * ps, fz = pp.at[2] - lx * ps + lz * pc;
+            float wx, wz;
+            to_world(fx, fz, wx, wz);
+            deck = (std::max)(deck, g_renderer.ground_below(wx, wz, probe));
+        }
+    }
+    if (deck < -1e29f) deck = g_renderer.ground_below(pos[0], pos[2], probe);
+    std::vector<uint32_t> made;
+    for (const engine::build::PrefabPiece& pp : pf->pieces) {
+        float p[3];
+        to_world(pp.at[0], pp.at[2], p[0], p[2]);
+        p[1] = pp.ground ? g_renderer.ground_below(p[0], p[2], probe) + pp.at[1] : deck + pp.at[1];
+        const float h = (yaw_deg + pp.yaw_deg) * 3.14159265f / 360.0f;
+        const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
+        const uint32_t pid = g_structures.place(pp.type, p, q, g_surv_ok ? g_surv.game_seconds() : 0.0,
+                                                pp.ground || std::fabs(pp.at[1]) < 0.01f);
+        if (!pid) {
+            for (uint32_t m : made) g_structures.remove(m);
+            why = id + ": the world refused its " + pp.piece;
+            build_world_changed();
+            return false;
+        }
+        g_structures.set_world_owned(pid);
+        made.push_back(pid);
+    }
+    build_world_changed();
+    g_prefab_pieces += made.size();
+    out.placed = int(made.size());
+    out.deck = deck;
+    for (const auto& m : pf->marks) {
+        float wx, wz;
+        to_world(m.second[0], m.second[2], wx, wz);
+        out.marks.push_back(std::make_pair(m.first, std::vector<float>{wx, g_renderer.ground_below(wx, wz, probe), wz}));
+    }
+    return true;
+}
+
 bool build_take_blow(uint32_t id, float dmg) {
     const engine::build::Placed* q = g_structures.find(id);
     if (!q || dmg <= 0.0f) return false;
@@ -7350,6 +7429,7 @@ void watch_data_files() {
     g_watch.watch("progression", "game/data/sites.json");
     g_watch.watch("progression", "game/scripts/progression.lua");
     g_watch.watch("progression", "game/data/dialogue.json");
+    g_watch.watch("progression", "game/data/prefabs.json");
     // The UI's scripts and its documents are one reload (one Lua state
     // owns the documents); the creature minds are another. The shared
     // modules under game/scripts are watched by both, since either side
@@ -7579,6 +7659,10 @@ int reload_data(std::vector<std::string>& lines) {
             std::string merr;
             if (!load_site_meanings(trial_m, merr)) { ok = false; note = merr; }
             else if (!load_dialogue(trial_d, merr)) { ok = false; note = merr; }
+            else if (g_build_ok && !engine::build::PrefabTable().load("game/data/prefabs.json", g_pieces, merr)) {
+                ok = false;
+                note = merr;
+            }
             else {
                 engine::progress::Progression trial_p;
                 std::string perr;
@@ -7592,6 +7676,7 @@ int reload_data(std::vector<std::string>& lines) {
                     g_sites_ok = true;
                     g_dialogue = trial_d;
                     g_dialogue_ok = true;
+                    g_prefabs_ok = g_build_ok && g_prefabs.load("game/data/prefabs.json", g_pieces, g_prefabs_err);
                     g_progress.set_dialogue(&g_dialogue);
                     g_progress_ok = g_progress.init("game/scripts/progression.lua", &g_site_meanings, &g_site_info,
                                                     &g_world_state, progression_verbs(), perr);
@@ -8043,6 +8128,10 @@ engine::progress::Verbs progression_verbs() {
     v.dialogue_start = [](int who, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
         return talk_start(who, id, creature, at, why);
     };
+    v.prefab = [](const std::string& id, const float pos[3], float yaw_deg,
+                  engine::progress::Verbs::PrefabBuilt& out, std::string& why) {
+        return build_prefab(id, pos, yaw_deg, out, why);
+    };
     return v;
 }
 
@@ -8072,6 +8161,9 @@ void init_progression() {
     g_sites_ok = load_site_meanings(g_site_meanings, g_site_err);
     g_dialogue_err.clear();
     g_dialogue_ok = load_dialogue(g_dialogue, g_dialogue_err);
+    g_prefabs_err.clear();
+    g_prefabs_ok = g_build_ok && g_prefabs.load("game/data/prefabs.json", g_pieces, g_prefabs_err);
+    if (!g_build_ok) g_prefabs_err = "pieces.json did not load";
     g_progress.set_dialogue(g_dialogue_ok ? &g_dialogue : nullptr);
     g_progress_err.clear();
     g_progress_ok = g_progress.init("game/scripts/progression.lua", g_sites_ok ? &g_site_meanings : nullptr,
@@ -8083,6 +8175,21 @@ void init_progression() {
         std::fprintf(sf, "           sites: %zu placed; sites.json %s (%zu kinds mean something, %d interact)\n",
                      g_site_info.size(), g_sites_ok ? "loaded" : g_site_err.c_str(), g_site_meanings.size(),
                      interactive);
+        // ADR-022: where the hermit lives, and a --cam in front of his door
+        // (the hut is put up the first time someone comes near ON FOOT, so
+        // F10 to walk once there).
+        for (const engine::progress::SiteInfo& si : g_site_info) {
+            if (si.kind_name != "hermit_hut") continue;
+            const float r = float(si.id % 4u) * 1.5707963f;   // progression.lua's yaw
+            const float fx = -std::sin(r), fz = -std::cos(r);
+            const float cx = si.x + fx * 14.0f, cz = si.z + fz * 14.0f;
+            std::fprintf(sf, "     hermit's hut: (%.0f, %.1f, %.0f), %.2f km from the spawn  --cam %.0f %.1f %.0f %.3f 0.05\n",
+                         si.x, si.y, si.z, std::hypot(si.x - g_spawn.x, si.z - g_spawn.z) / 1000.0f, cx,
+                         g_renderer.world().height(cx, cz) + 1.7f, cz, std::atan2(-fx, -fz));
+        }
+        std::fprintf(sf, "         prefabs: %s\n",
+                     g_prefabs_ok ? (std::to_string(g_prefabs.size()) + " in game/data/prefabs.json").c_str()
+                                  : g_prefabs_err.c_str());
         std::fprintf(sf, "        dialogue: %s\n",
                      g_dialogue_ok ? (std::to_string(g_dialogue.size()) + " conversations, " +
                                       std::to_string(g_dialogue.npc_count()) + " npcs").c_str()
@@ -16822,6 +16929,178 @@ int run_guide_test() {
         hear_out();
         g_creatures.kill(hermit);
     }
+    // --- E. the hut (phase 2): a layer 11 site, put up on the way there ------
+    std::fprintf(f, "\nE. the hermit's hut: the site, the prefab, the world's pieces\n");
+    {
+        const worldgen::SiteTable& st = g_renderer.world().table().sites;
+        const worldgen::SeedWorld& sw = g_renderer.world().world();
+        int nhut = 0;
+        const engine::progress::SiteInfo* hut = nullptr;
+        for (const engine::progress::SiteInfo& si : g_site_info)
+            if (si.kind_name == "hermit_hut") { ++nhut; hut = &si; }
+        const float hd = hut ? std::hypot(hut->x - g_spawn.x, hut->z - g_spawn.z) : -1.0f;
+        std::string biome = "?";
+        if (hut)
+            for (const worldgen::SeedWorld::Site& ws : sw.sites)
+                if (ws.id == hut->id && ws.biome >= 0) biome = g_renderer.world().table()[size_t(ws.biome)].name;
+        check(nhut == 1 && hd >= 1000.0f && hd <= 4000.0f && biome == "forest",
+              num("one hut in the world, %.0f m from the spawn (1000-4000), in ", hd) + biome);
+        (void)st;
+        if (hut) {
+            std::fprintf(f, "  the hut's site %u at (%.1f, %.1f, %.1f)\n", hut->id, hut->x, hut->y, hut->z);
+            g_world_state.clear();
+            g_surv.new_game(14.0f);
+            const size_t before = g_structures.pieces().size();
+            const uint64_t prefab0 = g_prefab_pieces;
+            const std::string bkey = "built." + std::to_string(hut->id);
+            // Out of reach of discovery (map.json's discover_m): nothing.
+            g_explore_have_last = false;
+            stand_at(hut->x + g_map_tuning.discover_m + 40.0f, hut->z);
+            explore_frame();
+            check(g_structures.pieces().size() == before && !g_world_state.get(bkey),
+                  num("%.0f m off, nothing is put up", g_map_tuning.discover_m + 40.0f));
+            // Within it, by the window's own path (explore_frame, on foot).
+            stand_at(hut->x + 40.0f, hut->z);
+            explore_frame();
+            const size_t placed = g_structures.pieces().size() - before;
+            const engine::build::Prefab* pf = g_prefabs_ok ? g_prefabs.find("hermit_hut") : nullptr;
+            check(g_world_state.get(bkey) && pf && placed == pf->pieces.size() &&
+                      g_prefab_pieces - prefab0 == placed,
+                  num("40 m off it is put up: %.0f pieces, the prefab's %.0f", double(placed),
+                      pf ? double(pf->pieces.size()) : -1.0));
+            // Every one the world's; the deck one height, on or over the pad.
+            int world = 0, floors = 0;
+            float fy0 = 0.0f, fspread = 0.0f;
+            uint32_t a_wall = 0, a_fire = 0;
+            for (size_t i = before; i < g_structures.pieces().size(); ++i) {
+                const engine::build::Placed& q = g_structures.pieces()[i];
+                world += q.world ? 1 : 0;
+                const std::string& pid = g_pieces[q.type].id;
+                if (pid == "wood_floor_2x2") {
+                    if (!floors) fy0 = q.pos[1];
+                    fspread = (std::max)(fspread, std::fabs(q.pos[1] - fy0));
+                    ++floors;
+                }
+                if (pid == "wood_wall_2x2" && !a_wall) a_wall = q.id;
+                if (pid == "campfire") a_fire = q.id;
+            }
+            check(world == int(placed), num("every piece is the world's (%.0f of %.0f)", world, double(placed)));
+            check(floors == 4 && fspread < 0.001f && fy0 >= hut->y - 0.05f,
+                  num("the deck is one height (%.3f m apart), %.2f m over the pad", fspread, fy0 - hut->y));
+            // The hermit, by his fire.
+            const engine::progress::WorldState::Value* nv = g_world_state.get("npc." + std::to_string(hut->id));
+            const uint32_t hid = nv ? uint32_t(nv->num) : 0u;
+            const engine::mobs::Mob* hm = hid ? g_creatures.find_live(hid) : nullptr;
+            const engine::build::Placed* fire = a_fire ? g_structures.find(a_fire) : nullptr;
+            const float fd = hm && fire ? std::hypot(hm->pos[0] - fire->pos[0], hm->pos[2] - fire->pos[2]) : -1.0f;
+            check(hm && hk >= 0 && hm->kind == hk && fd >= 0.0f && fd < 2.5f,
+                  num("the hermit is put down by his fire (%.1f m from it)", fd));
+            // The fire never burns down: full now, and a hundred days on.
+            const double now = g_surv.game_seconds();
+            g_structures.tick_fuel(now + 100.0 * 86400.0);
+            const engine::build::PieceDef* fdef = fire ? &g_pieces[fire->type] : nullptr;
+            check(fire && fdef && !fire->out && g_structures.fuel_left(a_fire, now + 100.0 * 86400.0) >= float(fdef->fuel_max),
+                  "his fire is lit, and a hundred days later still full");
+            g_structures.tick_fuel(now);
+            // No blow takes his hut down, and the hammer will not.
+            const engine::build::Placed* wall = a_wall ? g_structures.find(a_wall) : nullptr;
+            const float wh = wall ? wall->health : -1.0f;
+            const bool down = a_wall && build_take_blow(a_wall, 1.0e6f);
+            wall = a_wall ? g_structures.find(a_wall) : nullptr;
+            check(!down && wall && wall->health == wh, "a blow of a million takes nothing off a wall of his");
+            if (wall) {
+                // Stand in the middle of the hut and look at that wall.
+                const float target[3] = {wall->pos[0], wall->pos[1] + 1.0f, wall->pos[2]};
+                g_walk = true;
+                g_feet[0] = hut->x;
+                g_feet[2] = hut->z;
+                g_feet[1] = fy0 + 0.12f;
+                g_camera.x = hut->x;
+                g_camera.y = g_feet[1] + 1.55f;
+                g_camera.z = hut->z;
+                g_camera.pitch = 0.0f;
+                float best = -2.0f, best_yaw = 0.0f;
+                for (int d = 0; d < 360; ++d) {
+                    g_camera.yaw = float(d) * 0.017453293f;
+                    float fw[3], rt[3], upv[3];
+                    g_camera.basis(fw, rt, upv);
+                    const float dx = target[0] - g_camera.x, dz = target[2] - g_camera.z, dl = std::hypot(dx, dz);
+                    const float dot = (fw[0] * dx + fw[2] * dz) / (dl > 1e-4f ? dl : 1.0f);
+                    if (dot > best) { best = dot; best_yaw = g_camera.yaw; }
+                }
+                g_camera.yaw = best_yaw;
+                const size_t n0 = g_structures.pieces().size();
+                g_hud_msgs.clear();
+                build_remove();
+                const std::string said = g_hud_msgs.empty() ? std::string() : g_hud_msgs.back();
+                check(g_structures.pieces().size() == n0 && g_structures.find(a_wall) &&
+                          said.find("not yours") != std::string::npos,
+                      "the hammer will not take one back: " + said);
+            }
+            // Once a world: a second coming-near puts up nothing more.
+            const size_t n1 = g_structures.pieces().size();
+            g_progress.site_discovered(*hut, 1);
+            check(g_structures.pieces().size() == n1, "a second discovery puts up nothing more");
+            // The world's through a save.
+            const std::string sp = root + "/structures.bin";
+            std::string e;
+            bool mis = false;
+            const bool sv = g_structures.save(sp.c_str(), fid, e);
+            const size_t total = g_structures.pieces().size();
+            const bool ld = g_structures.load(sp.c_str(), fid, e, mis);
+            int world2 = 0;
+            for (const engine::build::Placed& q : g_structures.pieces()) world2 += q.world ? 1 : 0;
+            check(sv && ld && g_structures.pieces().size() == total && world2 == world,
+                  num("through a save (BUILD004) the %.0f world-owned pieces come back the world's", world2) + e);
+            build_world_changed();
+            // And E beside him talks, at his own hut.
+            if (hm) {
+                stand_at(hm->pos[0] + 1.6f, hm->pos[2]);
+                g_camera.pitch = 0.0f;
+                float best = -2.0f, best_yaw = 0.0f;
+                for (int d = 0; d < 360; ++d) {
+                    g_camera.yaw = float(d) * 0.017453293f;
+                    float fw[3], rt[3], upv[3];
+                    g_camera.basis(fw, rt, upv);
+                    const float dot = -fw[0];   // towards -x, where he stands
+                    if (dot > best) { best = dot; best_yaw = g_camera.yaw; }
+                }
+                g_camera.yaw = best_yaw;
+                update_prompt();
+                check(g_prompt == "[E] Talk to the hermit", "beside him at his hut the prompt says so: " + g_prompt);
+            }
+            // Stills: the hut from in front of its door, by day and at dusk,
+            // with the player's own body out of the picture.
+            {
+                const float r = float(hut->id % 4u) * 1.5707963f;   // progression.lua's yaw
+                const float fx = -std::sin(r), fz = -std::cos(r);     // the door's side
+                const float side[2] = {fz, -fx};
+                g_camera.x = hut->x + fx * 12.0f + side[0] * 3.0f;
+                g_camera.z = hut->z + fz * 12.0f + side[1] * 3.0f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, hut->y + 30.0f) + 1.7f;
+                g_camera.yaw = std::atan2(hut->x - g_camera.x, hut->z - g_camera.z);
+                g_camera.pitch = 0.02f;
+                g_walk = false;
+                const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
+                const float hour0 = g_renderer.time_of_day();
+                const char* names[2] = {"build/guide_hut.bmp", "build/guide_hut_dusk.bmp"};
+                const float hours[2] = {11.0f, 20.6f};
+                for (int i = 0; i < 2; ++i) {
+                    g_renderer.set_time_of_day(hours[i]);
+                    build_lights_frame();   // the fire and the candle as lights
+                    for (int k = 0; k < 30; ++k) publish_creatures(1.0f / 30.0f, from);
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    std::string e2;
+                    const bool shot = g_renderer.capture(v, names[i], e2);
+                    std::fprintf(f, "  %s: %s --cam %.2f %.2f %.2f %.4f %.4f %s\n", names[i], shot ? "written" : "NOT written",
+                                 g_camera.x, g_camera.y, g_camera.z, g_camera.yaw, g_camera.pitch, e2.c_str());
+                }
+                g_renderer.set_time_of_day(hour0);
+            }
+        }
+    }
+
     g_captured = was_cap;
     g_paused = was_pause;
     g_walk = was_walk;

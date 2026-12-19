@@ -78,6 +78,11 @@ struct Placed {
     int8_t cook_rule[kCookSlots] = {-1, -1, -1, -1};
     float  cook_t[kCookSlots] = {0, 0, 0, 0};
     bool   cook_lit = false;     // over a lit fire this frame (tick_cooking)
+    // THE WORLD'S, not the player's (ADR-022 decision 7): a piece of a
+    // prefab the world put up -- the hermit's hut. It takes no damage, the
+    // hammer will not take it back and nothing refunds it, so a hut cannot
+    // be stripped for free wood; a world-owned fire never burns down. Saved.
+    bool   world = false;
 };
 
 class BuildBvh;
@@ -133,8 +138,12 @@ public:
     // Every slot's item as it now is, and empties them: what a spit taken
     // down or destroyed leaves on the ground.
     std::vector<std::string> cook_spill(uint32_t id);
-    // Returns true if it was destroyed by this.
+    // Returns true if it was destroyed by this. A world-owned piece takes
+    // nothing.
     bool damage(uint32_t id, float hp);
+    // Mark a piece the world's (see Placed::world). False if there is none.
+    bool set_world_owned(uint32_t id);
+    bool world_owned(uint32_t id) const;
     void clear();
 
     // Bodies for the cells near the player, dropped for the ones far off;
