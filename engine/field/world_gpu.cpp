@@ -254,6 +254,8 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
             p[22] = table_[i].terrace_riser;
             p[23] = table_[i].terrace_fine;
             p[24] = table_[i].strata_m;          // row 6, ADR-021 6e
+            p[25] = table_[i].rough_lo;          // the roughness mask's reach
+            p[26] = table_[i].rough_hi;
         }
         UPLOAD(archetypes_, a.data(), a.size() * 4, "archetype buffer");
     }
@@ -526,6 +528,8 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
     constants_.detail_fine_period = table_.detail.fine_period;
     constants_.detail_fine_octaves = table_.detail.fine_octaves;
     constants_.s_detail_fine = world_.s_detail_fine;
+    constants_.rough_period = params_.roughness ? table_.detail.rough_period : 0.0f;
+    constants_.detail_land = params_.detail_land ? kDetailLand : 0.0f;
     {
         const ::Layer0Params& l0 = world_.l0;
         constants_.fine_freq = l0.fine_freq;

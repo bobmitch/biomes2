@@ -284,6 +284,9 @@ ArchetypeTable load_archetypes(const std::string& path) {
         t.detail.gain    = static_cast<float>(d.number("gain"));
         if (d.has("fine_period")) t.detail.fine_period = static_cast<float>(d.number("fine_period"));
         if (d.has("fine_octaves")) t.detail.fine_octaves = static_cast<int>(d.number("fine_octaves"));
+        if (d.has("rough_period")) t.detail.rough_period = static_cast<float>(d.number("rough_period"));
+        if (t.detail.rough_period < 0.0f)
+            throw std::runtime_error("archetypes: detail.rough_period must be >= 0");
         if (!(t.detail.period > 0.0f && t.detail.octaves >= 1 && t.detail.octaves <= 8 &&
               t.detail.gain > 0.0f && t.detail.gain < 1.0f))
             throw std::runtime_error("archetypes: detail needs period > 0, octaves 1..8, 0 < gain < 1");
@@ -847,6 +850,14 @@ ArchetypeTable load_archetypes(const std::string& path) {
         b.flatness       = static_cast<float>(e.number("flatness"));
         b.detail_amp     = e.has("detail") ? static_cast<float>(e.number("detail")) : 0.0f;
         b.detail_fine_amp = e.has("detail_fine") ? static_cast<float>(e.number("detail_fine")) : 0.0f;
+        if (e.has("rough")) {
+            const jsonlite::Array& r = e.array("rough");
+            if (r.size() != 2) throw std::runtime_error("archetypes: " + b.name + " rough needs [lo, hi]");
+            b.rough_lo = static_cast<float>(r[0].num);
+            b.rough_hi = static_cast<float>(r[1].num);
+            if (!(b.rough_lo >= 0.0f && b.rough_hi >= b.rough_lo))
+                throw std::runtime_error("archetypes: " + b.name + " rough needs 0 <= lo <= hi");
+        }
         if (e.has("strata_m")) {
             b.strata_m = static_cast<float>(e.number("strata_m"));
             // The ring's own no-fold bound: a cut over an eighth of its

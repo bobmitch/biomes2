@@ -734,7 +734,13 @@ namespace worldgen {
 //      Nor do cave mouths, flat sites, layer 11's sites or the spawn keep
 //      clear of one; the spawn's criteria are near_shore (flint) and copper,
 //      near_shore_or_river and near_river (clay, a waterwheel) retired.
-static const int kGeneratorVersion = 48;
+//  49  Layer 4's ROUGHNESS mask (field.h layer4_roughness, detail.rough_period
+//      220 m): one slow shared field pushed to its ends, each biome scaling
+//      its detail_fine between its own `rough` lo and hi (meadows 0.35-2.8,
+//      forest 0.4-2.4, wetland and taiga 0.5-2.0), so a biome has smooth
+//      lawns and broken hummocky ground; and the fine band's fourth octave,
+//      2 m, four voxels at LOD 0. `roughness=0` / validate --no-roughness.
+static const int kGeneratorVersion = 49;
 
 }  // namespace worldgen
 

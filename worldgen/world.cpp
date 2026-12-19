@@ -141,8 +141,11 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
     // are independent of each other and of `gain`.
     const float dnf = layer4_detail(x, z, table.detail.fine_period, table.detail.fine_octaves,
                                     table.detail.gain, w.s_detail_fine, voxel);
+    const float rough = layer4_roughness(x, z, wp.roughness ? table.detail.rough_period : 0.0f,
+                                         w.s_detail_fine);
 
     float h[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float hd[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // the micro-relief, blended apart (its own land fade)
     float wt[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float wall = 0.0f;
     for (int k = 0; k < found; ++k) {
@@ -156,16 +159,18 @@ float terrain_base(const SeedWorld& w, const WorldParams& wp,
         const int b = w.biome[idx[k]];
         if (b < 0) continue;
         const BiomeArchetype& a = table[b];
-        h[k] = layer4_profile(x, z, wp.biome_freq, profile_of(a), w.s_height, voxel)
-             + a.detail_amp * dn + a.detail_fine_amp * dnf;
+        h[k] = layer4_profile(x, z, wp.biome_freq, profile_of(a), w.s_height, voxel);
+        hd[k] = a.detail_amp * dn + a.detail_fine_amp * rough_scale(a.rough_lo, a.rough_hi, rough) * dnf;
         wt[k] = wk;
     }
 
     const float blended = layer4_blend(h[0], wt[0], h[1], wt[1], h[2], wt[2], h[3], wt[3], wall);
+    const float bdetail = layer4_blend(hd[0], wt[0], hd[1], wt[1], hd[2], wt[2], hd[3], wt[3], wall)
+                        * layer4_detail_fade(cont, wp.sea_level, wp.detail_land ? kDetailLand : 0.0f);
     // ADR-021 decision 4 (revised): the massifs, on land only, before the
     // drainage is traced so the rivers cut gullies down them.
     return mountain_apply(layer4_height_shelf(cont, wp.continent_scale, blended, wp.sea_level,
-                                              w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime)),
+                                              w.l0.shelf_depth, layer0_shelf_width(w.l0, l0n.regime)) + bdetail,
                           cont, wp.sea_level, x, z, w.mountains, voxel);
 }
 
@@ -228,6 +233,8 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "wall_talus") p.wall_talus = v != 0.0f;
         else if (k == "site_stamp") p.site_stamp = v != 0.0f;
         else if (k == "site_flatten") p.site_flatten = v != 0.0f;
+        else if (k == "roughness") p.roughness = v != 0.0f;
+        else if (k == "detail_land") p.detail_land = v != 0.0f;
         else if (k == "mountains") p.mountains = v != 0.0f;
         else if (k == "radius") p.radius = v;
         else if (k == "land_radius") p.land_radius = v;
@@ -3140,6 +3147,10 @@ SeedWorld build_world(uint64_t world_seed,
 // levels the last metre or two, it does not cut a terrace into a hillside --
 // dry, and clear of every channel. The level is the mean of the pad's own
 // heights, so cut and fill balance.
+// The steepest rise over run a flat site's eased shoulder may have, under
+// validate's 0.6 (~31 degrees) with room for the field's own wobble.
+static const float kFlatShoulderMax = 0.55f;
+
 void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table) {
     w.flats.clear();
     w.fgrid.clear();
@@ -3226,6 +3237,27 @@ void build_flats(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                 const float dh = h - level;
                 if (h < sea + 0.5f * ft.shore) ok = false;
                 if (dh > ft.max_grade * outer || -dh > ft.max_grade * outer) ok = false;
+            }
+            if (!ok) continue;
+            // ... and the shoulder WALKABLE along its whole length, measured as
+            // validate measures it (eight steps out from the pad's edge, plus
+            // one past it): the endpoint test above bounds the rise from the
+            // level to the far edge and says nothing about the gradient along
+            // the way, which rough ground round a pad (v49's roughness mask)
+            // took to 0.78 rise over run. The sites under construction are
+            // not in fgrid yet, so terrain_height here is the unflattened
+            // ground and flat_apply gives what the pad will make of it.
+            for (int a = 0; a < 16 && ok; ++a) {
+                const float step = shoulder / 8.0f;
+                float prev = level;
+                for (int k = 1; k <= 9 && ok; ++k) {
+                    const float rr = radius + step * static_cast<float>(k);
+                    const float px = x + dx16[a] * rr, pz = z + dz16[a] * rr;
+                    const float h = flat_apply(height_at(px, pz), px, pz, x, z, radius, shoulder, level);
+                    const float g = h > prev ? h - prev : prev - h;
+                    if (g > kFlatShoulderMax * step) ok = false;
+                    prev = h;
+                }
             }
             if (!ok) continue;
 

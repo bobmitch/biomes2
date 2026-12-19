@@ -760,6 +760,32 @@ WG_FN float layer4_detail(float x, float z, float period, int octaves, float gai
     return fbm_lod(x * f, z * f, octaves, 2.0f, gain, seed, period, voxel);
 }
 
+// Layer 4's ROUGHNESS: where the fine band is quiet and where it is loud.
+// One slow field shared by every biome, pushed towards its two ends so the
+// land reads as patches -- a smooth lawn, then broken hummocky ground --
+// rather than a uniform medium. Each biome turns it into a multiplier on its
+// own detail_fine_amp between its own `rough` lo and hi, before the heights
+// are blended, so blending the heights blends the amplitudes exactly. Not
+// faded by voxel: it multiplies a band that is itself gone past an 8 m
+// voxel. A period of 0 is off (every biome at 1).
+// It is layer4_detail's own field at two octaves and no fade, so the GPU
+// can run all three of layer 4's micro-relief fields through ONE call site
+// (real_field.hlsl): a third inlined copy blew cs_vertices' register budget.
+static const float kRoughContrast = 0.32f;
+WG_FN uint rough_seed(uint s_detail_fine) { return s_detail_fine ^ 0xA5C3E1F7u; }
+WG_FN float rough_mask(float n, float period) {
+    if (period <= 0.0f) return -1.0f;
+    return wg_smoothstep(-kRoughContrast, kRoughContrast, n);
+}
+WG_FN float layer4_roughness(float x, float z, float period, uint s_detail_fine) {
+    if (period <= 0.0f) return -1.0f;
+    return rough_mask(layer4_detail(x, z, period, 2, 0.5f, rough_seed(s_detail_fine), 0.0f), period);
+}
+WG_FN float rough_scale(float lo, float hi, float m) {
+    if (m < 0.0f) return 1.0f;
+    return lo + (hi - lo) * m;
+}
+
 // --- layer 5b: flat sites ---------------------------------------------------
 // A site pulls the ground to `level` over its pad and eases back to the
 // terrain across its shoulder. Sites never overlap (world.cpp places one in
@@ -938,6 +964,18 @@ WG_FN float layer4_blend(float h0, float w0, float h1, float w1, float h2, float
 WG_FN float layer4_height(float continent, float continent_scale, float blended, float sea_level) {
     const float land = wg_smoothstep(sea_level, sea_level + 0.12f, continent);
     return continent * continent_scale + blended * land;
+}
+
+// How much of layer 4's MICRO-relief (the detail and fine bands) a point
+// keeps: it fades in over the first `detail_land` of the continent mask above
+// sea level (0.02, 2.8 m) where the biome profiles take 0.12 (17 m). The long
+// fade is there so the big relief cannot move a coastline; applied to the
+// micro-relief too it left every low meadow with a third of its hummocks --
+// the start biomes sit 5-15 m up. 0 gives the old 0.12, bit for bit.
+static const float kDetailLand = 0.02f;
+WG_FN float layer4_detail_fade(float continent, float sea_level, float detail_land) {
+    const float reach = detail_land > 0.0f ? detail_land : 0.12f;
+    return wg_smoothstep(sea_level, sea_level + reach, continent);
 }
 
 // layer4_height with layer 0's shelf under the sea. shelf_width 0 is exactly

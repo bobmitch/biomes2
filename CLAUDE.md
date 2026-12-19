@@ -2982,6 +2982,23 @@ the median.
   a pad level to 0.000 m in the heightfield carried 4.25 m of 3D relief
   before it and 0.00 m after (validate's `flat sites` line).
   `--no-site-flatten` / `BIOMES_L0="site_flatten=0"` A/Bs both.
+- **v49: the micro-relief reaches the low ground, and varies.** Layer 4's
+  `land` fade (relief faded in over the first 0.12 of the continent mask,
+  ~17 m) was cutting the low start meadows' hummocks to about a third -- most
+  of why the ground felt smooth. The detail and fine bands are now blended
+  apart and take their OWN fade, full by 0.02 (2.8 m: field.h
+  `layer4_detail_fade`, `kDetailLand`); the profiles keep the long one, so no
+  coast moves. A ROUGHNESS mask (`layer4_roughness`, `detail.rough_period`
+  220 m, pushed to its ends) scales each biome's `detail_fine` between its
+  own `rough` [lo, hi] -- meadows 0.35-2.8, forest 0.4-2.4, wetland and taiga
+  0.5-2.0 -- so a biome has smooth lawns and broken ground; and the fine band
+  has a fourth octave, 2 m (four voxels at LOD 0). On the GPU the three
+  micro-relief fields run through ONE `layer4_detail` call in a `[loop]`
+  (real_field.hlsl): a third inlined copy blew cs_vertices' 4096 registers.
+  `build_flats` now refuses a shoulder steeper than 0.55 rise over run
+  anywhere along it (rough ground took it to 0.78): 2.3 -> 2.0 flat sites a
+  seed. A/Bs: `validate --no-roughness` / `--no-detail-land`,
+  `BIOMES_L0="roughness=0,detail_land=0"`. Stills `build/rough_ab.png`.
 - **Flat sites are layer 5b** (`build_flats`, after the rivers): one
   candidate per 320 m cell, jittered inside its middle 56% so no two touch
   (the load checks that), kept by the blended biome's `flats` chance where

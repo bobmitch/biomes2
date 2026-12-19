@@ -61,6 +61,9 @@ struct BiomeArchetype {
     // hummocks and tussock-scale lumps under the detail field's own 18 m
     // floor. Its own field and seed, so this and detail_amp are independent.
     float    detail_fine_amp = 0.0f;
+    // The roughness mask's reach in this biome: detail_fine_amp is scaled
+    // between `rough` lo (the smoothest patch) and hi (the roughest).
+    float    rough_lo = 1.0f, rough_hi = 1.0f;
     // ADR-021 phase 6d: karst terraces in this biome's height (`terrace`:
     // step_m between treads, riser the share of a step that is the riser);
     // step 0 is none. field.h layer4_terrace.
@@ -249,6 +252,9 @@ struct DetailTable {
     // agreement.
     float fine_period  = 16.0f;
     int   fine_octaves = 3;
+    // The ROUGHNESS mask's period (field.h layer4_roughness): patches of
+    // quiet and loud fine relief this far across. 0 is off.
+    float rough_period = 0.0f;
 };
 
 // Layer 5b, flat sites: rare level ground, a pure function of a candidate

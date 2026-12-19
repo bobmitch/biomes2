@@ -3251,6 +3251,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--no-mountains"))                 wp.mountains = false;
         else if (!std::strcmp(argv[i], "--no-site-stamp"))                wp.site_stamp = false;
         else if (!std::strcmp(argv[i], "--no-site-flatten"))              wp.site_flatten = false;
+        else if (!std::strcmp(argv[i], "--no-roughness"))                 wp.roughness = false;
+        else if (!std::strcmp(argv[i], "--no-detail-land"))               wp.detail_land = false;
         else if (!std::strcmp(argv[i], "--no-wall-noise"))                wp.wall_noise = false;
         else if (!std::strcmp(argv[i], "--no-wall-face"))                 wp.wall_face = false;
         else if (!std::strcmp(argv[i], "--no-talus"))                     wp.wall_talus = false;

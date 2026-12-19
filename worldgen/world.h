@@ -122,6 +122,13 @@ struct WorldParams {
     // v44's A/B: `site_flatten` off lets layer 6's overhang lump over a
     // stamped site again (field.h site_overhang_keep), which is v43's ground.
     bool  site_flatten = true;
+    // The roughness mask (layer4_roughness). Off puts every biome's fine
+    // band back at its plain detail_fine, which is v48's ground but for the
+    // fine band's octave count.
+    bool  roughness = true;
+    // The micro-relief's own short fade to the coast (field.h
+    // layer4_detail_fade). Off fades it with the profiles over 17 m again.
+    bool  detail_land = true;
 
     // v27's A/B: `wall_noise` off makes the ring a true circle with a flat
     // top again, which is what every measurement before v27 was taken

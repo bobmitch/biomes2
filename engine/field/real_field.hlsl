@@ -61,7 +61,7 @@ cbuffer WorldConstants : register(b1) {
     float w_detail_fine_period;
     int   w_detail_fine_octaves;
     uint  w_s_detail_fine;
-    float w_detail_spare;
+    float w_rough_period;
 
     // Layer 0 prototype (docs/worldgen-design.md, "Layer 0, proposed"), this
     // seed's values: draws made, and w_land_offset is the knee's if it bit.
@@ -143,6 +143,9 @@ cbuffer WorldConstants : register(b1) {
     uint  w_mt_seed;
     float w_strata_period;   // ADR-021 6e
     float w_strata_tilt;
+
+    float w_detail_land;
+    float w_dl_pad0, w_dl_pad1, w_dl_pad2;
 
     float4 w_mt_a[32];   // cx, cz, h, rb
     float4 w_mt_b[32];   // ax, az, e, asym
@@ -384,12 +387,27 @@ float real_terrain_base(float x, float z, float r, float voxel) {
                                           continent, w_sea_level, x, z, l0.mt, voxel);
 
     // The micro-relief once; each biome scales it (world.cpp's terrain_base).
-    const float dn = layer4_detail(x, z, w_detail_period, w_detail_octaves, w_detail_gain,
-                                   w_s_detail, voxel);
-    const float dnf = layer4_detail(x, z, w_detail_fine_period, w_detail_fine_octaves,
-                                    w_detail_gain, w_s_detail_fine, voxel);
+    // ... and the fine band and the roughness mask, all three through ONE
+    // call site in a [loop]: inlined three times the mesher's cs_vertices
+    // went over FXC's 4096 temp registers (CLAUDE.md, the inlining lesson).
+    // Scalars, not an array: an array indexed by a [loop] counter is an
+    // indexable temp, which this GPU puts in scratch.
+    float dn = 0.0f, dnf = 0.0f, drn = 0.0f;
+    const int nfields = w_rough_period > 0.0f ? 3 : 2;
+    [loop] for (int fi = 0; fi < nfields; ++fi) {
+        float per = w_detail_period; int oc = w_detail_octaves; float gn = w_detail_gain;
+        uint sd = w_s_detail; float vx = voxel;
+        if (fi == 1) { per = w_detail_fine_period; oc = w_detail_fine_octaves; sd = w_s_detail_fine; }
+        if (fi == 2) { per = w_rough_period; oc = 2; gn = 0.5f; sd = rough_seed(w_s_detail_fine); vx = 0.0f; }
+        const float v = layer4_detail(x, z, per, oc, gn, sd, vx);
+        if (fi == 0) dn = v;
+        else if (fi == 1) dnf = v;
+        else drn = v;
+    }
+    const float rough = rough_mask(drn, w_rough_period);
 
     float h[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float hd[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // the micro-relief, blended apart (its own coast fade)
     float wt[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const int ids[4] = {idx.x, idx.y, idx.z, idx.w};
     const float ds[4] = {dist.x, dist.y, dist.z, dist.w};
@@ -408,14 +426,17 @@ float real_terrain_base(float x, float z, float r, float voxel) {
         // interpolating octave counts produces mush exactly where the player
         // is looking.
         const BiomeProfile pb = profile_of(b);
-        h[k] = layer4_profile(x, z, w_biome_freq, pb, w_s_height, voxel)
-             + pb.detail_amp * dn + pb.detail_fine_amp * dnf;
+        h[k] = layer4_profile(x, z, w_biome_freq, pb, w_s_height, voxel);
+        hd[k] = pb.detail_amp * dn + pb.detail_fine_amp * dnf
+               * rough_scale(g_arch[b * kArchRows + 6].y, g_arch[b * kArchRows + 6].z, rough);
     }
 
     const float blended = layer4_blend(h[0], wt[0], h[1], wt[1], h[2], wt[2], h[3], wt[3], wall);
+    const float bdetail = layer4_blend(hd[0], wt[0], hd[1], wt[1], hd[2], wt[2], hd[3], wt[3], wall)
+                        * layer4_detail_fade(continent, w_sea_level, w_detail_land);
     // ADR-021 decision 4 (revised): the massifs that are not in the mask, on
     // land only (world.cpp terrain_base).
-    return mountain_apply(layer4_height_shelf(continent, w_continent_scale, blended, w_sea_level, l0.shelf_depth, shelf_w),
+    return mountain_apply(layer4_height_shelf(continent, w_continent_scale, blended, w_sea_level, l0.shelf_depth, shelf_w) + bdetail,
                           continent, w_sea_level, x, z, l0.mt, voxel);
 }
 

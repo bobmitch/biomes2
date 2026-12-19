@@ -79,7 +79,7 @@ struct WorldConstants {
     float    detail_fine_period;
     int      detail_fine_octaves;
     unsigned s_detail_fine;
-    float    detail_spare;   // keeps the block two whole rows; the cbuffer's layout follows this struct
+    float    rough_period;   // the roughness mask's period, 0 off (was detail_spare)
 
     // Layer 0 prototype: SeedWorld::l0 (the seed's draws; land_offset above
     // is l0's, so the knee reaches the GPU too). Defaults evaluate nothing new.
@@ -163,6 +163,9 @@ struct WorldConstants {
     uint32_t mt_seed;
     float    strata_period;   // ADR-021 6e (were mt_pad0 / mt_pad1)
     float    strata_tilt;
+
+    float    detail_land;     // the micro-relief's coast fade (field.h kDetailLand), 0 = the profiles' 0.12
+    float    dl_pad0, dl_pad1, dl_pad2;
 
     float    mt_a[32][4];   // cx, cz, h, rb
     float    mt_b[32][4];   // ax, az, e, asym
