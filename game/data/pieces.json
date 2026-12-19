@@ -587,6 +587,13 @@
       "colour": "#6e5236",
       "health": 300,
       "_note": "ADR-023: the first thing that crosses water. Shoddily roped-together logs with a leather sail, room for ONE passenger, built only IN WATER within a workbench's reach. A piece TYPE for the menu, the ghost and the draw, and a VESSEL once launched (engine/build/raft.h), not a placed piece: it moves. The loader derives raft@1..raft@3 from this row to draw the sail at each level. Shape: w across, h along (the bow is +z), thickness the logs' girth. Health is the axe's currency: ramming the land past ram_safe_ms costs ram_damage a m/s over it, a creature's blow its damage. Every speed below is a first guess, to be tuned in play.",
+      "scans": {
+        "_note": "What it looks like up close (CC0 ambientCG scans, assets/textures/scans.json), each retinted to its colour: the dressed timber of the mast, yard, poles and tiller as the posts and beams wear it; the logs in the oak bark the firewood wears; the sail a brown leather and the lashing a fibre rope. Without the packs every part keeps its procedural look.",
+        "timber": {"scan": "Wood059", "colour": "#8a6a48"},
+        "bark": {"scan": "Bark012", "colour": "#4e3d2c"},
+        "sail": {"scan": "Leather030", "colour": "#6a4428"},
+        "rope": {"scan": "Rope001", "colour": "#b09a72"}
+      },
       "shape": {
         "kind": "raft",
         "w": 2.0,

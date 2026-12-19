@@ -538,6 +538,15 @@ struct PieceDef {
     // COVER material's albedo where it has one (straw is straw-coloured
     // whatever the timber under it is painted).
     float scan_primary_srgb[3] = {0.45f, 0.31f, 0.18f};
+    // ... and what the other three are retinted to: the piece's colour,
+    // unless the row says (a raft's `scans` block: its sail, its bark and
+    // its rope are not the colour of its timber).
+    float scan_secondary_srgb[3] = {0.45f, 0.31f, 0.18f};
+    float scan_detail_srgb[3] = {0.45f, 0.31f, 0.18f};
+    float scan_detail_b_srgb[3] = {0.45f, 0.31f, 0.18f};
+    // The DETAIL row's second scan: empty is scan_detail again. A raft's
+    // rope (its detail row is bark for the logs, and rope).
+    std::string scan_detail_b;
     // A ROOF'S COVER (`cover` on the row): courses of thatch laid over the
     // plate in the DRAWN mesh only -- the plate stays the box the lighting,
     // the hull and the snaps are made of. -1 for none. `course` is how far
@@ -649,7 +658,13 @@ struct PieceDef {
     // axis all the way round, so the pixel shader cannot recover which way
     // the grain runs from the normal alone -- and a scan wrapped round a
     // rafter needs exactly that.
-    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; float mat; float tan[3]; };
+    //
+    // `uv` is an EXPLICIT texture coordinate in metres, written by the mesh
+    // builders (around and along a tube, across a sheet, planar on a box's
+    // face). What MOVES -- a raft -- is textured by it, where a placed
+    // piece's model-space projection is offset by where it stands and so
+    // would slide over a thing that bobs.
+    struct Vertex { float pos[3]; float nrm[3]; float lm[2]; float mat; float tan[3]; float uv[2]; };
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
     // WHAT IS DRAWN, when it is not the box above: empty for every kind but

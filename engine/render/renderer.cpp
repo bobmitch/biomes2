@@ -3791,8 +3791,8 @@ bool Renderer::reload_builds(const build::PieceTable* table, std::string& missin
     // already does.
     for (int i = 0; i < table->size() && missing_scan.empty(); ++i) {
         const build::PieceDef& d = (*table)[i];
-        const std::string* names[3] = {&d.scan_primary, &d.scan_secondary, &d.scan_detail};
-        for (int k = 0; k < 3; ++k)
+        const std::string* names[4] = {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b};
+        for (int k = 0; k < 4; ++k)
             if (!names[k]->empty() && !scans_.has(*names[k])) { missing_scan = *names[k]; break; }
     }
     // The extra rows are the piece table's alone, so handing them all back
@@ -8036,19 +8036,40 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     {
         std::vector<int> rows(size_t(table->size()), -1);
         int got = 0;
+        // TYPES THAT WEAR THE SAME SCANS IN THE SAME TINTS SHARE A ROW: a
+        // raft alone is 21 types (the whole, the hull and 19 rigs), and two
+        // rows each would be most of the table's 64.
+        std::unordered_map<std::string, int> same;
         for (int i = 0; i < table->size(); ++i) {
             const build::PieceDef& d = (*table)[i];
             if (d.scan_primary.empty() && d.scan_secondary.empty()) continue;
+            char key[512];
+            std::snprintf(key, sizeof key, "%s|%s|%s|%s|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f",
+                          d.scan_primary.c_str(), d.scan_secondary.c_str(), d.scan_detail.c_str(), d.scan_detail_b.c_str(),
+                          double(d.scan_primary_srgb[0]), double(d.scan_primary_srgb[1]), double(d.scan_primary_srgb[2]),
+                          double(d.scan_secondary_srgb[0]), double(d.scan_secondary_srgb[1]), double(d.scan_secondary_srgb[2]),
+                          double(d.scan_detail_srgb[0]), double(d.scan_detail_srgb[1]), double(d.scan_detail_srgb[2]),
+                          double(d.scan_detail_b_srgb[0]), double(d.scan_detail_b_srgb[1]), double(d.scan_detail_b_srgb[2]),
+                          double(d.colour[0]), double(d.colour[1]), double(d.colour[2]));
+            const auto it = same.find(key);
+            if (it != same.end()) {
+                rows[size_t(i)] = it->second;
+                if (it->second >= 0) ++got;
+                continue;
+            }
             // A type with RAFTERS needs a second row straight after its own
             // (the shader reads row + 1), so both are claimed or neither:
             // a row + 1 off the end of the table reads zeroes, which is
             // layer 0 -- a real scan, the wrong one.
             const bool detail = !d.scan_detail.empty();
             if (detail && scans_.rows_left() < 2) continue;
-            rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_primary_srgb, d.scan_secondary, d.colour);
+            rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_primary_srgb, d.scan_secondary, d.scan_secondary_srgb);
             if (rows[size_t(i)] >= 0) ++got;
             if (rows[size_t(i)] >= 0 && detail)
-                scans_.add_row(d.scan_detail, d.colour, d.scan_detail, d.colour, true);
+                scans_.add_row(d.scan_detail, d.scan_detail_srgb,
+                               d.scan_detail_b.empty() ? d.scan_detail : d.scan_detail_b,
+                               d.scan_detail_b.empty() ? d.scan_detail_srgb : d.scan_detail_b_srgb, true);
+            same[key] = rows[size_t(i)];
         }
         builds_.set_scan_rows(rows);
         char line[160];

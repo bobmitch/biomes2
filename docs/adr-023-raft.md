@@ -339,3 +339,39 @@ technique; and the sail billowing with the wind.
   `raft_rig_light.bmp`, `raft_rig_close.bmp` (`--shot ... --put raft x z
   yaw --raft-board`, which now sails the raft three seconds in place so the
   yard and the sail are where the wind puts them).
+
+## Its scans (2026-12-19)
+
+The raft wears the CC0 ambientCG scans the rest of the built wood does, and
+two new ones from the same source: the dressed timber (mast, yard, poles,
+tiller, `mat` 4.8) the posts' and beams' **Wood059**; the logs (`mat` 5.05)
+the oak bark the firewood wears, **Bark012**, tiled 1.8x finer than a trunk;
+the sail **Leather030** (laid flat across the sheet, `sheet_scan`, with the
+procedural seams over it); the lashing and stays **Rope001**, wrapped round
+each strand 3x finer than its tile. Each is retinted to the raft row's own
+`scans` block (`{"timber": {"scan", "colour"}, "bark", "sail", "rope"}`); the
+row's scan row holds timber and leather, the detail row after it bark and
+rope (`PieceDef::scan_detail_b`, `rafter_scan`'s `second`). Without the packs
+every part keeps its procedural look.
+
+**By explicit UVs, not a projection** (the same day, after play: the
+textures swam as it bobbed). The placed pieces' scans are projected in model
+space and OFFSET by where the piece stands (`uvoff`, from its world position,
+so a run of walls does not repeat one photograph) -- harmless on a thing
+that never moves, and on a raft every bob and every metre sailed slid the
+bark along the logs. `PieceDef::Vertex` carries a `uv` now (56 bytes, was
+48), written by the mesh builders: a tube's is (around, along) in metres, a
+quad's its x and -y, a box face's planar. The raft samples by it
+(`uv_scan`, a tangent frame from the uv's own derivatives) and never reads
+`uvoff`; each log and pole starts at its own place in its scan. Wood059's
+grain runs along the image's u and Bark012's along its v, so the dressed
+timber turns its uv a quarter round. Every other piece is drawn as before.
+`build/raft_uv_a.bmp` and `raft_uv_b.bmp` are one raft 8.5 m apart from the
+same relative camera: the same grain on every log.
+
+The raft is 21 piece types, so the renderer now lets types with the same
+scans in the same tints SHARE a scan row: the raft takes one pair of the 64,
+where it would have taken 42. Leather030 (7.5 MB) and Rope001 (4.2 MB) are in
+`assets/textures/scans.json` with their sha256; `python -I
+tools/textures/fetch_scans.py` fetches them. Still: `build/raft_scans.bmp`,
+`raft_scans_near.bmp`.

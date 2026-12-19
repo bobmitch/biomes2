@@ -43,6 +43,8 @@ void add_box(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx,
             x.pos[a2] = (c < 2) ? lo[a2] : hi[a2];
             for (int k = 0; k < 3; ++k) x.nrm[k] = n[k];
             x.mat = mat;
+            x.uv[0] = x.pos[a1];   // planar on the face
+            x.uv[1] = x.pos[a2];
             v.push_back(x);
         }
         // Two triangles, turned the right way round for the facing.
@@ -284,8 +286,11 @@ void add_stone(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, Fir
 // on the ends. A roll of straw a hand thick and two metres long wants
 // sixteen: its smooth normals swing half a facet either side of the face's
 // own, and at eight that is enough to show.
+// ITS UV is explicit, in metres: u round the tube (the arc), v along it from
+// `a`, both shifted by `uv_shift` so two logs do not wear one photograph;
+// a cap's is planar across it.
 void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3],
-             const float b[3], float rad, float mat = 2.0f, int sides = 8) {
+             const float b[3], float rad, float mat = 2.0f, int sides = 8, float uv_shift = 0.0f) {
     float ax[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     const float len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
     for (int k = 0; k < 3; ++k) ax[k] /= len;
@@ -309,6 +314,8 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
                 x.tan[k] = ax[k];
             }
             x.mat = mat;
+            x.uv[0] = rad * ph + uv_shift;
+            x.uv[1] = (end ? len : 0.0f) + 1.7f * uv_shift;
             v.push_back(x);
         }
     const uint32_t row = uint32_t(sides + 1);
@@ -325,6 +332,8 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
         PieceDef::Vertex mid = {};
         for (int k = 0; k < 3; ++k) { mid.pos[k] = o[k]; mid.nrm[k] = ax[k] * sg; mid.tan[k] = ax[k]; }
         mid.mat = mat;
+        mid.uv[0] = uv_shift;
+        mid.uv[1] = uv_shift;
         v.push_back(mid);
         for (int s = 0; s <= sides; ++s) {
             const float ph = 6.2831853f * float(s) / float(sides);
@@ -335,6 +344,8 @@ void add_log(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
                 x.tan[k] = ax[k];
             }
             x.mat = mat;
+            x.uv[0] = uv_shift + rad * std::cos(ph);
+            x.uv[1] = uv_shift + rad * std::sin(ph);
             v.push_back(x);
         }
         for (int s = 0; s < sides; ++s) {
@@ -505,6 +516,11 @@ void build_rack(PieceDef& d) {
 // of it, mast and rudder included, so the draw's cull sphere holds the mast.
 const float kMatRope = 3.2f;
 const float kMatSail = 3.4f;
+// A raft's DRESSED timber -- its mast, yard, poles and tiller -- against its
+// logs in their bark (5): build.hlsl reads the raft's own row for it.
+const float kMatTimber = 4.8f;
+// ... and its LOGS, in their bark: the detail row, tiled finer than a trunk.
+const float kMatLog = 5.05f;
 
 // THE HULL: logs, cross poles and their lashing, the mast and its stays,
 // the tiller and rudder over the starboard quarter (model -x).
@@ -523,7 +539,7 @@ void build_raft_hull(PieceDef& d) {
         const float y = rng.in(-0.025f, 0.02f);
         const float A[3] = {x + rng.in(-0.03f, 0.03f), y, -0.5f * L - rng.in(-0.1f, 0.14f)};
         const float B[3] = {x + rng.in(-0.04f, 0.04f), y + rng.in(-0.02f, 0.02f), 0.5f * L + rng.in(-0.14f, 0.12f)};
-        add_log(v, idx, A, B, rad, 5.0f, 9);
+        add_log(v, idx, A, B, rad, kMatLog, 9, rng.in(0.0f, 3.0f));
     }
     // THE CROSS POLES, a little askew, and the rope lashing each crossing.
     const float pole_y = r + 0.035f;
@@ -532,7 +548,7 @@ void build_raft_hull(PieceDef& d) {
         const float skew = rng.in(-0.06f, 0.06f);
         const float A[3] = {-0.5f * W - 0.1f, pole_y, zp + skew};
         const float B[3] = {0.5f * W + 0.08f, pole_y + rng.in(-0.015f, 0.015f), zp - skew};
-        add_log(v, idx, A, B, 0.05f, 5.0f, 7);
+        add_log(v, idx, A, B, 0.05f, kMatTimber, 7, rng.in(0.0f, 3.0f));
         for (int i = 0; i < n; ++i) {
             const float x = -0.5f * W + (float(i) + 0.5f) * W / float(n);
             const float zc = zp + skew * (-2.0f * x / W);
@@ -554,7 +570,7 @@ void build_raft_hull(PieceDef& d) {
     const float mast_top = 2.55f;
     const float foot[3] = {0.0f, r * 0.5f, mz};
     const float top[3] = {0.0f, mast_top, mz};
-    add_log(v, idx, foot, top, 0.055f, 5.0f, 8);
+    add_log(v, idx, foot, top, 0.055f, kMatTimber, 8);
     {
         const float bow[3] = {0.0f, r + 0.02f, 0.5f * L - 0.12f};
         const float s1[3] = {0.5f * W - 0.12f, r + 0.02f, mz - 0.8f};
@@ -570,12 +586,12 @@ void build_raft_hull(PieceDef& d) {
         const float sx = -0.32f;
         const float pivot[3] = {sx, r + 0.18f, -0.5f * L - 0.08f};
         const float hand[3] = {sx + 0.04f, r + 0.32f, -0.5f * L + 0.75f};
-        add_log(v, idx, pivot, hand, 0.028f, 5.0f, 6);
+        add_log(v, idx, pivot, hand, 0.028f, kMatTimber, 6);
         const float low[3] = {sx, -0.5f, -0.5f * L - 0.38f};
-        add_log(v, idx, pivot, low, 0.04f, 5.0f, 6);
+        add_log(v, idx, pivot, low, 0.04f, kMatTimber, 6);
         const float lo[3] = {sx - 0.025f, -0.62f, -0.5f * L - 0.62f};
         const float hi[3] = {sx + 0.025f, -0.12f, -0.5f * L - 0.28f};
-        add_box(v, idx, lo, hi, 5.0f);
+        add_box(v, idx, lo, hi, kMatTimber);
         const float q0[3] = {sx + 0.08f, r * 0.3f, -0.5f * L + 0.02f};
         const float q1[3] = {sx - 0.06f, r + 0.12f, -0.5f * L - 0.1f};
         add_log(v, idx, q0, q1, 0.014f, kMatRope, 5);
@@ -599,7 +615,7 @@ void build_raft_rig(PieceDef& d, float share, float fill, const float at[3]) {
         float A[3], B[3];
         P(-half, yard_y, yz, A);
         P(half, yard_y + 0.02f, yz, B);
-        add_log(v, idx, A, B, 0.035f, 5.0f, 7);
+        add_log(v, idx, A, B, 0.035f, kMatTimber, 7);
     }
     const float drop = 1.8f;
     if (share < 0.999f) {
@@ -690,6 +706,9 @@ void add_quad_out(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, 
         PieceDef::Vertex x = {};
         for (int k = 0; k < 3; ++k) { x.pos[k] = p[k]; x.nrm[k] = n[k]; }
         x.mat = mat;
+        // A sheet's UV: across it and down it, in the model's x and y.
+        x.uv[0] = p[0];
+        x.uv[1] = -p[1];
         v.push_back(x);
     }
     if (!flip) {
@@ -2239,7 +2258,9 @@ bool PieceTable::load(const char* path, std::string& error) {
                     throw std::runtime_error(d.id + ": cover course at least 0.08 m, thickness 0 to 0.5 m");
             }
             // WHICH SCANS, by kind: boards are the fallback for every role.
-            for (int k = 0; k < 3; ++k) d.scan_primary_srgb[k] = d.colour[k];
+            for (int k = 0; k < 3; ++k)
+                d.scan_primary_srgb[k] = d.scan_secondary_srgb[k] = d.scan_detail_srgb[k] =
+                    d.scan_detail_b_srgb[k] = d.colour[k];
             {
                 const MaterialDef& mt = m_[size_t(d.material)];
                 const std::string& boards = mt.scan_boards;
@@ -2276,10 +2297,40 @@ bool PieceTable::load(const char* path, std::string& error) {
                         break;
                     case PieceKind::Campfire:
                     case PieceKind::Spit:
-                    case PieceKind::Rack:
-                    case PieceKind::Raft: break;
+                    case PieceKind::Rack: break;
+                    // A RAFT names its own (the row's `scans`): the dressed
+                    // timber (mast, yard, poles, tiller) and the sail on its
+                    // row, the logs' bark and the rope on the detail row --
+                    // each with its own tint. The material's timber unless
+                    // the row says; nothing for a part it leaves out.
+                    case PieceKind::Raft: {
+                        d.scan_primary = timber;
+                        if (e.has("scans")) {
+                            const jsonlite::Value& sc = e.at("scans");
+                            for (const auto& kv : sc.obj) {
+                                const std::string& role = kv.first;
+                                if (role == "_note") continue;
+                                if (role != "timber" && role != "sail" && role != "bark" && role != "rope")
+                                    throw std::runtime_error(d.id + ": scans: a raft's roles are timber, sail, bark and rope, not " + role);
+                                const jsonlite::Value& one = kv.second;
+                                const std::string name = one.string("scan");
+                                float c[3] = {d.colour[0], d.colour[1], d.colour[2]};
+                                if (one.has("colour")) parse_colour(one.string("colour"), c);
+                                if (role == "timber") { d.scan_primary = name; for (int k = 0; k < 3; ++k) d.scan_primary_srgb[k] = c[k]; }
+                                if (role == "sail") { d.scan_secondary = name; for (int k = 0; k < 3; ++k) d.scan_secondary_srgb[k] = c[k]; }
+                                if (role == "bark") { d.scan_detail = name; for (int k = 0; k < 3; ++k) d.scan_detail_srgb[k] = c[k]; }
+                                if (role == "rope") { d.scan_detail_b = name; for (int k = 0; k < 3; ++k) d.scan_detail_b_srgb[k] = c[k]; }
+                            }
+                        }
+                        // The shader reads the rope on the detail row, so a
+                        // raft with rope and no bark still claims one.
+                        if (d.scan_detail.empty() && !d.scan_detail_b.empty()) d.scan_detail = d.scan_detail_b;
+                        break;
+                    }
                 }
             }
+            if (e.has("scans") && d.kind != PieceKind::Raft)
+                throw std::runtime_error(d.id + ": only a raft names scans on its row (a material names a piece's)");
             const PieceDef proto = d;   // a raft's sail levels are built from it
             build_geometry(d);
             // A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every placed
@@ -2362,7 +2413,7 @@ int PieceTable::find(const std::string& id) const {
 std::vector<std::string> PieceTable::scan_names() const {
     std::vector<std::string> out;
     for (const PieceDef& d : p_)
-        for (const std::string* n : {&d.scan_primary, &d.scan_secondary, &d.scan_detail})
+        for (const std::string* n : {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b})
             if (!n->empty() && std::find(out.begin(), out.end(), *n) == out.end()) out.push_back(*n);
     return out;
 }

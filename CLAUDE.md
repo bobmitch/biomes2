@@ -1998,7 +1998,7 @@ packed by `tools/textures/fetch_scans.py` (1K, mips built in linear light,
 normals renormalised). `engine/render/scan_library.{h,cpp}` uploads them as
 two Texture2DArrays (heap [67..68]) with a per-biome table at [69].
 archetypes.json chooses them: each material's `ground_scan` and `rock_scan`,
-each species' `shape.bark_scan`, since v29 `wall.material`'s own pair (the
+each species' `shape.bark_scan`, a raft row's `scans` block (ADR-023), since v29 `wall.material`'s own pair (the
 ring's cliff and the scree at its foot: see v29 above), and since 2026-12-05
 pieces.json's material `scans` (the built wood: see Building). Presentation only; the
 golden gate confirmed it twice.
@@ -6675,6 +6675,14 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   and only bobs. The RIG is drawn apart from the hull, BRACED round the mast
   by the trim (windward yardarm forward) and its sail FILLED by the wind
   (`id@hull`, `id@s<level>b<fill>`).
+- **Its scans**: Wood059 on the dressed timber, Bark012 on the logs (tiled
+  1.8x finer), Leather030 on the sail and Rope001 on the rope -- the last two
+  CC0 ambientCG sets added for it -- each tinted by the raft row's `scans`
+  block. Piece types with the same scans and tints SHARE a scan row (the
+  raft's 21 types take one pair of the table's 64). **It is textured by
+  EXPLICIT UVs** (`PieceDef::Vertex::uv`, written by the mesh builders;
+  `uv_scan` in build.hlsl), never the placed pieces' projection, which is
+  offset by where a piece stands and so swam on a thing that bobs.
 - **Ramming**: 13 hull-bottom points against the edited field under the
   fitted water; a step that closes on land is undone, and the closing speed
   past `ram_safe_ms` is `ram_damage` a m/s. Paddled onto a beach it grounds

@@ -153,6 +153,18 @@
       "use": "built wood: timber grain (posts, beams)",
       "sha256": "59ecd3701ec7f15369b30ad884b56aba57b41a9a6deb6d5fbc3f273876b37e84"
     },
+    "Leather030": {
+      "tile_m": 0.45,
+      "depth_m": 0.004,
+      "use": "a raft's leather sail (ADR-023)",
+      "sha256": "0cdd772843bcaefb15fcec99b49c8d6436ab2f1535f39bf3a00ae65bc1e2aa06"
+    },
+    "Rope001": {
+      "tile_m": 0.25,
+      "depth_m": 0.006,
+      "use": "a raft's lashing and stays (ADR-023)",
+      "sha256": "0f4daf2c2720b9bd910369cab753090b0ad6560435526ec5aaab293bae5fdbfc"
+    },
     "Ground051": {
       "tile_m": 2.5,
       "depth_m": 0.04,

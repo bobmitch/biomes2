@@ -72,6 +72,9 @@ struct VSIn {
     float  mat : TEXCOORD1;
     // A round stick's axis, zero on everything else (piece_table.h).
     float3 tan : TEXCOORD2;
+    // The EXPLICIT texture coordinate, metres (piece_table.h): what a raft
+    // -- a thing that moves -- is textured by.
+    float2 uv  : TEXCOORD3;
 };
 
 struct VSOut {
@@ -100,6 +103,7 @@ struct VSOut {
     // identical walls must not repeat one photograph panel by panel.
     nointerpolation float2 uvoff : TEXCOORD11;
     nointerpolation float3 ltan : TEXCOORD12;    // a round stick's axis, model space
+    float2 uv : TEXCOORD13;                       // the explicit texture coordinate
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -125,6 +129,7 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.look = b.look;
     o.mat = v.mat;
     o.ltan = v.tan;
+    o.uv = v.uv;
     o.uvoff = frac(b.pos.xz * float2(0.6180339f, 0.3819660f) + b.pos.y * 0.2718f) * 7.0f;
     o.lm = b.lm >= 0.0f ? float2(fmod(b.lm, kLmW) + v.lm.x, floor(b.lm / kLmW) + v.lm.y)
                         : float2(-1.0f, -1.0f);
@@ -779,11 +784,23 @@ void thatch_look(float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 
 // gradients stay exact. A sawn end keeps the procedural look, as a post's
 // rings do. `nl` is the pixel's smooth MODEL-space normal; false leaves
 // everything as it was.
+// `second` reads the row's SECOND scan (its rock slot) rather than its
+// first: a raft's detail row is the logs' bark and the rope (ADR-023).
+// `tile` scales how many times the scan repeats: a raft's 30 cm logs wear
+// the bark a whole trunk wears, finer (as the firewood does), and its rope
+// is a centimetre thick.
 bool rafter_scan(float row, float3 p, float3 nl, float3 ax, float3 dlx, float3 dly, float2 off,
-                 inout float3 albedo, inout float rough, out float3 n, inout float ao) {
+                 inout float3 albedo, inout float rough, out float3 n, inout float ao, bool second = false,
+                 float tile = 1.0f) {
     n = nl;
     if (dot(ax, ax) < 0.25f || abs(dot(nl, ax)) > 0.7f) return false;
-    const ScanMaterial sm = g_scan_mat[uint(row)];
+    const ScanMaterial sm0 = g_scan_mat[uint(row)];
+    ScanMaterial sm = sm0;
+    if (second) {
+        sm.ground_layer = sm0.rock_layer;
+        sm.ground_inv_tile = sm0.rock_inv_tile;
+        sm.ground_tint = sm0.rock_tint;
+    }
     if (sm.ground_layer < 0.0f) return false;
     ax = normalize(ax);
     float3 t1 = float3(ax.z, 0.0f, -ax.x);
@@ -795,7 +812,7 @@ bool rafter_scan(float row, float3 p, float3 nl, float3 ax, float3 dlx, float3 d
     wa *= wa; wa *= wa; wb *= wb; wb *= wb;
     const float ws = max(wa + wb, 1e-4f);
     wa /= ws; wb /= ws;
-    const float k = sm.ground_inv_tile;
+    const float k = sm.ground_inv_tile * tile;
     float3 alb = 0.0f, tilt = 0.0f;
     float4 nra = 0.0f;
     [unroll] for (int j = 0; j < 2; ++j) {
@@ -815,6 +832,36 @@ bool rafter_scan(float row, float3 p, float3 nl, float3 ax, float3 dlx, float3 d
     albedo = alb * sm.ground_tint;
     rough = nra.z;
     ao = nra.w;
+    return true;
+}
+
+// BY ITS EXPLICIT UV (a raft, ADR-023): the row's first scan, or its second,
+// at `uv` (metres) times the scan's own repeat and `tile`, with a tangent
+// frame from the uv's own derivatives against the model position's (the
+// cotangent frame), so the normal map bends the surface the way the
+// texture runs. Nothing here depends on where the thing stands, so a raft
+// that bobs carries its textures with it.
+bool uv_scan(float row, bool second, float2 uv, float tile, float2 duvx, float2 duvy, float3 nl,
+             float3 dlx, float3 dly, inout float3 albedo, inout float rough, out float3 n, inout float ao) {
+    n = nl;
+    const ScanMaterial sm = g_scan_mat[uint(row)];
+    const float layer = second ? sm.rock_layer : sm.ground_layer;
+    if (layer < 0.0f) return false;
+    const float k = (second ? sm.rock_inv_tile : sm.ground_inv_tile) * tile;
+    const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv * k, layer), duvx * k, duvy * k);
+    const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv * k, layer), duvx * k, duvy * k);
+    const float2 tn = b.xy * 2.0f - 1.0f;
+    const float3 p1 = cross(dly, nl), p2 = cross(nl, dlx);
+    float3 T = p1 * duvx.x + p2 * duvy.x;
+    float3 B = p1 * duvx.y + p2 * duvy.y;
+    const float m = max(dot(T, T), dot(B, B));
+    if (m > 1e-20f) {
+        const float r = rsqrt(m);
+        n = normalize(nl + (T * tn.x - B * tn.y) * r);
+    }
+    albedo = a.rgb * (second ? sm.rock_tint : sm.ground_tint);
+    rough = b.z;
+    ao = b.w;
     return true;
 }
 
@@ -845,6 +892,8 @@ SceneOut ps_build(VSOut i) {
     // ...and the two derivatives themselves, which the scans project into
     // their own uv for exact gradients (build_scan).
     const float3 dlx = ddx(i.local), dly = ddy(i.local);
+    // ...and the explicit uv's, here in uniform flow for the same reason.
+    const float2 duvx = ddx(i.uv), duvy = ddy(i.uv);
     // THE HOLE. Before anything is shaded, and on both big faces, so a
     // window is seen through rather than painted to look like glass.
     float3 shape;
@@ -956,8 +1005,27 @@ SceneOut ps_build(VSOut i) {
                 const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
                 const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
                 float3 rn;
-                if (rafter_scan(-i.mode, i.local, nl, i.ltan, dlx, dly, i.uvoff, falb, frough, rn, fao))
+                // A RAFT'S DRESSED TIMBER (`mat` 4.8: its mast, yard, poles and
+                // tiller) is its own row's first scan; a roof's rafter, and a
+                // raft's LOG in its bark (`mat` 5), the detail row's.
+                // A RAFT (4.8 its dressed timber, 5.05 its logs in their
+                // bark) is textured by its EXPLICIT uv: it moves, and the
+                // placed pieces' projection is offset by where a piece
+                // stands. A sawn end keeps the procedural end grain.
+                if (abs(i.mat - 5.0f) > 0.02f) {
+                    const bool cap = abs(dot(nl, normalize(i.ltan + 1e-6f))) > 0.7f;
+                    // A tube's uv is (round, along). Wood059's grain runs
+                    // along the image's u and Bark012's fissures along its
+                    // v, so the dressed timber turns its uv a quarter round.
+                    const bool timber = i.mat < 4.9f;
+                    const float2 tuv = timber ? i.uv.yx : i.uv;
+                    const float2 tdx = timber ? duvx.yx : duvx, tdy = timber ? duvy.yx : duvy;
+                    if (!cap && uv_scan(timber ? -i.mode - 1.0f : -i.mode, false, tuv,
+                                        timber ? 1.0f : 1.8f, tdx, tdy, nl, dlx, dly, falb, frough, rn, fao))
+                        fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, card);
+                } else if (rafter_scan(-i.mode, i.local, nl, i.ltan, dlx, dly, i.uvoff, falb, frough, rn, fao)) {
                     fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, card);
+                }
             }
         } else if (i.mat > 3.5f) {
             // THATCH: the cover's straw, flat-faced bundles, so its own
@@ -981,13 +1049,31 @@ SceneOut ps_build(VSOut i) {
                 const float lay = 0.5f + 0.5f * sin(dot(i.local, float3(90.0f, 140.0f, 90.0f)));
                 falb = float3(0.36f, 0.31f, 0.22f) * (0.7f + 0.45f * lay) * (0.85f + 0.3f * n);
                 frough = 0.9f;
+                // The rope scan (the raft's detail row's second), wrapped
+                // round the strand as a rafter's is.
+                if (i.mode < -0.5f) {
+                    const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+                    const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                    float3 rn;
+                    if (uv_scan(-i.mode, true, i.uv, 3.0f, duvx, duvy, nl, dlx, dly, falb, frough, rn, fao))
+                        fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, card);
+                }
             } else if (i.mat > 3.35f) {
                 // A RAFT'S LEATHER SAIL (`mat` 3.4): tanned hides stitched
                 // together, darker and redder than a raw one, the seams a
-                // darker line every so often.
+                // darker line every so often -- over the leather scan (the
+                // raft's own row's second) where there is one.
                 const float seam = smoothstep(0.465f, 0.5f, abs(frac(i.local.x * 1.6f + 0.3f) - 0.5f));
-                falb = float3(0.40f, 0.24f, 0.13f) * (0.7f + 0.55f * n) * (1.0f - 0.45f * seam);
+                falb = float3(0.40f, 0.24f, 0.13f) * (0.7f + 0.55f * n);
                 frough = 0.7f;
+                if (i.mode < -0.5f) {
+                    const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+                    const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                    float3 rn;
+                    if (uv_scan(-i.mode - 1.0f, true, i.uv, 1.0f, duvx, duvy, nl, dlx, dly, falb, frough, rn, fao))
+                        fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, false);
+                }
+                falb *= 1.0f - 0.45f * seam;
             }
         } else {
             fire_look(i.mat, i.local, dl, falb, frough, fglow);
