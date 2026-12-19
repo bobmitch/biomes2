@@ -19,6 +19,14 @@
 //   on_item_received(item, count, player)    something entered their bag --
 //                                            found, made, given -- which is how
 //                                            a CLUE item reveals (ADR-016)
+//   on_npc_talk(kind, id, player, ev)        E beside a creature whose row is an
+//                                            `npc` (ADR-022): ev.x, ev.y, ev.z where
+//                                            it stands. The script starts a
+//                                            conversation, or does not
+//   on_dialogue_done(id, player, ev)         a conversation was heard to its LAST
+//                                            line: ev.creature (0 for none) and
+//                                            where the speaker stood. One walked
+//                                            away from raises nothing (decision 1)
 //
 // The verbs (globals in the script's own Lua state):
 //   world_state.get(key)              a number, string, boolean, or nil
@@ -64,6 +72,22 @@
 //   sites.list([kind]), sites.nearest(kind, pos), sites.get(id)
 //                                     placed sites: {id, kind, name, x, y, z, radius}
 //   sites.meaning(kind)               that kind's whole sites.json row, or nil
+//   player_state.get(player, key), player_state.set(player, key, value),
+//   player_state.keys(player)         world_state's rules, kept on the
+//                                     CHARACTER for this world (ADR-022
+//                                     decision 3): the eagle's gates
+//   held(player, item)                has this character EVER held it
+//   rocks.nearest(kind, pos, n[, max_m])
+//                                     the n nodes of a layer 9 rock kind
+//                                     (archetypes.json's name) nearest pos,
+//                                     anywhere in the world, nearest first,
+//                                     mined-out ones skipped: {x, y, z, id, size}
+//   dialogue.start(player, id[, {creature=, at=}])
+//                                     open a conversation from dialogue.json,
+//                                     spoken by that creature or at that place;
+//                                     true, or nil and why
+//   dialogue.npc(kind)                that kind's whole `npcs` row, or nil
+//   dialogue.exists(id)               whether dialogue.json has that conversation
 //   say(player, text)                 the HUD's message line
 //   journal(player, text)             an entry in their journal (a toast)
 //   clock()                           game seconds since day 1, 00:00
@@ -80,6 +104,7 @@
 #ifndef ENGINE_PROGRESS_PROGRESSION_H
 #define ENGINE_PROGRESS_PROGRESSION_H
 
+#include "engine/progress/dialogue.h"
 #include "engine/progress/site_meanings.h"
 #include "engine/progress/world_state.h"
 
@@ -129,6 +154,16 @@ struct Verbs {
     std::function<void(int player, const std::string& text)> say;
     std::function<void(int player, const std::string& text)> journal;
     std::function<double()> clock;
+    // ADR-022. The character's state about THIS world, or null.
+    std::function<WorldState*(int player)> player_state;
+    std::function<bool(int player, const std::string& item)> held;
+    struct RockSpot { float x = 0, y = 0, z = 0, size = 0; uint64_t id = 0; };
+    // False and `why` for a kind archetypes.json has not got.
+    std::function<bool(const std::string& kind, const float from[3], int n, float max_m,
+                       std::vector<RockSpot>& out, std::string& why)> rocks_nearest;
+    // `creature` 0 and `at` the place, for a speaker that is not a creature.
+    std::function<bool(int player, const std::string& id, uint32_t creature, const float at[3], std::string& why)>
+        dialogue_start;
 };
 
 class Progression {
@@ -147,6 +182,11 @@ public:
     void tablet_read(const SiteInfo& s, int player);
     void site_discovered(const SiteInfo& s, int player);
     void item_received(const std::string& item, int count, int player);
+    void npc_talk(const std::string& kind, uint32_t id, int player, const float pos[3]);
+    void dialogue_done(const std::string& id, int player, uint32_t creature, const float pos[3]);
+    // dialogue.json, for dialogue.npc / dialogue.exists; may be null.
+    void set_dialogue(const DialogueTable* d) { dialogue_ = d; }
+    const DialogueTable* dialogue() const { return dialogue_; }
 
     size_t events() const { return events_; }     // hooks actually called
     size_t errors() const { return errors_; }
@@ -169,6 +209,7 @@ private:
     const SiteMeanings* meanings_ = nullptr;
     const std::vector<SiteInfo>* sites_ = nullptr;
     WorldState* state_ = nullptr;
+    const DialogueTable* dialogue_ = nullptr;
     Verbs verbs_;
     size_t events_ = 0, errors_ = 0;
     std::string last_error_;

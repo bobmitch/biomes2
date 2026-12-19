@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace engine {
@@ -46,6 +47,7 @@ void Survival::new_character() {
     discovered_.clear();
     places_.clear();
     beds_.clear();
+    pstate_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     for (const StartItem& s : table_->start) {
@@ -676,6 +678,18 @@ bool Survival::save(const char* path, std::string& error) const {
                      p.second.yaw);
     for (const auto& b : beds_)
         std::fprintf(f, "bed %08x %.3f %.3f %.3f\n", b.first, b.second.pos[0], b.second.pos[1], b.second.pos[2]);
+    // Player state (ADR-022): "pstate <world> <n|b|s> <key> <value>", the
+    // string running to the end of the line, as world_state.txt writes it.
+    for (const auto& w : pstate_)
+        for (const auto& kv : w.second.all()) {
+            const progress::WorldState::Value& v = kv.second;
+            if (v.type == progress::WorldState::Value::Number)
+                std::fprintf(f, "pstate %08x n %s %.17g\n", w.first, kv.first.c_str(), v.num);
+            else if (v.type == progress::WorldState::Value::Bool)
+                std::fprintf(f, "pstate %08x b %s %d\n", w.first, kv.first.c_str(), v.b ? 1 : 0);
+            else
+                std::fprintf(f, "pstate %08x s %s %s\n", w.first, kv.first.c_str(), v.str.c_str());
+        }
     const bool wrote = std::ferror(f) == 0;
     std::fclose(f);
     if (!wrote) { error = std::string("could not finish writing ") + path; return false; }
@@ -803,6 +817,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     discovered_.clear();
     places_.clear();
     beds_.clear();
+    pstate_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     while (std::fgets(line, sizeof line, f)) {
@@ -863,6 +878,21 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
             if (got >= 4) {
                 if (k == "place") set_place(uint32_t(wid), pl.pos, pl.yaw);
                 else set_bed(uint32_t(wid), pl.pos);
+            }
+        } else if (k == "pstate") {
+            unsigned int wid = 0;
+            char type[4] = "", pkey[128] = "";
+            int used = 0;
+            if (std::sscanf(line, "%*s %x %3s %127s %n", &wid, type, pkey, &used) >= 3 && used > 0) {
+                std::string rest = line + used;
+                while (!rest.empty() && (rest.back() == '\n' || rest.back() == '\r')) rest.pop_back();
+                progress::WorldState::Value pv;
+                bool ok = true;
+                if (type[0] == 'n') { pv.type = progress::WorldState::Value::Number; pv.num = std::strtod(rest.c_str(), nullptr); }
+                else if (type[0] == 'b') { pv.type = progress::WorldState::Value::Bool; pv.b = std::atoi(rest.c_str()) != 0; }
+                else if (type[0] == 's') { pv.type = progress::WorldState::Value::String; pv.str = rest; }
+                else ok = false;
+                if (ok) pstate_[uint32_t(wid)].set(pkey, pv);
             }
         } else if (k == "found") {
             unsigned int wid = 0, site = 0;

@@ -1,0 +1,43 @@
+{
+  "_note": "What is SAID (docs/adr-022-guide-and-hermit.md decision 1). Gameplay data, outside the golden hash; F12 reloads it with progression.lua. A conversation is a speaker (the name shown over its lines) and its lines, shown one at a time; E or a click goes on, and only one heard to its LAST line raises progression.lua's on_dialogue_done -- walking further than leave_m from the speaker abandons it and raises nothing. Every line shown is copied into the journal (the Spoken tab). talk_m is how near an npc E talks to it. PLACEHOLDER LINES: the voices of the eagle and the hermit are still to be written.",
+  "leave_m": 6.0,
+  "talk_m": 3.0,
+  "conversations": {
+    "hermit_rebuke": {
+      "speaker": "Old hermit",
+      "lines": [
+        "Who let you this deep into the woods? Go on, back the way you came.",
+        "You want something of me. They all do, sooner or later.",
+        "Your hands are soft and you carry nothing that bites stone. You have not earned the right to ask me anything.",
+        "Come back when you have broken a horn off the goat-lord and made a pick of it. Then we will talk."
+      ]
+    },
+    "hermit_copper": {
+      "speaker": "Old hermit",
+      "lines": [
+        "Hm. That is the goat-lord's horn on that haft. So he is dead, and you are the one who did it.",
+        "Then you have earned an answer. Ask, and I know what you will ask.",
+        "Copper. Green-streaked rock, standing out of the ground in the open places. Your horn will bite it.",
+        "There is a seam not far from here, and two more beyond it. I have put them on your map.",
+        "Take what you need and leave the rest. And do not bring the goat-lord's kin to my door."
+      ]
+    },
+    "hermit_again": {
+      "speaker": "Old hermit",
+      "lines": [
+        "You again. I told you where the copper is. It has not moved.",
+        "Go and dig, and let an old man sit by his fire."
+      ]
+    }
+  },
+  "_note_npcs": "A creatures.json kind whose row says npc: true, and what progression.lua does when E talks to it. The WHOLE row is the script's (dialogue.npc(kind)); the loader only checks that the kind is a creature, that every earned_by id is an item and that rebuke / first / again name conversations. The hermit: someone who has EVER held an item in earned_by (any pick) is heard -- `first` the first time, which marks `reveal.count` nodes of the layer 9 rock kind `reveal.rock` nearest him, within reveal.max_m, labelled reveal.label with the map icon reveal.icon -- and `again` after that; anyone else is given `rebuke`.",
+  "npcs": {
+    "hermit": {
+      "earned_by": ["horn_pick", "copper_pick"],
+      "rebuke": "hermit_rebuke",
+      "first": "hermit_copper",
+      "again": "hermit_again",
+      "reveal": {"rock": "copper_outcrop", "count": 3, "max_m": 3000.0, "label": "Copper", "icon": "ore"}
+    }
+  }
+}

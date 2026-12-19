@@ -89,8 +89,15 @@
 // head is on screen and in clear view, nearest first, for the nameplates.
 // sx, sy are the head's place on screen as a FRACTION of the view (0..1,
 // y down); hurt_s is seconds since the player last struck it, -1 never.
-//   engine.creatures() -> { {id, kind, name, stars, health, max_health,
+//   engine.creatures() -> { {id, kind, name, stars, npc, health, max_health,
 //                            dist, hurt_s, sx, sy}, ... }
+//
+// Talking (docs/adr-022-guide-and-hermit.md): the conversation open now.
+// What is said and when is progression.lua's; this is only the panel's view.
+//   engine.dialogue() -> {speaker, text, line, lines} or nil (none open);
+//                        line is 1-based
+//   engine.dialogue_next()        the next line, or the end (E and a click
+//                                 do the same in the window)
 //
 // The frame profile (F2, game/scripts/profile.lua). Off until asked for;
 // while on the GPU alternates half-second windows of the whole frame and of
@@ -246,10 +253,17 @@ struct MapMarkView {
     bool mine = false;
 };
 
+struct DialogueView {
+    bool open = false;
+    std::string speaker, text;
+    int line = 0, lines = 0;       // 1-based
+};
+
 struct CreatureView {
     uint32_t id = 0;
     std::string kind, name;
     int stars = 0;
+    bool npc = false;        // a person (ADR-022): a name, no health bar
     float health = 0.0f, max_health = 1.0f, dist = 0.0f, hurt_s = -1.0f;
     float sx = 0.0f, sy = 0.0f;
 };
@@ -349,6 +363,8 @@ struct Host {
     std::function<void(float, float, float&, float&)> map_to_world;
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
+    std::function<DialogueView()> dialogue;
+    std::function<void()> dialogue_next;
     // The frame profile (F2). Unset: off, and nothing to show.
     std::function<void(bool)> set_profile;
     std::function<ProfileView()> profile;

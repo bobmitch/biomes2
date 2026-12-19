@@ -27,7 +27,9 @@
 namespace engine {
 namespace player {
 
-enum class JournalCat { Recipe, Craft, Discovery, Build, Death, Combat, Milestone, Skill };
+// Dialogue (ADR-022): every line spoken to the player, so a missed one can be
+// read again.
+enum class JournalCat { Recipe, Craft, Discovery, Build, Death, Combat, Milestone, Skill, Dialogue };
 
 const char* journal_cat_name(JournalCat c);
 JournalCat journal_cat_from(const std::string& name);   // Milestone if unknown

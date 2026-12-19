@@ -27,6 +27,7 @@ require("map")          -- M: the full map (ADR-016)
 require("menu")
 require("mainmenu")     -- what a window opens on: characters, worlds, play
 require("death")
+require("dialogue")    -- what is said to the player (ADR-022)
 require("tuning")
 require("profile")     -- F2: where a frame goes
 
@@ -135,6 +136,7 @@ function game.on_update(dt)
 	map.update(not (front or menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()))
 	-- The HUD would draw over the map's chrome; the map has the player.
 	hud.update(front or menu.is_open() or map.is_open())
+	dialogue.update(front or menu.is_open() or map.is_open())
 end
 
 -- First, so the menu and the panel draw over it.
@@ -146,6 +148,7 @@ map.init(ctx)
 if not menu.init(ctx) then error("the pause menu did not load") end
 if not mainmenu.init(ctx) then error("the main menu did not load") end
 death.init(ctx)
+dialogue.init(ctx)
 tuning.init(ctx)
 profile.init(ctx)
 settings.apply(settings.load())

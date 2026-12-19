@@ -1,0 +1,41 @@
+<rml>
+<!--
+  The dialogue panel (game/scripts/dialogue.lua, docs/adr-022 decision 2):
+  who is speaking and the line they are on, low over the play view and above
+  the HUD's bars. It takes no input of its own: the mouse stays captured,
+  and E or a click in the window goes on (main.cpp's talk_next).
+-->
+<head>
+	<title>Dialogue</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			width: 100%;
+			height: 100%;
+			pointer-events: none;
+		}
+		#panel {
+			position: absolute;
+			left: 50%;
+			width: 760dp;
+			margin-left: -380dp;
+			bottom: 130dp;
+			padding: 16dp 22dp 12dp 22dp;
+			background-color: #0b0e12d8;
+			border: 1dp #c8a45a90;
+			border-radius: 6dp;
+		}
+		div { pointer-events: none; }
+		#speaker { font-size: 17dp; font-weight: bold; color: #e6c27a; letter-spacing: 1dp; }
+		#text { font-size: 20dp; color: #e8ebf0; margin-top: 8dp; line-height: 28dp; }
+		#more { font-size: 13dp; color: #8a93a0; margin-top: 10dp; text-align: right; }
+	</style>
+</head>
+<body>
+	<div id="panel">
+		<div id="speaker"></div>
+		<div id="text"></div>
+		<div id="more"></div>
+	</div>
+</body>
+</rml>

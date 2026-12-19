@@ -31,9 +31,11 @@
 #include "engine/player/journal.h"
 #include "engine/player/recipes.h"
 #include "engine/player/skills.h"
+#include "engine/progress/world_state.h"
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -312,6 +314,17 @@ public:
     void set_bed(uint32_t world, const float pos[3]);
     void clear_bed(uint32_t world);
     bool bed(uint32_t world, float out[3]) const;
+    // PLAYER STATE (ADR-022 decision 3): what a person keeps about a world,
+    // as world state is what the PLACE keeps -- a flat map of one-word keys
+    // to a number, a string or a boolean, per world (keyed by field id), with
+    // WorldState's own rules and no key given a meaning here. The gates the
+    // eagle and the hermit answer to are kept in it. Saved with the
+    // character ("pstate" lines); the first ask for a world makes it.
+    progress::WorldState& player_state(uint32_t world) { return pstate_[world]; }
+    const progress::WorldState* player_state_of(uint32_t world) const {
+        auto it = pstate_.find(world);
+        return it == pstate_.end() ? nullptr : &it->second;
+    }
     // Something entered the bag through give() -- found, crafted, a Gift
     // or a boss's drop alike -- which is what makes a CLUE item reveal
     // (ADR-016 decision 3). Called with the item and how many went in.
@@ -373,6 +386,7 @@ private:
     std::set<std::pair<uint32_t, uint32_t>> discovered_;   // (world, site), every world's
     std::vector<std::pair<uint32_t, Place> > places_;      // every world's
     std::vector<std::pair<uint32_t, Place> > beds_;        // every world's (yaw unused)
+    std::map<uint32_t, progress::WorldState> pstate_;      // every world's (ADR-022)
     std::function<void(int, int)> on_given_;
     std::vector<std::string> msgs_;
 };

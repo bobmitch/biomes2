@@ -565,6 +565,24 @@ int l_map_to_world(lua_State* L) {
     return 2;
 }
 
+int l_dialogue(lua_State* L) {
+    Host* h = host_of(L);
+    const DialogueView d = h && h->dialogue ? h->dialogue() : DialogueView();
+    if (!d.open) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 4);
+    set_str(L, "speaker", d.speaker);
+    set_str(L, "text", d.text);
+    lua_pushinteger(L, d.line);  lua_setfield(L, -2, "line");
+    lua_pushinteger(L, d.lines); lua_setfield(L, -2, "lines");
+    return 1;
+}
+
+int l_dialogue_next(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->dialogue_next) h->dialogue_next();
+    return 0;
+}
+
 int l_creatures(lua_State* L) {
     Host* h = host_of(L);
     lua_newtable(L);
@@ -580,6 +598,7 @@ int l_creatures(lua_State* L) {
         lua_pushnumber(L, v[i].max_health);        lua_setfield(L, -2, "max_health");
         lua_pushnumber(L, v[i].dist);              lua_setfield(L, -2, "dist");
         lua_pushnumber(L, v[i].hurt_s);            lua_setfield(L, -2, "hurt_s");
+        lua_pushboolean(L, v[i].npc);              lua_setfield(L, -2, "npc");
         lua_pushnumber(L, v[i].sx);                lua_setfield(L, -2, "sx");
         lua_pushnumber(L, v[i].sy);                lua_setfield(L, -2, "sy");
         lua_rawseti(L, -2, lua_Integer(i + 1));
@@ -773,6 +792,8 @@ void open_engine_module(lua_State* L, Host* host) {
         {"craft", l_craft},
         {"station", l_station},
         {"leave_station", l_leave_station},
+        {"dialogue", l_dialogue},
+        {"dialogue_next", l_dialogue_next},
         {"build_recipes", l_build_recipes},
         {"build_select", l_build_select},
         {"journal", l_journal},

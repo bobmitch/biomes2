@@ -81,33 +81,32 @@ void push_json(lua_State* L, const jsonlite::Value& v) {
     }
 }
 
-// --- world_state ---------------------------------------------------------
-int ws_get(lua_State* L) {
-    WorldState* ws = self(L)->state();
-    const WorldState::Value* v = ws ? ws->get(luaL_checkstring(L, 1)) : nullptr;
+// --- world_state, and player_state (the same map, on the character) -------
+// `arg` is the stack index of the key; `what` names the verb in errors.
+int state_get(lua_State* L, WorldState* ws, int arg) {
+    const WorldState::Value* v = ws ? ws->get(luaL_checkstring(L, arg)) : nullptr;
     if (!v) lua_pushnil(L);
     else if (v->type == WorldState::Value::Number) lua_pushnumber(L, v->num);
     else if (v->type == WorldState::Value::Bool) lua_pushboolean(L, v->b);
     else lua_pushstring(L, v->str.c_str());
     return 1;
 }
-int ws_set(lua_State* L) {
-    WorldState* ws = self(L)->state();
-    const std::string key = luaL_checkstring(L, 1);
+int state_set(lua_State* L, WorldState* ws, int arg, const char* what) {
+    const std::string key = luaL_checkstring(L, arg);
     if (!ws) { lua_pushboolean(L, 0); return 1; }
-    if (lua_isnoneornil(L, 2)) { ws->erase(key); lua_pushboolean(L, 1); return 1; }
+    if (lua_isnoneornil(L, arg + 1)) { ws->erase(key); lua_pushboolean(L, 1); return 1; }
     WorldState::Value v;
-    if (lua_type(L, 2) == LUA_TBOOLEAN) { v.type = WorldState::Value::Bool; v.b = lua_toboolean(L, 2) != 0; }
-    else if (lua_type(L, 2) == LUA_TNUMBER) { v.type = WorldState::Value::Number; v.num = lua_tonumber(L, 2); }
-    else if (lua_type(L, 2) == LUA_TSTRING) { v.type = WorldState::Value::String; v.str = lua_tostring(L, 2); }
-    else return luaL_error(L, "world_state.set: a number, a string, a boolean or nil");
+    const int t = lua_type(L, arg + 1);
+    if (t == LUA_TBOOLEAN) { v.type = WorldState::Value::Bool; v.b = lua_toboolean(L, arg + 1) != 0; }
+    else if (t == LUA_TNUMBER) { v.type = WorldState::Value::Number; v.num = lua_tonumber(L, arg + 1); }
+    else if (t == LUA_TSTRING) { v.type = WorldState::Value::String; v.str = lua_tostring(L, arg + 1); }
+    else return luaL_error(L, "%s.set: a number, a string, a boolean or nil", what);
     if (!ws->set(key, v))
-        return luaL_error(L, "world_state.set: '%s' is not one word, or the string has a newline", key.c_str());
+        return luaL_error(L, "%s.set: '%s' is not one word, or the string has a newline", what, key.c_str());
     lua_pushboolean(L, 1);
     return 1;
 }
-int ws_keys(lua_State* L) {
-    WorldState* ws = self(L)->state();
+int state_keys(lua_State* L, WorldState* ws) {
     lua_newtable(L);
     if (!ws) return 1;
     lua_Integer i = 1;
@@ -115,6 +114,91 @@ int ws_keys(lua_State* L) {
         lua_pushstring(L, kv.first.c_str());
         lua_rawseti(L, -2, i++);
     }
+    return 1;
+}
+int ws_get(lua_State* L) { return state_get(L, self(L)->state(), 1); }
+int ws_set(lua_State* L) { return state_set(L, self(L)->state(), 1, "world_state"); }
+int ws_keys(lua_State* L) { return state_keys(L, self(L)->state()); }
+
+WorldState* player_state_arg(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const Verbs& V = self(L)->verbs();
+    return V.player_state ? V.player_state(who) : nullptr;
+}
+int ps_get(lua_State* L) { WorldState* ws = player_state_arg(L); return state_get(L, ws, 2); }
+int ps_set(lua_State* L) { WorldState* ws = player_state_arg(L); return state_set(L, ws, 2, "player_state"); }
+int ps_keys(lua_State* L) { WorldState* ws = player_state_arg(L); return state_keys(L, ws); }
+
+int v_held(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const std::string item = luaL_checkstring(L, 2);
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.held && V.held(who, item));
+    return 1;
+}
+
+// --- rocks -------------------------------------------------------------------
+int r_nearest(lua_State* L) {
+    const std::string kind = luaL_checkstring(L, 1);
+    float p[3];
+    read_pos(L, 2, p);
+    const int n = int(luaL_checkinteger(L, 3));
+    const float max_m = float(luaL_optnumber(L, 4, 5000.0));
+    if (n <= 0 || n > 64) return luaL_error(L, "rocks.nearest: n is 1..64");
+    if (max_m <= 0.0f || max_m > 12000.0f) return luaL_error(L, "rocks.nearest: max_m is in (0, 12000]");
+    const Verbs& V = self(L)->verbs();
+    std::vector<Verbs::RockSpot> got;
+    std::string why = "no rock layer";
+    if (!V.rocks_nearest || !V.rocks_nearest(kind, p, n, max_m, got, why))
+        return luaL_error(L, "rocks.nearest: %s", why.c_str());
+    lua_createtable(L, int(got.size()), 0);
+    for (size_t i = 0; i < got.size(); ++i) {
+        const float q[3] = {got[i].x, got[i].y, got[i].z};
+        push_pos(L, q);
+        lua_pushinteger(L, lua_Integer(got[i].id)); lua_setfield(L, -2, "id");
+        lua_pushnumber(L, got[i].size); lua_setfield(L, -2, "size");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+// --- dialogue ------------------------------------------------------------------
+int d_start(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const std::string id = luaL_checkstring(L, 2);
+    uint32_t creature = 0;
+    float at[3] = {0, 0, 0};
+    bool have_at = false;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "creature");
+        if (lua_isinteger(L, -1)) creature = uint32_t(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "at");
+        if (lua_istable(L, -1)) { read_pos(L, lua_gettop(L), at); have_at = true; }
+        lua_pop(L, 1);
+    }
+    const Verbs& V = self(L)->verbs();
+    if (!creature && !have_at && V.player_pos) V.player_pos(who, at);
+    std::string why = "no dialogue";
+    if (!V.dialogue_start || !V.dialogue_start(who, id, creature, at, why)) {
+        self(L)->log("dialogue.start '" + id + "': " + why);
+        lua_pushnil(L);
+        lua_pushstring(L, why.c_str());
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+int d_npc(lua_State* L) {
+    const DialogueTable* D = self(L)->dialogue();
+    const jsonlite::Value* r = D ? D->npc(luaL_checkstring(L, 1)) : nullptr;
+    if (!r) { lua_pushnil(L); return 1; }
+    push_json(L, *r);
+    return 1;
+}
+int d_exists(lua_State* L) {
+    const DialogueTable* D = self(L)->dialogue();
+    lua_pushboolean(L, D && D->find(luaL_checkstring(L, 1)) != nullptr);
     return 1;
 }
 
@@ -433,13 +517,17 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
         {"list", s_list}, {"nearest", s_nearest}, {"get", s_get}, {"meaning", s_meaning},
         {"reveal", s_reveal}, {nullptr, nullptr}};
     static const luaL_Reg kItems[] = {{"clue", i_clue}, {nullptr, nullptr}};
+    static const luaL_Reg kPlayerState[] = {{"get", ps_get}, {"set", ps_set}, {"keys", ps_keys}, {nullptr, nullptr}};
+    static const luaL_Reg kRocks[] = {{"nearest", r_nearest}, {nullptr, nullptr}};
+    static const luaL_Reg kDialogue[] = {{"start", d_start}, {"npc", d_npc}, {"exists", d_exists}, {nullptr, nullptr}};
     static const luaL_Reg kGlobals[] = {
         {"players_within", v_players_within}, {"player_pos", v_player_pos}, {"give", v_give},
         {"spawn_creature", v_spawn_creature}, {"say", v_say}, {"journal", v_journal},
-        {"clock", v_clock}, {"log", v_log}, {nullptr, nullptr}};
+        {"clock", v_clock}, {"log", v_log}, {"held", v_held}, {nullptr, nullptr}};
     struct Lib { const char* name; const luaL_Reg* fns; };
     const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites},
-                        {"items", kItems}};
+                        {"items", kItems}, {"player_state", kPlayerState}, {"rocks", kRocks},
+                        {"dialogue", kDialogue}};
     for (const Lib& lib : libs) {
         lua_newtable(L_);
         set_funcs(L_, this, lib.fns);
@@ -530,6 +618,24 @@ void Progression::item_received(const std::string& item, int count, int player) 
     lua_pushinteger(L_, count);
     lua_pushinteger(L_, player);
     call(3, "on_item_received");
+}
+
+void Progression::npc_talk(const std::string& kind, uint32_t id, int player, const float pos[3]) {
+    if (!push_hook("on_npc_talk")) return;
+    lua_pushstring(L_, kind.c_str());
+    lua_pushinteger(L_, lua_Integer(id));
+    lua_pushinteger(L_, player);
+    push_pos(L_, pos);
+    call(4, "on_npc_talk");
+}
+
+void Progression::dialogue_done(const std::string& id, int player, uint32_t creature, const float pos[3]) {
+    if (!push_hook("on_dialogue_done")) return;
+    lua_pushstring(L_, id.c_str());
+    lua_pushinteger(L_, player);
+    push_pos(L_, pos);
+    lua_pushinteger(L_, lua_Integer(creature)); lua_setfield(L_, -2, "creature");
+    call(3, "on_dialogue_done");
 }
 
 }  // namespace progress

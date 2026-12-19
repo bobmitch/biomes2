@@ -98,6 +98,11 @@ on a bank, a waterwheel's depth) are retired and REFUSED by the loader, as is
 a site's `needs.near_river_m`. `validate --site-list <seed>` also lists the
 ten valleys nearest the spawn.
 
+**ADR-022 (`docs/adr-022-guide-and-hermit.md`, 2026-12-19)** adds Aetos
+Dios, the eagle who guides, and the hermit who marks the copper. Phase 1
+(talking, `player_state`, `rocks.nearest`, the hermit's rules) is built;
+see "Talking" below.
+
 ## Layout
 
 | Path | What |
@@ -768,6 +773,7 @@ a constant),
 configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-chain`, `--dig-settle`,
 `--crater-test [diameter] [depth]` (ADR-015's breach: Zeus' bolt, the blast and the crater, every stage timed; see Digging),
 `--boss-test` (ADR-015 phase 6, the tier-1 loop end to end: the tablet, the summon, the Gift in radius and not outside it, the breach bored once; see Saves and progression),
+`--guide-test` (ADR-022 phase 1: dialogue.json's refusals, player state through a save, rocks.nearest against a brute-force scan, and the hermit through E -- the rebuke, a conversation walked away from, the copper marked, `again`, the axe refused; see Talking),
 `--map-test` (ADR-016: the map's paint, its orientation and a still of it; see The map) and
 `--survival-test` (the player's rules -- breath and capabilities in A1c -- the forage layer, and B6, a copper node mined through the window's swing; see Survival and Mining).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
@@ -1389,6 +1395,37 @@ without it a report about a building reproduced as bare ground, which is
 how a day went by with a lighting fault in one nobody could re-open.
 `snapshot.txt` says how many pieces it carries. Not kept: logs' poses
 beyond trees.bin, the clock's own weather.
+
+### Talking: the hermit, and the eagle to come (ADR-022)
+
+`docs/adr-022-guide-and-hermit.md`; **phase 1 is built** (2026-12-19), phases
+2-4 (the hut as a v50 site, the eagle's body, its visits) are not.
+`--guide-test` is the guard.
+
+- **What is said is `game/data/dialogue.json`** (`engine/progress/dialogue.h`):
+  conversations (a speaker and lines) and an `npcs` block handed WHOLE to
+  progression.lua. The engine never knows what a conversation is for: the
+  script starts one (`dialogue.start(player, id, {creature=})`) and hears
+  `on_dialogue_done` only when it is heard to its LAST line, so walking
+  `leave_m` off mid-way reveals nothing. E and a click advance (the mouse
+  stays captured; a click never swings while one is open). Every line goes
+  into the journal's `dialogue` category (the Spoken tab). F12 reloads it
+  with `progression`.
+- **`npc: true` on a creature row** is a person: E within `talk_m` and in
+  front raises `on_npc_talk(kind, id, player, ev)`; no blow lands on him
+  (`strike_creature` and `apply_creature_blows` skip him) and `fears` /
+  `hunts` by `any` or `foreign` never mean him. The hermit is the player's
+  mesh as a stand-in; nothing spawns him until phase 2.
+- **`player_state`** is world state's twin on the CHARACTER, per field id
+  (`Survival::player_state`, `pstate` lines): the gates the eagle and the
+  hermit answer to. `held(player, item)` is "has ever held", so the hermit
+  talks to anyone who has held a pick, dropped or not.
+- **`rocks.nearest(kind, pos, n, max_m)`** asks layer 9 itself (square rings
+  of cells through `rocks_in_cells`), so it answers anywhere in the world;
+  a node mined out is skipped. The hermit marks the three copper nodes
+  nearest HIM (`ore` icon, the script's marks).
+- `--shot ... --creature hermit 2.5 --talk hermit_copper 2 --ui
+  "dialogue.update(false)"` draws the panel.
 
 ### Sound (ADR-020)
 

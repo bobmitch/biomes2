@@ -72,6 +72,7 @@
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/progress/dialogue.h"
 #include "engine/progress/progression.h"
 #include "engine/progress/site_meanings.h"
 #include "engine/progress/world_state.h"
@@ -1338,6 +1339,7 @@ std::string g_world_name;               // "seed<N>" unless named
 // was asked for, so commit can dig afresh if the plan went stale.
 struct PreparedCrater { bool have = false; float x = 0, z = 0, diam = 0, depth = 0; } g_prepared;
 bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err);
+bool load_dialogue(engine::progress::DialogueTable& into, std::string& err);
 engine::progress::Verbs progression_verbs();
 bool  g_jump_was_down = false;
 float g_jump_window = 0.0f;     // seconds a paid-for jump stays asked for
@@ -2454,10 +2456,22 @@ std::string piece_cook_unknown(const engine::build::PieceTable& t, const engine:
 void take_grave(uint32_t id);
 bool aim_bed(uint32_t& id);
 bool bed_is_mine(uint32_t id);
+// Talking (ADR-022), defined with the creatures below.
+bool talk_open();
+void talk_next();
+bool aim_npc(uint32_t& id);
+void talk_to(uint32_t id);
+std::string npc_name(uint32_t id);
 
 // E: a bundle of wood under the crosshair, else a round of firewood, else
 // a fire to feed, else the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
+    // A conversation open: E is the next line, and nothing else.
+    if (talk_open()) { talk_next(); return; }
+    {
+        uint32_t npc = 0;
+        if (aim_npc(npc)) { talk_to(npc); return; }
+    }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
@@ -2599,6 +2613,15 @@ void update_prompt() {
                 g_prompt += "   [click] build   [wheel] turn   [Q] snap   [right] menu";
         }
         return;
+    }
+    // The dialogue panel says how to go on; the prompt line stays quiet.
+    if (talk_open()) return;
+    {
+        uint32_t npc = 0;
+        if (aim_npc(npc)) {
+            g_prompt = "[E] Talk to the " + lower_case(npc_name(npc));
+            return;
+        }
     }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
@@ -2804,6 +2827,131 @@ engine::player::Swing g_swing;               // the player's own: it lands at th
 float g_hurt = 0.0f;                         // the screen's red, 1 at a blow, fading over kHurtFade
 const float kHurtFade = 0.8f;                // seconds
 uint32_t g_killed = 0;                       // creatures killed this session (the reports)
+
+// --- Talking (docs/adr-022-guide-and-hermit.md, phase 1) -----------------------
+// game/data/dialogue.json, and the one conversation open now. What is said is
+// data; WHICH conversation and what comes of it are progression.lua's: E
+// beside an npc raises on_npc_talk, the script calls dialogue.start, and only
+// a conversation heard to its last line raises on_dialogue_done. Walking
+// off (dialogue.json's leave_m from the speaker) abandons it, and raises
+// nothing. Not saved: a conversation is a moment.
+engine::progress::DialogueTable g_dialogue;
+bool g_dialogue_ok = false;
+std::string g_dialogue_err;
+struct Talk {
+    bool open = false;
+    std::string id;           // the conversation
+    int line = 0;             // the line showing, 0-based
+    uint32_t creature = 0;    // who speaks; 0 for a place
+    float at[3] = {0, 0, 0};  // where the speaker stands, followed while it lives
+    int player = 1;
+};
+Talk g_talk;
+uint64_t g_talks_heard = 0, g_talks_abandoned = 0;   // this session, for the tests
+
+bool talk_open() { return g_talk.open; }
+
+// The line showing, copied into the journal so a missed one can be read again.
+void talk_note_line() {
+    const engine::progress::Conversation* c = g_dialogue.find(g_talk.id);
+    if (!c || !g_surv_ok || g_talk.line >= int(c->lines.size())) return;
+    g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Dialogue,
+                         c->speaker + ": " + c->lines[size_t(g_talk.line)], std::string(), false);
+}
+
+bool talk_start(int player, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
+    if (player != 1) { why = "no such player"; return false; }
+    if (!g_dialogue_ok) { why = "dialogue.json did not load: " + g_dialogue_err; return false; }
+    if (!g_dialogue.find(id)) { why = "dialogue.json has no conversation '" + id + "'"; return false; }
+    g_talk = Talk();
+    g_talk.open = true;
+    g_talk.id = id;
+    g_talk.player = player;
+    g_talk.creature = creature;
+    for (int k = 0; k < 3; ++k) g_talk.at[k] = at[k];
+    if (creature && g_creatures_ok)
+        if (const engine::mobs::Mob* m = g_creatures.find_live(creature))
+            for (int k = 0; k < 3; ++k) g_talk.at[k] = m->pos[k];
+    talk_note_line();
+    return true;
+}
+
+// `heard`: to its last line. Only then does the script hear of it.
+void talk_close(bool heard) {
+    if (!g_talk.open) return;
+    const Talk t = g_talk;
+    g_talk = Talk();
+    if (!heard) { ++g_talks_abandoned; return; }
+    ++g_talks_heard;
+    if (g_progress_ok) g_progress.dialogue_done(t.id, t.player, t.creature, t.at);
+}
+
+// E or a click: the next line, or the end.
+void talk_next() {
+    if (!g_talk.open) return;
+    const engine::progress::Conversation* c = g_dialogue.find(g_talk.id);
+    if (!c) { talk_close(false); return; }   // reloaded away under it
+    if (g_talk.line + 1 >= int(c->lines.size())) { talk_close(true); return; }
+    ++g_talk.line;
+    talk_note_line();
+}
+
+// Every frame: follow the speaker, and walking off abandons the conversation.
+void talk_frame() {
+    if (!g_talk.open) return;
+    if (g_talk.creature) {
+        const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(g_talk.creature) : nullptr;
+        if (!m) { talk_close(false); return; }
+        for (int k = 0; k < 3; ++k) g_talk.at[k] = m->pos[k];
+    }
+    float me[3];
+    player_at(me);
+    const float dx = me[0] - g_talk.at[0], dz = me[2] - g_talk.at[2], r = g_dialogue.leave_m();
+    if (dx * dx + dz * dz > r * r || (g_surv_ok && g_surv.dead())) talk_close(false);
+}
+
+// The npc E would talk to: a creature whose row is `npc`, within talk_m of
+// the player in plan and within 70 degrees of where they look, nearest first.
+bool aim_npc(uint32_t& id) {
+    if (!g_creatures_ok) return false;
+    float me[3], fwd[3], right[3], up[3];
+    player_at(me);
+    g_camera.basis(fwd, right, up);
+    const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+    const float r = g_dialogue_ok ? g_dialogue.talk_m() : 3.0f;
+    float best = 1e30f;
+    bool found = false;
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) continue;
+        if (!g_creature_table.kinds[size_t(m.kind)].npc) continue;
+        const float dx = m.pos[0] - me[0], dz = m.pos[2] - me[2], d2 = dx * dx + dz * dz;
+        if (d2 > r * r || d2 >= best) continue;
+        if (std::fabs(m.pos[1] - me[1]) > 2.5f) continue;
+        const float d = std::sqrt(d2);
+        if (d > 0.5f && fl > 1e-4f && (dx * fwd[0] + dz * fwd[2]) / (d * fl) < 0.34f) continue;
+        best = d2;
+        id = m.id;
+        found = true;
+    }
+    return found;
+}
+
+std::string npc_name(uint32_t id) {
+    const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
+    return m ? g_creature_table.kinds[size_t(m->kind)].name : std::string();
+}
+
+// E beside an npc: the script decides what is said (on_npc_talk).
+void talk_to(uint32_t id) {
+    const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
+    if (!m) return;
+    if (!g_progress_ok) {
+        hud_say("They have nothing to say (game/scripts/progression.lua did not load)");
+        return;
+    }
+    const float at[3] = {m->pos[0], m->pos[1], m->pos[2]};
+    g_progress.npc_talk(g_creature_table.kinds[size_t(m->kind)].id, id, 1, at);
+}
 
 // --- The navmesh (engine/nav, ADR-007 decision 4) ------------------------------
 // Tiles within kNavRadius of the player, built from the field on workers.
@@ -4070,6 +4218,14 @@ uint64_t g_sneak_attacks = 0;   // this session, for the tests
 bool strike_creature(uint32_t id, const float point[3], const float dir[3],
                      const engine::player::ToolStats& tool_in) {
     if (!g_creatures_ok || tool_in.damage <= 0.0f) return false;
+    // A PERSON takes no blow (ADR-022 decision 8): he steps back from it.
+    if (const engine::mobs::Mob* p = g_creatures.find_live(id)) {
+        const engine::mobs::CreatureKind& PK = g_creature_table.kinds[size_t(p->kind)];
+        if (PK.npc) {
+            hud_say("The " + lower_case(PK.name) + " steps back from the blow");
+            return false;
+        }
+    }
     // A SNEAK ATTACK: a creature that has not noticed the player takes the
     // tool's sneak_mult times the blow (the hunting knife's six). Asked
     // before the blow, which is the moment it notices.
@@ -4161,6 +4317,7 @@ std::vector<engine::ui::CreatureView> creature_views() {
         v.kind = K.id;
         v.name = K.name;
         v.stars = m.stars;
+        v.npc = K.npc;
         v.health = m.health;
         v.max_health = engine::mobs::mob_max_health(g_creature_table, m);
         v.dist = dist;
@@ -4799,6 +4956,7 @@ int apply_creature_blows() {
     for (const engine::mobs::Combat::CreatureBlow& b : blows) {
         engine::mobs::Mob* v = g_creatures.find_live(b.victim);
         if (!v) continue;
+        if (g_creature_table.kinds[size_t(v->kind)].npc) continue;   // a person: untouched (ADR-022)
         ++n;
         v->health -= b.damage;
         float rr = 0.4f, hh = 1.8f;
@@ -5161,6 +5319,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // click does is the EQUIPPED TOOL's business (ADR-009 decision
             // 13) -- the jackhammer digs, everything else swings.
             if (!g_captured) set_capture(hwnd, true);
+            // A conversation open: a click is the next line, never a swing.
+            else if (talk_open()) talk_next();
             else if (dig_in_hand()) { g_want_dig = true; g_dig_fill = false; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_build = true;
             else g_want_chop = true;
@@ -7044,6 +7204,18 @@ void setup_ui(HWND hwnd) {
         g_host.station = [] { return g_surv_ok && !g_surv.at_station().empty() ? g_station_name : std::string(); };
         g_host.station_id = [] { return g_surv_ok ? g_surv.at_station() : std::string(); };
         g_host.leave_station = [] { leave_station(); };
+        g_host.dialogue = [] {
+            engine::ui::DialogueView d;
+            const engine::progress::Conversation* c = g_talk.open ? g_dialogue.find(g_talk.id) : nullptr;
+            if (!c || g_talk.line >= int(c->lines.size())) return d;
+            d.open = true;
+            d.speaker = c->speaker;
+            d.text = c->lines[size_t(g_talk.line)];
+            d.line = g_talk.line + 1;
+            d.lines = int(c->lines.size());
+            return d;
+        };
+        g_host.dialogue_next = [] { talk_next(); };
         g_host.journal = [](int count) { return journal_views(count); };
         g_host.skills = [] { return skill_views(); };
         g_host.toasts = [] {
@@ -7177,6 +7349,7 @@ void watch_data_files() {
     // -- the script reads the table, so the two go in together.
     g_watch.watch("progression", "game/data/sites.json");
     g_watch.watch("progression", "game/scripts/progression.lua");
+    g_watch.watch("progression", "game/data/dialogue.json");
     // The UI's scripts and its documents are one reload (one Lua state
     // owns the documents); the creature minds are another. The shared
     // modules under game/scripts are watched by both, since either side
@@ -7402,8 +7575,10 @@ int reload_data(std::vector<std::string>& lines) {
             // state of its own, before either touches what is running. The
             // WORLD STATE is not reloaded: it is the world's, not a table.
             engine::progress::SiteMeanings trial_m;
+            engine::progress::DialogueTable trial_d;
             std::string merr;
             if (!load_site_meanings(trial_m, merr)) { ok = false; note = merr; }
+            else if (!load_dialogue(trial_d, merr)) { ok = false; note = merr; }
             else {
                 engine::progress::Progression trial_p;
                 std::string perr;
@@ -7415,6 +7590,9 @@ int reload_data(std::vector<std::string>& lines) {
                     trial_p.shutdown();
                     g_site_meanings = trial_m;   // into it, not over it: the address stays
                     g_sites_ok = true;
+                    g_dialogue = trial_d;
+                    g_dialogue_ok = true;
+                    g_progress.set_dialogue(&g_dialogue);
                     g_progress_ok = g_progress.init("game/scripts/progression.lua", &g_site_meanings, &g_site_info,
                                                     &g_world_state, progression_verbs(), perr);
                     ok = g_progress_ok;
@@ -7702,11 +7880,72 @@ bool bore_breach(float x, float z, bool bolt, bool blast) {
 // --- ADR-015 phase 5: the sites as the script sees them, sites.json, and
 // progression.lua with its verbs. After the world, the items and the
 // creatures; F12 calls it again when sites.json or the script moves.
+// dialogue.json (ADR-022), checked against the items and the creatures.
+bool load_dialogue(engine::progress::DialogueTable& into, std::string& err) {
+    std::vector<std::string> kinds;
+    for (const engine::mobs::CreatureKind& k : g_creature_table.kinds) kinds.push_back(k.id);
+    return into.load("game/data/dialogue.json", g_surv_ok ? &g_items : nullptr, g_creatures_ok ? &kinds : nullptr,
+                     err);
+}
+
 bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err) {
     const worldgen::SiteTable& st = g_renderer.world().table().sites;
     std::vector<std::string> names;
     for (const worldgen::SiteKind& k : st.kinds) names.push_back(k.name);
     return into.load("game/data/sites.json", names, g_surv_ok ? &g_items : nullptr, err);
+}
+
+// rocks.nearest (ADR-022): the `n` rocks of a layer 9 kind nearest `from`,
+// anywhere in the world -- asked of the placement itself, square rings of
+// cells outward, as validate asks it, so it answers far beyond what is
+// streamed. A node mined out (mined.bin) is skipped. Nearest first.
+bool rocks_nearest(const std::string& kind, const float from[3], int n, float max_m,
+                   std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
+    out.clear();
+    const engine::WorldGpu& W = g_renderer.world();
+    const auto& kinds = W.table().rocks.kinds;
+    int k = -1;
+    for (size_t i = 0; i < kinds.size(); ++i)
+        if (kinds[i].name == kind) k = int(i);
+    if (k < 0) { why = "archetypes.json has no rock kind '" + kind + "'"; return false; }
+    const float cell = kinds[size_t(k)].cell;
+    const int ci = int(std::floor(from[0] / cell)), cj = int(std::floor(from[2] / cell));
+    const int rings = int(max_m / cell) + 2;
+    struct Hit { float d2; worldgen::RockInstance r; };
+    std::vector<Hit> hits;
+    std::vector<worldgen::RockInstance> got;
+    for (int ring = 0; ring <= rings; ++ring) {
+        // Every rock in ring r is at least (r - 1) cells away: once n are in
+        // hand nearer than that, nothing further out can displace them.
+        if (int(hits.size()) >= n) {
+            std::nth_element(hits.begin(), hits.begin() + (n - 1), hits.end(),
+                             [](const Hit& a, const Hit& b) { return a.d2 < b.d2; });
+            const float edge = float(ring - 1) * cell;
+            if (edge > 0.0f && hits[size_t(n - 1)].d2 <= edge * edge) break;
+        }
+        got.clear();
+        for (int j = cj - ring; j <= cj + ring; ++j)
+            for (int i = ci - ring; i <= ci + ring; ++i) {
+                if (std::abs(i - ci) != ring && std::abs(j - cj) != ring) continue;
+                worldgen::rocks_in_cells(W.world(), W.params(), W.table(), k, i, j, i + 1, j + 1, got);
+            }
+        for (const worldgen::RockInstance& r : got) {
+            if (g_mining.left(r.id) <= 0.0f) continue;   // mined out
+            const float dx = r.x - from[0], dz = r.z - from[2], d2 = dx * dx + dz * dz;
+            if (d2 <= max_m * max_m) hits.push_back({d2, r});
+        }
+    }
+    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.d2 < b.d2; });
+    for (size_t i = 0; i < hits.size() && int(i) < n; ++i) {
+        engine::progress::Verbs::RockSpot sp;
+        sp.x = hits[i].r.x;
+        sp.y = hits[i].r.ground;
+        sp.z = hits[i].r.z;
+        sp.size = hits[i].r.size;
+        sp.id = hits[i].r.id;
+        out.push_back(sp);
+    }
+    return true;
 }
 
 engine::progress::Verbs progression_verbs() {
@@ -7791,6 +8030,19 @@ engine::progress::Verbs progression_verbs() {
                              true);
     };
     v.clock = []() { return g_surv_ok ? g_surv.game_seconds() : double(g_renderer.game_time()); };
+    // ADR-022: what this character keeps about THIS world.
+    v.player_state = [](int who) -> engine::progress::WorldState* {
+        if (who != 1 || !g_surv_ok) return nullptr;
+        return &g_surv.player_state(g_renderer.world().field_id());
+    };
+    v.held = [](int who, const std::string& item) { return who == 1 && g_surv_ok && g_surv.held(item); };
+    v.rocks_nearest = [](const std::string& kind, const float from[3], int n, float max_m,
+                         std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
+        return rocks_nearest(kind, from, n, max_m, out, why);
+    };
+    v.dialogue_start = [](int who, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
+        return talk_start(who, id, creature, at, why);
+    };
     return v;
 }
 
@@ -7818,6 +8070,9 @@ void init_progression() {
     }
     g_site_err.clear();
     g_sites_ok = load_site_meanings(g_site_meanings, g_site_err);
+    g_dialogue_err.clear();
+    g_dialogue_ok = load_dialogue(g_dialogue, g_dialogue_err);
+    g_progress.set_dialogue(g_dialogue_ok ? &g_dialogue : nullptr);
     g_progress_err.clear();
     g_progress_ok = g_progress.init("game/scripts/progression.lua", g_sites_ok ? &g_site_meanings : nullptr,
                                     &g_site_info, &g_world_state, progression_verbs(), g_progress_err);
@@ -7828,6 +8083,10 @@ void init_progression() {
         std::fprintf(sf, "           sites: %zu placed; sites.json %s (%zu kinds mean something, %d interact)\n",
                      g_site_info.size(), g_sites_ok ? "loaded" : g_site_err.c_str(), g_site_meanings.size(),
                      interactive);
+        std::fprintf(sf, "        dialogue: %s\n",
+                     g_dialogue_ok ? (std::to_string(g_dialogue.size()) + " conversations, " +
+                                      std::to_string(g_dialogue.npc_count()) + " npcs").c_str()
+                                   : g_dialogue_err.c_str());
         std::fprintf(sf, "     progression: %s; saves go to %s and %s\n",
                      g_progress_ok ? "game/scripts/progression.lua loaded" : g_progress_err.c_str(),
                      engine::saves::world_dir(world_name()).c_str(),
@@ -16256,6 +16515,321 @@ int run_craft_test() {
 // swing -- on the shipping data and script. build/boss_test.txt, exit code =
 // failures. The phase's own bar: "a scripted kill grants the Gift to players
 // in radius and not outside it, and writes the breach once".
+// --guide-test (docs/adr-022-guide-and-hermit.md, phase 1): talking, headless.
+// build/guide_test.txt says PASS or FAIL per check; the exit code is the
+// number of failures.
+//   A. dialogue.json's loader, the shipping table and what it refuses;
+//   B. player state: per character, per world, through a save;
+//   C. rocks.nearest against a brute-force scan, and a mined-out node skipped;
+//   D. the hermit through THE WINDOW'S OWN PATH (update_prompt, pick_up,
+//      talk_frame) with the shipping progression.lua: the rebuke with no
+//      pick, a conversation walked away from revealing nothing, the copper
+//      heard to its end and marked, `again` after, the axe and the relations
+//      leaving him alone, and what he told kept through a save.
+int run_guide_test() {
+    std::remove("build/guide_test.txt");
+    FILE* f = std::fopen("build/guide_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto num = [](const char* fmt, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
+        return std::string(buf);
+    };
+    const std::string root = "build/guide_test";
+    engine::saves::make_dirs(root);
+    const uint32_t fid = g_renderer.world().field_id();
+    init_progression();
+    std::fprintf(f, "--guide-test: ADR-022 phase 1 -- dialogue, player state, the hermit and the copper\n");
+    std::fprintf(f, "world %08x (seed %llu), spawn (%.0f, %.0f)\n", fid,
+                 static_cast<unsigned long long>(engine::WorldGpu::world_seed), g_spawn.x, g_spawn.z);
+    check(g_surv_ok && g_creatures_ok && g_progress_ok && g_dialogue_ok,
+          "items, creatures, progression.lua and dialogue.json are up " + g_progress_err + g_dialogue_err);
+    if (!(g_surv_ok && g_creatures_ok && g_progress_ok && g_dialogue_ok)) {
+        std::fclose(f);
+        return 1;
+    }
+    g_world_state.clear();
+
+    // --- A. dialogue.json --------------------------------------------------
+    std::fprintf(f, "\nA. dialogue.json\n");
+    {
+        const jsonlite::Value* row = g_dialogue.npc("hermit");
+        check(row && row->has("rebuke") && row->has("first") && row->has("again") && row->has("reveal"),
+              "the shipping table has the hermit's row: rebuke, first, again, reveal");
+        const int hk = g_creature_table.find("hermit");
+        check(hk >= 0 && g_creature_table.kinds[size_t(hk)].npc, "creatures.json's hermit is an npc");
+        std::vector<std::string> kinds;
+        for (const engine::mobs::CreatureKind& k : g_creature_table.kinds) kinds.push_back(k.id);
+        auto attempt = [&](const std::string& json, std::string& why) {
+            const std::string p = root + "/dialogue_fixture.json";
+            write_text(p, json);
+            engine::progress::DialogueTable t;
+            why.clear();
+            return t.load(p.c_str(), &g_items, &kinds, why);
+        };
+        const std::string ok_convo = "\"c\": {\"speaker\": \"S\", \"lines\": [\"one\"]}";
+        std::string why;
+        // EVERY attempt before the check that reads `why`: an argument list
+        // is unsequenced, and MSVC built the message from the LAST attempt's
+        // why (CLAUDE.md's out-parameter gotcha).
+        bool r = attempt("{\"conversations\": {" + ok_convo + ", \"_x\": 1}}", why);
+        check(r, "a minimal table loads " + why);
+        r = attempt("{\"conversations\": {\"c\": {\"speaker\": \"S\", \"lines\": []}}}", why);
+        check(!r && why.find("no lines") != std::string::npos, "a conversation with no lines is refused: " + why);
+        r = attempt("{\"conversations\": {\"c\": {\"speaker\": \"\", \"lines\": [\"a\"]}}}", why);
+        check(!r && why.find("no speaker") != std::string::npos, "a conversation with no speaker is refused: " + why);
+        r = attempt("{\"conversations\": {\"c\": {\"speaker\": \"S\", \"lines\": [\"a\\nb\"]}}}", why);
+        check(!r && why.find("newline") != std::string::npos, "a line with a newline is refused: " + why);
+        r = attempt("{\"conversations\": {" + ok_convo + "}, \"npcs\": {\"hermitt\": {}}}", why);
+        check(!r && why.find("hermitt") != std::string::npos, "an npc that is no creature kind is refused by name: " + why);
+        r = attempt("{\"conversations\": {" + ok_convo + "}, \"npcs\": {\"hermit\": {\"earned_by\": [\"no_pick\"]}}}", why);
+        check(!r && why.find("no_pick") != std::string::npos, "an earned_by item items.json has not got is refused: " + why);
+        r = attempt("{\"conversations\": {" + ok_convo + "}, \"npcs\": {\"hermit\": {\"first\": \"nope\"}}}", why);
+        check(!r && why.find("nope") != std::string::npos, "a `first` naming no conversation is refused: " + why);
+        std::string e;
+        const float at0[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
+        r = talk_start(1, "no_such_conversation", 0, at0, e);
+        check(!r && !talk_open() && e.find("no_such_conversation") != std::string::npos,
+              "dialogue.start of a conversation the table has not got opens nothing: " + e);
+    }
+
+    // --- B. player state ---------------------------------------------------
+    std::fprintf(f, "\nB. player state: per character, per world, through a save\n");
+    {
+        using V = engine::progress::WorldState::Value;
+        g_surv.new_game(14.0f);
+        V b; b.type = V::Bool; b.b = true;
+        V n; n.type = V::Number; n.num = 2.5;
+        V s; s.type = V::String; s.str = "a few words";
+        g_surv.player_state(fid).set("told.hermit", b);
+        g_surv.player_state(fid).set("guide.n", n);
+        g_surv.player_state(fid ^ 7u).set("other.world", s);
+        const std::string cp = root + "/character.txt";
+        std::string e;
+        const bool saved = g_surv.save(cp.c_str(), e);
+        g_surv.new_character();
+        check(g_surv.player_state_of(fid) == nullptr, "a new character knows nothing of any world");
+        const bool loaded = g_surv.load(cp.c_str(), e);
+        const engine::progress::WorldState* ps = g_surv.player_state_of(fid);
+        const engine::progress::WorldState* po = g_surv.player_state_of(fid ^ 7u);
+        check(saved && loaded && ps && ps->get("told.hermit") && ps->get("told.hermit")->b && ps->get("guide.n") &&
+                  ps->get("guide.n")->num == 2.5 && po && po->get("other.world") &&
+                  po->get("other.world")->str == "a few words",
+              "it comes back through the character's save, typed, each world's apart " + e);
+        check(!ps || !ps->get("other.world"), "another world's keys are not this one's");
+        g_surv.new_game(14.0f);
+    }
+
+    // --- C. rocks.nearest ----------------------------------------------------
+    std::fprintf(f, "\nC. rocks.nearest\n");
+    const engine::WorldGpu& W = g_renderer.world();
+    int cu = -1;
+    for (size_t k = 0; k < W.table().rocks.kinds.size(); ++k)
+        if (W.table().rocks.kinds[k].name == "copper_outcrop") cu = int(k);
+    check(cu >= 0, "archetypes.json has copper_outcrop");
+    {
+        std::vector<engine::progress::Verbs::RockSpot> got;
+        std::string why;
+        const float from[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
+        const bool ok = rocks_nearest("copper_outcrop", from, 3, 3000.0f, got, why);
+        // The truth: every copper rock in a square of cells covering 3 km.
+        std::vector<float> brute;
+        if (cu >= 0) {
+            const float cell = W.table().rocks.kinds[size_t(cu)].cell;
+            const int ci = int(std::floor(g_spawn.x / cell)), cj = int(std::floor(g_spawn.z / cell));
+            const int h = int(3000.0f / cell) + 1;
+            std::vector<worldgen::RockInstance> all;
+            worldgen::rocks_in_cells(W.world(), W.params(), W.table(), cu, ci - h, cj - h, ci + h + 1, cj + h + 1, all);
+            for (const worldgen::RockInstance& r : all) {
+                const float d = std::hypot(r.x - g_spawn.x, r.z - g_spawn.z);
+                if (d <= 3000.0f) brute.push_back(d);
+            }
+            std::sort(brute.begin(), brute.end());
+        }
+        bool same = ok && got.size() == (std::min)(brute.size(), size_t(3));
+        std::string ds;
+        for (size_t i = 0; i < got.size(); ++i) {
+            const float d = std::hypot(got[i].x - g_spawn.x, got[i].z - g_spawn.z);
+            same = same && i < brute.size() && std::fabs(d - brute[i]) < 0.01f;
+            ds += num(" %.0f", d);
+        }
+        check(same, "the 3 copper nodes nearest the spawn, nearest first, match a brute-force scan (m:" + ds + ")");
+        // Mine the nearest out: it is skipped, and the next three answer.
+        if (ok && !got.empty()) {
+            const uint64_t first = got[0].id;
+            g_mining.strike(first, 10.0f, 1, 1.0e6f);
+            std::vector<engine::progress::Verbs::RockSpot> again;
+            rocks_nearest("copper_outcrop", from, 3, 3000.0f, again, why);
+            bool skipped = !again.empty();
+            for (const engine::progress::Verbs::RockSpot& r : again) skipped = skipped && r.id != first;
+            check(skipped && again[0].id == (got.size() > 1 ? got[1].id : 0),
+                  "a node mined out is skipped and the next nearest takes its place");
+            g_mining.clear();
+        }
+        const bool rn = rocks_nearest("copper_outcropp", from, 3, 3000.0f, got, why);
+        check(!rn && why.find("copper_outcropp") != std::string::npos,
+              "a kind archetypes.json has not got is an error, by name: " + why);
+    }
+
+    // --- D. the hermit, through the window's own path ------------------------
+    std::fprintf(f, "\nD. the hermit, through E\n");
+    const int hk = g_creature_table.find("hermit");
+    const bool was_cap = g_captured, was_pause = g_paused, was_walk = g_walk;
+    g_captured = true;
+    g_paused = false;
+    g_surv.new_game(14.0f);
+    stand_at(g_spawn.x, g_spawn.z);
+    g_camera.pitch = 0.0f;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+    float hat[3] = {g_feet[0] + 2.2f * fwd[0] / fl, 0.0f, g_feet[2] + 2.2f * fwd[2] / fl};
+    hat[1] = g_renderer.ground_below(hat[0], hat[2], g_feet[1] + 5.0f);
+    const uint32_t hermit = hk >= 0 ? g_creatures.spawn_at(hk, hat, 0.0f, g_surv.game_seconds()) : 0u;
+    check(hermit != 0, num("the hermit stands 2.2 m in front of the player, at (%.1f, %.1f, %.1f)", hat[0], hat[1], hat[2]));
+    const engine::progress::Conversation* rebuke = g_dialogue.find("hermit_rebuke");
+    const engine::progress::Conversation* copper = g_dialogue.find("hermit_copper");
+    const engine::progress::Conversation* again_c = g_dialogue.find("hermit_again");
+    auto spoken = [&]() {
+        size_t n = 0;
+        for (const engine::player::JournalEntry& e : g_surv.journal().entries())
+            n += e.cat == engine::player::JournalCat::Dialogue ? 1 : 0;
+        return n;
+    };
+    auto ore_marks = [&]() {
+        std::vector<engine::player::Survival::MapMark> out;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
+            if (m.kind == "ore") out.push_back(m);
+        return out;
+    };
+    // Hear a conversation through: E until it closes. The count of presses.
+    auto hear_out = [&]() {
+        int presses = 0;
+        while (talk_open() && presses < 50) { pick_up(); ++presses; }
+        return presses;
+    };
+    if (hermit && rebuke && copper && again_c) {
+        // D1. No pick ever held: the rebuke, and nothing else.
+        update_prompt();
+        check(g_prompt == "[E] Talk to the hermit", "facing him, the prompt says so: " + g_prompt);
+        const size_t s0 = spoken();
+        pick_up();
+        check(talk_open() && g_talk.id == "hermit_rebuke" && g_talk.creature == hermit,
+              "E with no pick ever held: he starts the rebuke (" + g_talk.id + ")");
+        update_prompt();
+        check(g_prompt.empty(), "while he talks the prompt line is quiet");
+        const int presses = hear_out();
+        check(!talk_open() && presses == int(rebuke->lines.size()),
+              num("E went through his %.0f lines and closed it (%.0f presses)", double(rebuke->lines.size()), presses));
+        check(spoken() - s0 == rebuke->lines.size(), "every line he said is in the journal");
+        check(ore_marks().empty() && !g_surv.player_state(fid).get("told.hermit"),
+              "the rebuke marks nothing and tells nothing");
+
+        // D2. A pick once held (and no longer in the bag): he talks -- but
+        // walking away mid-way reveals nothing.
+        const int horn = g_items.find("horn_pick");
+        g_surv.give(horn, 1);
+        g_surv.inventory().remove(horn, 1);
+        check(g_surv.held("horn_pick") && g_surv.inventory().count_of(horn) == 0,
+              "the horn pick has been held, and is not in the bag now");
+        pick_up();
+        check(talk_open() && g_talk.id == "hermit_copper", "with a pick once held he tells of the copper (" + g_talk.id + ")");
+        pick_up();
+        const float home[2] = {g_feet[0], g_feet[2]};
+        g_feet[0] = home[0] - 9.0f * fwd[0] / fl;
+        g_feet[2] = home[1] - 9.0f * fwd[2] / fl;
+        talk_frame();
+        check(!talk_open() && ore_marks().empty() && !g_surv.player_state(fid).get("told.hermit"),
+              "walking 9 m off mid-way abandons it: no mark, nothing told");
+        g_feet[0] = home[0];
+        g_feet[2] = home[1];
+
+        // D3. Heard to the end: the three copper nodes nearest HIM marked.
+        const uint64_t heard0 = g_talks_heard;
+        pick_up();
+        const int p2 = hear_out();
+        const std::vector<engine::player::Survival::MapMark> ores = ore_marks();
+        std::vector<engine::progress::Verbs::RockSpot> want;
+        std::string why;
+        const engine::mobs::Mob* hm = g_creatures.find_live(hermit);
+        const float hp[3] = {hm ? hm->pos[0] : hat[0], hm ? hm->pos[1] : hat[1], hm ? hm->pos[2] : hat[2]};
+        rocks_nearest("copper_outcrop", hp, 3, 3000.0f, want, why);
+        bool match = ores.size() == want.size() && !want.empty();
+        std::string ds;
+        for (size_t i = 0; match && i < ores.size(); ++i) {
+            match = std::fabs(ores[i].pos[0] - want[i].x) < 0.01f && std::fabs(ores[i].pos[2] - want[i].z) < 0.01f &&
+                    ores[i].by == engine::player::Survival::MarkBy::Script && ores[i].label == "Copper";
+            ds += num(" %.0f", std::hypot(want[i].x - hp[0], want[i].z - hp[2]));
+        }
+        check(g_talks_heard == heard0 + 1 && p2 == int(copper->lines.size()),
+              num("heard to its last line (%.0f presses)", p2));
+        check(match, num("%.0f copper nodes marked, the ones nearest him, as the script's (m:", double(ores.size())) + ds + ")");
+        check(g_surv.player_state(fid).get("told.hermit") != nullptr, "and he has told this character");
+        check(!g_surv.remove_player_mark(fid, ores.empty() ? 0u : ores[0].id), "the player cannot remove a mark he gave");
+
+        // D4. After that: `again`, and nothing new.
+        pick_up();
+        check(talk_open() && g_talk.id == "hermit_again", "spoken to again: the short answer (" + g_talk.id + ")");
+        hear_out();
+        check(ore_marks().size() == ores.size(), "and no more marks");
+
+        // D5. Nobody touches him.
+        const float h0 = hm ? hm->health : -1.0f;
+        const int axe = g_items.find("axe");
+        float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+        const float dir[3] = {fwd[0], -0.25f, fwd[2]};
+        const bool struck = axe >= 0 && swing_at_creature(eye, dir, g_items[axe].tool);
+        hm = g_creatures.find_live(hermit);
+        const float h1 = hm ? hm->health : -1.0f;
+        check(!struck && hm && h1 == h0, num("an axe swung at him takes nothing (health %.0f -> %.0f)", h0, h1));
+        // ... and that is the FLAG, not a swing that missed: the same swing
+        // with him made an ordinary creature for a moment does land.
+        if (hk >= 0) {
+            g_creature_table.kinds[size_t(hk)].npc = false;
+            const bool struck2 = axe >= 0 && swing_at_creature(eye, dir, g_items[axe].tool);
+            g_creature_table.kinds[size_t(hk)].npc = true;
+            hm = g_creatures.find_live(hermit);
+            const float h2 = hm ? hm->health : -1.0f;
+            check(struck2 && h2 < h1, num("the control: not an npc, the same swing lands (%.0f -> %.0f)", h1, h2));
+            if (engine::mobs::Mob* hw = g_creatures.find_live(hermit)) hw->health = h0;
+        }
+        const int sheep = g_creature_table.find("amalthea"), goat = g_creature_table.find("goat"),
+                  mimic = g_creature_table.find("mimic");
+        check(sheep >= 0 && goat >= 0 && mimic >= 0 && !g_creature_table.fears(sheep, hk) &&
+                  g_creature_table.fears(sheep, mimic) && !g_creature_table.hunts(goat, hk) &&
+                  g_creature_table.hunts(goat, mimic),
+              "the sheep fear `any` and the goat hunts the mimic -- and neither means him");
+
+        // D6. What he told is the character's, through a save; and per world.
+        const std::string cp = root + "/told.txt";
+        std::string e;
+        g_surv.save(cp.c_str(), e);
+        g_surv.new_character();
+        g_surv.load(cp.c_str(), e);
+        pick_up();
+        check(talk_open() && g_talk.id == "hermit_again", "after a save and a load he still knows he told them");
+        hear_out();
+        g_surv.new_character();
+        g_surv.give(horn, 1);
+        pick_up();
+        check(talk_open() && g_talk.id == "hermit_copper", "a new character (with a pick) is told afresh");
+        hear_out();
+        g_creatures.kill(hermit);
+    }
+    g_captured = was_cap;
+    g_paused = was_pause;
+    g_walk = was_walk;
+    std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
 int run_boss_test() {
     std::remove("build/boss_test.txt");
     FILE* f = std::fopen("build/boss_test.txt", "w");
@@ -18979,13 +19553,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool map_mode = hl.find("--map-test") != std::string::npos;
     // --boss-test (ADR-015 phase 6): the tier-1 loop, end to end.
     const bool boss_mode = hl.find("--boss-test") != std::string::npos;
+    // --guide-test (ADR-022 phase 1): dialogue, player state, the hermit.
+    const bool guide_mode = hl.find("--guide-test") != std::string::npos;
     // --map-reveal: the whole map shown, as map.json's reveal_all does.
     g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
     // --session-test: the main menu's session, saves and the death.
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
-    const bool headless = session_mode || session_carry || boss_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || dive_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -20143,6 +20719,33 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             }
                         }
                     publish_creatures(1.0f / 30.0f, from);
+                }
+            }
+        }
+
+        // --talk <conversation> [line] (ADR-022): a conversation open in the
+        // still -- spoken by the nearest npc in shot (put one there with
+        // --creature hermit 2.5), else at the camera -- on its 1-based line.
+        // With --ui "dialogue.update(false)" the panel is drawn.
+        {
+            const std::string cl = cmdline ? cmdline : "";
+            const size_t tp = cl.find("--talk ");
+            if (tp != std::string::npos) {
+                char cid[64] = {};
+                int line = 1;
+                if (std::sscanf(cl.c_str() + tp + 7, "%63s %d", cid, &line) >= 1) {
+                    float at[3] = {g_camera.x, g_camera.y, g_camera.z};
+                    uint32_t who = 0;
+                    float bd = 1e30f;
+                    if (g_creatures_ok)
+                        for (const engine::mobs::Mob& m : g_creatures.live()) {
+                            if (!g_creature_table.kinds[size_t(m.kind)].npc) continue;
+                            const float d = std::hypot(m.pos[0] - at[0], m.pos[2] - at[2]);
+                            if (d < bd) { bd = d; who = m.id; }
+                        }
+                    std::string why;
+                    if (!talk_start(1, cid, who, at, why)) std::fprintf(stderr, "--talk: %s\n", why.c_str());
+                    for (int i = 1; i < line && talk_open(); ++i) talk_next();
                 }
             }
         }
@@ -25748,6 +26351,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (reload_mode) {
         const int r = run_reload_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (guide_mode) {
+        const int r = run_guide_test();
+        g_progress.shutdown();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -35401,6 +36015,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         cpu.lap("drops, corpses, gore");
         build_frame(float(dt));
         station_frame();
+        talk_frame();
         cpu.lap("building (ghost, lights, fuel)");
         for (const engine::TreeFelling::Impact& im : g_felling.impacts())
             if (im.felled) hud_say("Timber! -- it took another down with it");

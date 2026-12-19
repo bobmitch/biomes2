@@ -3354,3 +3354,26 @@ run in three at v48 with nothing changed between the runs: whether the half
 has fully settled when the second starts is the physics' own run-to-run
 variance. The fix is to wait for `rest_body` (or a speed under the roll
 threshold) before the second is timed, rather than a fixed delay.
+
+## ADR-022 phase 1: talking (built 2026-12-19; what is left)
+
+- **Nothing spawns the hermit yet.** Phase 2's site (v50) and prefab hut do;
+  until then he is put down by `--shot ... --creature hermit` or a test, so
+  the conversation has not been PLAYED, only driven through E headlessly.
+- **No choices.** A conversation is lines, start to finish; the hermit's
+  two answers are two conversations. Choices wait until one is needed.
+- **The lines are placeholders** (dialogue.json says so): the eagle's and
+  the hermit's voices are Mitch's to write.
+- **An npc's death is not impossible, only unreached**: no blow lands, but
+  anything that sets health directly (a script, a future fall or fire)
+  could still kill him. Nothing does today.
+
+## `--wildlife-test` W13 "the splats are in the picture" fails at HEAD (found 2026-12-19)
+
+Red on the last commit before ADR-022 phase 1 (5e675e5), twice in a row:
+1,584 and 1,547 pixels a quarter darker with the splats against a drift
+floor of 715 and 718 -- the check wants more headroom over the floor than
+that. With phase 1 on top it read 3,455 vs 2,591 and 1,949 vs 1,727, so the
+floor itself moves a lot run to run. Every other W13 check passes (nine
+splats laid, on the ground). Probably the subject's framing on v49's ground,
+like the three tests `ded7f03` re-aimed; not looked into.

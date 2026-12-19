@@ -61,6 +61,11 @@ struct CreatureKind {
     };
     Attack attack;
     std::string script;                  // game/scripts/<script>
+    // A PERSON, not prey (ADR-022 decision 8): `npc: true` in its row. No
+    // blow of the player's, of a creature's or of a tree's touches it,
+    // nothing fears or hunts it by `any` or `foreign` (only by naming it),
+    // and E beside it talks (progression.h's on_npc_talk).
+    bool npc = false;
     // QUALITY STARS (ADR-017 decision 1): the most this kind may roll, of
     // the table's `stars` list. -1 is "as many as the list has"; the Satyr
     // Lord is 0 -- a boss is tuned as one row.

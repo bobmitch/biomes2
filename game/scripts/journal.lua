@@ -24,6 +24,7 @@ local TABS = {
 	{id = "build", label = "Built"},
 	{id = "combat", label = "Fights"},
 	{id = "death", label = "Deaths"},
+	{id = "dialogue", label = "Spoken"},
 	{id = "skills", label = "Skills"},
 }
 

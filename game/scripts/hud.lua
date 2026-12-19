@@ -228,13 +228,15 @@ local function update_plates()
 			local stars = ""
 			for _ = 1, c.stars do stars = stars .. '<img src="icon:ui.star"/>' end
 			local frac = math.max(0, math.min(1, c.health / math.max(c.max_health, 0.001)))
+			-- A person (ADR-022's npc) shows a name and nothing else.
+			local bar = c.npc and "" or string.format(
+				'<div class="pbar"><div class="pfill" style="width: %.0f%%;"></div></div>', frac * 100)
 			out[#out + 1] = string.format(
 				'<div class="plate" style="left: %.1f%%; top: %.1f%%;">' ..
-				'<div class="pname">%s</div>%s' ..
-				'<div class="pbar"><div class="pfill" style="width: %.0f%%;"></div></div></div>',
+				'<div class="pname">%s</div>%s%s</div>',
 				c.sx * 100, c.sy * 100, esc(c.name),
 				stars ~= "" and ('<div class="pstars">' .. stars .. '</div>') or "",
-				frac * 100)
+				bar)
 		end
 	end
 	set("plates", table.concat(out))

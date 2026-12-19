@@ -146,4 +146,65 @@ function P.on_item_received(item, count, player)
   end
 end
 
+-- TALKING (docs/adr-022-guide-and-hermit.md). E beside a creature whose row
+-- is an `npc` raises on_npc_talk; what it says is dialogue.json's, and
+-- WHICH conversation is decided here from its `npcs` row. Nothing happens
+-- in the world until a conversation is heard to its last line
+-- (on_dialogue_done): walk away mid-way and it reveals nothing.
+--
+-- What a person has been told is THEIRS and this world's (player_state, on
+-- the character): another character in the same world meets the hermit
+-- afresh.
+
+-- Which npc kind each player is talking to: the conversation is a moment and
+-- is not saved, so neither is this.
+local talking = {}
+
+-- Has this player ever held one of the items the row is earned by?
+local function earned(player, row)
+  for _, item in ipairs(row.earned_by or {}) do
+    if held(player, item) then return true end
+  end
+  return false
+end
+
+function P.on_npc_talk(kind, id, player, ev)
+  local row = dialogue.npc(kind)
+  if not row then
+    log("on_npc_talk: dialogue.json has no npc row for " .. kind)
+    return
+  end
+  local convo
+  if not earned(player, row) then
+    convo = row.rebuke
+  elseif player_state.get(player, "told." .. kind) then
+    convo = row.again
+  else
+    convo = row.first
+  end
+  if not convo then return end
+  local ok, why = dialogue.start(player, convo, {creature = id})
+  if ok then talking[player] = kind
+  else log("on_npc_talk " .. kind .. ": " .. tostring(why)) end
+end
+
+function P.on_dialogue_done(convo, player, ev)
+  local kind = talking[player]
+  talking[player] = nil
+  local row = kind and dialogue.npc(kind)
+  -- Only the conversation that tells (the row's `first`) changes anything.
+  if not row or row.first ~= convo then return end
+  if player_state.get(player, "told." .. kind) then return end
+  player_state.set(player, "told." .. kind, true)
+  local r = row.reveal
+  if not r then return end
+  -- The nodes nearest where HE stands, not where the player does.
+  local nodes = rocks.nearest(r.rock, ev, r.count or 3, r.max_m or 3000)
+  for _, n in ipairs(nodes) do
+    map.mark(n, r.label or "Ore", {player = player, kind = r.icon or "mark"})
+  end
+  log(string.format("%s told player %d of %d %s nodes", kind, player, #nodes, r.rock))
+  if #nodes == 0 then journal(player, "He knew of nothing near enough to tell you.") end
+end
+
 return P

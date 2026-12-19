@@ -291,6 +291,7 @@ if(BIOMES2_ENGINE)
     engine/mobs/minds.cpp
     engine/progress/world_state.cpp
     engine/progress/site_meanings.cpp
+    engine/progress/dialogue.cpp
     engine/progress/progression.cpp
     engine/save/saves.cpp
     engine/nav/nav_tile.cpp

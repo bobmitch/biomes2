@@ -10,6 +10,7 @@ const CatName kCats[] = {
     {JournalCat::Discovery, "discovery"}, {JournalCat::Build, "build"},
     {JournalCat::Death, "death"},       {JournalCat::Combat, "combat"},
     {JournalCat::Milestone, "milestone"},  {JournalCat::Skill, "skill"},
+    {JournalCat::Dialogue, "dialogue"},
 };
 }  // namespace
 

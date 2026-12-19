@@ -92,6 +92,9 @@ bool relates(const CreatureTable& t, const CreatureKind::Relation& r, int a, int
     for (int k : r.kinds)
         if (k == b) return true;
     if (a == b) return false;
+    // A person is feared or hunted only by name (ADR-022 decision 8): a
+    // wolf that hunts `any` does not go for the hermit.
+    if (t.kinds[size_t(b)].npc) return false;
     if (r.any) return true;
     if (r.foreign) {
         const int ha = t.kinds[size_t(a)].home, hb = t.kinds[size_t(b)].home;
@@ -258,6 +261,7 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             }
             if (e.has("was"))
                 for (const jsonlite::Value& w : e.array("was")) k.was.push_back(w.str);
+            if (e.has("npc")) k.npc = e.boolean("npc");
             if (e.has("max_stars")) {
                 k.max_stars = int(e.number("max_stars"));
                 if (k.max_stars < 0) throw std::runtime_error(k.id + ": max_stars >= 0");
