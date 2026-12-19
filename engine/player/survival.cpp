@@ -626,10 +626,16 @@ CraftResult Survival::craft(int recipe) {
     if (done != CraftResult::Ok) return done;
     // The equipped tool may have just been spent as an ingredient.
     fix_slots();
-    note_held(table_->find(d.item), true);   // making a thing is holding it
+    const int made = table_->find(d.item);
+    note_held(made, true);   // making a thing is holding it
     const std::string what = d.count > 1 ? d.name + " x" + std::to_string(d.count) : d.name;
     journal_.add(clock_, JournalCat::Craft, "Made " + what + ".", d.item, false);
     say("Made " + lower(what));
+    // ... and it ENTERED THE BAG, which the world hears as it hears a find
+    // or a Gift (on_item_received). It did not: a pick MADE at a workbench
+    // never asked for the eagle's hermit visit, because --guide-test handed
+    // its pick over with give() and so tested every path but the player's.
+    if (on_given_ && made >= 0) on_given_(made, d.count);
     return CraftResult::Ok;
 }
 

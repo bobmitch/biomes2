@@ -263,6 +263,13 @@ function P.on_session_start(player)
     if id then guide.visit(player, id) end
   end
   ask_guide(player, "first_morning")
+  -- A pick ALREADY held and the hermit not yet told of: the event that asks
+  -- for it is a moment, and a character can have passed it unheard (a pick
+  -- made before crafting raised on_item_received did exactly that).
+  local hermit = dialogue.npc("hermit")
+  for _, it in ipairs(hermit and hermit.earned_by or {}) do
+    if held(player, it) then ask_guide(player, "hermit") break end
+  end
 end
 
 -- A visit HEARD: the promise kept, and what it puts on the map.

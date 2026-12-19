@@ -17586,9 +17586,22 @@ int run_guide_test() {
 
         // G4. The pick: the hermit's visit. Ignored within follow_m he waits;
         // further, he follows and lands beside the player again.
+        // MADE as the player makes it -- at a workbench, through
+        // Survival::craft -- not handed over with give(): the first version
+        // of this check gave it, and a pick made at a bench never asked for
+        // the visit (found in play).
         const int horn = g_items.find("horn_pick");
-        g_surv.give(horn, 1);
-        check(g_guide.queued("hermit") && pstate("guide.pending.hermit"), "holding the horn pick asks for the hermit's visit");
+        const int r_horn = g_recipes.find("horn_pick");
+        g_surv.give(g_items.find("wood"), 5);
+        g_surv.give(g_items.find("satyr_horns"), 1);
+        g_surv.set_stations({{"workbench", 1}});
+        g_surv.set_at_station("workbench");
+        const engine::player::CraftResult made = r_horn >= 0 ? g_surv.craft(r_horn) : engine::player::CraftResult::NoRecipe;
+        g_surv.set_at_station("");
+        g_surv.set_stations({});
+        check(made == engine::player::CraftResult::Ok && g_guide.queued("hermit") && pstate("guide.pending.hermit"),
+              "MAKING the horn pick at a workbench asks for the hermit's visit (" +
+                  std::string(engine::player::Survival::craft_message(made)) + ")");
         // A still of him flaring in to land, and one perched: from the
         // player's own eye, as the window would draw it.
         auto shoot = [&](const char* path) {
@@ -17690,6 +17703,17 @@ int run_guide_test() {
         g_progress.session_start(1);
         check(g_guide.queued("after_satyr") && !g_guide.queued("first_morning"),
               "through a save, the next session asks for it again (and not the first morning, heard)");
+        // A save from before that fix: a pick held, the hermit's visit never
+        // asked for. The next session asks for it.
+        {
+            g_surv.player_state(fid).erase("guide.done.hermit");
+            g_surv.player_state(fid).erase("guide.pending.hermit");
+            g_guide.clear();
+            g_progress.session_start(1);
+            check(g_guide.queued("hermit") && g_guide.queued("after_satyr") && g_surv.held("horn_pick"),
+                  "a pick held and the hermit's visit never asked for (a save from before the fix): the next "
+                  "session asks for it, after the satyr's still open");
+        }
         if (roof_id) g_structures.remove(roof_id);
         build_world_changed();
         const float t_out = run(150.0f, perched);

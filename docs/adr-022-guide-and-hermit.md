@@ -450,4 +450,11 @@ Each phase leaves the game playable and has its own guard.
   progress is not saved (the promise is, and he comes again next session);
   the 'nearest open ground to wait on' the decision described is circling
   overhead instead.
+- **Found in play (2026-12-19): a pick MADE at a workbench never asked for
+  the hermit's visit.** `Survival::craft` marked the item held but never
+  raised `on_item_received`; G4 had handed its pick over with `give()`, so
+  it tested every path but the player's. Crafting now raises it, G4 crafts
+  at a bench (mutation-tested: 6 failures with the fix taken out), and
+  `on_session_start` also asks for the hermit's visit when a pick is already
+  held -- the event is a moment, and saves made before the fix had passed it.
 
