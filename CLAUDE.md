@@ -8143,6 +8143,43 @@ It was most of the cascades' flicker too: the close-floor `--shake 60` view
 went from 1.77-3.50 mean luma change a frame to 0.51-1.04 (RT's denoised
 shadow, before its removal, 0.76-0.95). Walking cost within noise.
 
+### Depth of field (Valheim's kind, 2026-12-19)
+
+`post.hlsl`'s DoF section; ON by default, strength 0.5 (chosen in play).
+Graphics options: "Depth of field", "Depth of field strength", "Nearest
+focus" (Valheim's own default, 50 m), "Furthest focus" (to 3000 m), all
+saved. Every headless still has it too, so `--no-dof` is the A/B; the tuning panel's "Depth of
+field" group has the focus time (0.3 s), the largest blur (2.5% of the
+height) and a fixed focus. Flags: `--dof`, `--dof-strength`, `--dof-min`,
+`--dof-max`, `--dof-focus <m>`, `--dof-max-blur`, `--no-dof`; `--post-debug
+8` paints the blur's share red and the focus band blue. Every shot report
+has a `depth of field:` line with the focus it chose.
+
+- **After TAA and the meter, in linear HDR**: `cs_dof_focus` (one group,
+  an 8 x 8 grid over the middle of the view, a geometric mean of the
+  depths, eased in log distance, into `u_expo[3]`, which the live readback
+  now copies too), `cs_dof_prefilter` and `cs_dof_bokeh` at half resolution,
+  and `ps_final` lays the result over the sharp image by the full-res
+  pixel's own radius. Heap `kDofSrv` / `kDofUav` (t18-19, u7-8).
+- **Far field only**: what is nearer than the focus stays sharp, as in
+  Valheim. The gather scales 61 taps to the pixel's OWN radius and keeps a
+  tap only where ITS radius reaches back, and the prefilter weights each of
+  its four pixels by its share of the largest radius -- so nothing in focus
+  haloes the blur behind it (checked on birch trunks against a blurred wood).
+- **The curve is Unity's built-in one, 1 - F/d, not a thin lens's**: the
+  horizon blurs by `strength` x 1% of the height whatever the focus. A
+  thin lens (1/F - 1/d) was built first and, focused on a hill 1 km off,
+  left every pixel under a quarter-pixel of blur -- Valheim's still softens
+  what lies beyond.
+- **The autofocus looks past the player**: `place_walk_camera` hands
+  `set_dof_ignore` the camera's distance + 0.8 m, since the camera looks at
+  the pivot over the head. A still (no walk) ignores nothing.
+- **Cost** at 3840 x 2160 in a wood focused at 35 m: the pass 0.38 ms, the
+  frame 9.45 -> 9.76 ms.
+- **Not done**: no near-field blur; the gather's per-pixel turn is fixed in
+  the screen (after TAA nothing would average a moving one); not yet played,
+  so the focus time and strength are first guesses.
+
 ### Light in physical units (ADR-004 L1)
 
 **Both targets hold radiance in nits.** Since L2 the light itself comes

@@ -17,6 +17,8 @@
 //   cs_exposure  -> the mean of its 10-90% band, adapted over time like an
 //                eye (faster into light than out of it), as an exposure that
 //                puts that mean at middle grey (ADR-004 L1).
+//   cs_dof_*     depth of field (optional; its own section below), into
+//                two half-res targets ps_final lays over the sharp image.
 //   ps_final     exposure, sharpen, then AgX (or a fitted ACES, for A/B) into
 //                the back buffer, which is UNORM: the tonemap's output is
 //                display-encoded already.
@@ -69,6 +71,13 @@ cbuffer PostConstants : register(b0) {
     float4 water_sun;
     float4 water_sky;
     float4 haze_shade;   // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
+    // Depth of field (the DoF section below). dof_a: x on; y the radius at
+    // the horizon, half-res pixels (coc = y (1 - F/d)); z, w the nearest and furthest
+    // focus, m. dof_b: x the focus's time constant, s; y ignore what is
+    // nearer than this, m (the player's own body); z the largest blur radius,
+    // half-res pixels; w a fixed focus distance, m (0 autofocus).
+    float4 dof_a;
+    float4 dof_b;
 };
 
 Texture2D<float>  g_depth   : register(t0);
@@ -88,15 +97,21 @@ Texture2D<float>  g_cloud_shadow : register(t14); // clouds.hlsl cs_shadow: the 
 Texture2D<float4> g_puddle  : register(t15); // scene_out.hlsli: standing water's sky reflection (rgb) and weight (a)
 Texture3D<float2> g_haze_shadow : register(t17); // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow (haze.hlsli)
 Texture3D<float>  g_fog_open : register(t16); // fog.hlsl: how much ground over the air darkens it, averaged along the ray
+Texture2D<float4> g_dof_half : register(t18); // depth of field: the half-res prefiltered scene (rgb), its blur radius (a)
+Texture2D<float4> g_dof_blur : register(t19); // ... the far field gathered (rgb), the blur radius (a)
 
 RWTexture2D<float>  u_ao    : register(u0);
 RWTexture2D<float4> u_scene : register(u1);
 RWTexture2D<float4> u_hist0 : register(u2);
 RWTexture2D<float4> u_hist1 : register(u3);
 RWTexture2D<float4> u_ssgi  : register(u6);   // cs_ssgi: irradiance (rgb, lux), distance from the camera (a)
+RWTexture2D<float4> u_dof_half : register(u7);   // cs_dof_prefilter
+RWTexture2D<float4> u_dof_blur : register(u8);   // cs_dof_bokeh
 RWStructuredBuffer<uint>   u_lumhist : register(u4);   // 256 bins
 // [0] (adapted log2 nits, exposure, EV100, this frame's target log2 nits)
 // [1] (low percentile nits, high percentile nits, pixels metered, 1 once valid)
+// [2] dark vision's; [3] the depth of field's focus (m, this frame's target m,
+// samples that saw something, 1 once valid) -- cs_dof_focus.
 RWStructuredBuffer<float4> u_expo    : register(u5);
 
 SamplerState g_linear : register(s0);
@@ -817,6 +832,153 @@ void cs_exposure(uint3 id : SV_DispatchThreadID) {
     u_expo[1] = float4(exp2(lo_log), exp2(hi_log), float(total), 1.0f);
 }
 
+// --- depth of field ----------------------------------------------------------
+//
+// Valheim's kind: an autofocus on what the view is looking at, never nearer
+// than dof_a.z or further than dof_a.w, and only what lies BEYOND the focus
+// blurs -- the near field (the player, the grass at their feet) stays sharp.
+// After TAA and the meter, in linear HDR, so a bright highlight spreads as a
+// bright disc and the blur is of a stable image.
+//
+//   cs_dof_focus      one group: the depth over a patch round the screen's
+//                     middle, skipping the player's own body, as a geometric
+//                     mean, eased towards over dof_b.x seconds (u_expo[3]).
+//   cs_dof_prefilter  half resolution: four pixels to one, each weighted by
+//                     its share of the largest blur (a sharp foreground pixel
+//                     must not be smeared into the background behind it) and
+//                     by Karis's 1 / (1 + luma) (one sunlit texel must not
+//                     become a flickering disc).
+//   cs_dof_bokeh      half resolution: a disc of 61 taps scaled by the pixel's
+//                     OWN blur radius, each kept only where its own radius
+//                     reaches back -- so nothing in focus bleeds into the blur.
+//   ps_final          a tent over the gathered result, laid over the sharp
+//                     image by the full-resolution pixel's own radius.
+//
+// The radius is Unity's built-in depth of field's, which is what Valheim
+// shipped on: proportional to 1 - F/d, nothing at the focus, half at twice
+// it, all of dof_a.y at the horizon WHATEVER the focus. A thin lens goes as
+// 1/F - 1/d instead, and was tried first: focused on a hill a kilometre off
+// it left every pixel under a quarter of a pixel's blur, where Valheim still
+// softens what lies beyond -- a far focus there is not a deep one.
+
+float dof_focus() {
+    return u_expo[3].w > 0.5f ? u_expo[3].x : dof_a.z;
+}
+
+// The blur radius in half-resolution pixels of a surface at depth z.
+float dof_coc(float z, float focus) {
+    const float inv_d = z >= 1.0f ? 0.0f : 1.0f / linear_depth(z);
+    return min(dof_a.y * max(1.0f - focus * inv_d, 0.0f), dof_b.z);
+}
+
+groupshared float gs_dof_log[64];
+groupshared float gs_dof_n[64];
+
+[numthreads(64, 1, 1)]
+void cs_dof_focus(uint3 id : SV_DispatchThreadID) {
+    // An 8 x 8 grid over the middle 6% of the width and 8% of the height:
+    // the crosshair and what is round it, so one blade of grass in front of
+    // it does not decide.
+    const uint gx = id.x & 7u, gy = id.x >> 3;
+    const float2 f = (float2(gx, gy) + 0.5f) / 8.0f - 0.5f;
+    const float2 uv = 0.5f + f * float2(0.06f, 0.08f);
+    const int2 p = clamp(int2(uv * float2(width, height)), int2(0, 0), int2(width - 1, height - 1));
+    const float z = g_depth[p];
+    const float d = z >= 1.0f ? dof_a.w : linear_depth(z);
+    const bool keep = d >= dof_b.y;
+    gs_dof_log[id.x] = keep ? log(clamp(d, dof_a.z, dof_a.w)) : 0.0f;
+    gs_dof_n[id.x] = keep ? 1.0f : 0.0f;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint s = 32u; s > 0u; s >>= 1) {
+        if (id.x < s) {
+            gs_dof_log[id.x] += gs_dof_log[id.x + s];
+            gs_dof_n[id.x] += gs_dof_n[id.x + s];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (id.x != 0u) return;
+    const float4 prev = u_expo[3];
+    const bool valid = prev.w > 0.5f;
+    const float n = gs_dof_n[0];
+    // Nothing but the player in view: keep looking where we were.
+    float target = n > 0.0f ? exp(gs_dof_log[0] / n) : (valid ? prev.y : dof_a.z);
+    if (dof_b.w > 0.0f) target = dof_b.w;
+    target = clamp(target, dof_a.z, dof_a.w);
+    float focus = target;
+    if (valid && (expo_flags & 1u) == 0u) {
+        // Eased in log distance, the same at any frame rate: 50 m to 500 m
+        // takes as long as 5 m to 50 m, which is how a pull of focus reads.
+        const float k = 1.0f - exp(-dt / max(dof_b.x, 1e-3f));
+        focus = exp(log(clamp(prev.x, dof_a.z, dof_a.w)) + (log(target) - log(clamp(prev.x, dof_a.z, dof_a.w))) * k);
+    }
+    u_expo[3] = float4(focus, target, n, 1.0f);
+}
+
+float dof_karis(float3 c) {
+    return 1.0f / (1.0f + dot(c, float3(0.2126f, 0.7152f, 0.0722f)) * u_expo[0].y);
+}
+
+[numthreads(8, 8, 1)]
+void cs_dof_prefilter(uint3 id : SV_DispatchThreadID) {
+    const uint hw = (width + 1u) / 2u, hh = (height + 1u) / 2u;
+    if (id.x >= hw || id.y >= hh) return;
+    const float focus = dof_focus();
+    float3 c[4];
+    float r[4];
+    float rmax = 0.0f;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const int2 p = min(int2(id.xy) * 2 + int2(k & 1, k >> 1), int2(width - 1, height - 1));
+        const float4 s = metered(p);
+        c[k] = max(s.rgb, 0.0f);
+        r[k] = s.a > 0.5f ? dof_coc(g_depth[p], focus) : 0.0f;
+        rmax = max(rmax, r[k]);
+    }
+    float3 acc = 0.0f;
+    float wsum = 0.0f;
+    [unroll] for (int j = 0; j < 4; ++j) {
+        const float share = rmax > 0.01f ? smoothstep(0.0f, 1.0f, r[j] / rmax) : 1.0f;
+        const float w = dof_karis(c[j]) * max(share, 1e-3f);
+        acc += c[j] * w;
+        wsum += w;
+    }
+    u_dof_half[id.xy] = float4(acc / wsum, rmax);
+}
+
+[numthreads(8, 8, 1)]
+void cs_dof_bokeh(uint3 id : SV_DispatchThreadID) {
+    const uint hw = (width + 1u) / 2u, hh = (height + 1u) / 2u;
+    if (id.x >= hw || id.y >= hh) return;
+    const float4 c0 = g_dof_half[id.xy];
+    const float r0 = c0.a;
+    if (r0 < 0.5f) { u_dof_blur[id.xy] = c0; return; }
+    const float2 hinv = 1.0f / float2(hw, hh);
+    const float2 uv0 = (float2(id.xy) + 0.5f) * hinv;
+    // Each pixel turns the pattern its own (fixed) way: the rings' spacing
+    // shows as ghosts of a bright edge otherwise. Fixed, not per frame --
+    // this is after TAA, so nothing would average a moving pattern.
+    const float rot = ign(float2(id.xy)) * 6.2831853f;
+    float3 acc = c0.rgb;
+    float wsum = 1.0f;
+    [loop] for (int ring = 1; ring <= 4; ++ring) {
+        const int n = ring * 6;
+        const float rad = r0 * float(ring) / 4.0f;
+        const float a0 = rot + (ring & 1) * 3.14159265f / float(n);
+        [loop] for (int i = 0; i < n; ++i) {
+            float sa, ca;
+            sincos(a0 + 6.2831853f * float(i) / float(n), sa, ca);
+            const float2 off = float2(ca, sa) * rad;
+            const float4 s = g_dof_half.SampleLevel(g_point, uv0 + off * hinv, 0);
+            // Scatter as gather: the tap's colour reaches here only if its
+            // own disc is this wide. A surface in focus has none and gives
+            // nothing, so the sharp foreground never haloes the blur.
+            const float w = saturate(s.a - rad + 1.0f);
+            acc += s.rgb * w;
+            wsum += w;
+        }
+    }
+    u_dof_blur[id.xy] = float4(acc / wsum, r0);
+}
+
 // --- final --------------------------------------------------------------------
 
 struct FsOut { float4 pos : SV_Position; };
@@ -922,6 +1084,31 @@ float4 ps_final(FsOut i) : SV_Target {
         const float3 mx = max(c, max(max(n, s), max(e, w)));
         const float3 mean = 0.25f * (n + s + e + w);
         o = clamp(c + (c - mean) * sharpen, mn, mx);
+    }
+    if (dof_a.x > 0.5f) {
+        // The gathered far field, through a tent of four bilinear taps (a
+        // 3 x 3 at half resolution: the rings' last grain), laid over the
+        // sharp image by THIS pixel's radius, so an edge in focus stays a
+        // full-resolution edge however blurred the half-res texel behind it.
+        const float r = dof_coc(g_depth[p], dof_focus());
+        const float blend = smoothstep(0.25f, 1.0f, r);
+        if (blend > 0.0f) {
+            const float2 hs = 1.0f / float2((width + 1u) / 2u, (height + 1u) / 2u);
+            const float2 uv = (float2(p) + 0.5f) * inv_size;
+            const float3 b = 0.25f * (g_dof_blur.SampleLevel(g_linear, uv + float2(-0.5f, -0.5f) * hs, 0).rgb +
+                                      g_dof_blur.SampleLevel(g_linear, uv + float2(0.5f, -0.5f) * hs, 0).rgb +
+                                      g_dof_blur.SampleLevel(g_linear, uv + float2(-0.5f, 0.5f) * hs, 0).rgb +
+                                      g_dof_blur.SampleLevel(g_linear, uv + float2(0.5f, 0.5f) * hs, 0).rgb);
+            o = lerp(o, b, blend);
+        }
+        // --post-debug 8: red the blur's share, green the radius over its
+        // cap, blue where the focus is (within 10% of it).
+        if (debug == 8.0f) {
+            const float z = g_depth[p];
+            const float d = z >= 1.0f ? 1e9f : linear_depth(z);
+            const float near_focus = 1.0f - smoothstep(0.0f, 0.1f, abs(d / dof_focus() - 1.0f));
+            return float4(blend, r / max(dof_b.z, 1e-3f), near_focus, 1.0f);
+        }
     }
     o = max(o, 0.0f);
     if (tonemap == 0u) return float4(tonemap_raw(o), 1.0f);

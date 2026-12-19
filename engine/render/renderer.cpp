@@ -139,7 +139,11 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // adr-013 phase 3), baked at startup: two RGBA8 cards read by
            // the translucent pass's own table at t6 and t7.
            kSixwaySrv = kFogOpenUav + 9,
-           kHeapSlots = kFogOpenUav + 11;
+           // [+11, +12] the depth of field's half-res targets as SRVs (t18,
+           // t19 in the post table), [+13, +14] the same as UAVs (u7, u8,
+           // a second range of the post chain's u6 table).
+           kDofSrv = kFogOpenUav + 11, kDofUav = kFogOpenUav + 13,
+           kHeapSlots = kFogOpenUav + 15;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -305,8 +309,10 @@ struct PostConstants {
     float dark[4];         // dark vision's display floor: lift, threshold nits, on; the player's brightness
     float water[3][4];     // under the sea (cs_underwater): extinction + eye under; sun's in-scatter + sea level; sky's
     float haze_shade[4];   // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
+    float dof_a[4];        // depth of field: on; the lens (half-res px x m); nearest, furthest focus (m)
+    float dof_b[4];        // ... focus time constant (s); ignore nearer than (m); largest radius (half-res px); fixed focus (m, 0 auto)
 };
-static_assert(sizeof(PostConstants) == 608, "PostConstants must match post.hlsl");
+static_assert(sizeof(PostConstants) == 640, "PostConstants must match post.hlsl");
 
 // Matches cbuffer FogConstants in fog.hlsl.
 struct FogConstants {
@@ -4274,6 +4280,10 @@ bool Renderer::create_post_targets(std::string& error) {
         !tex(depth_copy_, w, h, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, read, nullptr) ||
         !tex(ao_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R8_UNORM, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
         !tex(ssgi_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav, read, nullptr) ||
+        !tex(dof_half_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav,
+             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
+        !tex(dof_blur_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav,
+             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
         !tex(history_[0], w, h, kSceneFormat, uav, read, nullptr) ||
         !tex(history_[1], w, h, kSceneFormat, uav, read, nullptr)) {
         error = "post targets";
@@ -4325,6 +4335,10 @@ bool Renderer::create_post_targets(std::string& error) {
     srv(ssgi_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 45);
     uavd(ssgi_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 46);
     ssgi_valid_ = false;
+    srv(dof_half_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, kDofSrv);
+    srv(dof_blur_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, kDofSrv + 1);
+    uavd(dof_half_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, kDofUav);
+    uavd(dof_blur_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, kDofUav + 1);
     uavd(scene_.Get(), kSceneFormat, 13);
     uavd(history_[0].Get(), kSceneFormat, 14);
     uavd(history_[1].Get(), kSceneFormat, 15);
@@ -4339,7 +4353,12 @@ bool Renderer::create_post_pipelines(std::string& error) {
         sr.NumDescriptors = 9;
         // t9, the mist's integrated volume, sits at heap [32]: 29 past the
         // table's start at [3].
-        D3D12_DESCRIPTOR_RANGE sr2[8] = {sr, {}, {}, {}, {}, {}, {}, {}};
+        D3D12_DESCRIPTOR_RANGE sr2[9] = {sr, {}, {}, {}, {}, {}, {}, {}, {}};
+        // t18..t19, the depth of field's half-res targets.
+        sr2[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[8].NumDescriptors = 2;
+        sr2[8].BaseShaderRegister = 18;
+        sr2[8].OffsetInDescriptorsFromTableStart = kDofSrv - 3;
         // t17, the haze's terrain shadow (atmosphere.hlsl's u_hs, haze.hlsli).
         sr2[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr2[7].NumDescriptors = 1;
@@ -4377,14 +4396,19 @@ bool Renderer::create_post_pipelines(std::string& error) {
         D3D12_DESCRIPTOR_RANGE ur = {};
         ur.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ur.NumDescriptors = 4;
-        D3D12_DESCRIPTOR_RANGE ur6 = {};
-        ur6.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ur6.NumDescriptors = 1;
-        ur6.BaseShaderRegister = 6;
+        D3D12_DESCRIPTOR_RANGE ur6[2] = {};
+        ur6[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur6[0].NumDescriptors = 1;
+        ur6[0].BaseShaderRegister = 6;
+        // u7..u8, the depth of field's half-res targets, in the same table.
+        ur6[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur6[1].NumDescriptors = 2;
+        ur6[1].BaseShaderRegister = 7;
+        ur6[1].OffsetInDescriptorsFromTableStart = kDofUav - 46;
         D3D12_ROOT_PARAMETER p[6] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[1].DescriptorTable.NumDescriptorRanges = 8;
+        p[1].DescriptorTable.NumDescriptorRanges = 9;
         p[1].DescriptorTable.pDescriptorRanges = sr2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[2].DescriptorTable.NumDescriptorRanges = 1;
@@ -4397,8 +4421,8 @@ bool Renderer::create_post_pipelines(std::string& error) {
         p[4].Descriptor.ShaderRegister = 5;
         // The screen-space bounce's output (L6), u6 at heap [46].
         p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[5].DescriptorTable.NumDescriptorRanges = 1;
-        p[5].DescriptorTable.pDescriptorRanges = &ur6;
+        p[5].DescriptorTable.NumDescriptorRanges = 2;
+        p[5].DescriptorTable.pDescriptorRanges = ur6;
         for (int k = 0; k < 6; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss[3] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -4427,7 +4451,7 @@ bool Renderer::create_post_pipelines(std::string& error) {
             up.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC bd = {};
             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-            bd.Width = 768;   // PostConstants, 592 bytes
+            bd.Width = 768;   // PostConstants, 640 bytes
             bd.Height = 1;
             bd.DepthOrArraySize = 1;
             bd.MipLevels = 1;
@@ -4447,8 +4471,9 @@ bool Renderer::create_post_pipelines(std::string& error) {
             D3D12_RESOURCE_DESC bd = {};
             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
             // The exposure state: [0] adapted, exposure, EV100, target; [1] the
-            // meter's band; [2] the light the eye last adapted to (dark vision).
-            bd.Width = k == 0 ? 256 * 4 : 3 * 16;
+            // meter's band; [2] the light the eye last adapted to (dark vision);
+            // [3] the depth of field's focus (cs_dof_focus).
+            bd.Width = k == 0 ? 256 * 4 : 4 * 16;
             bd.Height = 1;
             bd.DepthOrArraySize = 1;
             bd.MipLevels = 1;
@@ -4478,11 +4503,12 @@ bool Renderer::create_post_pipelines(std::string& error) {
         }
     }
     const char* kPost = "engine/render/shaders/post.hlsl";
-    const char* cs_e[8] = {"cs_ao", "cs_composite", "cs_taa", "cs_hist_clear", "cs_histogram", "cs_exposure", "cs_ssgi",
-                           "cs_underwater"};
-    ComPtr<ID3D12PipelineState>* cs_o[8] = {&ao_pso_, &composite_pso_, &taa_pso_,
-                                            &hist_clear_pso_, &hist_pso_, &expo_pso_, &ssgi_pso_, &underwater_pso_};
-    for (int k = 0; k < 8; ++k) {
+    const char* cs_e[11] = {"cs_ao", "cs_composite", "cs_taa", "cs_hist_clear", "cs_histogram", "cs_exposure", "cs_ssgi",
+                            "cs_underwater", "cs_dof_focus", "cs_dof_prefilter", "cs_dof_bokeh"};
+    ComPtr<ID3D12PipelineState>* cs_o[11] = {&ao_pso_, &composite_pso_, &taa_pso_,
+                                             &hist_clear_pso_, &hist_pso_, &expo_pso_, &ssgi_pso_, &underwater_pso_,
+                                             &dof_focus_pso_, &dof_prefilter_pso_, &dof_bokeh_pso_};
+    for (int k = 0; k < 11; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader(kPost, cs_e[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -5031,6 +5057,21 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     pc.expo_flags = (exposure_snap_ ? 1u : 0u) | (strike_.active ? 2u : 0u);
     pc.agx_saturation = agx_saturation_;
     pc.agx_power = agx_power_;
+    // Depth of field. Strength 1 puts the horizon's blur at 1% of the
+    // screen's height, in half-res pixels; the blur goes as 1 - F/d (dof_coc).
+    const bool dof = dof_.on && !wire && dof_.strength > 0.0f;
+    {
+        const float min_f = (std::max)(dof_.min_focus, 0.5f);
+        const float max_f = (std::max)(dof_.max_focus, min_f);
+        pc.dof_a[0] = dof ? 1.0f : 0.0f;
+        pc.dof_a[1] = dof_.strength * 0.01f * 0.5f * float(height_);
+        pc.dof_a[2] = min_f;
+        pc.dof_a[3] = max_f;
+        pc.dof_b[0] = dof_.focus_time;
+        pc.dof_b[1] = dof_ignore_;
+        pc.dof_b[2] = (std::max)(dof_.max_blur * 0.5f * float(height_), 1.0f);
+        pc.dof_b[3] = dof_.fixed_focus;
+    }
     std::memcpy(post_cb_cpu_[frame_], &pc, sizeof pc);
 
     const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
@@ -5181,6 +5222,23 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     cmd_->SetPipelineState(expo_pso_.Get());
     cmd_->Dispatch(1, 1, 1);
     uavb(expo_.Get());
+    prof_.mark(cmd_.Get(), "exposure");
+    // Depth of field, after the meter (the prefilter weights by the exposed
+    // luminance): the focus, then the half-res prefilter and gather, which
+    // ps_final lays over the sharp image.
+    if (dof) {
+        cmd_->SetPipelineState(dof_focus_pso_.Get());
+        cmd_->Dispatch(1, 1, 1);
+        uavb(expo_.Get());
+        const UINT hgx = ((width_ + 1) / 2 + 7) / 8, hgy = ((height_ + 1) / 2 + 7) / 8;
+        cmd_->SetPipelineState(dof_prefilter_pso_.Get());
+        cmd_->Dispatch(hgx, hgy, 1);
+        tr(dof_half_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+        cmd_->SetPipelineState(dof_bokeh_pso_.Get());
+        cmd_->Dispatch(hgx, hgy, 1);
+        tr(dof_blur_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+        prof_.mark(cmd_.Get(), "depth of field");
+    }
     // This frame's exposure state into its readback slot (live_exposure).
     if (expo_live_rb_[frame_]) {
         D3D12_RESOURCE_BARRIER eb = {};
@@ -5190,7 +5248,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         eb.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         eb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
         cmd_->ResourceBarrier(1, &eb);
-        cmd_->CopyBufferRegion(expo_live_rb_[frame_].Get(), 0, expo_.Get(), 0, 32);
+        cmd_->CopyBufferRegion(expo_live_rb_[frame_].Get(), 0, expo_.Get(), 0, 64);
         eb.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
         eb.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         cmd_->ResourceBarrier(1, &eb);
@@ -5216,6 +5274,10 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     cmd_->DrawInstanced(3, 1, 0, 0);
 
     // Back to where the next frame starts.
+    if (dof) {
+        tr(dof_half_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        tr(dof_blur_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
     tr(sky_view_tex_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     tr(ap_tex_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     tr(hs_tex_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -6744,13 +6806,13 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
     ComPtr<ID3D12Resource> meter_rb;
     {
         D3D12_RESOURCE_DESC mb = bd;
-        mb.Width = 256 * 4 + 2 * 16;
+        mb.Width = 256 * 4 + 4 * 16;
         hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &mb, D3D12_RESOURCE_STATE_COPY_DEST,
                                               nullptr, IID_PPV_ARGS(&meter_rb));
         if (FAILED(hr)) { error = hr_text("CreateCommittedResource (meter readback)", hr); return false; }
         ID3D12Resource* src_m[2] = {lumhist_.Get(), expo_.Get()};
         const UINT64 off[2] = {0, 256 * 4};
-        const UINT64 len[2] = {256 * 4, 2 * 16};
+        const UINT64 len[2] = {256 * 4, 4 * 16};
         for (int k = 0; k < 2; ++k) {
             D3D12_RESOURCE_BARRIER t = {};
             t.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -6899,6 +6961,9 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
             exposure_report_.hi_nits = st[5];
             exposure_report_.metered = st[6];
             exposure_report_.valid = st[7] > 0.5f;
+            exposure_report_.dof_focus = st[12];
+            exposure_report_.dof_target = st[13];
+            exposure_report_.dof_samples = st[14];
             meter_rb->Unmap(0, &none);
         }
     }

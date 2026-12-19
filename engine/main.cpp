@@ -796,6 +796,7 @@ void place_walk_camera(float dt) {
         g_camera.y = g_feet[1] + kEyeAboveFeet - stance_drop;
         g_camera.z = g_feet[2];
         g_cam_dist_now = 0.0f;
+        g_renderer.set_dof_ignore(0.0f);
         return;
     }
     float fwd[3], right[3], up[3];
@@ -822,6 +823,9 @@ void place_walk_camera(float dt) {
     g_camera.x = pivot[0] + back[0] * g_cam_dist_now;
     g_camera.y = pivot[1] + back[1] * g_cam_dist_now;
     g_camera.z = pivot[2] + back[2] * g_cam_dist_now;
+    // The depth of field's autofocus looks past the player's own body: the
+    // camera looks at the pivot, so the head is in the middle of the view.
+    g_renderer.set_dof_ignore(g_cam_dist_now + 0.8f);
 }
 
 // Where a swing of the axe comes from: the eye in first person, the head
@@ -7392,6 +7396,32 @@ void register_tunables() {
     choice("shadow_quality", G, "Shadow resolution",
            {"Low (64 MB)", "Medium (256 MB)", "High (256 MB)", "Very high (576 MB)", "Ultra (1024 MB)"},
            [&] { return R.shadow_quality(); }, [&](float v) { R.set_shadow_quality(v); });
+    // Depth of field (Valheim's kind: the view focuses on what it looks at,
+    // and what lies beyond blurs). The focus never comes nearer than the
+    // first distance or goes further than the second.
+    toggle("dof", G, "Depth of field", [&] { return R.depth_of_field().on; },
+           [&](bool b) { R.depth_of_field().on = b; });
+    range("dof_strength", G, "Depth of field strength", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.depth_of_field().strength; }, [&](float v) { R.depth_of_field().strength = v; });
+    range("dof_min", G, "Nearest focus", 1.0f, 500.0f, 1.0f, "m",
+          [&] { return R.depth_of_field().min_focus; },
+          [&](float v) {
+              R.depth_of_field().min_focus = v;
+              if (R.depth_of_field().max_focus < v) R.depth_of_field().max_focus = v;
+          });
+    range("dof_max", G, "Furthest focus", 10.0f, 3000.0f, 10.0f, "m",
+          [&] { return R.depth_of_field().max_focus; },
+          [&](float v) {
+              R.depth_of_field().max_focus = v;
+              if (R.depth_of_field().min_focus > v) R.depth_of_field().min_focus = v;
+          });
+    // ... and its finer dials, live in the tuning panel.
+    range("dof_focus_time", "Depth of field", "Focus time", 0.0f, 3.0f, 0.05f, "s",
+          [&] { return R.depth_of_field().focus_time; }, [&](float v) { R.depth_of_field().focus_time = v; });
+    range("dof_max_blur", "Depth of field", "Largest blur", 0.002f, 0.05f, 0.001f, "of height",
+          [&] { return R.depth_of_field().max_blur; }, [&](float v) { R.depth_of_field().max_blur = v; });
+    range("dof_fixed", "Depth of field", "Fixed focus (0 auto)", 0.0f, 3000.0f, 5.0f, "m",
+          [&] { return R.depth_of_field().fixed_focus; }, [&](float v) { R.depth_of_field().fixed_focus = v; });
 
     // Time.
     range("time", "Time", "Time of day", 0.0f, 24.0f, 0.05f, "h",
@@ -22039,6 +22069,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (asat != std::string::npos) g_renderer.set_agx_saturation(float(std::atof(c2.c_str() + asat + 9)));
         const size_t apow = c2.find("--agx-power");
         if (apow != std::string::npos) g_renderer.set_agx_power(float(std::atof(c2.c_str() + apow + 11)));
+        // Depth of field, on by default: --no-dof turns it off; --dof-strength,
+        // --dof-min and --dof-max (m), --dof-focus <m> a fixed focus,
+        // --dof-max-blur (a share of the height). Each value flag implies --dof.
+        {
+            engine::Renderer::DepthOfField& dof = g_renderer.depth_of_field();
+            auto dof_arg = [&](const char* key, float& out) {
+                const size_t at = c2.find(key);
+                if (at == std::string::npos) return;
+                out = float(std::atof(c2.c_str() + at + std::strlen(key)));
+                dof.on = true;
+            };
+            if (c2.find("--dof ") != std::string::npos ||
+                (c2.size() >= 5 && c2.compare(c2.size() - 5, 5, "--dof") == 0))
+                dof.on = true;
+            dof_arg("--dof-strength ", dof.strength);
+            dof_arg("--dof-min ", dof.min_focus);
+            dof_arg("--dof-max ", dof.max_focus);
+            dof_arg("--dof-focus ", dof.fixed_focus);
+            dof_arg("--dof-max-blur ", dof.max_blur);
+            if (c2.find("--no-dof") != std::string::npos) dof.on = false;
+        }
         const size_t pdb = c2.find("--post-debug");
         if (pdb != std::string::npos) g_renderer.set_post_debug(float(std::atof(c2.c_str() + pdb + 12)));
         const size_t fd = c2.find("--foliage-debug");
@@ -25291,6 +25342,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  g_renderer.outdoor_ev100(), g_renderer.build_cam_enclosure(),
                                  g_renderer.outdoor_ev100() - g_renderer.dark_vision().indoor_stops,
                                  g_renderer.dark_vision().indoor_stops);
+                    {
+                        const engine::Renderer::DepthOfField& dof = g_renderer.depth_of_field();
+                        if (dof.on)
+                            std::fprintf(f, "depth of field: on, focus %.1f m (target %.1f, %.0f of 64 samples past "
+                                            "the player), focus held to %.0f-%.0f m, strength %.2f, blur capped at "
+                                            "%.1f%% of the height%s\n",
+                                         er.dof_focus, er.dof_target, er.dof_samples, dof.min_focus, dof.max_focus,
+                                         dof.strength, dof.max_blur * 100.0f,
+                                         dof.fixed_focus > 0.0f ? " (fixed focus)" : "");
+                        else
+                            std::fprintf(f, "depth of field: off (--no-dof or the option)\n");
+                    }
                     std::fprintf(f, "fire by day: x%.4g on every flame, spark, ember and burning piece "
                                     "(--fire-day %.2f; 1 is as bright against the scene as beside a fire at night)\n",
                                  g_renderer.fire_gain(), g_renderer.fire_day());
@@ -38738,6 +38801,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // The camera follows the character after the mouse has turned it, so
         // the orbit never lags the look by a frame.
         if (g_walk && !g_paused) place_walk_camera(float(dt));
+        if (!g_walk) g_renderer.set_dof_ignore(0.0f);   // flying: no body in the view
         publish_character();
         cpu.lap("survival, camera, publish character");
 

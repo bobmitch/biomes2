@@ -872,6 +872,25 @@ public:
     const float* live_exposure() const { return live_expo_; }
     void set_tonemap(unsigned mode) { tonemap_ = mode; }
     unsigned tonemap() const { return tonemap_; }
+    // Depth of field (post.hlsl's DoF section), Valheim's kind: an autofocus
+    // on what the view looks at, held between `min_focus` and `max_focus`,
+    // and only what lies beyond the focus blurs. `strength` 1 blurs the
+    // horizon by 1% of the screen's height whatever the focus; the blur goes
+    // as 1 - F/d (Unity's built-in curve, Valheim's), half of it at twice the
+    // focus. The radius is capped at `max_blur` of the screen's height.
+    struct DepthOfField {
+        bool  on = true;
+        float strength = 0.5f;
+        float min_focus = 50.0f;     // m: Valheim's own default
+        float max_focus = 3000.0f;   // m
+        float focus_time = 0.3f;     // s, the focus's time constant
+        float max_blur = 0.025f;     // of the screen's height
+        float fixed_focus = 0.0f;    // m; 0 autofocus
+    };
+    DepthOfField& depth_of_field() { return dof_; }
+    // Nearer than this the autofocus does not look: the player's own body,
+    // between a third-person camera and what it is looking at. 0 none.
+    void set_dof_ignore(float m) { dof_ignore_ = m; }
     void set_agx_saturation(float s) { agx_saturation_ = s; }
     void set_agx_power(float p) { agx_power_ = p; }
     float agx_saturation() const { return agx_saturation_; }
@@ -1023,6 +1042,7 @@ public:
         bool  valid = false;
         float adapted_log2 = 0, exposure = 0, ev100 = 0, target_log2 = 0;
         float lo_nits = 0, hi_nits = 0, metered = 0;
+        float dof_focus = 0, dof_target = 0, dof_samples = 0;   // the depth of field's (u_expo[3])
         float log_min = -10.0f, log_max = 18.0f;
         std::vector<unsigned> bins;
     };
@@ -1371,6 +1391,11 @@ private:
     // ADR-006 stage 2: the water between the eye and everything, while the
     // eye is under the sea (post.hlsl cs_underwater; cam_under_ decides).
     ComPtr<ID3D12PipelineState> underwater_pso_;
+    // Depth of field: the focus, the half-res prefilter and the gather.
+    ComPtr<ID3D12PipelineState> dof_focus_pso_, dof_prefilter_pso_, dof_bokeh_pso_;
+    ComPtr<ID3D12Resource> dof_half_, dof_blur_;
+    DepthOfField dof_;
+    float dof_ignore_ = 0.0f;
     bool  cam_under_ = false;
     float cam_under_depth_ = 0.0f;   // metres of water over the eye
     ComPtr<ID3D12Resource> ssgi_;              // the screen-space bounce (L6): irradiance, distance
@@ -1564,7 +1589,7 @@ private:
     std::function<void()> capture_tick_;
     int capture_warm_ = 16;
     unsigned long long last_trample_tick_ = 0;
-    float live_expo_[8] = {};   // u_expo[0] (adapted, exposure, EV100, target) and [1] (the band in nits)
+    float live_expo_[16] = {};   // u_expo[0] (adapted, exposure, EV100, target), [1] (the band in nits), [2], [3] (the DoF focus)
     ComPtr<ID3D12Resource> expo_live_rb_[kFrameCount];
     void* expo_live_cpu_[kFrameCount] = {};
     void read_live_exposure(UINT slot);

@@ -66,6 +66,7 @@ local GROUPS = {
 	{"lightning", "Rain and lightning"},
 	{"TAA", "TAA"},
 	{"exposure", "Exposure and tonemap"},
+	{"depth of field", "Depth of field"},
 	{"scene clears", "Frame setup"},
 	{"UI", "UI and map"},
 }
