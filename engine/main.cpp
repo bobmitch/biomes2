@@ -22069,11 +22069,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (asat != std::string::npos) g_renderer.set_agx_saturation(float(std::atof(c2.c_str() + asat + 9)));
         const size_t apow = c2.find("--agx-power");
         if (apow != std::string::npos) g_renderer.set_agx_power(float(std::atof(c2.c_str() + apow + 11)));
-        // Depth of field, on by default: --no-dof turns it off; --dof-strength,
-        // --dof-min and --dof-max (m), --dof-focus <m> a fixed focus,
-        // --dof-max-blur (a share of the height). Each value flag implies --dof.
+        // Depth of field, on by default in the window and OFF in every headless
+        // mode: they measure other things, and an autofocus plus a blurred
+        // sky only adds drift to their pixel comparisons. --dof turns it on,
+        // --no-dof off; --dof-strength, --dof-min and --dof-max (m),
+        // --dof-focus <m> a fixed focus, --dof-max-blur (a share of the
+        // height). Each value flag implies --dof.
         {
             engine::Renderer::DepthOfField& dof = g_renderer.depth_of_field();
+            if (headless) dof.on = false;
             auto dof_arg = [&](const char* key, float& out) {
                 const size_t at = c2.find(key);
                 if (at == std::string::npos) return;
@@ -25352,7 +25356,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                          dof.strength, dof.max_blur * 100.0f,
                                          dof.fixed_focus > 0.0f ? " (fixed focus)" : "");
                         else
-                            std::fprintf(f, "depth of field: off (--no-dof or the option)\n");
+                            std::fprintf(f, "depth of field: off (headless default; --dof for a still as played)\n");
                     }
                     std::fprintf(f, "fire by day: x%.4g on every flame, spark, ember and burning piece "
                                     "(--fire-day %.2f; 1 is as bright against the scene as beside a fire at night)\n",

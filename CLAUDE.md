@@ -8148,7 +8148,9 @@ shadow, before its removal, 0.76-0.95). Walking cost within noise.
 `post.hlsl`'s DoF section; ON by default, strength 0.5 (chosen in play).
 Graphics options: "Depth of field", "Depth of field strength", "Nearest
 focus" (Valheim's own default, 50 m), "Furthest focus" (to 3000 m), all
-saved. Every headless still has it too, so `--no-dof` is the A/B; the tuning panel's "Depth of
+saved. **Every headless mode has it OFF** (they measure other things, and
+an autofocus and a blurred sky only add drift to their pixel comparisons);
+`--dof` puts it in a still, as the player sees it. The tuning panel's "Depth of
 field" group has the focus time (0.3 s), the largest blur (2.5% of the
 height) and a fixed focus. Flags: `--dof`, `--dof-strength`, `--dof-min`,
 `--dof-max`, `--dof-focus <m>`, `--dof-max-blur`, `--no-dof`; `--post-debug
