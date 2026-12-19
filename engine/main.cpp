@@ -10403,7 +10403,13 @@ int run_combat_test() {
             const float chest[3] = {player[0], player[1] + 1.1f, player[2]};
             const float from[3] = {player[0] + 3.0f, player[1] + 1.4f, player[2]};
             const float T0 = 0.5f;
-            const float vel[3] = {(chest[0] - from[0]) / T0, (chest[1] - from[1]) / T0 + 4.905f * T0,
+            // Aimed under the PHYSICS world's gravity, which is 22 m/s2
+            // (physics_world.cpp: a stylised fall), not 9.81: aimed for
+            // 9.81 the joint dropped to knee height by the time it reached
+            // the player, and only the flat ground at the old spawn let it
+            // skid into the body -- v49's rise in front of the feet caught
+            // it 0.5 m short.
+            const float vel[3] = {(chest[0] - from[0]) / T0, (chest[1] - from[1]) / T0 + 11.0f * T0,
                                   (chest[2] - from[2]) / T0};
             const float spin[3] = {0.0f, 3.0f, 0.0f};
             const int bag0 = mutton_in_bag();
@@ -10417,12 +10423,38 @@ int run_combat_test() {
             const uint32_t tid = DR.throw_out("raw_mutton", 1, from, vel, spin, g_surv.game_seconds());
             float t = 0.0f;
             bool gone = false;
+            float closest = 1.0e9f, closest_t = -1.0f, feet_moved = 0.0f;
+            float touch_t = -1.0f, touch_p[3] = {0, 0, 0}, last_free = 0.0f, first_air = -1.0f;
             for (; t < 2.0f && !gone; t += dt) {
                 tick();
                 gone = true;
-                for (const engine::Drops::Drop& d : DR.drops()) gone = gone && d.id != tid;
+                for (const engine::Drops::Drop& d : DR.drops()) {
+                    gone = gone && d.id != tid;
+                    if (d.id != tid) continue;
+                    // How near the joint came to the body's axis, for the report.
+                    const float dx = d.pos[0] - g_feet[0], dz = d.pos[2] - g_feet[2];
+                    const float dy = d.pos[1] < g_feet[1] ? g_feet[1] - d.pos[1]
+                                   : (d.pos[1] > g_feet[1] + 1.7f ? d.pos[1] - g_feet[1] - 1.7f : 0.0f);
+                    const float dd = std::sqrt(dx * dx + dz * dz + dy * dy);
+                    if (dd < closest) { closest = dd; closest_t = t; }
+                    if (touch_t < 0.0f && d.free_t < last_free) {
+                        touch_t = t;
+                        for (int k = 0; k < 3; ++k) touch_p[k] = d.pos[k] - player[k];
+                    }
+                    last_free = d.free_t;
+                    if (first_air < 0.0f && d.free_t >= 0.1f) first_air = t;
+                }
+                const float mx = g_feet[0] - player[0], my = g_feet[1] - player[1], mz = g_feet[2] - player[2];
+                feet_moved = (std::max)(feet_moved, std::sqrt(mx * mx + my * my + mz * mz));
             }
             g_skills_ok = skills_were;
+            std::fprintf(f, "      thrown from (%+.2f, %+.2f, %+.2f) off the feet; nearest the body's axis %.2f m at %.2f s; "
+                            "the feet moved up to %.2f m; on foot %d\n",
+                         from[0] - player[0], from[1] - player[1], from[2] - player[2], closest, closest_t,
+                         feet_moved, int(g_walk));
+            std::fprintf(f, "      first touched something at %.2f s at (%+.2f, %+.2f, %+.2f) off the feet; airborne from %.2f s; "
+                            "catch grace %.2f s\n", touch_t, touch_p[0], touch_p[1], touch_p[2], first_air,
+                         g_items.drops.catch_grace_s);
             std::snprintf(buf, sizeof buf,
                           "E3 a joint thrown at the player from 3 m is CAUGHT in the air at %.2f s: mutton in the bag "
                           "%d -> %d, catches %llu -> %llu",
@@ -11266,6 +11298,12 @@ int run_wildlife_test() {
                     const float yaw = std::atan2(fx, fz);
                     const float wr[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
                     const uint32_t w = g_structures.place(t_wall, wp, wr, 0.0);
+                    // ... and a second course on it. Seated in a dip with the
+                    // player on a hump (v49's ground), one 2 m wall topped
+                    // out under the head: the swing's upper rays went over it
+                    // to the sheep's neck. Two courses cover the whole fan.
+                    const float wp2[3] = {wp[0], wp[1] + 2.0f, wp[2]};
+                    const uint32_t w2 = g_structures.place(t_wall, wp2, wr, 0.0);
                     g_renderer.set_structures(&g_structures);
                     build_world_changed();
                     pose();
@@ -11277,10 +11315,15 @@ int run_wildlife_test() {
                     swing_at(at);
                     wq = g_structures.find(w);
                     const float wh1 = wq ? wq->health : -1.0f, h1 = health(s);
+                    std::fprintf(f, "      W11c heights over the feet: head %+.2f, the sheep's feet %+.2f and barrel %+.2f, "
+                                    "the wall %+.2f to %+.2f; %d targets\n",
+                                 head_y - player[1], (sm ? sm->pos[1] : 0.0f) - player[1], at[1] - player[1],
+                                 wp[1] - player[1], wp[1] + 4.0f - player[1], g_swing_stats.targets);
                     std::snprintf(buf, sizeof buf, "W11c a wall between: the sheep %.0f -> %.0f, the wall %.0f -> %.0f",
                                   h0, h1, wh0, wh1);
                     check(sm && wq && h1 == h0 && wh1 < wh0, buf);
                     g_structures.remove(w);
+                    g_structures.remove(w2);
                     build_world_changed();
                     swing_at(at);
                     std::snprintf(buf, sizeof buf, "W11c ... and with the wall gone the same swing takes it: %.0f -> %.0f",
@@ -11722,17 +11765,48 @@ int run_wildlife_test() {
                 // function of the field id, so a generator bump moves it, and
                 // v40's put this still in rain and mist that hid the blood.
                 g_renderer.weather().set_storm(0.0f);
+                g_renderer.weather().set_wind(0.0f);   // still air: the dapples under the wood hold still
                 const bool fol = g_renderer.foliage_on();
                 g_renderer.set_foliage(false);
                 g_renderer.set_splats(false);
+                // ... and the particles frozen for the three shutters, as
+                // --fell freezes its own: nothing in the air moves between
+                // them; and the shadow filter's taps FIXED, whose per-frame
+                // turn leaves a grain in a 16-frame still that differs from
+                // capture to capture (8,240 pixels a quarter darker between
+                // two stills without the blood).
+                g_renderer.set_post_dt_override(0.0f);
+                g_renderer.set_pcss_mode(1);
                 still("build/gore_splats_off.bmp", a);
                 g_renderer.set_splats(true);
                 still("build/gore_splats_on.bmp", a);
                 g_renderer.set_splats(false);
                 still("build/gore_splats_off2.bmp", a);
+                g_renderer.set_post_dt_override(-1.0f);
+                g_renderer.set_pcss_mode(-1);
                 g_renderer.set_splats(true);
                 g_renderer.set_foliage(fol);
                 g_renderer.weather().set_auto();
+                // BLOOD DARKENS, BY A SHARE. The count was "any channel sum
+                // over 60 levels", which a splat in SHADE never reaches --
+                // since v48 the spawn is under a wood and the burst lands in
+                // its shade, where darkening dark ground moves a pixel 20
+                // levels -- while the shadow filter's per-pixel grain in a
+                // 16-frame still crosses it everywhere the sun dapples: the
+                // floor was 11,000 pixels against the splats' 11,700, and the
+                // blood a plain dark pool in the still. Counted now: a pixel
+                // at least 25% darker (and 24 levels), as blood makes it.
+                auto darkened = [](const char* pa, const char* pb) -> long {
+                    int w0 = 0, h0 = 0, w1 = 0, h1 = 0;
+                    std::vector<uint8_t> i0, i1;
+                    if (!read_bmp24(pa, w0, h0, i0) || !read_bmp24(pb, w1, h1, i1) || w0 != w1 || h0 != h1) return -1;
+                    long n = 0;
+                    for (size_t p = 0; p + 2 < i0.size(); p += 3) {
+                        const int s0 = int(i0[p]) + i0[p + 1] + i0[p + 2], s1 = int(i1[p]) + i1[p + 1] + i1[p + 2];
+                        if (s0 - s1 > 24 && 4 * s1 < 3 * s0) ++n;
+                    }
+                    return n;
+                };
                 auto diff = [](const char* pa, const char* pb, long& darker) -> long {
                     int w0 = 0, h0 = 0, w1 = 0, h1 = 0;
                     std::vector<uint8_t> i0, i1;
@@ -11752,9 +11826,12 @@ int run_wildlife_test() {
                 long dk_on = 0, dk_floor = 0;
                 const long on = diff("build/gore_splats_on.bmp", "build/gore_splats_off.bmp", dk_on);
                 const long floor_n = diff("build/gore_splats_off2.bmp", "build/gore_splats_off.bmp", dk_floor);
-                std::snprintf(buf, sizeof buf, "W13 the splats are in the picture: %ld pixels move with them (%ld darker) "
-                              "against a drift floor of %ld (%ld darker)", on, dk_on, floor_n, dk_floor);
-                check(on > 0 && floor_n >= 0 && on > floor_n + 800 && dk_on - dk_floor > 600, buf);
+                const long dk_on2 = darkened("build/gore_splats_off.bmp", "build/gore_splats_on.bmp");
+                const long dk_floor2 = darkened("build/gore_splats_off.bmp", "build/gore_splats_off2.bmp");
+                std::snprintf(buf, sizeof buf, "W13 the splats are in the picture: %ld pixels at least a quarter darker "
+                              "with them against %ld between two stills without (and by any change, %ld against %ld)",
+                              dk_on2, dk_floor2, on, floor_n);
+                check(dk_on2 >= 0 && dk_floor2 >= 0 && dk_on2 > 2 * dk_floor2 + 600, buf);
             }
             corpses_clear();
             g_renderer.drops().clear();

@@ -1608,7 +1608,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     // pixel, so TAA can average the estimate's error. 0 is the old
     // per-texel rotation and 1 the fixed one, for the A/B.
     static const char* pcss_env = std::getenv("BIOMES_PCSS");
-    sc.shadow_frame[3] = pcss_env ? float(std::atoi(pcss_env)) : 2.0f;
+    sc.shadow_frame[3] = pcss_mode_ >= 0 ? float(pcss_mode_) : (pcss_env ? float(std::atoi(pcss_env)) : 2.0f);
     far_.constants(on && far_on_, sc.far_map);
     if (forest_.ready() && forest_on_ && trees_on_) {
         sc.forest[0] = sc.forest[1] = -0.5f * forest_.extent();

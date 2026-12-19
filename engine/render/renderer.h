@@ -841,6 +841,11 @@ public:
     // clock's (< 0: the wall clock), so a timed test is the same curve
     // however fast it renders.
     void set_post_dt_override(float s) { post_dt_override_ = s; }
+    // The PCSS taps' rotation (shadow.hlsli): -1 the shipping per-pixel,
+    // per-frame turn (or BIOMES_PCSS), 1 FIXED -- what a test comparing two
+    // stills wants, since a 16-frame still keeps some of the per-frame
+    // turn's grain and it differs capture to capture.
+    void set_pcss_mode(int m) { pcss_mode_ = m; }
     // Called before every frame a CAPTURE renders, warm-up included: what
     // the window loop would have run between frames and a still does not
     // (the fires' sparks and flames). With it, `warm` frames rather than
@@ -1540,6 +1545,7 @@ private:
     std::function<float(const float from[3], const float dir[3], float len)> ray_query_;
     float light_presence_ = 0.0f, light_lux_eye_ = 0.0f;
     float post_dt_override_ = -1.0f;
+    int pcss_mode_ = -1;
     std::vector<std::string> extra_scans_;
     std::function<void()> capture_tick_;
     int capture_warm_ = 16;
