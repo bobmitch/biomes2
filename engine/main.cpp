@@ -17827,6 +17827,7 @@ int run_survival_test(HWND hwnd) {
             check(live(now) && close_to(now.size, node.size, 1e-4), "it is resident, whole");
             const engine::RockModel& m = RR.model(engine::rock_model(RR.kind_family(node.kind), node.variant));
             // Stand off its face towards the spawn and look at its middle.
+            float eye_lift = -1.0e9f;   // most the eye was raised to stand on the ground
             auto aim = [&](const worldgen::RockInstance& r) {
                 float dx = g_spawn.x - r.x, dz = g_spawn.z - r.z;
                 const float l = std::sqrt(dx * dx + dz * dz);
@@ -17836,7 +17837,15 @@ int run_survival_test(HWND hwnd) {
                 const float off = m.radius * r.size + 0.9f;
                 g_camera.x = r.x + dx * off;
                 g_camera.z = r.z + dz * off;
-                g_camera.y = ty + 0.5f;
+                // AN EYE STANDS ON THE GROUND. Half a metre over the node's
+                // middle was under the ground beside a node worn down to a
+                // metre once v49's micro-relief put hummocks round it, so the
+                // swing began inside the hillside and every ray was stopped
+                // by the ground (60 swings, one chunk). A standing eye is at
+                // least 1.5 m over the edited ground where the player stands.
+                const float gy = g_renderer.ground_below(g_camera.x, g_camera.z, ty + 20.0f);
+                g_camera.y = (std::max)(ty + 0.5f, gy + 1.5f);
+                eye_lift = (std::max)(eye_lift, gy + 1.5f - (ty + 0.5f));
                 const float ax = r.x - g_camera.x, ay = ty - g_camera.y, az = r.z - g_camera.z;
                 g_camera.yaw = std::atan2(ax, az);
                 g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
@@ -17947,6 +17956,8 @@ int run_survival_test(HWND hwnd) {
             std::fprintf(f, "      %d swings of the horn pick (%.0f a swing; %d by arithmetic), %d ore thrown, "
                             "drawn down to %.2f m before it went\n",
                          swings, double(g_items[horn].tool.damage), want, ore1 - ore0, smallest);
+            std::fprintf(f, "      the eye raised by up to %.2f m to stand on the ground beside the node\n",
+                         double((std::max)(eye_lift, 0.0f)));
             check(gone && g_mining.left(node.id) == 0.0f, "the node is worked out: gone from the field");
             check(swings == want, num("it took %.0f swings, health / damage = %.0f", swings, want));
             check(int(g_ore_chunks - chunks0) == chunks && ore1 - ore0 == ore_due,
@@ -30082,6 +30093,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // started placing pieces just before it. Nothing about a piece.
                 const bool had_cl5 = g_renderer.clouds();
                 g_renderer.set_clouds(false);
+                // AND NO SEA (2026-12-18). The waves run on the clock between
+                // captures, and since the spawn moved (v48) and v49's ground
+                // round the pad, the far coast is in this view: six pixels
+                // along the shoreline -- an edge moving a pixel, swapped in
+                // pairs, up to 13 levels -- failed this check with the hut
+                // exact. Held off, the pair agree to a level. The drift floor
+                // below (the throwaway first still against the next) still
+                // reads ~60 pixels on a far hill's silhouette at the frame's
+                // right edge: a first-still effect, not the sea, and not
+                // asserted.
+                const bool had_sea5 = g_renderer.water();
+                g_renderer.set_water(false);
                 // AND NO NEAR FIELD, for the same reason and a bigger one.
                 // This section stands on the pad level_pad DIGS, and the cut
                 // leaves a steep bank behind the hut whose probes sit under
@@ -30112,6 +30135,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.set_build_trace(true);
                 g_renderer.set_post_debug(0.0f);
                 g_renderer.set_clouds(had_cl5);
+                g_renderer.set_water(had_sea5);
                 g_renderer.set_near_field(had_nf5);
                 g_renderer.set_taa(had_taa);
                 g_renderer.set_trees(had_tr);
