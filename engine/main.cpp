@@ -23718,9 +23718,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // over +-90 px round 60% down the middle of the view by a fixed
         // sequence, so a still of what repeated small edits leave is
         // repeatable. Pair with --mesh-debug 1 to see the skirt curtain.
+        // --dig-burst-r <m> digs every one at that radius instead: 0.5 is a
+        // pick's swing (a tool's dig.radius_m).
         {
             const std::string cl = cmdline ? cmdline : "";
             const size_t at = cl.find("--dig-burst ");
+            const size_t at_r = cl.find("--dig-burst-r ");
+            const float one_r = at_r != std::string::npos ? float(std::atof(cl.c_str() + at_r + 14)) : 0.0f;
             if (at != std::string::npos) {
                 const int n = std::atoi(cl.c_str() + at + 12);
                 float fwd[3], right[3], up[3];
@@ -23741,12 +23745,70 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         d[k] = fwd[k] + right[k] * nx * v.tan_half_fov * v.aspect + up[k] * ny * v.tan_half_fov;
                     const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                     for (int k = 0; k < 3; ++k) d[k] /= dl;
-                    if (g_renderer.dig_aimed(eye, d, kDigReach, radii[i & 3]).dug) ++hits;
+                    if (g_renderer.dig_aimed(eye, d, kDigReach, one_r > 0.0f ? one_r : radii[i & 3]).dug) ++hits;
                 }
                 if (FILE* bf = std::fopen((shot_path + ".dig.txt").c_str(), "a")) {
                     std::fprintf(bf, "burst: %d of %d small digs landed, %zu edited voxels in all\n", hits, n,
                                  g_renderer.edits().edited_voxels());
                     std::fclose(bf);
+                }
+            }
+        }
+
+        // --dig-pit x z half depth [r]: a pit dug the way a player with a
+        // pick clears one -- every rock lattice point in a square of half
+        // width `half` round (x, z), a layer at a time from the ground down
+        // to `depth` under it, each a dig of radius r (0.5 by default; a
+        // pick's dig.radius_m). What a pick leaves is judged on this, not on
+        // --dig-burst, which digs shafts.
+        {
+            const std::string cl = cmdline ? cmdline : "";
+            const size_t at = cl.find("--dig-pit ");
+            if (at != std::string::npos) {
+                float px = 0.0f, pz = 0.0f, half = 1.0f, depth = 1.0f, pr = 0.5f;
+                const int got = std::sscanf(cl.c_str() + at + 10, "%f %f %f %f %f", &px, &pz, &half, &depth, &pr);
+                if (got >= 4) {
+                    const float vox = engine::kEditVoxel;
+                    const int x0 = int(std::floor((px - half) / vox)), x1 = int(std::ceil((px + half) / vox));
+                    const int z0 = int(std::floor((pz - half) / vox)), z1 = int(std::ceil((pz + half) / vox));
+                    // From the HIGHEST ground over the square, as a player
+                    // clears a pit on a slope: from the centre's height, the
+                    // uphill layer was never dug and the still judged that.
+                    float top = -1.0e30f;
+                    for (int vz = z0; vz <= z1; ++vz)
+                        for (int vx = x0; vx <= x1; ++vx) {
+                            const float gx = float(vx) * vox, gz = float(vz) * vox;
+                            top = (std::max)(top, g_renderer.ground_below(gx, gz, g_renderer.world().height(gx, gz) + 30.0f, false));
+                        }
+                    const int y1 = int(std::floor(top / vox)), y0 = int(std::ceil((top - depth) / vox));
+                    int digs = 0;
+                    for (int vy = y1; vy >= y0; --vy)
+                        for (int vz = z0; vz <= z1; ++vz)
+                            for (int vx = x0; vx <= x1; ++vx) {
+                                const float wx = float(vx) * vox, wy = float(vy) * vox, wz = float(vz) * vox;
+                                if (g_renderer.edited_density(wx, wy, wz) < 0.0f) continue;   // air already
+                                if (g_renderer.dig(wx, wy, wz, pr, -4.0f, 1)) ++digs;
+                            }
+                    // BIOMES_PIT_DUMP=<path>: the lattice round the pit as it
+                    // ends up ("i j k value", edits and field alike) -- what
+                    // an offline surface nets replica reads to find which
+                    // cells make a bad triangle.
+                    if (const char* dump = std::getenv("BIOMES_PIT_DUMP")) {
+                        if (FILE* df = std::fopen(dump, "w")) {
+                            for (int vz = z0 - 4; vz <= z1 + 4; ++vz)
+                                for (int vy = y0 - 3; vy <= y1 + 4; ++vy)
+                                    for (int vx = x0 - 4; vx <= x1 + 4; ++vx)
+                                        std::fprintf(df, "%d %d %d %.6f\n", vx, vy, vz,
+                                                     double(g_renderer.edited_density(float(vx) * vox, float(vy) * vox,
+                                                                                      float(vz) * vox)));
+                            std::fclose(df);
+                        }
+                    }
+                    if (FILE* bf = std::fopen((shot_path + ".dig.txt").c_str(), "a")) {
+                        std::fprintf(bf, "pit: %d digs of %.2f m over %.1f m square, %.1f m deep under %.2f; %zu edited voxels\n",
+                                     digs, double(pr), 2.0 * half, double(depth), double(top), g_renderer.edits().edited_voxels());
+                        std::fclose(bf);
+                    }
                 }
             }
         }

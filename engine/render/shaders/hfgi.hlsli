@@ -86,8 +86,14 @@ bool nf_clear(float3 a, float3 b) {
 // under an open sky -- was told its ambient was zero. kNfVisPlaced says
 // which case it is, and `false` hands the point back to the caller's own
 // rule for open air instead of painting it black.
+// Which way nf_sample last answered, for --mesh-debug 5: 0 it knows
+// nothing (outside the volume, or no probe placed), 1 the eight bracketing
+// probes, 2 the 27-probe fallback, 3 WALLED OFF (probes placed, none seen).
+static uint g_nf_case = 0u;
+
 bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4 sg, out float4 sb) {
     vis = sr = sg = sb = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    g_nf_case = 0u;
     if (l_nf.w < 0.5f) return false;
     const float3 p = world + n * 0.4f;
     const float3 f = (p - 1.0f) * 0.5f;   // probe P stands at 2P + 1
@@ -102,6 +108,41 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
     const int3 vx = int3(floor(p + 0.5f));
     const uint vmask = g_nf_vis.Load(int4(nf_wrap(vx, kNfDims), 0));
     const int3 pc0 = vx >> 1;
+#if defined(NF_BLEND_VIS)
+    // ... and, for the eight, BLENDED over the eight voxels round the point
+    // (trilinearly, as their light is). One voxel's mask is all or nothing,
+    // so where a probe turns visible from one 1 m voxel to the next the
+    // light stepped there: a flat plane through the volume, drawn on a
+    // curved body as hard-edged blotches, and on a wall at the edge of a
+    // passage as black (2026-12-20). The masks of the eight voxels share
+    // most bits, so the blend is a fraction only where it should be.
+    // ONLY WHERE A SHADER ASKS (NF_BLEND_VIS): 8 loads and 64 bit tests a
+    // pixel took the terrain pass in a dug cave at 4K from 3.0 to 4.3 ms.
+    // The bodies (character.hlsl) ask -- a body is small on screen and
+    // curved, which is where a voxel's step reads as a blotch; terrain
+    // keeps the one voxel, which on its own walls was not the fault.
+    const float3 pv = p - 0.0f;
+    const int3 v0 = int3(floor(pv));
+    const float3 tv = pv - float3(v0);
+    uint vm[8];
+    [unroll] for (int m = 0; m < 8; ++m)
+        vm[m] = g_nf_vis.Load(int4(nf_wrap(v0 + int3(m & 1, (m >> 1) & 1, m >> 2), kNfDims), 0));
+    [loop] for (int c = 0; c < 8; ++c) {
+        const int3 o = int3(c & 1, (c >> 1) & 1, c >> 2);
+        const int3 q = p0 + o;
+        float seen = 0.0f;
+        [unroll] for (int m = 0; m < 8; ++m) {
+            const int3 mo = int3(m & 1, (m >> 1) & 1, m >> 2);
+            const int3 dqm = q - ((v0 + mo) >> 1);
+            if (any(abs(dqm) > 1)) continue;
+            if (((vm[m] >> uint((dqm.x + 1) + 3 * (dqm.y + 1) + 9 * (dqm.z + 1))) & 1u) == 0u) continue;
+            const float3 twm = lerp(1.0f - tv, tv, float3(mo));
+            seen += twm.x * twm.y * twm.z;
+        }
+        if (seen <= 1e-4f) continue;
+        const float3 tw = lerp(1.0f - t, t, float3(o));
+        float w = tw.x * tw.y * tw.z * seen;
+#else
     [loop] for (int c = 0; c < 8; ++c) {
         const int3 o = int3(c & 1, (c >> 1) & 1, c >> 2);
         const int3 q = p0 + o;
@@ -110,6 +151,7 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
         if (((vmask >> uint((dq.x + 1) + 3 * (dq.y + 1) + 9 * (dq.z + 1))) & 1u) == 0u) continue;
         const float3 tw = lerp(1.0f - t, t, float3(o));
         float w = tw.x * tw.y * tw.z;
+#endif
         const uint i4 = nf_probe_index(q) * uint(kNfProbeFloat4s);
         const float4 meta = g_nf_probes[i4 + 4u];
         if (meta.x < 0.5f) continue;
@@ -136,6 +178,7 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
     // inverse-square weight in place of a trilinear one because the point
     // is no longer bracketed. It runs only where the eight gave nothing,
     // which in open ground and in a room is no pixel at all.
+    g_nf_case = wsum > 1e-6f ? 1u : 0u;
     if (wsum <= 1e-6f) {
         [loop] for (uint b = 0u; b < 27u; ++b) {
             if (((vmask >> b) & 1u) == 0u) continue;
@@ -156,6 +199,7 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
         }
     }
     if (wsum > 1e-6f) {
+        if (g_nf_case == 0u) g_nf_case = 2u;
         const float inv = 1.0f / wsum;
         vis *= inv; sr *= inv; sg *= inv; sb *= inv;
         return true;
@@ -163,6 +207,7 @@ bool nf_sample(float3 world, float3 n, out float4 vis, out float4 sr, out float4
     // Nothing contributed. Darkness is the answer only if there was a probe
     // to give it; with none placed near the point the near field knows
     // nothing about it and must say so.
+    g_nf_case = (vmask & kNfVisPlaced) != 0u ? 3u : 0u;
     return (vmask & kNfVisPlaced) != 0u;
 }
 

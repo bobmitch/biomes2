@@ -864,7 +864,10 @@ navmesh can be measured somewhere other than the spawn; `--shot` takes
 many frames with the clock running, then `raw` consecutive raw frames, 8
 by default and up to 256, `build/shake_000.bmp` onward, to measure whether
 the image moves -- and EIGHT CANNOT SEE A PERIOD, which is what the second
-number is for); every mode takes `--mesh-debug 1|2` (curtain, creases) and
+number is for); every mode takes `--mesh-debug 1|2|3|4|5` (curtain, creases, the shading
+normal against the triangle's, the vertex normal against it, how the near
+field answered: green its eight probes, blue the 27-probe fallback, RED
+walled off, yellow probes seen but dark, grey it knows nothing) and
 the streaming A/B switches `--no-lod-align`, `--no-ring-hysteresis`,
 `--no-lod-hold`, `--no-prioritise`, `--adaptive-budget` and
 `--lod-fade <frames>`, and the tree switches `--tree-distance <m>`,
@@ -3500,6 +3503,53 @@ are the guards. ADR-015's phase 7 has the reasoning.
   ~1,000 samples, 2.2 ms (the exact search was ~14 thousand, 6.5-7 ms on
   every core), at 4 m 1.0 ms, and the same point asked again 0.003 ms
   (`depth_memo_`, by lattice point -- the generated field never changes).
+  **A DUG CREASE TAKES THE TRIANGLE'S OWN NORMAL** (mesh.hlsl, 2026-12-20,
+  from a player's screenshot of vertically streaked pit walls). Surface
+  nets smooths a vertex normal over its cell, and a pick's step is one 0.5 m
+  cell tall: the rim vertex sits in a cell no edit touched and keeps the
+  generated ground's "up", so the wall's one row of triangles ran from up
+  to sideways -- top-plane triplanar (the streaks), the meadow's ground on a
+  cliff, and lit as level. Where a triangle touches an EDITED vertex (a new
+  flag, the ground roughness byte's lowest bit, beside `dug` in the rock's)
+  and its vertex normal is more than ~32 degrees from its geometric one
+  (ddx/ddy of the position, turned to the eye), the geometric one is used
+  for everything. Natural terrain carries no edited vertex: with no trees
+  or grass a still is the same to 15 pixels (max 7 levels). `--mesh-debug
+  3` paints the normal USED against the triangle's own, `4` the raw vertex
+  normal (green agrees, red > ~45 degrees off); `--dig-burst <n>
+  --dig-burst-r 0.5` is a pick's worth of digs for a still (it digs SHAFTS,
+  re-aiming into its own holes), and `--dig-pit x z half depth` a pit
+  cleared a layer at a time, as a player does -- judge a dig's look on that
+  (from the HIGHEST ground over the square; `BIOMES_PIT_DUMP=<path>` writes
+  the lattice round it for an offline replica). A smooth-union blend at the
+  rim was tried on it and dropped (gaps.md). **A SHEET OF GROUND ONE
+  LATTICE POINT THICK CRUMBLES** (`plan_sphere`, 2026-12-20): a 0.5 m dig on
+  a lattice point leaves its equator's ring at exactly zero, which the
+  mesher counts as air, and where the ground lay a few centimetres over the
+  next layer the point above stayed barely rock with sky over it -- a shelf
+  over the hole, drawn as FINS at a pit's rim and corners. A point the dig
+  opened at or below its centre, with rock above and air above that, takes
+  that rock with it; a buried dig has rock over the rock, and the cap is
+  `keeps_roof`'s. `BIOMES_DIG_NO_CRUMBLE=1` is the A/B; a 90 m crater's plan
+  is the same 217-246 ms either way. **BLACK PATCHES IN A CAVE BEING DUG were
+  the near field's 1 m view of a 0.5 m dig** (2026-12-20, a player's F8
+  snapshot; `--mesh-debug 5` painted them RED, walled off). The near field
+  point-sampled the edits at every OTHER lattice point, half of a pick's
+  digs land on the odd ones, and their even neighbours hold the dig's ring
+  value, exactly 0 -- occupancy 0.5, which the trilinear march reads as
+  rock between the walls: a passage was sealed to its probes and readers in
+  it were told "darkness". A 1 m point now takes the most open value of its
+  own and its six half-metre axis neighbours' where one of those is dug AIR
+  (near_field.cpp; `BIOMES_NF_POINT_EDITS=1` is the A/B): the snapshot's
+  near-black pixels 5,128 -> 0, `--leak-test`'s sealed chamber unmoved at
+  0.00101 nits. That opened the passage and showed the next fault: one
+  voxel's visibility mask is all or nothing, so where a probe turned
+  visible from one 1 m voxel to the next the light STEPPED -- hard-edged
+  blotches on the character. A body (character.hlsl, `NF_BLEND_VIS`) now
+  blends the masks of the eight voxels round the point, as the light is
+  blended; terrain keeps one voxel, because blending it cost the 4K
+  terrain pass 3.0 -> 4.3 ms in that cave. A body filling 40% of a 4K
+  frame costs 0.86 -> 1.74 ms (gaps.md).
 - **Not done**: see gaps.md -- smelting is instant with no charcoal; ore
   is a tinted outcrop, not a mineral; grass grows through a node, which
   hides a small one; no test visits meteoric iron; and the copper tools'

@@ -11,6 +11,10 @@
 // screen-space derivatives of position and uv, as the bark's does.
 // ---------------------------------------------------------------------------
 
+// A body reads the near field's probes with their visibility BLENDED over
+// the eight voxels round it (hfgi.hlsli's nf_sample): one voxel's all-or-
+// nothing mask stepped across a curved body as hard-edged blotches.
+#define NF_BLEND_VIS 1
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/wet.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"

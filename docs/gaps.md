@@ -2624,6 +2624,63 @@ leaves:
   above; air off the axes (a hillside, a cave wall) can be off by a little
   more. A refusal costs 1.0 ms at 4 m and 2.2 ms at 8 m on one core, once
   a lattice point; 16 m, the loader's cap, would be ~8 ms.
+- **Pick holes are BLOCKY, by the lattice**: a 0.5 m sphere on a 0.5 m
+  lattice is one voxel, so runs of swings carve 90-degree steps half a
+  metre tall, and surface nets draws them as faceted shelves. Their TEXTURE
+  is fixed (the crease normal, 2026-12-20); the shape is not, and a pit
+  cleared methodically reads as a clean square cut, which is fine. 0.75 m
+  digs were tried for a still and read just as angular, only coarser.
+- **A SMOOTH UNION WAS TRIED AND DROPPED (2026-12-20)**: the polynomial
+  smooth-min in `plan_sphere`, a tool's `dig.blend_m`, judged on
+  `--shot ... --dig-pit x z half depth` (a 2.5 m pit, 1.5 m deep, cleared a
+  layer at a time). Blended against EVERY point -- with the fillet scaled
+  by the angle between the two surfaces' gradients, so one surface twice
+  does not creep (smin(a, a) is a - k/4) -- it took 146 swings to 95 (each
+  dig pulled its neighbours through zero), left the pit irregular, and cut
+  a grid of thin dark SLITS in its floor: at a 0.5 m lattice, lattice
+  points pushed patchily just under zero are drawn as slots. Blended only
+  against ORIGINAL ground (no creep possible, no slits) it touches only the
+  rim, by at most k/4 -- 25 cm at the 1 m the edit band allows -- and the
+  pit came out indistinguishable from the hard union. Rounding at this
+  scale wants a finer lattice or a sharp-feature mesher, not a blend.
+- **The fins at a pit's rim -- FIXED (2026-12-20), with a residue.** A dig
+  centred on a lattice point leaves its equator's ring at exactly zero
+  (d - r), which the mesher counts as air; where the original ground lay a
+  few centimetres over the next lattice layer, the point above such a ring
+  point stayed barely rock with sky over it -- a shelf one point thick over
+  the hole, drawn as a fin. `plan_sphere` now CRUMBLES it: a point the dig
+  opened at or below its centre, with rock straight above and air above
+  that, takes the rock with it (`BIOMES_DIG_NO_CRUMBLE=1` is the A/B). On
+  the engine's own pit lattice an offline surface-nets replica counts 7
+  triangles off their vertex normals or facing down before and 1 after; on
+  synthetic relief 44 -> 2 and 45 -> 1. Two things were tried first and
+  were WORSE: the ring a hair on the rock side (the ground round the pit
+  dropped half a metre and folded: 34-77 undersides), and other dig radii
+  (under 0.5 m `keeps_roof` refuses the top layer, over it every dig clears
+  its neighbours). A second rule -- a ring point under REAL rock is rock by
+  a hair -- bought 45 -> 34 on steep relief only and is not shipped. What
+  is LEFT: where the ground lies a couple of centimetres over the dug top
+  layer, the rim is a 45-degree chamfer facet, rock-textured and in shade,
+  which at a corner reads from above as a dark wedge (`--dig-pit 378 333
+  1.25 1.5`, the +x corners). That is the lattice's nearest to a right
+  angle, not an overhang.
+- **A still's vegetation moves with the MESHER's source**: changing five
+  lines of surface_nets.hlsl (2026-12-20) left terrain identical without
+  trees and grass, and moved the trees' and the grass's sway in the same
+  still by up to 89 levels on 12% of pixels -- deterministically, each
+  version against itself 3-10 pixels apart, a cold shader cache no different.
+  So something in a capture's warm-up that advances the wind or the sway
+  depends on the mesher's work. Not a play issue (the window runs on real
+  time); it does mean any A/B of a meshing change must be shot with
+  `--no-trees --no-foliage` or it measures the wind.
+- **A body's near-field light is blended per PIXEL** (`NF_BLEND_VIS`,
+  2026-12-20): 8 visibility loads and 64 bit tests a pixel, 0.86 -> 1.74 ms
+  at 4K with the character filling 40% of the frame in a cave (the worst
+  case; at the usual camera distance a fraction of it). A body's ambient
+  is low-frequency: per VERTEX it would be smooth and nearly free, as the
+  trees read the canopy. Terrain still reads one voxel's mask, so a wall can
+  step where a probe turns visible between voxels; none showed in the cave
+  that found this.
 - **A one-voxel shaft is a pinhole**: half a metre a swing straight down
   leaves a hole about a voxel across, which the grass bake bares a metre
   square round. Widening a pit is a swing per lattice point.

@@ -609,6 +609,22 @@ void NearField::plan(const float cam[3], const BrickStore* edits, bool settle, f
         };
         // The player's edits over it: the 1 m points that hold one, at their
         // absolute value (the edit store's lattice is 0.5 m; point 2w is w).
+        //
+        // AND THE HALF-METRE POINTS BESIDE THEM, where those were dug. A pick
+        // takes one 0.5 m lattice point a swing, and half of those are ODD
+        // points this 1 m volume never samples; their even neighbours then
+        // hold the dig's ring value, exactly 0 -- occupancy 0.5, air at the
+        // point and rock everywhere the trilinear march blends it with the
+        // walls. A passage dug along odd points was SEALED to the probes,
+        // every reader in it was told "walled off: darkness", and a cave a
+        // player was digging showed black patches until it was dug wider
+        // (a player's F8 snapshot, 2026-12-20; --mesh-debug 5 paints it red).
+        // So a 1 m point takes the most open value among its own and its six
+        // axis neighbours' half a metre away, where one of those is AIR:
+        // only air is borrowed, from half a metre off, which can open a wall
+        // at most half a metre thinner than it is -- not a roof of a metre.
+        // BIOMES_NF_POINT_EDITS=1 samples the point alone (the A/B).
+        static const bool point_only = std::getenv("BIOMES_NF_POINT_EDITS") != nullptr;
         if (edits && edits->brick_count() > 0) {
             edits->bricks_in_box(lo, hi, touched);
             if (!touched.empty())
@@ -617,8 +633,21 @@ void NearField::plan(const float cam[3], const BrickStore* edits, bool settle, f
                         for (int x = 0; x < kBlock; ++x) {
                             const int vx = w[0] * kBlock + x, vy = w[1] * kBlock + y, vz = w[2] * kBlock + z;
                             float d = 0.0f;
-                            if (!edits->edited_at(2 * vx, 2 * vy, 2 * vz, d)) continue;
-                            scatter(vx, vy, vz, d);
+                            const bool own = edits->edited_at(2 * vx, 2 * vy, 2 * vz, d);
+                            float open = 0.0f;
+                            bool any_open = false;
+                            if (!point_only) {
+                                static const int kAx[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                                                              {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                                for (int a = 0; a < 6; ++a) {
+                                    float e = 0.0f;
+                                    if (!edits->edited_at(2 * vx + kAx[a][0], 2 * vy + kAx[a][1], 2 * vz + kAx[a][2], e))
+                                        continue;
+                                    if (e < 0.0f && (!any_open || e < open)) { open = e; any_open = true; }
+                                }
+                            }
+                            if (any_open && (!own || open < d)) { scatter(vx, vy, vz, open); continue; }
+                            if (own) scatter(vx, vy, vz, d);
                         }
         }
         // WHAT THE PLAYER HAS BUILT IS NOT SCATTERED HERE ANY MORE: a 1 m

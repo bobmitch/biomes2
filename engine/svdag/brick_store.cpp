@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -194,8 +195,14 @@ bool BrickStore::plan_sphere(float cx, float cy, float cz, float radius,
     // column rather than four hash updates a voxel in apply().
     std::vector<int> col_top(size_t(nx) * nz, INT32_MIN);
     int w0[3] = {v1x, v1y, v1z}, w1[3] = {v0x, v0y, v0z};   // what will be written
-    for (const Pt& p : pts) {
-        const int vx = p.x, vy = p.y, vz = p.z;
+    // Every point's new value is decided first (`nv`, written or not), so
+    // the crumbling pass below can look at its neighbours' outcome; then
+    // they are emitted in the gathered order (lattice order, x fastest).
+    const float kRim = 1.0e-3f;
+    std::vector<float> nv(pts.size(), 0.0f);
+    std::vector<char> wr(pts.size(), 0);
+    for (size_t pi = 0; pi < pts.size(); ++pi) {
+        const Pt& p = pts[pi];
         const float d = p.d;
         // What is there now: an earlier edit's value, or the field (an
         // unowned point deep inside has none, and needs none).
@@ -209,7 +216,6 @@ bool BrickStore::plan_sphere(float cx, float cy, float cz, float radius,
         // through, rock past its band. Never zero inside (neither air nor
         // rock): a point on the rim is kept a hair on the edit's side.
         const float sd = d - radius;
-        const float kRim = 1.0e-3f;
         float v;
         if (strength < 0.0f) {
             if (known && old <= sd) continue;
@@ -221,6 +227,55 @@ bool BrickStore::plan_sphere(float cx, float cy, float cz, float radius,
             v = -sd;
             if (d < radius) v = std::max(v, kRim);
         }
+        nv[pi] = v;
+        wr[pi] = 1;
+    }
+
+    // A SHEET OF GROUND A LATTICE POINT THICK CRUMBLES. A dig centred on a
+    // lattice point leaves its equator's ring exactly ON the sphere (d - r =
+    // 0), which the mesher counts as air. Where the original ground lies a
+    // few centimetres over the next lattice layer, the point above such a
+    // ring point stays barely rock with open sky over it: a shelf one point
+    // thick over the hole, which surface nets drew as a FIN sticking out at a
+    // pit's rim and corners (an offline replica of a 2.5 m pit over 4-25 cm
+    // of micro-relief: 9-21 downward faces near the top, none with this).
+    // So a point this dig OPENED (rock before, <= 0 now) at or below the
+    // sphere's centre, with rock straight above it and air above that,
+    // takes that rock with it. Above the centre is the dig's own cap, where
+    // a thin roof is keeps_roof's business, not this; and a buried dig has
+    // rock over the rock, so nothing there is a sheet.
+    // BIOMES_DIG_NO_CRUMBLE=1 leaves the sheets standing (the A/B).
+    static const bool no_crumble = std::getenv("BIOMES_DIG_NO_CRUMBLE") != nullptr;
+    if (strength < 0.0f && !no_crumble) {
+        auto final_of = [&](const Pt* q, float& out_v) -> bool {
+            if (!q) return false;
+            const size_t qi = size_t(q - pts.data());
+            if (wr[qi]) { out_v = nv[qi]; return true; }
+            if (!(q->owned || q->d - radius > -kEditBand)) return false;   // no value asked for it
+            out_v = q->old;
+            return true;
+        };
+        const int cyv = voxel_of(cy + 0.5f * kEditVoxel);   // the centre's lattice layer
+        for (size_t pi = 0; pi < pts.size(); ++pi) {
+            const Pt& p = pts[pi];
+            if (!wr[pi] || nv[pi] > 0.0f || p.old <= 0.0f || p.y > cyv) continue;
+            if (!(p.owned || p.d - radius > -kEditBand)) continue;   // a deep inside point: no "before"
+            const Pt* up = find_pt(p.x, p.y + 1, p.z);
+            const Pt* up2 = find_pt(p.x, p.y + 2, p.z);
+            float vu = 0.0f, vu2 = 0.0f;
+            if (!final_of(up, vu) || !final_of(up2, vu2)) continue;
+            if (vu > 0.0f && vu2 <= 0.0f) {
+                const size_t ui = size_t(up - pts.data());
+                nv[ui] = -kRim;
+                wr[ui] = 1;
+            }
+        }
+    }
+
+    for (size_t pi = 0; pi < pts.size(); ++pi) {
+        if (!wr[pi]) continue;
+        const int vx = pts[pi].x, vy = pts[pi].y, vz = pts[pi].z;
+        const float v = nv[pi];
         out.xyz.push_back(vx);
         out.xyz.push_back(vy);
         out.xyz.push_back(vz);

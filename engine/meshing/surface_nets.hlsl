@@ -537,6 +537,11 @@ void cs_vertices(uint3 id : SV_DispatchThreadID) {
     // The flag rides in the rock roughness byte's lowest bit (mesh.hlsl
     // vs_main masks it off): 1/127 of roughness is not a visible step.
     mat.y = (mat.y & ~(1u << 24)) | (dug ? (1u << 24) : 0u);
+    // ... and EDITED -- the cell touches any edit at all, however shallow --
+    // in the GROUND byte's: where mesh.hlsl trusts a triangle's own normal
+    // over the smoothed one at a dug crease (a cut under 0.3 m is edited
+    // but not dug, and its walls streaked just the same).
+    mat.x = (mat.x & ~(1u << 24)) | (edited ? (1u << 24) : 0u);
     g_vertex_mat[vbase + local_slot] = mat;
     g_vertex_wts[vbase + local_slot] = wts;
     // Slot-relative, so the draw's BaseVertexLocation does the rebasing and an

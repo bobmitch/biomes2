@@ -61,6 +61,7 @@ struct VSOut {
     float4 w2 : TEXCOORD8;
     float  shell : TEXCOORD9;  // the canopy shell's lift as a share of its full height (forest.hlsli)
     float  dug   : TEXCOORD10; // 1 where the player's edits put the surface inside the generated rock
+    float  edited : TEXCOORD11; // 1 where the vertex's cell touches any edit (the ground byte's low bit)
 };
 
 float4 unpack_weights(uint u) {
@@ -93,7 +94,8 @@ VSOut vs_main(uint vid : SV_VertexID) {
     // surface triangle is 0 everywhere; a curtain triangle is not.
     o.skirt = dot(v.nrm, v.nrm) < 0.5f ? 1.0f : 0.0f;
     const uint2 m = g_vertex_mat[vid];
-    o.ground = unpack_material(m.x);
+    o.ground = unpack_material(m.x & ~(1u << 24));   // its lowest bit is the edited flag
+    o.edited = (m.x >> 24) & 1u ? 1.0f : 0.0f;
     o.rock = unpack_material(m.y & ~(1u << 24));   // its lowest bit is the dug flag (surface_nets.hlsl)
     o.dug = (m.y >> 24) & 1u ? 1.0f : 0.0f;
     const uint3 w = g_vertex_wts[vid];
@@ -483,10 +485,55 @@ SceneOut ps_main(VSOut i) {
     // is the normal-length test, but only where the flag is zero.
     if (mesh_debug > 0.5f && mesh_debug < 1.5f && i.skirt > 0.001f)
         return scene_flat(float3(1.0f, 0.0f, 1.0f));
-    if (mesh_debug > 1.5f && i.skirt <= 0.001f && length(i.nrm) < 0.9f)
+    if (mesh_debug > 1.5f && mesh_debug < 2.5f && i.skirt <= 0.001f && length(i.nrm) < 0.9f)
         return scene_flat(float3(0.0f, 1.0f, 1.0f));
-    const float3 n = normalize(i.nrm);
     const float3 v = normalize(cam_pos - i.world);
+    // A DUG CREASE. Surface nets smooths a vertex's normal over the cells
+    // round it, and the edit lattice is half a metre, so where a pick cuts
+    // a 90-degree step the rim vertex keeps the untouched ground's "up"
+    // (its cell holds no edit) and a wall one cell tall is a single row of
+    // triangles whose normals run from up to sideways. Everything that
+    // reads the normal then treats the wall as ground: the triplanar plane
+    // is the top one (vertical streaks), ground-or-rock picks the meadow
+    // (grass on a cliff), and it is lit as level ground. On a triangle that
+    // touches an EDIT, where the vertex normal is more than ~32 degrees
+    // from the triangle's own, the triangle's own normal (from the
+    // position's derivatives, turned to the eye -- terrain is solid, its
+    // seen side faces the camera) takes over. Natural terrain is untouched:
+    // it carries no edited vertex. Taken before any branch: it differentiates.
+    float3 ng = normalize(cross(ddy(i.world), ddx(i.world)));
+    ng = dot(ng, v) < 0.0f ? -ng : ng;
+    const float3 nv = normalize(i.nrm);
+    const float crease = (i.skirt <= 0.001f ? 1.0f : 0.0f) * saturate(i.edited * 8.0f) *
+                         smoothstep(0.85f, 0.6f, dot(nv, ng));
+    const float3 n = normalize(lerp(nv, ng, crease));
+    // 3: the normal the shader USES against the triangle's own, 4: the
+    // VERTEX normal against it: green where they agree, red where they are
+    // more than ~45 degrees apart -- the wrong triplanar plane and the
+    // wrong ground-or-rock. 4 is what the mesher gave; 3 after the above.
+    // 5: how the near field answered here (hfgi.hlsli's nf_sample): green
+    // the eight bracketing probes, blue the 27-probe fallback, RED walled
+    // off (probes placed, none seen: darkness), YELLOW probes seen but
+    // nearly dark (sky and bounce under 2% of open sky), grey it knows
+    // nothing (the caller's own rule answers).
+    if (mesh_debug > 4.5f && mesh_debug < 5.5f) {
+        float4 dv, dr, dg, db;
+        const bool known = nf_sample(i.world, n, dv, dr, dg, db);
+        float3 c = float3(0.5f, 0.5f, 0.5f);
+        if (known) {
+            const float lum = dv.x + (dr.x + dg.x + db.x) * 0.333f;
+            if (g_nf_case == 3u) c = float3(1.0f, 0.0f, 0.0f);
+            else if (lum < 0.02f) c = float3(1.0f, 0.9f, 0.0f);
+            else if (g_nf_case == 2u) c = float3(0.1f, 0.3f, 1.0f);
+            else c = float3(0.1f, 0.8f, 0.1f);
+        }
+        return scene_flat(c * (0.5f + 0.5f * abs(ng.y)));
+    }
+    if (mesh_debug > 2.5f && mesh_debug < 4.5f) {
+        const float a = abs(dot(mesh_debug < 3.5f ? n : nv, ng));
+        return scene_flat(lerp(float3(1.0f, 0.0f, 0.0f), float3(0.1f, 0.8f, 0.1f), smoothstep(0.6f, 0.8f, a)) *
+                          (0.5f + 0.5f * abs(ng.y)));
+    }
     // The pixel's footprint, for the rain's ripples to fade by (before any
     // branch: it takes derivatives).
     const float foot = length(fwidth(i.world.xz));
