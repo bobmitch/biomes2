@@ -56,3 +56,6 @@ assets/textures/packed/
 # its subfolders.
 assets/models/
 __pycache__/
+
+# AMD FSR SDK runtime and headers: fetched by tools/fsr/fetch_fsr.py, never committed
+/third_party/ffx/
