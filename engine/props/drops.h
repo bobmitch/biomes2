@@ -89,8 +89,9 @@ public:
     // thrown by this layer because it already does both, and never picked
     // up, caught, merged or saved -- a gib is a moment, not a thing.
     enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
-                                 GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7, Lump = 8 };
-    static const int kShapes = 9;
+                                 GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7, Lump = 8,
+                                 GibPebble = 9 };
+    static const int kShapes = 10;
     static constexpr float kBranchLength = 1.1f;   // metres
     static constexpr float kHaunchSize = 0.36f;    // metres, end to end
     static constexpr float kFleeceSize = 0.34f;    // metres across
@@ -125,6 +126,12 @@ public:
         bool  own_tint = false;
         float tint[3] = {1, 1, 1};    // linear
         float age = 0.0f, life = 0.0f;
+        // A PEBBLE's two ends (throw_gib's `rest_life` and `max_travel`):
+        // gone this long after it has come to rest, or as soon as it is
+        // further than `max_travel` from where it was thrown -- down a
+        // slope, a shaft or the sea. Off at their defaults.
+        float rest_life = -1.0f, rest_t = 0.0f, max_travel = 0.0f;
+        float origin[3] = {0, 0, 0};
         float pop = 1.0f;             // 0 just set down, 1 settled (kPopS)
         // A GRAVE (Shape::Grave): everything a character carried when they
         // died, where they fell (Valheim's tombstone). It is a drop in that
@@ -184,10 +191,18 @@ public:
     uint32_t throw_out(const std::string& item, int count, const float pos[3], const float vel[3],
                        const float spin[3], double game_s);
     // A GIB (ADR-018 decision 6): a chunk of a burst body -- 0 meat, 1
-    // bone, 2 fleece -- `size` metres across in `srgb`, thrown like loot
-    // and gone `life_s` seconds later. Past `max_gibs` the oldest goes.
+    // bone, 2 fleece, 3 a pebble (what a pick knocks out of the ground) --
+    // `size` metres across in `srgb`, thrown like loot and gone `life_s`
+    // seconds later at the most. `rest_life` >= 0 ends it that long after
+    // it comes to rest, and `max_travel` > 0 as soon as it is that far
+    // from `pos`. Past `max_gibs` the oldest goes.
     uint32_t throw_gib(int kind, float size, const float srgb[3], const float pos[3], const float vel[3],
-                       const float spin[3], float life_s);
+                       const float spin[3], float life_s, float rest_life = -1.0f, float max_travel = 0.0f);
+    // Pebbles alive (not fading): what --survival-test B7 counts, and how
+    // the ones that went ended -- at rest, too far, or out of life.
+    size_t pebbles() const;
+    struct PebbleEnds { int rested = 0, too_far = 0, aged = 0; };
+    const PebbleEnds& pebble_ends() const { return pebble_ends_; }
     void set_max_gibs(int n) { max_gibs_ = n > 0 ? n : 1; }
     // A grave at `pos` (set down on the ground under it) holding `contents`.
     uint32_t add_grave(const std::string& owner, const std::vector<std::pair<std::string, int> >& contents,
@@ -301,6 +316,7 @@ private:
     std::vector<std::string> scanned_;
     int scan_row_ = -1;
     int max_gibs_ = 160;
+    PebbleEnds pebble_ends_;
     // Per shape: its index range, its hull (unit scale, the drawn
     // vertices thinned), and its middle in unit space.
     uint32_t first_[kShapes] = {}, count_[kShapes] = {};

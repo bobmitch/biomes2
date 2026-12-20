@@ -130,7 +130,15 @@ SceneOut ps_drop(VSOut i) {
     // per vertex, so the branch below is not uniform across a pixel quad,
     // and a derivative inside it is undefined (CLAUDE.md, the cloud mode).
     const float2 dux = ddx(i.uv), duy = ddy(i.uv);
-    if (i.mat > 7.5f) {
+    if (i.mat > 8.5f) {
+        // A PEBBLE a pick knocked loose: the tint (the rock it came out
+        // of), mottled and speckled, a little earth in its hollows.
+        const float m = drop_noise(i.local * 9.0f) * 0.6f + drop_noise(i.local * 31.0f) * 0.4f;
+        const float speck = smoothstep(0.72f, 0.8f, drop_noise(i.local * 57.0f + 2.3f));
+        albedo = i.tint * lerp(0.7f, 1.18f, m) * lerp(1.0f, 0.6f, speck);
+        albedo = lerp(albedo, float3(0.16f, 0.12f, 0.085f), smoothstep(0.62f, 0.78f, drop_noise(i.local * 6.0f + 5.1f)) * 0.5f);
+        rough = 0.8f;
+    } else if (i.mat > 7.5f) {
         // ORE: dark country rock, flecked and veined with the item's own
         // colour -- the mineral -- which catches the light a little.
         const float m = drop_noise(i.local * 11.0f) * 0.6f + drop_noise(i.local * 37.0f) * 0.4f;

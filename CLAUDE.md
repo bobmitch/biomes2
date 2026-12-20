@@ -3516,7 +3516,22 @@ are the guards. ADR-015's phase 7 has the reasoning.
   its axis neighbours as d - r = 0, the floor of every hole sits on one,
   and wanting d > 0 skipped it -- a metre a swing down a shaft (the
   jackhammer's re-digs too). Stone drops as a grey `lump` now (it had no
-  drop shape and fell as a heap of logs). `--survival-test` B7: third
+  drop shape and fell as a heap of logs). **A dig throws DEBRIS**
+  (`pick_debris`, 2026-12-20): beside the `dirt` specks, a puff of
+  particles.json's `dig_dust` (the dust card, 2-3 elements half a metre
+  across, budget 40 -- the translucent budgets now sum to 2,030 of the
+  sort's 2,048, and `budget.total` is 64,100) and 3-4 PEBBLES that are real
+  physics bodies: gibs of the drop layer (`Drops::throw_gib` kind 3,
+  `Shape::GibPebble`, mat 9 in drops.hlsl, 4-7.5 cm), thrown back towards
+  the swinger and up so they land beside the hole, not on ground the dig is
+  about to take. A gib now takes `rest_life` (a pebble goes 1.2 s after it
+  comes to rest) and `max_travel` (8 m from where it was thrown -- down a
+  shaft, a slope, the sea), within a 10 s life; `pebble_ends()` counts which
+  ended it. A refused dig puffs smaller and throws none. B7 asserts it
+  through the window's own physics step: 3 thrown, all at rest and fading
+  by 2.9 s; with no terrain in physics they fell and went at 8 m in 0.98 s,
+  which is the travel rule working. `build/pick_debris.bmp` is the still,
+  mid-flight. `--survival-test` B7: third
   person from 4.2 m behind the hand, out of reach at 5 m, a shaft stopping
   at 3.92 m (horn) and 8.42 m (copper) under the generated surface, a stone
   per dig past the soil with the chance made certain, `build/pick_dig.bmp`;

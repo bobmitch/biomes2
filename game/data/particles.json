@@ -49,7 +49,7 @@
     "         newest, so a burst always shows something."
   ],
 
-  "budget": { "total": 64000 },
+  "budget": { "total": 64100 },
 
   "kinds": [
     {
@@ -629,6 +629,36 @@
       "drag": 1.7,
       "collide": "none",
       "budget": 600
+    },
+    {
+      "_note": [
+        "DIG DUST -- the little puff a pick knocks out of the ground where it",
+        "bites (main.cpp's pick_dig), beside the `dirt` specks and the pebbles",
+        "it throws as physics. The landing dust's card and shape, small and",
+        "brief: two or three elements half a metre across that swell, drift",
+        "a little up and thin away in a second or two. Earthier than the",
+        "landing dust, since it is soil and not bark and duff."
+      ],
+      "id": "dig_dust",
+      "layer": "ballistic",
+      "draw": "translucent",
+      "card": "dust",
+      "size_m": [0.4, 0.75],
+      "colour": [132, 114, 92],
+      "opacity": 0.32,
+      "life_s": [1.2, 2.2],
+      "emit": {
+        "shape": "disc",
+        "half_angle_deg": 35,
+        "radius_m": 0.12,
+        "speed": [0.5, 1.4],
+        "count": [2, 3]
+      },
+      "forces": ["buoyancy", "drag", "wind"],
+      "buoyancy": 0.2,
+      "drag": 2.4,
+      "collide": "none",
+      "budget": 40
     },
     {
       "_note": [

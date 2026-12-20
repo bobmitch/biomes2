@@ -384,8 +384,14 @@ void Drops::build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
 
 // A gib, a unit across and centred on its origin (it is only ever thrown,
 // never set down): 0 a ragged lump of meat (two lobes, mat 3), 1 a bone
-// shard (a long knobbed splinter, mat 1), 2 a clump of fleece (mat 2).
+// shard (a long knobbed splinter, mat 1), 2 a clump of fleece (mat 2), 3 a
+// pebble (one flattened, craggy lobe, mat 9).
 void Drops::build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    if (kind == 3) {
+        const float c[3] = {0.0f, 0.0f, 0.0f}, r[3] = {0.5f, 0.32f, 0.42f};
+        lumpy(v, idx, c, r, 0.22f, 503u, 9.0f, 6, 9);
+        return;
+    }
     if (kind == 1) {
         const float c[3] = {0.0f, 0.0f, 0.0f}, r[3] = {0.5f, 0.11f, 0.12f};
         lumpy(v, idx, c, r, 0.12f, 211u, 1.0f, 6, 10);
@@ -502,6 +508,7 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
             case Shape::GibFleece: build_gib(2, verts, idx); break;
             case Shape::Grave: build_grave(verts, idx); break;
             case Shape::Lump: build_lump(verts, idx); break;
+            case Shape::GibPebble: build_gib(3, verts, idx); break;
         }
         count_[sh] = uint32_t(idx.size()) - first_[sh];
         // The hull and the middle, in unit space, from the same vertices:
@@ -636,7 +643,7 @@ Drops::Shape Drops::shape_of(const std::string& item) const {
 
 float Drops::scale_of(Shape s) const {
     switch (s) {
-        case Shape::GibMeat: case Shape::GibBone: case Shape::GibFleece: return 0.12f;
+        case Shape::GibMeat: case Shape::GibBone: case Shape::GibFleece: case Shape::GibPebble: return 0.12f;
         case Shape::Branch: return kBranchLength;
         case Shape::Haunch: return kHaunchSize;
         case Shape::Fleece: return kFleeceSize;
@@ -818,6 +825,7 @@ void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
     else if (d.shape == Shape::Branch) mass = 0.4f;
     else if (d.shape == Shape::Lump) mass = 4.0f;
     if (d.gib) mass = 520.0f * sc * sc * sc;   // flesh: a sphere of it, near enough
+    if (d.shape == Shape::GibPebble) mass = 1100.0f * sc * sc * sc;   // rock, a flattened lump of it
     d.body = physics_->add_convex(pts.data(), unsigned(pts.size() / 3), d.pos, d.rot, mass, vel, spin);
     if (d.body) physics_->watch_contacts(d.body, true);
 }
@@ -856,7 +864,7 @@ uint32_t Drops::throw_out(const std::string& item, int count, const float pos[3]
 }
 
 uint32_t Drops::throw_gib(int kind, float size, const float srgb[3], const float pos[3], const float vel[3],
-                          const float spin[3], float life_s) {
+                          const float spin[3], float life_s, float rest_life, float max_travel) {
     if (!physics_ || size <= 0.0f) return 0;
     // Past the cap the OLDEST goes, fading out where it lies.
     size_t live = 0;
@@ -873,7 +881,10 @@ uint32_t Drops::throw_gib(int kind, float size, const float srgb[3], const float
     d.id = next_id_++;
     d.gib = true;
     d.count = 1;
-    d.shape = kind == 1 ? Shape::GibBone : (kind == 2 ? Shape::GibFleece : Shape::GibMeat);
+    d.shape = kind == 1 ? Shape::GibBone : (kind == 2 ? Shape::GibFleece : (kind == 3 ? Shape::GibPebble : Shape::GibMeat));
+    d.rest_life = rest_life;
+    d.max_travel = max_travel;
+    for (int k = 0; k < 3; ++k) d.origin[k] = pos[k];
     d.size = size;
     d.own_tint = true;
     for (int k = 0; k < 3; ++k) d.tint[k] = srgb_to_linear(srgb[k]);
@@ -890,6 +901,12 @@ uint32_t Drops::throw_gib(int kind, float size, const float srgb[3], const float
     if (!d.body) return 0;
     d_.push_back(d);
     return d.id;
+}
+
+size_t Drops::pebbles() const {
+    size_t n = 0;
+    for (const Drop& d : d_) if (d.gib && d.shape == Shape::GibPebble && !d.going) ++n;
+    return n;
 }
 
 size_t Drops::gibs() const {
@@ -1063,9 +1080,30 @@ void Drops::update(float dt, double game_s) {
     }
     // A gib's life is seconds, not game days: it is a moment.
     for (Drop& d : d_)
-        if (d.gib) {
+        if (d.gib && !d.going) {
+            const bool pebble = d.shape == Shape::GibPebble;
             d.age += dt;
-            if (!d.going && d.age >= d.life) d.going = true;
+            // A pebble: a moment after it stops, or once it has gone too far.
+            if (!d.flying && d.rest_life >= 0.0f) {
+                d.rest_t += dt;
+                if (d.rest_t >= d.rest_life) {
+                    d.going = true;
+                    if (pebble) ++pebble_ends_.rested;
+                    continue;
+                }
+            }
+            if (d.max_travel > 0.0f) {
+                const float dx = d.pos[0] - d.origin[0], dy = d.pos[1] - d.origin[1], dz = d.pos[2] - d.origin[2];
+                if (dx * dx + dy * dy + dz * dz > d.max_travel * d.max_travel) {
+                    d.going = true;
+                    if (pebble) ++pebble_ends_.too_far;
+                    continue;
+                }
+            }
+            if (d.age >= d.life) {
+                d.going = true;
+                if (pebble) ++pebble_ends_.aged;
+            }
         }
     const double gone_at = double(tune_.despawn_days) * kDay;
     // Nothing else moves and nothing ticks: a drop is a pose, a count and a

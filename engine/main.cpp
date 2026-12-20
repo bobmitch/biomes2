@@ -5872,6 +5872,52 @@ float    g_last_dig_depth = 0.0f;     // the last pick dig's depth from the orig
 double   g_last_dig_ms = 0.0;         // ... and what it cost, the depth search included
 float    g_last_dig_centre[3] = {0.0f, 0.0f, 0.0f};   // ... and the lattice point it took
 
+uint64_t g_pick_pebbles = 0, g_pick_dust = 0;   // pebbles and dust thrown by pick digs (the tests)
+
+// WHAT A PICK KNOCKS OUT OF THE GROUND, beside the `dirt` specks: a small
+// puff of `dig_dust` and 3-4 PEBBLES that are real physics bodies (gibs of
+// the drop layer, Drops::throw_gib kind 3) -- thrown back towards the
+// swinger and up, out of the hole being dug, so they land beside it rather
+// than on ground the dig is about to take away. Each fades out a moment
+// after it comes to rest, or as soon as it is 8 m from where it was thrown
+// (down a slope, a shaft, the sea); none outlives 10 s. Never picked up,
+// merged or saved. A refused dig puffs a little and throws none.
+void pick_debris(const float hit[3], const float fwd[3], bool refused) {
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    const float at[3] = {hit[0], hit[1] + 0.08f, hit[2]};
+    g_pick_dust += uint64_t((std::max)(0, g_renderer.emit_particles("dig_dust", at, up, -1.0f, refused ? 0.7f : 1.0f,
+                                                                    refused ? 1 : 0)));
+    if (refused) return;
+    // Back towards the swinger, flattened; straight down (a shaft) has no
+    // "back", so the throw takes a heading from the hash.
+    const uint64_t seed = (g_pick_pebbles + 1) * 0x9E3779B97F4A7C15ull ^ (uint64_t(g_pick_digs) << 17);
+    float bx = -fwd[0], bz = -fwd[2];
+    float bl = std::sqrt(bx * bx + bz * bz);
+    if (bl < 0.2f) {
+        const float a = 6.2831853f * swing_roll(seed ^ 0xA5A5ull);
+        bx = std::cos(a); bz = std::sin(a); bl = 1.0f;
+    }
+    bx /= bl; bz /= bl;
+    // sRGB in 0..1: weathered greys and browns.
+    static const float kTints[4][3] = {{0.463f, 0.424f, 0.376f}, {0.376f, 0.353f, 0.329f},
+                                       {0.525f, 0.463f, 0.384f}, {0.329f, 0.298f, 0.259f}};
+    const int n = 3 + int(swing_roll(seed ^ 0x51ull) * 2.0f);
+    for (int i = 0; i < n; ++i) {
+        const uint64_t k = seed + uint64_t(i + 1) * 0x2545F4914F6CDD1Dull;
+        const float turn = (swing_roll(k ^ 1u) * 2.0f - 1.0f) * 1.2f;       // +-70 degrees
+        const float c = std::cos(turn), sn = std::sin(turn);
+        const float dx = bx * c - bz * sn, dz = bx * sn + bz * c;
+        const float hs = 0.9f + 1.5f * swing_roll(k ^ 2u), vs = 2.2f + 1.4f * swing_roll(k ^ 3u);
+        const float pos[3] = {hit[0] + dx * 0.14f, hit[1] + 0.14f, hit[2] + dz * 0.14f};
+        const float vel[3] = {dx * hs, vs, dz * hs};
+        const float spin[3] = {(swing_roll(k ^ 4u) - 0.5f) * 24.0f, (swing_roll(k ^ 5u) - 0.5f) * 12.0f,
+                               (swing_roll(k ^ 6u) - 0.5f) * 24.0f};
+        const float size = 0.04f + 0.035f * swing_roll(k ^ 7u);
+        const float* tint = kTints[int(swing_roll(k ^ 8u) * 3.999f)];
+        if (g_renderer.drops().throw_gib(3, size, tint, pos, vel, spin, 10.0f, 1.2f, 8.0f)) ++g_pick_pebbles;
+    }
+}
+
 // What a pick refused for depth says: the pick that WOULD reach, named
 // from the item table (the shallowest pick digging deeper than this one).
 std::string pick_too_deep_text(float limit) {
@@ -5939,6 +5985,7 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
         sound("mine_hit", a.hit_pos, 0.6f);
         const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
         g_renderer.emit_particles("grit", a.hit_pos, back);
+        pick_debris(a.hit_pos, fwd, true);
         g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         return 2;
     }
@@ -5951,6 +5998,7 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
     {
         const float back[3] = {-fwd[0] * 0.9f, 1.1f, -fwd[2] * 0.9f};
         g_renderer.emit_particles("dirt", a.hit_pos, back);
+        pick_debris(a.hit_pos, fwd, false);
     }
     if (dug && g_nav_ok) nav_invalidate_around(a.centre, tool.dig_radius_m + engine::kEditBand + 0.5f);
     // THE YIELD: only a point this dig newly took (a re-dig of the same
@@ -21151,6 +21199,25 @@ int run_survival_test(HWND hwnd) {
             stand_and_aim(ahead);
             const size_t v0 = g_renderer.edits().edited_voxels();
             const uint64_t d0 = g_pick_digs;
+            // The window's frames, so the ground here is streamed and in
+            // PHYSICS before the dig: the pebbles below must land on it.
+            auto play_frame = [&](float tsim) {
+                MSG msg = {};
+                while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+                step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                g_renderer.render(v);
+            };
+            {
+                const float keep[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                for (int fr = 0; fr < 90; ++fr) play_frame(float(fr) / 60.0f);
+                for (int k = 0; k < 3; ++k) g_feet[k] = keep[k];
+                stand_and_aim(ahead);
+            }
+            const uint64_t pb0 = g_pick_pebbles, dust0 = g_pick_dust;
+            const size_t live0 = g_renderer.drops().pebbles();
+            const engine::Drops::PebbleEnds ends0 = g_renderer.drops().pebble_ends();
             swing_with(hand_tool());
             const size_t v1 = g_renderer.edits().edited_voxels();
             const float d_here = g_renderer.edited_density(g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2]);
@@ -21166,6 +21233,51 @@ int run_survival_test(HWND hwnd) {
             check(g_pick_digs == d0 + 1 && v1 > v0, "a swing at the ground 1.6 m ahead digs it");
             check(d_here < 0.0f && off_aim < 1.0f,
                   num("the lattice point it took, %.2f m from where the crosshair met the ground, is now air", off_aim));
+            {
+                // WHAT IT KNOCKED LOOSE: a puff of dig_dust and 3-4 pebbles
+                // as physics bodies, which come to rest beside the hole and
+                // fade -- flown through the window's own physics step.
+                const int thrown = int(g_pick_pebbles - pb0);
+                check(thrown >= 3 && thrown <= 4 && g_renderer.drops().pebbles() == live0 + size_t(thrown),
+                      num("the dig threw %.0f pebbles as physics bodies", thrown));
+                check(g_pick_dust > dust0, num("and a puff of dust (%.0f elements)", double(g_pick_dust - dust0)));
+                {
+                    const float from[3] = {g_last_dig_centre[0] - 0.6f, g_last_dig_centre[1] + 2.0f, g_last_dig_centre[2]};
+                    const float down[3] = {0.0f, -1.0f, 0.0f};
+                    float n[3];
+                    std::fprintf(f, "      physics ground beside the hole: %.2f m under a point 2 m up\n",
+                                 double(g_physics.static_ray(from, down, 6.0f, n)));
+                }
+                float gone_s = -1.0f;
+                const double tp = g_renderer.game_time();
+                for (int fr = 0; fr < 60 * 12 && gone_s < 0.0f; ++fr) {
+                    const float keep[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                    play_frame(1.5f + float(fr) / 60.0f);
+                    for (int k = 0; k < 3; ++k) g_feet[k] = keep[k];
+                    g_renderer.drops().update(1.0f / 60.0f, tp);
+                    if (fr == 14) {
+                        // Mid-flight, from beside the hole (not checked: to look at).
+                        const engine::Camera was_cam = g_camera;
+                        const float cx = g_last_dig_centre[0], cy = g_last_dig_centre[1], cz = g_last_dig_centre[2];
+                        g_camera.x = cx - 0.5f; g_camera.y = cy + 1.3f; g_camera.z = cz + 0.8f;
+                        const float ax = cx - g_camera.x, ay = cy + 0.3f - g_camera.y, az = cz - g_camera.z;
+                        g_camera.yaw = std::atan2(ax, az);
+                        g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
+                        engine::ViewConstants v = {};
+                        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                        std::string e3;
+                        g_renderer.capture(v, "build/pick_debris.bmp", e3);
+                        g_camera = was_cam;
+                    }
+                    if (g_renderer.drops().pebbles() <= live0) gone_s = float(fr + 1) / 60.0f;
+                }
+                const engine::Drops::PebbleEnds& e = g_renderer.drops().pebble_ends();
+                std::fprintf(f, "      pebbles: %d thrown, all fading by %.2f s -- %d came to rest, %d went too far, "
+                                "%d ran out of life\n",
+                             thrown, gone_s, e.rested - ends0.rested, e.too_far - ends0.too_far, e.aged - ends0.aged);
+                check(gone_s > 0.0f && gone_s < 6.0f && e.rested - ends0.rested >= 1,
+                      num("they came to rest and faded, the last by %.2f s", gone_s));
+            }
             // Out of the HAND's reach, though well within the camera's: nothing.
             stand_and_aim(5.0f);
             const size_t v2 = g_renderer.edits().edited_voxels();
