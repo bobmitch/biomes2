@@ -3,7 +3,9 @@
 Status: **proposed, investigation only** (2026-12-20). Nothing here is built.
 Four of the five open questions were answered the same day ("Decided",
 below): visual first, bodies float by material, NPC boats later, foam
-tunable.
+tunable. **Phase 0 is built** (the same day): every dynamic
+body floats or sinks by its material, and going in and coming out of the
+water are reported as events. See "Phase 0, as built" below.
 This is the research and a recommended design, put up for discussion on the
 branch `water-wakes-investigation`. Asked for by Mitch: "the best and most
 visually realistic but still performant way to have physics objects create
@@ -309,6 +311,47 @@ rule water_wave.h exists for.
    an analytic Kelvin wake per hull beyond the 128 m field, blended in where
    the field fades out.
 6. **Depth-dependent dispersion** (Jeschke's four-depth interpolation).
+
+## Phase 0, as built (2026-12-20)
+
+- **Buoyancy is Jolt's** (`Body::ApplyBuoyancyImpulse`, Game Programming
+  Gems 6's exact submerged volume of the body's own shape), applied in
+  `PhysicsWorld::float_bodies` before every step to every dynamic prop and
+  ragdoll part, against the plane of the swimmer's own sea over its centre of
+  mass -- height AND normal, through `ww_sea_at_n`, which `ww_sea_at` is now
+  a thin wrapper of, so there is still one sea. A body whose lowest point is
+  over every train in phase is dry without asking the sea.
+- **Density**: a body's own mass over its shape's volume (felled wood at 650
+  kg/m^3 floats a little under half sunk), unless `set_float_density` says
+  otherwise. Drops say otherwise by SHAPE (items.json
+  `drops.float_kg_m3`, a closed vocabulary refused on a typo: bundle 600,
+  branch 550, fleece and gib_fleece 250 float; haunch and gib_meat 1060 sink
+  slowly; gib_bone 1900, lump and gib_pebble 2600 sink) because their masses
+  are nominal; a carcass floats low at `buoyancy.carcass_kg_m3` (980).
+  `buoyancy` holds the water's density and Jolt's two drag factors.
+- **Sleep**: a body asleep in water stays asleep while its water is still
+  (a pit) and is woken once the surface it slept on moves 2 cm (the sea).
+- **Rest rules learned about water**: a felled piece in the water is never
+  `rest_body`'d (`PhysicsWorld::in_water`); a drop AFLOAT (in water and
+  lighter than it, `PhysicsWorld::afloat`) keeps its body instead of being
+  frozen static on a moving surface; a drop SINKING settles only once on the
+  bed (asleep, or still within half a metre of the edited ground) -- the
+  8 s `air_max_s` had frozen meat half way down.
+- **Events**: `take_water_events` -- props, ragdoll parts, the player and
+  every walker, on the step their submerged volume becomes non-zero or zero.
+  `water_frame` (main.cpp, from `drops_frame`) drains and counts them;
+  nothing throws a splash yet (phases 1-2).
+- **`--float-test`** (`build/float_test.txt`, `float_test.bmp`, exit code =
+  failures): deep level water nearest the spawn (seed 0: 148 m off, 5.7 m
+  deep), one of everything dropped in, 25 s. The trunk's axis 0.02-0.07 m
+  under the surface; wood and wool afloat with their bodies; meat sinking at
+  0.5-0.6 m/s and settling ON the bed; stone, bone and pebble on the bed; the
+  carcass 0.27 m low; 14 entries reported, the player's among them. The
+  mutant -- buoyancy off -- puts the same trunk on the bottom in 6 s.
+  `BIOMES_NO_BUOYANCY=1` is the A/B everywhere. Cost: a physics step 0.041
+  ms with four bodies afloat against 0.045 with buoyancy off (noise).
+- `--fell`, `--combat-test`, `--wildlife-test`, `--survival-test`,
+  `--raft-test`, `--swim 30` and `--dive-test` pass.
 
 ## How it is measured (the guard, in this engine's style)
 

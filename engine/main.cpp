@@ -2057,7 +2057,39 @@ void drops_reach() {
     }
 }
 
+// What floats (ADR-026 phase 0): the item table's buoyancy block, as
+// physics takes it. BIOMES_NO_BUOYANCY=1 is the A/B -- every body falls
+// through the sea as it did before.
+void push_buoyancy() {
+    engine::PhysicsWorld::Buoyancy b;
+    b.water_kg_m3 = g_items.buoyancy.water_kg_m3;
+    b.linear_drag = g_items.buoyancy.linear_drag;
+    b.angular_drag = g_items.buoyancy.angular_drag;
+    const char* off = std::getenv("BIOMES_NO_BUOYANCY");
+    b.on = !(off && off[0] == '1');
+    g_physics.set_buoyancy(b);
+}
+
+// Going in and coming out of the water, from physics (ADR-026 phase 0).
+// Nothing is thrown or heard yet -- the splash, its rings and its sound are
+// phases 1 and 2 -- but the events are drained every frame so they cannot
+// pile up, and counted so a report can say what went in.
+struct WaterTally { uint64_t enter = 0, leave = 0, props = 0, ragdolls = 0, characters = 0; };
+WaterTally g_water_tally;
+std::vector<engine::PhysicsWorld::WaterEvent> g_water_events;   // this frame's, for anyone who wants them
+
+void water_frame() {
+    g_physics.take_water_events(g_water_events);
+    for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
+        if (e.enter) ++g_water_tally.enter; else ++g_water_tally.leave;
+        if (e.kind == engine::PhysicsWorld::WaterEvent::Prop) ++g_water_tally.props;
+        else if (e.kind == engine::PhysicsWorld::WaterEvent::RagdollPart) ++g_water_tally.ragdolls;
+        else ++g_water_tally.characters;
+    }
+}
+
 void drops_frame(float dt) {
+    water_frame();
     for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
         g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
                                g_renderer.game_time());
@@ -4878,6 +4910,9 @@ bool corpse_from(const engine::mobs::Mob& m) {
         }
         c.rag = g_physics.add_ragdoll(parts.data(), int(parts.size()), c.def->density, vel);
         if (c.rag) {
+            // A carcass floats low (ADR-026 phase 0); its parts' own 1000
+            // kg/m^3 is water's, which would hang it just under the surface.
+            g_physics.set_ragdoll_float_density(c.rag, g_items.buoyancy.carcass_kg_m3);
             engine::ragdoll_bind(*c.def, c.skin.data(), frames, c.keep);
             c.mass = g_physics.ragdoll_mass(c.rag);
             const auto lb = g_last_blow.find(m.id);
@@ -8899,6 +8934,7 @@ bool reload_items(std::string& note) {
     g_felling.set_tuning(g_items.logs);
     g_renderer.drops().set_tuning(g_items.drops);
     set_drop_tints();
+    push_buoyancy();
     if (g_minds_ok) g_minds.light() = g_items.stealth.light;
     g_surv_ok = g_recipes_ok = true;
     char b[96];
@@ -22085,6 +22121,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --dive-test (ADR-015 phase 7): the tin bed nearest the spawn, dived to
     // with and without the Gift, through the real physics.
     const bool dive_mode = hl.find("--dive-test") != std::string::npos;
+    // --float-test (ADR-026 phase 0): what floats and what sinks, dropped
+    // into deep water near the spawn through the real physics and drops.
+    const bool float_mode = hl.find("--float-test") != std::string::npos;
     // --raft-test (docs/adr-023-raft.md): the raft from its recipe to a
     // strait crossed, through the window's own build and E paths.
     const bool raft_mode = hl.find("--raft-test") != std::string::npos;
@@ -22139,7 +22178,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || dive_mode || raft_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || survival_mode || dive_mode || float_mode || raft_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -22605,6 +22644,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (g_surv_ok) {
             g_renderer.drops().set_tuning(g_items.drops);
             set_drop_tints();
+            push_buoyancy();
         }
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
             if (g_surv_ok) {
@@ -39041,6 +39081,271 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::fprintf(f, "\nthe floor is %.1f s down and %.1f s up: a round trip of %.1f s against %.0f s of breath "
                             "without the Gift and %.0f with it\n",
                          a.down, a.up, a.down + a.up, double(S.tuning().breath_s), double(S.tuning().dive_breath_s));
+        }
+        std::fprintf(f, fails ? "\nFAILED: %d failed\n" : "\nALL PASSED: %d failed\n", fails);
+        std::fclose(f);
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return fails;
+    }
+
+    if (float_mode) {
+        // --float-test (ADR-026 phase 0): WHAT FLOATS. Rigid bodies fell
+        // through the sea as if it were air; physics now buoys every dynamic
+        // body through Jolt's exact submerged volume against the swimmer's
+        // own sea. Over deep water near the spawn this drops one of each kind
+        // of thing a player sees go in -- a length of felled trunk, loot of
+        // every drop shape, gore of every kind, a carcass, and the player --
+        // and asserts each ends where its material says: wood, wool and a
+        // carcass afloat, meat sinking slowly, stone on the bed. Then the
+        // MUTANT: buoyancy off, and a log must go to the bottom, or the
+        // floating checks were measuring something else.
+        FILE* f = std::fopen("build/float_test.txt", "w");
+        int fails = 0;
+        auto check = [&](bool ok, const std::string& what) {
+            std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+            if (!ok) ++fails;
+        };
+        auto fmt = [](const char* tx, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, tx, a, b, c, d);
+            return std::string(buf);
+        };
+        const engine::WorldGpu& wg = g_renderer.world();
+        const float sea = wg.params().sea_level;
+        // Deep, level water: 5-12 m under the middle and more than 4 m
+        // under a ring 10 m round it, nearest the spawn.
+        float wx = 0.0f, wz = 0.0f;
+        bool found = false;
+        for (float r = 20.0f; r < 3000.0f && !found; r += 8.0f) {
+            const int n = (std::max)(8, int(6.2831853f * r / 8.0f));
+            for (int a = 0; a < n && !found; ++a) {
+                const float x = g_spawn.x + r * std::sin(6.2831853f * float(a) / float(n));
+                const float z = g_spawn.z + r * std::cos(6.2831853f * float(a) / float(n));
+                const float d = sea - wg.height(x, z);
+                if (d < 5.0f || d > 12.0f) continue;
+                bool ok = true;
+                for (int q = 0; q < 8 && ok; ++q) {
+                    const float qa = 6.2831853f * float(q) / 8.0f;
+                    ok = sea - wg.height(x + 10.0f * std::sin(qa), z + 10.0f * std::cos(qa)) > 4.0f;
+                }
+                if (ok) { wx = x; wz = z; found = true; }
+            }
+        }
+        check(found, "deep, level water near the spawn");
+        if (found) {
+            const float bed = wg.height(wx, wz);
+            std::fprintf(f, "the water: (%.1f, %.1f), %.1f m from the spawn, %.1f m deep\n", wx, wz,
+                         std::sqrt((wx - g_spawn.x) * (wx - g_spawn.x) + (wz - g_spawn.z) * (wz - g_spawn.z)),
+                         sea - bed);
+            g_renderer.set_vsync(false);
+            engine::Drops& D = g_renderer.drops();
+            double t = 0.0, game_s = g_renderer.game_time();
+            const float dt = 1.0f / 60.0f;
+            g_camera.x = wx - 9.0f; g_camera.y = sea + 3.5f; g_camera.z = wz;
+            g_camera.yaw = std::atan2(9.0f, 0.0f);
+            g_camera.pitch = -0.32f;
+            // The player waits on dry land at the spawn until everything is
+            // dropped, then goes in too (well away from the rest).
+            g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+            int frame = 0;
+            auto step = [&](bool draw) {
+                sync_physics_terrain();
+                sync_sea(float(t));
+                g_physics.update(dt, 0.0f, 0.0f, false, 0.0f);
+                D.update(dt, game_s);
+                water_frame();
+                if (draw || (frame % 8) == 0) {
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, float(t), v);
+                    g_renderer.render(v);
+                }
+                ++frame;
+                t += dt;
+                game_s += dt;
+            };
+            // The bed streams in under the camera before anything is dropped
+            // (a sinking thing with no bed under it falls for ever).
+            for (int i = 0; i < 300; ++i) step(true);
+            float probe_n[3];
+            const float down[3] = {0.0f, -1.0f, 0.0f};
+            const float from[3] = {wx, sea + 2.0f, wz};
+            const float hit = g_physics.static_ray(from, down, 40.0f, probe_n);
+            check(hit > 0.0f && hit < 40.0f, fmt("the bed is in physics under the water (%.2f m under the ray's start)", hit));
+            // Where each starts: 2.4 m apart along z, 1.2 m over the water.
+            auto at = [&](int k, float out[3]) {
+                out[0] = wx + 1.5f; out[1] = sea + 1.2f; out[2] = wz - 8.4f + 2.4f * float(k);
+            };
+            const float still[3] = {0, 0, 0}, spin0[3] = {0, 0, 0};
+            float p[3];
+            uint64_t enter0 = g_water_tally.enter;
+            const uint64_t chars0 = g_water_tally.characters;
+            at(0, p);
+            const float ident[4] = {0, 0, 0, 1};
+            const float la[3] = {-1.0f, 0.0f, 0.0f}, lb[3] = {1.0f, 0.0f, 0.0f};
+            const float log_r = 0.18f;
+            const uint32_t log = g_physics.add_piece(p, ident, log_r, la, lb, still, spin0, false);
+            struct Thrown { const char* what; uint32_t id; int expect; };   // expect: 1 floats, -1 sinks to the bed, 0 sinks slowly
+            std::vector<Thrown> th;
+            const char* items[4] = {"wood", "wool", "raw_mutton", "stone"};
+            const int expect_item[4] = {1, 1, 0, -1};
+            for (int k = 0; k < 4; ++k) {
+                at(1 + k, p);
+                const uint32_t id = D.throw_out(items[k], 1, p, still, spin0, game_s);
+                th.push_back({items[k], id, expect_item[k]});
+            }
+            const char* gib_name[4] = {"gib: meat", "gib: bone", "gib: fleece", "gib: pebble"};
+            const int expect_gib[4] = {0, -1, 1, -1};
+            const float grey[3] = {0.6f, 0.4f, 0.4f};
+            for (int k = 0; k < 4; ++k) {
+                at(5 + k, p);
+                const uint32_t id = D.throw_gib(k, k == 3 ? 0.09f : 0.16f, grey, p, still, spin0, 120.0f);
+                th.push_back({gib_name[k], id, expect_gib[k]});
+            }
+            // A carcass: three parts, a body and two limbs, at water's 1000
+            // in physics and floated at the data's carcass density.
+            engine::PhysicsWorld::RagdollPart parts[3];
+            at(9, p);
+            for (int k = 0; k < 3; ++k) {
+                parts[k].parent = k - 1;
+                parts[k].pos[0] = p[0] + 0.5f * float(k); parts[k].pos[1] = p[1]; parts[k].pos[2] = p[2];
+                parts[k].rot[0] = 0.0f; parts[k].rot[1] = 0.0f; parts[k].rot[2] = 0.7071068f; parts[k].rot[3] = 0.7071068f;
+                parts[k].half = 0.12f;
+                parts[k].radius = k == 0 ? 0.22f : 0.08f;
+                parts[k].joint[0] = p[0] + 0.5f * float(k) - 0.25f; parts[k].joint[1] = p[1]; parts[k].joint[2] = p[2];
+                parts[k].twist[0] = 1.0f; parts[k].twist[1] = 0.0f; parts[k].twist[2] = 0.0f;
+            }
+            const uint32_t rag = g_physics.add_ragdoll(parts, 3, 1000.0f, still);
+            g_physics.place_character(wx + 4.0f, sea + 3.0f, wz - 7.0f);
+            g_physics.set_ragdoll_float_density(rag, g_items.buoyancy.carcass_kg_m3);
+            check(log && rag, "a length of trunk and a carcass are in physics");
+
+            auto surface = [&](float x, float z, float y) {
+                const float g = wg.height(x, z);
+                return sea + ww_sea_at(x, z, float(t), g_renderer.sea(), g_renderer.swash(), sea - g, g - y);
+            };
+            auto find = [&](uint32_t id) -> const engine::Drops::Drop* {
+                for (const engine::Drops::Drop& d : D.drops()) if (d.id == id) return &d;
+                return nullptr;
+            };
+            // Each thing's fastest sinking once wholly under (m/s): meat
+            // falls through water at its terminal speed, not g's.
+            std::vector<float> sink(th.size(), 0.0f), prev_y(th.size(), 0.0f);
+            for (size_t k = 0; k < th.size(); ++k) if (const engine::Drops::Drop* d = find(th[k].id)) prev_y[k] = d->pos[1];
+            float log_lo = 1e9f, log_hi = -1e9f;
+            const auto t_drop = t;
+            while (t - t_drop < 25.0) {
+                step(false);
+                for (size_t k = 0; k < th.size(); ++k) {
+                    const engine::Drops::Drop* d = find(th[k].id);
+                    if (!d) continue;
+                    const float s = surface(d->pos[0], d->pos[2], d->pos[1]);
+                    if (d->pos[1] < s - 0.5f && d->pos[1] > bed + 0.5f)
+                        sink[k] = (std::max)(sink[k], (prev_y[k] - d->pos[1]) / dt);
+                    prev_y[k] = d->pos[1];
+                }
+                if (t - t_drop > 15.0) {   // after it has settled into the water
+                    float lp[3], lr[4];
+                    bool la_ = true;
+                    g_physics.body_pose(log, lp, lr, la_);
+                    const float off = lp[1] - surface(lp[0], lp[2], lp[1]);
+                    log_lo = (std::min)(log_lo, off);
+                    log_hi = (std::max)(log_hi, off);
+                }
+            }
+            // The still: what is afloat in front of the camera.
+            {
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, float(t), v);
+                std::string err;
+                check(g_renderer.capture(v, "build/float_test.bmp", err), "build/float_test.bmp " + err);
+            }
+            std::fprintf(f, "\nafter 25 s (the sea's state %.2f):\n", double(g_renderer.sea_state()));
+            float lp[3], lr[4];
+            bool lact = true;
+            g_physics.body_pose(log, lp, lr, lact);
+            std::fprintf(f, "  trunk (r %.2f m, 650 kg/m^3): its axis %.2f to %.2f m from the surface over the last 10 s, "
+                            "in the water %s\n", double(log_r), double(log_lo), double(log_hi),
+                         g_physics.in_water(log) ? "yes" : "no");
+            check(log_lo > -log_r && log_hi < 0.5f * log_r,
+                  fmt("the trunk FLOATS: its axis between %.2f and %.2f m off the surface (inside -r .. r/2)", log_lo, log_hi));
+            for (size_t k = 0; k < th.size(); ++k) {
+                const engine::Drops::Drop* d = find(th[k].id);
+                if (!d) { check(false, std::string(th[k].what) + ": still in the world"); continue; }
+                const float s = surface(d->pos[0], d->pos[2], d->pos[1]);
+                const float ground = bed;
+                std::fprintf(f, "  %-12s %.2f m off the surface, %.2f m over the bed, %s, sank at %.2f m/s at most\n",
+                             th[k].what, double(d->pos[1] - s), double(d->pos[1] - ground),
+                             d->flying ? "a body (afloat or in the water)" : "settled", double(sink[k]));
+                if (th[k].expect == 1)
+                    check(d->pos[1] > s - 0.35f && d->pos[1] < s + 0.35f && d->flying,
+                          fmt((std::string(th[k].what) + " FLOATS (%.2f m off the surface) and keeps its body").c_str(),
+                              d->pos[1] - s));
+                else if (th[k].expect == -1)
+                    check(d->pos[1] < ground + 0.6f && (!d->flying || d->gib),
+                          fmt((std::string(th[k].what) + " SINKS to the bed (%.2f m over it) and settles there").c_str(),
+                              d->pos[1] - ground));
+                else
+                    check(d->pos[1] < ground + 0.6f && (!d->flying || d->gib) && sink[k] > 0.05f && sink[k] < 1.5f,
+                          fmt((std::string(th[k].what) + " sinks SLOWLY (%.2f m/s at most, 0.05..1.5) to the bed "
+                               "(%.2f m over it) and settles there, not half way down").c_str(),
+                              sink[k], d->pos[1] - ground));
+            }
+            {
+                float cy = 0.0f, cx = 0.0f, cz = 0.0f;
+                const int np = g_physics.ragdoll_parts(rag);
+                for (int k = 0; k < np; ++k) {
+                    float pp[3], pr[4];
+                    g_physics.ragdoll_pose(rag, k, pp, pr);
+                    if (k == 0) { cx = pp[0]; cy = pp[1]; cz = pp[2]; }
+                }
+                const float off = cy - surface(cx, cz, cy);
+                std::fprintf(f, "  carcass: its body %.2f m off the surface\n", double(off));
+                check(off > -0.4f && off < 0.15f, fmt("the carcass FLOATS LOW (%.2f m off the surface)", off));
+            }
+            const uint64_t entered = g_water_tally.enter - enter0;
+            std::fprintf(f, "  water events: %llu went in (%llu characters)\n", (unsigned long long)entered,
+                         (unsigned long long)(g_water_tally.characters - chars0));
+            check(entered >= 12, fmt("every one of the 12 bodies (and the carcass's parts) was reported going in: %.0f", double(entered)));
+            check(g_water_tally.characters > chars0, "the player falling in was reported going in");
+
+            // THE MUTANT: buoyancy off, and a fresh log must go to the bottom.
+            engine::PhysicsWorld::Buoyancy b0 = g_physics.buoyancy();
+            engine::PhysicsWorld::Buoyancy boff = b0;
+            boff.on = false;
+            g_physics.set_buoyancy(boff);
+            at(11, p);
+            const uint32_t sinker = g_physics.add_piece(p, ident, log_r, la, lb, still, spin0, false);
+            const auto t_m = t;
+            while (t - t_m < 6.0) step(false);
+            float sp[3], sr[4];
+            bool sa = true;
+            g_physics.body_pose(sinker, sp, sr, sa);
+            std::fprintf(f, "\nthe mutant (no buoyancy): a trunk %.2f m over the bed after 6 s\n", double(sp[1] - bed));
+            check(sp[1] < bed + 0.6f, fmt("with buoyancy off the same trunk goes to the bottom (%.2f m over the bed)", sp[1] - bed));
+            g_physics.set_buoyancy(b0);
+            g_physics.remove_body(sinker);
+
+            // What it costs: the floating step itself, timed with every body
+            // in the water against the same with buoyancy off.
+            auto time_steps = [&](bool on) {
+                engine::PhysicsWorld::Buoyancy bb = b0;
+                bb.on = on;
+                g_physics.set_buoyancy(bb);
+                const auto c0 = std::chrono::steady_clock::now();
+                for (int i = 0; i < 120; ++i) {
+                    sync_sea(float(t));
+                    g_physics.update(dt, 0.0f, 0.0f, false, 0.0f);
+                    t += dt;
+                }
+                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count() / 120.0;
+            };
+            const double on_ms = time_steps(true);
+            const size_t wet_n = g_physics.bodies_in_water();
+            const double off_ms = time_steps(false);
+            g_physics.set_buoyancy(b0);
+            std::fprintf(f, "\ncost: a physics step %.3f ms with %zu bodies in the water, %.3f ms with buoyancy off\n",
+                         on_ms, wet_n, off_ms);
         }
         std::fprintf(f, fails ? "\nFAILED: %d failed\n" : "\nALL PASSED: %d failed\n", fails);
         std::fclose(f);

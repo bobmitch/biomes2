@@ -127,6 +127,18 @@ calm, riding the swimmer's own sea and never capsizing, damaged by ramming
 land and by a mimic's blows, sunk at zero health, saved with the world. Not
 yet played; see "The raft" below and `--raft-test`.
 
+**ADR-026 (`docs/adr-026-water-interaction.md`, 2026-12-20) is WAKES,
+RIPPLES AND SPLASHES**: proposed as a 128 m camera-centred spectral wave
+field (eWave's exponential integrator, exact deep-water dispersion) on top of
+the unchanged Gerstner sea, fed by hulls, swimmers and bodies as pressure.
+Decided: visual first, bodies float by material, NPC boats later, foam
+tunable. **Phase 0 is built**: every dynamic body (felled wood, drops, gibs,
+ragdolls) is buoyed through Jolt's exact submerged volume against the
+swimmer's own sea (`PhysicsWorld::float_bodies`, `ww_sea_at_n`) at its
+material's density (items.json `buoyancy`, `drops.float_kg_m3`), and going
+in or out is an event (`take_water_events`). Before it they fell through the
+sea. `--float-test` is the guard, `BIOMES_NO_BUOYANCY=1` the A/B.
+
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on
 this RDNA3 card, 3.1.6 the fallback). Phase 1 is built: every scene surface

@@ -266,6 +266,17 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 ## Weather, water and wet
 
+- **Floating (ADR-026 phase 0) is a first version.** Nothing splashes yet:
+  the water events are drained and counted, and phases 1-2 hang rings, foam,
+  particles and a sound off them. A floating body is not carried by the
+  waves' orbital motion or the wind (no fluid velocity is passed), so it bobs
+  in place. Floating drops keep their physics bodies uncapped (each kill's
+  loot is at most eight; nothing caps the sum). A body afloat in a flooded
+  TUNNEL is buoyed (water is the half-space) but the near field will not see
+  phase 1's ripples there. A player boarding the raft from the water raises
+  no exit event (the held branch zeroes the state). Drop densities are first
+  guesses; not played. [ADR-026]
+
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the
   view switches whole as the eye crosses the surface, so a swimmer's eye in

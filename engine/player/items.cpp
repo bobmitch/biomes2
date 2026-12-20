@@ -366,6 +366,35 @@ bool ItemTable::load(const char* path, std::string& error) {
                 d.catch_grace_s < 0.0f)
                 throw std::runtime_error("drops: pop_* >= 0, 1 <= max_thrown <= 32, settle_speed, "
                                          "settle_s and air_max_s > 0, catch_grace_s >= 0");
+            // A closed vocabulary, refused on a typo: a misspelt shape
+            // would leave it floating at the default in silence.
+            if (p.has("float_kg_m3")) {
+                static const char* kNames[10] = {"bundle", "branch", "haunch", "fleece", "gib_meat", "gib_bone",
+                                                 "gib_fleece", "grave", "lump", "gib_pebble"};
+                const jsonlite::Value& fl = p.at("float_kg_m3");
+                for (const auto& kv : fl.obj) {
+                    const std::string& k = kv.first;
+                    if (!k.empty() && k[0] == '_') continue;
+                    int at = -1;
+                    for (int s = 0; s < 10; ++s) if (k == kNames[s]) at = s;
+                    if (at < 0) throw std::runtime_error("drops.float_kg_m3: no drop shape '" + k + "'");
+                    const float v = float(fl.number(k));
+                    if (v < 10.0f || v > 20000.0f)
+                        throw std::runtime_error("drops.float_kg_m3." + k + ": 10..20000 kg/m^3");
+                    d.float_kg_m3[at] = v;
+                }
+            }
+        }
+        if (root.has("buoyancy")) {
+            const jsonlite::Value& p = root.at("buoyancy");
+            auto num = [&](const char* k, float& v) { if (p.has(k)) v = float(p.number(k)); };
+            BuoyancyTuning& b = buoyancy;
+            num("water_kg_m3", b.water_kg_m3);
+            num("linear_drag", b.linear_drag);
+            num("angular_drag", b.angular_drag);
+            num("carcass_kg_m3", b.carcass_kg_m3);
+            if (b.water_kg_m3 < 100.0f || b.linear_drag < 0.0f || b.angular_drag < 0.0f || b.carcass_kg_m3 < 10.0f)
+                throw std::runtime_error("buoyancy: water_kg_m3 >= 100, drags >= 0, carcass_kg_m3 >= 10");
         }
         if (root.has("clock")) {
             const jsonlite::Value& c = root.at("clock");

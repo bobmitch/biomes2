@@ -708,6 +708,11 @@ void PhysicsWorld::remove_ragdoll(uint32_t handle) {
     if (!impl_) return;
     auto it = impl_->ragdolls.find(handle);
     if (it == impl_->ragdolls.end()) return;
+    for (const JPH::BodyID& id : it->second->GetBodyIDs()) {
+        wet_.erase(id.GetIndexAndSequenceNumber());
+        asleep_surf_.erase(id.GetIndexAndSequenceNumber());
+    }
+    ragdoll_density_.erase(handle);
     it->second->RemoveFromPhysicsSystem();
     impl_->ragdolls.erase(it);
 }
@@ -829,6 +834,9 @@ void PhysicsWorld::remove_body(uint32_t handle) {
     bi.RemoveBody(it->second);
     bi.DestroyBody(it->second);
     props_.erase(it);
+    float_density_.erase(handle);
+    wet_.erase(handle);
+    asleep_surf_.erase(handle);
 }
 
 bool PhysicsWorld::body_pose(uint32_t handle, float pos[3], float rot[4], bool& active) const {
@@ -1232,7 +1240,130 @@ void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
         std::lock_guard<std::mutex> lock(touch_mu_);
         touches_.clear();
     }
+    float_bodies(dt);
     impl_->system.Update(dt, dt > 0.02f ? 2 : 1, &impl_->temp, impl_->jobs.get());
+}
+
+// --- What floats (ADR-026 phase 0) -----------------------------------------
+
+void PhysicsWorld::set_float_density(uint32_t body, float kg_m3) {
+    if (kg_m3 > 0.0f) float_density_[body] = kg_m3; else float_density_.erase(body);
+}
+
+void PhysicsWorld::set_ragdoll_float_density(uint32_t ragdoll, float kg_m3) {
+    if (kg_m3 > 0.0f) ragdoll_density_[ragdoll] = kg_m3; else ragdoll_density_.erase(ragdoll);
+}
+
+void PhysicsWorld::note_water(const WaterEvent& e) {
+    if (water_events_.size() < 512) water_events_.push_back(e);
+}
+
+// Buoy every dynamic body the sea reaches, BEFORE the step that integrates
+// it. One impulse a frame for the frame's whole dt, which is what Jolt's
+// ApplyBuoyancyImpulse is: force x dt, applied at the centre of buoyancy, with
+// its quadratic drag against still water (the waves move a body by moving
+// the surface it floats on, not by current).
+//
+// The buoyancy factor Jolt takes is the water's density over the BODY's
+// (Body::ApplyBuoyancyImpulse: fluid density = factor x mass / volume), so
+// water / (mass / volume) is exactly 1000 kg/m^3 of water for any body whose
+// mass is real, and water / its float density for one whose mass is not.
+// Either way the acceleration is the physical one: buoyant g x (water /
+// density) x the submerged share, drag in proportion to water / (density x
+// volume).
+void PhysicsWorld::float_bodies(float dt) {
+    if (!buoy_.on || !sea_.on || !column_height_ || dt <= 0.0f) {
+        // Nothing is in water that is not there: forget it, so the events
+        // start afresh when the sea comes back.
+        wet_.clear();
+        asleep_surf_.clear();
+        return;
+    }
+    const JPH::BodyLockInterface& bli = impl_->system.GetBodyLockInterface();
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    const JPH::Vec3 gravity = impl_->system.GetGravity();
+    // No wave reaches higher than every train in phase over the swash: a body
+    // whose lowest point is over that is dry, without asking the sea.
+    const float reach = sea_.level + ww_total_amplitude(sea_.sea) + sea_.swash.runup + 0.5f;
+    std::vector<JPH::BodyID> wake;
+    auto float_one = [&](const JPH::BodyID& id, uint32_t key, float rho_set, WaterEvent::Kind kind,
+                         uint32_t ext) {
+        const bool was = wet_.count(key) != 0;
+        bool now = false, want_wake = false;
+        float surf = 0.0f;
+        WaterEvent e;
+        {
+            JPH::BodyLockWrite lock(bli, id);
+            if (!lock.Succeeded()) return;
+            JPH::Body& b = lock.GetBody();
+            if (!b.IsDynamic()) return;
+            const JPH::AABox box = b.GetWorldSpaceBounds();
+            const JPH::RVec3 com = b.GetCenterOfMassPosition();
+            const float cx = float(com.GetX()), cy = float(com.GetY()), cz = float(com.GetZ());
+            JPH::Vec3 n = JPH::Vec3::sAxisY();
+            if (box.mMin.GetY() < reach) {
+                const float ground = column_height_(cx, cz);
+                const float depth = sea_.level - ground;
+                ww_float3 wn;
+                surf = sea_.level + ww_sea_at_n(cx, cz, sea_.time, sea_.sea, sea_.swash, depth, ground - cy, wn);
+                n = JPH::Vec3(wn.x, wn.y, wn.z);
+                if (n.GetY() < 0.2f) n = JPH::Vec3::sAxisY();
+            }
+            float total = 0.0f, sub = 0.0f;
+            JPH::Vec3 cob = JPH::Vec3::sZero();
+            if (box.mMin.GetY() < reach && box.mMin.GetY() < surf)
+                b.GetSubmergedVolume(JPH::RVec3(cx, surf, cz), n.Normalized(), total, sub, cob);
+            now = sub > 1e-7f;
+            const float inv = b.GetMotionProperties()->GetInverseMass();
+            const float mass = inv > 0.0f ? 1.0f / inv : 0.0f;
+            if (now) {
+                const float rho = rho_set > 0.0f ? rho_set : (total > 1e-9f ? mass / total : buoy_.water_kg_m3);
+                const float factor = buoy_.water_kg_m3 / (std::max)(rho, 1.0f);
+                bool push = true;
+                if (!b.IsActive()) {
+                    // A body asleep in the water: leave it asleep while ITS
+                    // water is still -- a log floating in a dug pit, where
+                    // nothing moves -- and wake it once the surface it slept
+                    // on has risen or fallen, which on the sea is the next
+                    // wave. Waking it every step would keep every floating
+                    // thing in the world awake for ever.
+                    std::unordered_map<uint32_t, float>::iterator s = asleep_surf_.find(key);
+                    if (s == asleep_surf_.end()) { asleep_surf_[key] = surf; push = false; }
+                    else if (std::fabs(surf - s->second) < 0.02f) push = false;
+                    else { asleep_surf_.erase(s); want_wake = true; }
+                } else {
+                    asleep_surf_.erase(key);
+                }
+                if (push)
+                    b.ApplyBuoyancyImpulse(total, sub, cob, factor, buoy_.linear_drag, buoy_.angular_drag,
+                                           JPH::Vec3::sZero(), gravity, dt);
+            }
+            if (now != was) {
+                e.kind = kind;
+                e.enter = now;
+                e.id = ext;
+                e.pos[0] = cx; e.pos[1] = cy; e.pos[2] = cz;
+                const JPH::Vec3 v = b.GetLinearVelocity();
+                e.vel[0] = v.GetX(); e.vel[1] = v.GetY(); e.vel[2] = v.GetZ();
+                e.mass = mass;
+            }
+        }
+        if (want_wake) wake.push_back(id);
+        if (now) wet_[key] = surf;
+        else if (was) { wet_.erase(key); asleep_surf_.erase(key); }
+        if (now != was) note_water(e);
+    };
+    for (const auto& p : props_) {
+        std::unordered_map<uint32_t, float>::const_iterator d = float_density_.find(p.first);
+        float_one(p.second, p.first, d == float_density_.end() ? 0.0f : d->second, WaterEvent::Prop, p.first);
+    }
+    for (const auto& r : impl_->ragdolls) {
+        std::unordered_map<uint32_t, float>::const_iterator d = ragdoll_density_.find(r.first);
+        const float rho = d == ragdoll_density_.end() ? 0.0f : d->second;
+        for (const JPH::BodyID& id : r.second->GetBodyIDs())
+            float_one(id, id.GetIndexAndSequenceNumber(), rho, WaterEvent::RagdollPart, r.first);
+    }
+    if (!wake.empty()) bi.ActivateBodies(wake.data(), int(wake.size()));
 }
 
 int PhysicsWorld::add_walker(float x, float y, float z) {
@@ -1244,6 +1375,7 @@ int PhysicsWorld::add_walker(float x, float y, float z) {
     c->SetCharacterVsCharacterCollision(&impl_->cvc);
     impl_->walkers[id] = c;
     walker_state_[id] = BodyState();
+    walker_state_[id].walker = id;
     return id;
 }
 
@@ -1321,6 +1453,7 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
         const float fx = float(at.GetX()), fy = float(at.GetY()), fz = float(at.GetZ());
         const bool was_here = sea_here_;
         const float was_y = water_y_;
+        const float was_sub = submerged_;
         sea_here_ = false;
         submerged_ = 0.0f;
         if (sea_.on && column_height_) {
@@ -1339,6 +1472,18 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
             const float sub = water_y_ - fy;
             sea_here_ = sub > -body;
             submerged_ = sub < 0.0f ? 0.0f : (sub > body ? body : sub);
+        }
+        // Going in or coming out (ADR-026 phase 0): what a splash hangs off.
+        if ((was_sub > 0.0f) != (submerged_ > 0.0f)) {
+            WaterEvent e;
+            e.kind = b.walker ? WaterEvent::Walker : WaterEvent::Player;
+            e.enter = submerged_ > 0.0f;
+            e.id = uint32_t(b.walker);
+            e.pos[0] = fx; e.pos[1] = fy; e.pos[2] = fz;
+            const JPH::Vec3 v = c->GetLinearVelocity();
+            e.vel[0] = v.GetX(); e.vel[1] = v.GetY(); e.vel[2] = v.GetZ();
+            e.mass = c->GetMass();
+            note_water(e);
         }
         // How fast the surface under the character is rising, ALONG ITS PATH
         // -- the wave's own motion and the swimmer crossing its slope, both of

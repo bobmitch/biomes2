@@ -827,7 +827,13 @@ void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
     if (d.gib) mass = 520.0f * sc * sc * sc;   // flesh: a sphere of it, near enough
     if (d.shape == Shape::GibPebble) mass = 1100.0f * sc * sc * sc;   // rock, a flattened lump of it
     d.body = physics_->add_convex(pts.data(), unsigned(pts.size() / 3), d.pos, d.rot, mass, vel, spin);
-    if (d.body) physics_->watch_contacts(d.body, true);
+    if (d.body) {
+        physics_->watch_contacts(d.body, true);
+        // What it is MADE of, for the sea (ADR-026 phase 0): the mass above
+        // is nominal, so the body's own mass over its hull says nothing.
+        const int s = int(d.shape);
+        if (s >= 0 && s < 10) physics_->set_float_density(d.body, tune_.float_kg_m3[s]);
+    }
 }
 
 uint32_t Drops::throw_out(const std::string& item, int count, const float pos[3], const float vel[3],
@@ -1071,6 +1077,31 @@ void Drops::update(float dt, double game_s) {
             physics_->body_velocity(d.body, lin, ang);
             const float sp = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]);
             d.still_t = sp < tune_.settle_speed ? d.still_t + dt : 0.0f;
+            // AFLOAT (ADR-026 phase 0): in the water and lighter than it, so
+            // the sea is what holds it up. It keeps its body for as long as
+            // that lasts -- settling it would freeze it, static, on a surface
+            // that moves. Asleep or not: Jolt sleeps a floating body between
+            // waves (physics wakes it when its water moves), and a sleeping
+            // body costs nothing. One that SANK (meat, stone) is in the water
+            // and not afloat, and settles on the bed as on land. Not "in the
+            // water and touching nothing": Jolt reports a contact only as it
+            // begins, so a stone lying on the bed touches nothing after the
+            // first frame and never settled.
+            if (physics_->afloat(d.body)) {
+                d.still_t = 0.0f;
+                d.air_t = (std::min)(d.air_t, tune_.catch_grace_s + 0.5f);
+                ++i;
+                continue;
+            }
+            // SINKING through it: meat goes down at half a metre a second,
+            // so air_max_s would freeze it half way to the bed. It settles
+            // once it is ON the bed -- asleep, or still and within half a
+            // metre of the edited ground under it -- and not before.
+            if (physics_->in_water(d.body)) {
+                d.air_t = (std::min)(d.air_t, tune_.catch_grace_s + 0.5f);
+                const bool on_bed = !ground_ || d.pos[1] < ground_(d.pos[0], d.pos[2], d.pos[1] + 0.5f) + 0.5f;
+                if (active && !(on_bed && d.still_t >= tune_.settle_s)) { ++i; continue; }
+            }
             if (!active || d.still_t >= tune_.settle_s || d.air_t >= tune_.air_max_s) {
                 settle(i);          // may swap the last drop into i
                 continue;

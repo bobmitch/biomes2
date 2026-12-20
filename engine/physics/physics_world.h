@@ -342,6 +342,55 @@ public:
     // there, so one key gets you out of the water and over the lip.
     void update(float dt, float vx, float vz, bool jump, float swim = 0.0f);
 
+    // --- What floats (ADR-026 phase 0) ------------------------------------
+    // Every DYNAMIC body -- felled logs and their pieces, the crown's
+    // clumps, thrown drops and gibs, ragdoll parts -- is buoyed by the sea
+    // each step: Jolt's exact submerged volume of the body's own shape
+    // against the plane of the water's surface over its centre of mass (the
+    // swimmer's sea, water_wave.h ww_sea_at_n, normal and all), at the
+    // body's DENSITY. Without it they fell through the water as if it were
+    // air. A body's density is its shape's mass over its volume unless
+    // set_float_density says otherwise -- which drops need, since their
+    // masses are nominal (a bundle of wood weighs 6 kg whatever its size),
+    // and carcasses do, whose ragdoll parts are 1000 kg/m^3 of water.
+    struct Buoyancy {
+        bool  on = true;
+        float water_kg_m3 = 1000.0f;
+        float linear_drag = 0.5f;     // Jolt's quadratic drag factor in the water
+        float angular_drag = 0.05f;
+    };
+    void set_buoyancy(const Buoyancy& b) { buoy_ = b; }
+    const Buoyancy& buoyancy() const { return buoy_; }
+    void set_float_density(uint32_t body, float kg_m3);
+    void set_ragdoll_float_density(uint32_t ragdoll, float kg_m3);
+    // Some of it was under the water at the last step. A body afloat must
+    // not be put to sleep by a rest rule (felling, drops): the sea moves it.
+    bool in_water(uint32_t body) const { return wet_.count(body) != 0; }
+    // In the water AND lighter than it, by the density set_float_density
+    // gave it: what the sea holds up. A stone that sank and lies on the bed
+    // is in the water and not afloat -- which a contact test cannot say,
+    // since Jolt reports a contact only as it BEGINS.
+    bool afloat(uint32_t body) const {
+        if (!in_water(body)) return false;
+        std::unordered_map<uint32_t, float>::const_iterator d = float_density_.find(body);
+        return d != float_density_.end() && d->second < buoy_.water_kg_m3;
+    }
+    size_t bodies_in_water() const { return wet_.size(); }
+    // Going in and coming out: every body above, the player and every
+    // walker, the step its submerged volume became non-zero or zero again.
+    // Drained by the caller (take_water_events) -- splashes, rings and
+    // sounds hang off these (ADR-026 phases 1-2). Capped, so a mode that
+    // never drains them cannot grow it without bound.
+    struct WaterEvent {
+        enum Kind : uint8_t { Prop, RagdollPart, Player, Walker } kind = Prop;
+        bool     enter = true;
+        uint32_t id = 0;          // the prop's handle, the ragdoll's, the walker's; 0 the player
+        float    pos[3] = {0, 0, 0};
+        float    vel[3] = {0, 0, 0};
+        float    mass = 0.0f;     // kg (the body's own; the player's character mass)
+    };
+    void take_water_events(std::vector<WaterEvent>& out) { out.swap(water_events_); water_events_.clear(); }
+
     // The sea. Set every frame, because time and sea state move.
     void set_sea(const SeaParams& s) { sea_ = s; }
     const SeaParams& sea() const { return sea_; }
@@ -449,6 +498,7 @@ public:
         float  pending_launch = 0.0f;
         float  knock[2] = {0.0f, 0.0f};   // knock_character's horizontal part, decaying
         bool   diving = false;            // under, by choice (kDiveSpeed)
+        int    walker = 0;                // its walker id; 0 the player (water events)
     };
 
 private:
@@ -479,6 +529,15 @@ private:
     float     bump_transfer_ = 1.0f;
     SeaParams sea_;
     std::function<float(float, float)> column_height_;
+    // What floats (ADR-026 phase 0).
+    void float_bodies(float dt);
+    void note_water(const WaterEvent& e);
+    Buoyancy buoy_;
+    std::unordered_map<uint32_t, float> float_density_;     // prop handle -> kg/m^3
+    std::unordered_map<uint32_t, float> ragdoll_density_;   // ragdoll handle -> kg/m^3
+    std::unordered_map<uint32_t, float> wet_;               // body key -> the surface over it last step
+    std::unordered_map<uint32_t, float> asleep_surf_;       // a sleeping body's water when it slept
+    std::vector<WaterEvent> water_events_;
 
     // THE PLAYER IS 1.80 M TALL. Jolt's capsule takes the half height of
     // its CYLINDER, so the body is 2 x (half_height_ + radius_) -- and at
