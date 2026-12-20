@@ -227,7 +227,7 @@
       "id": "splash",
       "layer": "ballistic",
       "draw": "cutout",
-      "size_m": [0.018, 0.055],
+      "size_m": [0.009, 0.028],
       "colour": [222, 234, 238],
       "life_s": [0.7, 1.6],
       "emit": {
@@ -246,7 +246,7 @@
       "id": "spray",
       "layer": "ballistic",
       "draw": "cutout",
-      "size_m": [0.007, 0.018],
+      "size_m": [0.0035, 0.009],
       "colour": [236, 243, 246],
       "life_s": [0.4, 1.0],
       "emit": {
