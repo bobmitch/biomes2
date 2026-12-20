@@ -1,6 +1,9 @@
 # ADR-026: Water that answers back -- wakes, ripples and splashes
 
 Status: **proposed, investigation only** (2026-12-20). Nothing here is built.
+Four of the five open questions were answered the same day ("Decided",
+below): visual first, bodies float by material, NPC boats later, foam
+tunable.
 This is the research and a recommended design, put up for discussion on the
 branch `water-wakes-investigation`. Asked for by Mitch: "the best and most
 visually realistic but still performant way to have physics objects create
@@ -302,8 +305,10 @@ rule water_wave.h exists for.
    zero the modes the coarse field owns, so nothing is counted twice) --
    a swimmer's V, stroke rings, pebbles, raindrops on the sea if wanted.
 4. **Two-way physics**: the readback above.
-5. **Depth-dependent dispersion** (Jeschke's four-depth interpolation), and
-   a far-field analytic wake only if boats other than the player's exist.
+5. **Far-field wakes for other boats** (decided: NPC boats are expected):
+   an analytic Kelvin wake per hull beyond the 128 m field, blended in where
+   the field fades out.
+6. **Depth-dependent dispersion** (Jeschke's four-depth interpolation).
 
 ## How it is measured (the guard, in this engine's style)
 
@@ -322,22 +327,27 @@ go red. A guard that passes with the dispersion deleted is not measuring a
 wake. Cost by `--gpu-profile` marks ("sea: wakes"), at 1440p and 4K, with
 and without disturbers.
 
-## Open questions for Mitch
+## Decided (Mitch, 2026-12-20)
 
-1. **Visual only first, or should wakes push things** (a raft rocking on
-   another wake, logs bobbing)? The recommendation is visual first, physics
-   in phase 4.
-2. **Rigid bodies floating (phase 0) is a gameplay change** -- felled logs in
-   the sea would float off. Wanted? (It is also what makes "a log dropped in
-   the water makes rings" possible at all.)
-3. **How many boats, ever?** One player raft near the camera is the 128 m
-   field's sweet spot. NPC ships at a distance would want the far-field
-   analytic wake (E).
-4. **Should wakes appear in dug water** -- a pit, a flooded channel, a pool
-   in a crater? The design does it for free wherever the near field's top
-   map shows open water, except under a roof.
-5. **How much foam** is the look -- a realistic thin wake line, or the
-   heavier white water some games use so a wake reads from a mile off?
+1. **Visual first.** Wakes are drawn only; the raft, swimmers and floating
+   bodies keep floating on `ww_sea_at`. Physical pushback stays phase 4.
+2. **Rigid bodies float BY MATERIAL** (phase 0): wood and wool float and can
+   drift off; stone, metal and gore chunks sink, slowed by the water. Every
+   one splashes and makes rings as it goes in. A density per drop shape /
+   item and per felled piece, in data.
+3. **NPC boats are expected later.** Phase 1 stays the 128 m field round the
+   camera; the far-field analytic wake (option E -- a per-boat stationary
+   Kelvin pattern scaled by U^2, beyond the field's edge) moves from "only
+   if" to a planned phase, after the near field works. The disturber list is
+   written for any number of hulls from the start.
+4. **Foam is TUNABLE, starting between a thin realistic line and heavy
+   white water**: the deposit rate, the decay time and the diffusion are
+   data (a `wakes` block beside `water`), with tuning-panel dials, as the
+   other look numbers are.
+
+Still open: **wakes in dug water** (a pit, a flooded channel, a crater pool).
+The design does it for free wherever the near field's top map shows open
+water, so the default is yes; under a roof (a flooded tunnel) it does not.
 
 ## Sources
 
