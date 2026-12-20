@@ -138,6 +138,16 @@ swimmer's own sea (`PhysicsWorld::float_bodies`, `ww_sea_at_n`) at its
 material's density (items.json `buoyancy`, `drops.float_kg_m3`), and going
 in or out is an event (`take_water_events`). Before it they fell through the
 sea. `--float-test` is the guard, `BIOMES_NO_BUOYANCY=1` the A/B.
+**Phase 1 is built**: `engine/render/wakes.{h,cpp}` + `shaders/wakes.hlsl`
+solve a 512^2 x 0.25 m toroidal window round the camera in Fourier space
+(0.08 ms a frame, only while something is in the water); the sea adds its
+height per vertex and its slopes per pixel (`wake_at`, t10;
+`--water-debug 15`). Sources (`wake_sources_frame`, main.cpp, through
+`PhysicsWorld::water_bodies`): raft hulls, floating bodies, characters and
+their strokes, entry impulses -- numbers in archetypes.json `wakes`.
+`--wake-test` measures a driven hull's wake against Kelvin (4.05 m against
+2 pi U^2 / g = 4.00, arms at 17.7 degrees) and the non-dispersive mutant
+fails it.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

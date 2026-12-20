@@ -77,6 +77,7 @@ cbuffer WaterConstants : register(b0) {
     float4 hfog_c;
     float4 haze_far;       // the far terrain shadow (far_shadow.h): corner x, z, extent; w on
     float4 haze_shade;    // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
+    float4 wake_p;        // the wakes (wakes.h): 1 / the window's extent, its middle x, z; w on
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -102,7 +103,11 @@ Texture2D<float4> g_foam : register(t7);
 // not read the cascades -- a wave is metres and the sea's shadows are a
 // cliff's or a headland's -- so this is all of its terrain shadow.
 Texture2D<float> g_far_vis : register(t8);
-Texture3D<float2> g_haze_shadow : register(t9);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
+Texture3D<float2> g_haze_shadow : register(t9);
+// The wakes (ADR-026 phase 1, wakes.hlsl): (h, dh/dx, dh/dz, 0), a 128 m
+// window round the camera stored TOROIDALLY, so read at xz / extent through
+// the wrap sampler with no origin at all (the trample map's rule).
+Texture2D<float4> g_wake : register(t10);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
 #define HAZE_TERRAIN_SHADOW
 float sea_terrain_shadow(float3 world) {
     if (haze_far.w < 0.5f) return 1.0f;
@@ -124,6 +129,17 @@ WwSwash frame_swash() {
     [unroll] for (int i = 0; i < WW_SWASH_TRAINS; ++i) s.amp[i] = wave_amp[i >> 2][i & 3];
     s.runup = swash_runup;
     return s;
+}
+
+// The wakes here: height and slopes, faded out before the window's absorbing
+// edge (the sponge) so its last few metres never show.
+float4 wake_at(float2 xz) {
+    if (wake_p.w <= 0.0f) return float4(0, 0, 0, 0);
+    const float2 d = abs(xz - wake_p.yz);
+    const float e = max(d.x, d.y);
+    const float f = saturate((0.5f / wake_p.x - 10.0f - e) / 6.0f);
+    if (f <= 0.0f) return float4(0, 0, 0, 0);
+    return g_wake.SampleLevel(g_wrap, xz * wake_p.x, 0) * f;
 }
 
 WwSea frame_sea() {
@@ -284,7 +300,8 @@ VSOut vs_main(uint vid : SV_VertexID) {
     // pixel is dug the pixel shader takes it away again.
     const float reach = ww_swash_reach(depth_gen) * ww_swash_band(depth_gen, swash_runup);
     const float swash = reach > 0.0f ? ww_swash(rest.x, rest.y, time, frame_swash()) * reach : 0.0f;
-    float y = p.y + swash;
+    // The wakes (ADR-026 phase 1): whatever is in the water, pressing on it.
+    float y = p.y + swash + wake_at(rest).x;
     // A little past the edge too, 12 cm over the generated ground out to
     // 30 cm beyond it: the edge is made per pixel (edge_fade, in the pixel
     // shader), which can only fade away water that was drawn. Where it is wet
@@ -312,6 +329,10 @@ VSOut vs_main(uint vid : SV_VertexID) {
 // post chain's debug mark (post.hlsl): ps_final shows the colour as it is,
 // unexposed. They used to go through the exposure and came out solid white.
 float4 debug_view(VSOut i, float3 n, float foam, float ssr_conf) {
+    if (debug_mode > 14.5f && debug_mode < 15.5f) {   // 15: the wakes' height, red up and blue down, +/- 0.2 m
+        const float h = wake_at(i.world.xz).x;
+        return float4(saturate(h * 5.0f), 0.05f, saturate(-h * 5.0f), 0.0f);
+    }
     if (debug_mode < 0.5f || debug_mode > 6.5f) return float4(0, 0, 0, 1);
     if (debug_mode < 1.5f) {           // depth, 0..50 m
         return float4(saturate(i.depth / 50.0f).xxx, 0.0f);
@@ -547,7 +568,9 @@ float4 water_colour(VSOut i) {
     const float e_here = od_cox_munk(u_here) * smoothstep(1.2f, 3.8f, u_here);
     const float gs = clamp(sqrt(e_here / max(e_mean, 1e-5f)), 0.0f, 2.0f);
     const float s1 = gs, s0 = lerp(1.0f, gs, 0.6f);
-    const float2 dslope = d0.xy * (f0 * s0) + d1.xy * (f1 * s1);
+    // ... and the wakes' own slopes (ADR-026 phase 1): the wind's ripples
+    // ride on a wake as on any other wave.
+    const float2 dslope = d0.xy * (f0 * s0) + d1.xy * (f1 * s1) + wake_at(P.xz).yz;
     // Slopes add: the trains' (from their normal) and the ripples'.
     float3 n = normalize(float3(-(-base.x / base.y + dslope.x), 1.0f, -(-base.z / base.y + dslope.y)));
     const float var_unres = detail_on * (detail_var0 * (1.0f - f0) * s0 * s0 + detail_var1 * (1.0f - f1) * s1 * s1);

@@ -1254,6 +1254,29 @@ void PhysicsWorld::set_ragdoll_float_density(uint32_t ragdoll, float kg_m3) {
     if (kg_m3 > 0.0f) ragdoll_density_[ragdoll] = kg_m3; else ragdoll_density_.erase(ragdoll);
 }
 
+void PhysicsWorld::water_bodies(std::vector<WaterBody>& out) const {
+    out = wet_list_;
+    if (!impl_) return;
+    auto character = [&](const JPH::CharacterVirtual* c, const BodyState& b) {
+        if (!c || b.submerged <= 0.0f) return;
+        WaterBody wb;
+        const JPH::RVec3 p = c->GetPosition();
+        wb.pos[0] = float(p.GetX()); wb.pos[1] = float(p.GetY()); wb.pos[2] = float(p.GetZ());
+        const JPH::Vec3 v = c->GetLinearVelocity();
+        wb.vel[0] = v.GetX(); wb.vel[1] = v.GetY(); wb.vel[2] = v.GetZ();
+        wb.half[0] = wb.half[1] = radius_;
+        wb.depth = b.submerged;
+        wb.mass = c->GetMass();
+        wb.character = true;
+        out.push_back(wb);
+    };
+    if (!held_ && impl_->character) character(impl_->character.GetPtr(), player_);
+    for (const auto& w : impl_->walkers) {
+        std::unordered_map<int, BodyState>::const_iterator s = walker_state_.find(w.first);
+        if (s != walker_state_.end()) character(w.second.GetPtr(), s->second);
+    }
+}
+
 void PhysicsWorld::note_water(const WaterEvent& e) {
     if (water_events_.size() < 512) water_events_.push_back(e);
 }
@@ -1272,6 +1295,7 @@ void PhysicsWorld::note_water(const WaterEvent& e) {
 // density) x the submerged share, drag in proportion to water / (density x
 // volume).
 void PhysicsWorld::float_bodies(float dt) {
+    wet_list_.clear();
     if (!buoy_.on || !sea_.on || !column_height_ || dt <= 0.0f) {
         // Nothing is in water that is not there: forget it, so the events
         // start afresh when the sea comes back.
@@ -1337,6 +1361,17 @@ void PhysicsWorld::float_bodies(float dt) {
                 if (push)
                     b.ApplyBuoyancyImpulse(total, sub, cob, factor, buoy_.linear_drag, buoy_.angular_drag,
                                            JPH::Vec3::sZero(), gravity, dt);
+            }
+            if (now) {
+                WaterBody wb;
+                wb.pos[0] = cx; wb.pos[1] = cy; wb.pos[2] = cz;
+                const JPH::Vec3 v = b.GetLinearVelocity();
+                wb.vel[0] = v.GetX(); wb.vel[1] = v.GetY(); wb.vel[2] = v.GetZ();
+                wb.half[0] = 0.5f * (box.mMax.GetX() - box.mMin.GetX());
+                wb.half[1] = 0.5f * (box.mMax.GetZ() - box.mMin.GetZ());
+                wb.depth = surf - box.mMin.GetY();
+                wb.mass = mass;
+                wet_list_.push_back(wb);
             }
             if (now != was) {
                 e.kind = kind;

@@ -5,7 +5,9 @@ Four of the five open questions were answered the same day ("Decided",
 below): visual first, bodies float by material, NPC boats later, foam
 tunable. **Phase 0 is built** (the same day): every dynamic
 body floats or sinks by its material, and going in and coming out of the
-water are reported as events. See "Phase 0, as built" below.
+water are reported as events. See "Phase 0, as built" below. **Phase 1 is
+built** too: the wake field, its sources and the sea drawing it; see "Phase 1,
+as built".
 This is the research and a recommended design, put up for discussion on the
 branch `water-wakes-investigation`. Asked for by Mitch: "the best and most
 visually realistic but still performant way to have physics objects create
@@ -352,6 +354,57 @@ rule water_wave.h exists for.
   ms with four bodies afloat against 0.045 with buoyancy off (noise).
 - `--fell`, `--combat-test`, `--wildlife-test`, `--survival-test`,
   `--raft-test`, `--swim 30` and `--dive-test` pass.
+
+## Phase 1, as built (2026-12-20)
+
+- **The solver** is `engine/render/wakes.{h,cpp}` and `shaders/wakes.hlsl`,
+  exactly as option A describes: 512^2 texels of 0.25 m, the window centred
+  on the camera and stored toroidally, the state (h + i phi) kept in the
+  spatial domain between frames. A frame is six dispatches: `cs_prepare`
+  (clear what scrolled in and ask the field how deep the water under it is,
+  zero the land, the sponge, the sources), a forward FFT in rows and columns
+  (512-point radix 2 in group memory, 256 threads), `cs_rotate` (the exact
+  rotation and the damping per wavenumber, and the gradient i k h), and the
+  inverse FFTs back into the state and into an R16G16B16A16 texture of
+  (h, dh/dx, dh/dz). ~13 MB. It runs only while something has pressed on the
+  water within 3 x `damp_s`, and starts clean when it wakes.
+- **The sea reads it** (`water.hlsl`, t10 through the wrap sampler, which is
+  now visible to the vertex shader): `wake_at(xz)` faded out 10-16 m inside
+  the window's edge; the projected grid adds its height at each vertex's rest
+  point, and the pixel shader adds its slopes to the ripples', so the wind's
+  ripples ride on a wake. `--water-debug 15` paints its height (red up, blue
+  down, +/- 0.2 m). No horizontal throw, no foam yet (phase 2).
+- **The sources** (`wake_sources_frame`, main.cpp, from `water_frame` every
+  frame; `PhysicsWorld::water_bodies` lists what is in the water): every
+  raft's hull (an ellipse the hull's length by its beam, `hull_pressure` x its
+  draft of head); every floating body (its footprint, `body_pressure` x its
+  depth in the water up to `body_pressure_max_m`); every character in the
+  water (`character_pressure_m`, plus `stroke_impulse_m` each `stroke_s`
+  while it moves -- at a swimmer's size the rings of its strokes read more
+  than its wake); and a body going in fast (`entry_impulse` m per m/s of
+  entry speed x sqrt(mass / 80 kg)). Nearest the camera first, 64 at most.
+  The numbers are archetypes.json's `wakes` block (presentation, beside
+  `water`).
+- **`--wake-test`** (`build/wake_test.txt`, `wake_field.bmp` -- the field from
+  above -- and `wake_sea.bmp` -- the sea as drawn): a 3 m x 1.5 m hull
+  pressing 0.15 m driven at 2.5 m/s across calm deep water near the spawn.
+  **Transverse waves 4.05 m apart against Kelvin's 2 pi U^2 / g = 4.00; the
+  arms (where the wake's energy peaks across the track) 17.7 degrees off it**;
+  6.3 cm high on the track. Its energy falls to 0.17 of itself in 20 s with
+  nothing pressing. **The mutant** (omega = c k with c = U / 2, every
+  wavelength at one speed) draws waves 0.97 m apart and a 28.8 degree cone --
+  the Mach angle asin(1/2) is 30 -- and fails both checks.
+- **Cost**: the solver 0.074 ms a frame at 2560 x 1440 and 0.081 at 3840 x
+  2160 (`--gpu-profile`'s "sea: wakes": resolution-independent, as it should
+  be); the sea's own draw unchanged within noise. Nothing at all with nothing
+  in the water.
+- `--swim` now runs `water_frame`, so its third-person still shows the
+  swimmer's wake and stroke rings. `--swim`, `--raft-test`, `--float-test`,
+  `--dive-test`, `--combat-test`, `--wildlife-test` and `--survival-test`
+  pass; `--fell` phase 8 (a log shoved at each gait) failed 3 runs in 8,
+  including 1 in 4 with buoyancy off -- where nothing on this branch touches
+  that phase -- so it reads as flakiness that predates it, not confirmed
+  against main.
 
 ## How it is measured (the guard, in this engine's style)
 

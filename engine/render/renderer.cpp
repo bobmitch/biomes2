@@ -101,8 +101,9 @@ struct WaterConstants {
     float hfog[3][4];      // the exploration fog (haze.hlsli)
     float far_map[4];      // the far terrain shadow (far_shadow.h): corner x, z, extent; w on
     float haze_shade[4];   // the haze's terrain shadow (haze.hlsli), as PostConstants
+    float wake[4];         // the wakes (Wakes): 1 / extent, the window's middle x, z; w on
 };
-static_assert(sizeof(WaterConstants) == 704, "WaterConstants must match water.hlsl");
+static_assert(sizeof(WaterConstants) == 720, "WaterConstants must match water.hlsl");
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -820,10 +821,12 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // t8 the far terrain shadow, so a cliff between the sea and a low
         // sun takes the sun off the water as it does off the land.
         // t9 the haze's terrain shadow (atmosphere.hlsl's u_hs).
-        D3D12_DESCRIPTOR_RANGE wr[10] = {};
-        const UINT w_heap[10] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
-                                 kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv};
-        for (UINT k = 0; k < 10; ++k) {
+        // t10 the wakes (ADR-026 phase 1, Wakes): read by the vertex shader
+        // too, which is why the table and the wrap sampler are visible to all.
+        D3D12_DESCRIPTOR_RANGE wr[11] = {};
+        const UINT w_heap[11] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
+                                 kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv, Wakes::kSrvSlot};
+        for (UINT k = 0; k < 11; ++k) {
             wr[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             wr[k].NumDescriptors = 1;
             wr[k].BaseShaderRegister = k;
@@ -831,7 +834,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         }
         params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[12].DescriptorTable.NumDescriptorRanges = 10;
+        params[12].DescriptorTable.NumDescriptorRanges = 11;
         params[12].DescriptorTable.pDescriptorRanges = wr;
         D3D12_STATIC_SAMPLER_DESC ss[4] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -846,6 +849,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         }
         ss[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;   // the sky table wraps in azimuth
         ss[3].AddressU = ss[3].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;   // the ripples' tiles repeat
+        ss[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;   // ... and the wakes' window wraps, read per vertex
 
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
         rsd.NumParameters = 13;
@@ -1956,6 +1960,29 @@ void Renderer::record_hfgi(const float vp[16]) {
 bool Renderer::load_water_optics(const char* archetypes_path, std::string& error) {
     try {
         const jsonlite::Value root = jsonlite::parse_file(archetypes_path);
+        // The wakes' numbers (ADR-026 phase 1): presentation, beside the water's.
+        if (root.has("wakes")) {
+            const jsonlite::Value& k = root.at("wakes");
+            Wakes::Tuning t = wakes_.tuning();
+            auto num = [&](const char* key, float& v) { if (k.has(key)) v = float(k.number(key)); };
+            if (k.has("on")) t.on = k.boolean("on");
+            num("damp_s", t.damp_s);
+            num("damp_short", t.damp_short);
+            num("depth_m", t.depth_m);
+            num("sponge_m", t.sponge_m);
+            num("body_pressure", t.body_pressure);
+            num("body_pressure_max_m", t.body_pressure_max_m);
+            num("character_pressure_m", t.character_pressure_m);
+            num("stroke_impulse_m", t.stroke_impulse_m);
+            num("stroke_s", t.stroke_s);
+            num("hull_pressure", t.hull_pressure);
+            num("entry_impulse", t.entry_impulse);
+            num("entry_impulse_max_m", t.entry_impulse_max_m);
+            if (t.damp_s <= 0.0f || t.damp_short < 0.0f || t.depth_m <= 0.0f || t.sponge_m < 1.0f || t.stroke_s <= 0.1f ||
+                t.sponge_m > 0.25f * Wakes::kExtent)
+                throw std::runtime_error("wakes: damp_s > 0, damp_short >= 0, depth_m > 0, 1 <= sponge_m <= 32");
+            wakes_.set_tuning(t);
+        }
         if (!root.has("water")) return true;
         const jsonlite::Value& w = root.at("water");
         if (w.has("extinction")) {
@@ -1984,6 +2011,7 @@ bool Renderer::create_fog(std::string& error) {
     if (!weather_.load("worldgen/data/archetypes.json", error)) return false;
     if (!load_water_optics("worldgen/data/archetypes.json", error)) return false;
     if (!ocean_.init(device_.Get(), srv_heap_.Get(), error)) return false;
+    if (!wakes_.init(device_.Get(), srv_heap_.Get(), error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(),
                       rw_, rh_, error)) return false;
@@ -4977,6 +5005,18 @@ void Renderer::record_water() {
     // The ripples' tiles for this frame (ocean_fft.hlsl): compute, then
     // readable by the sea's pixel shader.
     if (detail_on_) ocean_.record(cmd_.Get(), UINT(frame_));
+    {
+        ID3D12Resource* wbw[10] = {
+            world_.cells(), world_.cell_offsets(), world_.cell_items(),
+            world_.archetypes(), world_.rivers(), world_.river_offsets(),
+            world_.river_items(), world_.entrances(), world_.entrance_offsets(),
+            world_.entrance_items()};
+        if (wakes_.live()) {
+            prof_.mark(cmd_.Get(), "sea: copies, ripples");
+            wakes_.record(cmd_.Get(), UINT(frame_), world_.world_cb()->GetGPUVirtualAddress(), wbw);
+            prof_.mark(cmd_.Get(), "sea: wakes");
+        }
+    }
     cmd_->SetPipelineState(water_pso_.Get());
     cmd_->SetGraphicsRootSignature(water_root_.Get());
     cmd_->SetGraphicsRootConstantBufferView(0, water_cb_[frame_]->GetGPUVirtualAddress());
@@ -5933,6 +5973,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         ocean_t_ = view.time;
         ocean_.update(view.time, dt, weather_now_.sea_wind, weather_now_.wind_dir, sea_);
     }
+    // ... and the wakes (ADR-026 phase 1): the window follows the camera, and
+    // what the game says is pressing on the water this frame presses on it.
+    {
+        const float dt = wakes_t_ < 0.0f ? 0.0f : view.time - wakes_t_;
+        wakes_t_ = view.time;
+        wakes_.update(view.cam_pos[0], view.cam_pos[2], dt, world_.params().sea_level, wake_sources_);
+        wake_sources_.clear();
+    }
     // Layer C's density, evaluated AT THE CAMERA (ADR-008 decision 5).
     // This is the whole of an ambient field's bookkeeping: how many motes
     // of each kind there are here, now. No spawn decision is ever made and
@@ -6570,6 +6618,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         clouds_.shadow_params(wc.cloud_shadow);
         far_.constants(shadows_on_ && far_on_ && mode_ != Mode::Wireframe, wc.far_map);
         haze_shade(wc.haze_shade);
+        if (wakes_.live()) {
+            float c[2];
+            wakes_.centre(c);
+            wc.wake[0] = 1.0f / Wakes::kExtent;
+            wc.wake[1] = c[0];
+            wc.wake[2] = c[1];
+            wc.wake[3] = 1.0f;
+        }
         wc.frame = float(post_frame_ % 64);
         std::memcpy(water_cb_cpu_[frame_], &wc, sizeof wc);
         water_pending_ = true;

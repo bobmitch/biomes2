@@ -2078,7 +2078,97 @@ struct WaterTally { uint64_t enter = 0, leave = 0, props = 0, ragdolls = 0, char
 WaterTally g_water_tally;
 std::vector<engine::PhysicsWorld::WaterEvent> g_water_events;   // this frame's, for anyone who wants them
 
-void water_frame() {
+// WHAT PRESSES ON THE WATER this frame (ADR-026 phase 1): every raft's hull,
+// everything physics has in the water, and a body that has just gone in
+// fast. The wakes' solver does the rest -- a pressure that MOVES leaves a
+// Kelvin wake behind it without anyone drawing one. Nearest the camera
+// first, since the solver takes Wakes::kMaxSources and the window is 128 m.
+std::vector<engine::PhysicsWorld::WaterBody> g_water_bodies;
+std::vector<engine::Wakes::Source> g_wake_sources;   // this frame's, for the reports
+double g_wake_clock = 0.0;   // the strokes' clock: real seconds of water frames
+
+void wake_sources_frame(float dt) {
+    const engine::Wakes::Tuning& T = g_renderer.wakes().tuning();
+    g_wake_sources.clear();
+    if (!T.on || !g_renderer.water()) {
+        g_renderer.set_wake_sources(g_wake_sources);
+        return;
+    }
+    using Src = engine::Wakes::Source;
+    // A STROKE: every stroke_s, one pulse at each character moving through
+    // the water -- the rings round a swimmer, which at a swimmer's size are
+    // what reads, more than the small wake its body leaves.
+    const double prev_clock = g_wake_clock;
+    g_wake_clock += double(dt > 0.0f ? dt : 0.0f);
+    const bool stroke = std::floor(g_wake_clock / T.stroke_s) != std::floor(prev_clock / T.stroke_s);
+    auto heading = [](Src& s, const float v[3]) {
+        const float l = std::sqrt(v[0] * v[0] + v[2] * v[2]);
+        if (l > 0.05f) { s.heading[0] = v[0] / l; s.heading[1] = v[2] / l; }
+    };
+    // A raft's hull: an ellipse the hull's length by its beam, pressing its
+    // draft's worth of head.
+    for (const engine::build::Raft& r : g_rafts.list()) {
+        float lo[3], hi[3];
+        g_rafts.hull_box(r, lo, hi);
+        const float mid[3] = {0.5f * (lo[0] + hi[0]), 0.0f, 0.5f * (lo[2] + hi[2])};
+        float w[3];
+        g_rafts.to_world(r, mid, w);
+        Src s;
+        s.x = w[0];
+        s.z = w[2];
+        s.heading[0] = std::sin(r.yaw);
+        s.heading[1] = std::cos(r.yaw);
+        s.along = 0.5f * (hi[2] - lo[2]);
+        s.across = 0.5f * (hi[0] - lo[0]);
+        s.pressure_m = T.hull_pressure * g_rafts.def(r).vessel.draft_m;
+        g_wake_sources.push_back(s);
+    }
+    g_physics.water_bodies(g_water_bodies);
+    for (const engine::PhysicsWorld::WaterBody& b : g_water_bodies) {
+        Src s;
+        s.x = b.pos[0];
+        s.z = b.pos[2];
+        if (b.character) {
+            // A swimmer or a wader: the body's width, pressing a fixed head
+            // (a floating character is 1.3 m under; its weight is not what
+            // shows -- its wake and its strokes are).
+            s.along = s.across = 0.45f;
+            heading(s, b.vel);
+            s.pressure_m = T.character_pressure_m * (std::min)(1.0f, b.depth / 0.5f);
+            const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
+            if (stroke && sp > 0.3f) s.impulse_m = T.stroke_impulse_m * (std::min)(1.0f, sp / 1.5f);
+        } else {
+            s.along = (std::max)(b.half[0], 0.15f);
+            s.across = (std::max)(b.half[1], 0.15f);
+            s.pressure_m = (std::min)(T.body_pressure * b.depth, T.body_pressure_max_m);
+        }
+        g_wake_sources.push_back(s);
+    }
+    // Going in fast: a crater's worth of height taken out at once, which
+    // spreads as rings -- the long waves first, as dispersion has it.
+    for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
+        if (!e.enter) continue;
+        const float vy = e.vel[1] < 0.0f ? -e.vel[1] : 0.0f;
+        const float m = (std::max)(e.mass, 0.1f);
+        Src s;
+        s.x = e.pos[0];
+        s.z = e.pos[2];
+        const float r = e.kind == engine::PhysicsWorld::WaterEvent::Player ||
+                                e.kind == engine::PhysicsWorld::WaterEvent::Walker
+                            ? 0.6f
+                            : (std::min)(1.5f, (std::max)(0.3f, 0.25f * std::cbrt(m / 50.0f)));
+        s.along = s.across = r;
+        s.impulse_m = (std::min)(T.entry_impulse * vy * std::sqrt(m / 80.0f), T.entry_impulse_max_m);
+        if (s.impulse_m > 0.005f) g_wake_sources.push_back(s);
+    }
+    const float cx = g_camera.x, cz = g_camera.z;
+    std::stable_sort(g_wake_sources.begin(), g_wake_sources.end(), [&](const Src& a, const Src& b) {
+        return (a.x - cx) * (a.x - cx) + (a.z - cz) * (a.z - cz) < (b.x - cx) * (b.x - cx) + (b.z - cz) * (b.z - cz);
+    });
+    g_renderer.set_wake_sources(g_wake_sources);
+}
+
+void water_frame(float dt) {
     g_physics.take_water_events(g_water_events);
     for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
         if (e.enter) ++g_water_tally.enter; else ++g_water_tally.leave;
@@ -2086,10 +2176,11 @@ void water_frame() {
         else if (e.kind == engine::PhysicsWorld::WaterEvent::RagdollPart) ++g_water_tally.ragdolls;
         else ++g_water_tally.characters;
     }
+    wake_sources_frame(dt);
 }
 
 void drops_frame(float dt) {
-    water_frame();
+    water_frame(dt);
     for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
         g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
                                g_renderer.game_time());
@@ -22124,6 +22215,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --float-test (ADR-026 phase 0): what floats and what sinks, dropped
     // into deep water near the spawn through the real physics and drops.
     const bool float_mode = hl.find("--float-test") != std::string::npos;
+    // --wake-test (ADR-026 phase 1): a pressure patch driven across calm deep
+    // water, the wake read back and measured against Kelvin.
+    const bool wake_mode = hl.find("--wake-test") != std::string::npos;
     // --raft-test (docs/adr-023-raft.md): the raft from its recipe to a
     // strait crossed, through the window's own build and E paths.
     const bool raft_mode = hl.find("--raft-test") != std::string::npos;
@@ -22178,7 +22272,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || dive_mode || float_mode || raft_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || survival_mode || dive_mode || float_mode || wake_mode || raft_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -25810,6 +25904,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     for (int i = 0; i < frames; ++i) {
                         t += 1.0f / 60.0f;
                         fill_view(g_camera, g_res_w, g_res_h, t, v);
+                        // What presses on the water (a raft put with --put
+                        // raft), so the wakes' solver runs and is timed.
+                        wake_sources_frame(1.0f / 60.0f);
                         g_renderer.step_offscreen(v);
                     }
                 };
@@ -37638,6 +37735,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float px = g_feet[0], pz = g_feet[2];
             g_physics.update(float(dt), sy * spd, cy * spd, false);
             g_physics.character_position(g_feet);
+            // What the swimmer does to the water (ADR-026 phase 1): the
+            // window's own path, so the stills show the swimmer's wake.
+            water_frame(float(dt));
             // The character swims too (it is drawn only in the second still).
             update_character(float(dt), float(total), sy * spd, cy * spd);
 
@@ -39089,6 +39189,208 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         return fails;
     }
 
+    if (wake_mode) {
+        // --wake-test (ADR-026 phase 1): DOES IT DRAW A WAKE, and is it a
+        // Kelvin wake? A pressure patch the size of a small hull is driven in
+        // a straight line across calm deep water at U, the field is read
+        // back, and two things the dispersion relation alone decides are
+        // measured: the transverse waves along the track must be 2 pi U^2 / g
+        // apart, and the wake's arms (where its waves are biggest) must lie
+        // about 19.5 degrees off the track. Then the MUTANT -- every
+        // wavelength at one speed, as a plain wave equation has it -- must
+        // fail both, or the checks were measuring something else. Then the
+        // field must die away once nothing presses on it.
+        FILE* f = std::fopen("build/wake_test.txt", "w");
+        int fails = 0;
+        auto check = [&](bool ok, const std::string& what) {
+            std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+            if (!ok) ++fails;
+        };
+        auto fmt = [](const char* tx, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, tx, a, b, c, d);
+            return std::string(buf);
+        };
+        const engine::WorldGpu& wg = g_renderer.world();
+        const float sea = wg.params().sea_level;
+        g_renderer.set_sea_state(0.0f);   // calm: the trains are not what is measured
+        g_renderer.set_rain_on(false);
+        engine::Wakes& W = g_renderer.wakes();
+        check(W.ready(), "the wakes' solver is up");
+        // Open deep water: 5 m or more under the middle and every point of
+        // rings at 25, 45 and 60 m.
+        float wx = 0.0f, wz = 0.0f;
+        bool found = false;
+        for (float r = 0.0f; r < 4000.0f && !found; r += 16.0f) {
+            const int n = (std::max)(1, int(6.2831853f * r / 16.0f));
+            for (int a = 0; a < n && !found; ++a) {
+                const float x = g_spawn.x + r * std::sin(6.2831853f * float(a) / float(n));
+                const float z = g_spawn.z + r * std::cos(6.2831853f * float(a) / float(n));
+                if (sea - wg.height(x, z) < 5.0f) continue;
+                bool ok = true;
+                for (float rr = 25.0f; rr <= 60.0f && ok; rr += 17.5f)
+                    for (int q = 0; q < 24 && ok; ++q) {
+                        const float qa = 6.2831853f * float(q) / 24.0f;
+                        ok = sea - wg.height(x + rr * std::sin(qa), z + rr * std::cos(qa)) > 4.0f;
+                    }
+                if (ok) { wx = x; wz = z; found = true; }
+            }
+        }
+        check(found, "open deep water (60 m round) near the spawn");
+        if (found && W.ready()) {
+            std::fprintf(f, "the water: (%.1f, %.1f), %.1f m from the spawn, %.1f m deep\n", wx, wz,
+                         std::sqrt((wx - g_spawn.x) * (wx - g_spawn.x) + (wz - g_spawn.z) * (wz - g_spawn.z)),
+                         sea - wg.height(wx, wz));
+            g_renderer.set_vsync(false);
+            // The camera holds still over the middle (the window follows the
+            // camera), looking down.
+            g_camera.x = wx; g_camera.y = sea + 60.0f; g_camera.z = wz;
+            g_camera.yaw = 0.0f;
+            g_camera.pitch = -1.45f;
+            double t = 0.0;
+            const float dt = 1.0f / 60.0f;
+            const float U = 2.5f;              // m/s: transverse waves 4.0 m apart
+            const float lam_kelvin = 6.2831853f * U * U / 9.81f;
+            engine::Wakes::Source hull;
+            hull.along = 1.5f;                 // a 3 m hull: Froude 0.46 on its length, Kelvin's regime
+            hull.across = 0.75f;
+            hull.heading[0] = -1.0f; hull.heading[1] = 0.0f;
+            hull.pressure_m = 0.15f;
+            auto frame = [&](const engine::Wakes::Source* s) {
+                std::vector<engine::Wakes::Source> v;
+                if (s) v.push_back(*s);
+                g_renderer.set_wake_sources(v);
+                sync_sea(float(t));
+                engine::ViewConstants vc = {};
+                fill_view(g_camera, g_res_w, g_res_h, float(t), vc);
+                g_renderer.render(vc);
+                t += dt;
+            };
+            auto read = [&](std::vector<float>& field) {
+                W.request_readback();
+                frame(nullptr);
+                g_renderer.flush();
+                return W.read(field);
+            };
+            struct Wake { double lam = 0, angle = 0, amp = 0; int crossings = 0, angles = 0; };
+            // Drive it from +40 m to -25 m along x, then measure behind it.
+            auto run = [&](float mutant_c, std::vector<float>& field, Wake& w, float& sx) {
+                W.set_mutant(mutant_c);
+                W.reset();
+                for (int i = 0; i < 30; ++i) frame(nullptr);
+                const double t0 = t;
+                const float x0 = wx + 40.0f, run_s = 26.0f;
+                while (t - t0 < run_s) {
+                    hull.x = x0 - U * float(t - t0);
+                    hull.z = wz;
+                    frame(&hull);
+                }
+                sx = hull.x;
+                if (!read(field)) return false;
+                // Along the track behind it: zero crossings of h from 6 to 30 m.
+                std::vector<float> line;
+                for (float d = 6.0f; d <= 30.0f; d += 0.05f)
+                    line.push_back(engine::Wakes::height_from(field, sx + d, wz));
+                double first = -1, last = -1;
+                for (size_t i = 1; i < line.size(); ++i)
+                    if ((line[i - 1] < 0.0f) != (line[i] < 0.0f)) {
+                        const double d = 6.0 + 0.05 * double(i);
+                        if (first < 0) first = d;
+                        last = d;
+                        ++w.crossings;
+                    }
+                w.lam = w.crossings > 2 ? 2.0 * (last - first) / double(w.crossings - 1) : 0.0;
+                // Across it: for each distance behind, where the wave energy
+                // (h^2 over a metre of track) is greatest, either side.
+                std::vector<double> ang;
+                for (float d = 10.0f; d <= 34.0f; d += 1.0f) {
+                    double best = 0.0, by = 0.0;
+                    for (float y = 1.0f; y <= 22.0f; y += 0.25f) {
+                        double e = 0.0;
+                        for (float dd = -0.5f; dd <= 0.5f; dd += 0.25f) {
+                            const float a = engine::Wakes::height_from(field, sx + d + dd, wz + y);
+                            const float b = engine::Wakes::height_from(field, sx + d + dd, wz - y);
+                            e += double(a) * a + double(b) * b;
+                        }
+                        if (e > best) { best = e; by = y; }
+                    }
+                    if (best > 0.0) ang.push_back(std::atan2(by, double(d)) * 57.2957795);
+                }
+                std::sort(ang.begin(), ang.end());
+                w.angles = int(ang.size());
+                w.angle = ang.empty() ? 0.0 : ang[ang.size() / 2];
+                for (const float v : line) w.amp = (std::max)(w.amp, double(std::fabs(v)));
+                return true;
+            };
+            std::vector<float> field;
+            Wake k;
+            float sx = 0.0f;
+            const bool ran = run(0.0f, field, k, sx);
+            check(ran, "the field was read back");
+            std::fprintf(f, "\nKelvin (U %.2f m/s, a 3 m x 1.5 m hull pressing %.2f m): transverse waves %.2f m apart "
+                            "(%d crossings; 2 pi U^2 / g = %.2f m), the arms at %.1f degrees (median of %d), "
+                            "%.3f m high at most on the track\n",
+                         U, hull.pressure_m, k.lam, k.crossings, lam_kelvin, k.angle, k.angles, k.amp);
+            check(k.amp > 0.005, fmt("it makes waves: %.3f m on the track behind it", k.amp));
+            check(std::fabs(k.lam - lam_kelvin) < 0.12 * lam_kelvin,
+                  fmt("the transverse waves are 2 pi U^2 / g apart: %.2f m against %.2f", k.lam, lam_kelvin));
+            check(k.angle > 15.0 && k.angle < 24.0, fmt("the wake's arms are Kelvin's: %.1f degrees off the track (15..24)", k.angle));
+            // Stills: the field itself from above, and the sea as drawn.
+            {
+                engine::ViewConstants vc = {};
+                g_renderer.set_water_debug(15.0f);
+                fill_view(g_camera, g_res_w, g_res_h, float(t), vc);
+                std::string err;
+                check(g_renderer.capture(vc, "build/wake_field.bmp", err), "build/wake_field.bmp " + err);
+                g_renderer.set_water_debug(0.0f);
+                engine::Camera keep = g_camera;
+                g_camera.x = sx - 4.0f; g_camera.y = sea + 4.0f; g_camera.z = wz - 7.0f;
+                {
+                    // Forward is (sin yaw, cos yaw) (Camera::forward): face
+                    // the wake, 14 m behind where the hull stopped.
+                    const float ax = sx + 14.0f - g_camera.x, az = wz - g_camera.z;
+                    g_camera.yaw = std::atan2(ax, az);
+                }
+                g_camera.pitch = -0.28f;
+                fill_view(g_camera, g_res_w, g_res_h, float(t), vc);
+                check(g_renderer.capture(vc, "build/wake_sea.bmp", err), "build/wake_sea.bmp " + err);
+                g_camera = keep;
+            }
+            // The decay: twenty seconds with nothing pressing.
+            {
+                auto energy = [&](const std::vector<float>& fl) {
+                    double e = 0.0;
+                    for (size_t i = 0; i < fl.size(); i += 4) e += double(fl[i]) * fl[i];
+                    return e;
+                };
+                const double e0 = energy(field);
+                const double t0 = t;
+                while (t - t0 < 20.0) frame(nullptr);
+                std::vector<float> later;
+                read(later);
+                const double e1 = energy(later);
+                std::fprintf(f, "\nnothing pressing for 20 s: the field's energy %.3g -> %.3g (x%.2f)\n", e0, e1, e1 / (e0 > 0 ? e0 : 1));
+                check(e1 < 0.6 * e0, fmt("it dies away once nothing presses on it (x%.2f in 20 s)", e1 / (e0 > 0 ? e0 : 1)));
+            }
+            // THE MUTANT: every wavelength at one speed, half the hull's.
+            Wake m;
+            run(0.5f * U, field, m, sx);
+            W.set_mutant(0.0f);
+            W.reset();
+            std::fprintf(f, "\nthe mutant (omega = c k, c = U / 2: a plain wave equation): waves %.2f m apart (%d crossings), "
+                            "the arms at %.1f degrees\n", m.lam, m.crossings, m.angle);
+            const bool m_lam = std::fabs(m.lam - lam_kelvin) < 0.12 * lam_kelvin;
+            const bool m_ang = m.angle > 15.0 && m.angle < 24.0;
+            check(!(m_lam && m_ang), "the mutant fails the Kelvin checks (so they measure the dispersion)");
+            for (int i = 0; i < 4; ++i) frame(nullptr);
+        }
+        std::fprintf(f, fails ? "\nFAILED: %d failed\n" : "\nALL PASSED: %d failed\n", fails);
+        std::fclose(f);
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return fails;
+    }
+
     if (float_mode) {
         // --float-test (ADR-026 phase 0): WHAT FLOATS. Rigid bodies fell
         // through the sea as if it were air; physics now buoys every dynamic
@@ -39154,7 +39456,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 sync_sea(float(t));
                 g_physics.update(dt, 0.0f, 0.0f, false, 0.0f);
                 D.update(dt, game_s);
-                water_frame();
+                water_frame(dt);
                 if (draw || (frame % 8) == 0) {
                     engine::ViewConstants v = {};
                     fill_view(g_camera, g_res_w, g_res_h, float(t), v);

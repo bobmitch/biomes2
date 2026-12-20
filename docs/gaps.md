@@ -276,6 +276,15 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   phase 1's ripples there. A player boarding the raft from the water raises
   no exit event (the held branch zeroes the state). Drop densities are first
   guesses; not played. [ADR-026]
+- **The wakes (ADR-026 phase 1) are a first version.** No foam and no
+  splash particles yet (phase 2); no sub-metre ripples (the 0.25 m grid's
+  honest reach is ~1 m; phase 3); physics does not feel them (decided: visual
+  first, phase 4). The depth under each texel is the GENERATED field's, asked
+  when the texel scrolls in, so a dug pit or channel gets no wakes and an
+  edit made while the window holds a texel is not seen. One dispersion depth
+  (16 m) everywhere: a wake does not slow over a shoal. All characters stroke
+  on one clock. The window does not follow a raft that outruns the camera
+  (it follows the camera). Tuned on stills, not played. [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

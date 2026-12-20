@@ -390,6 +390,20 @@ public:
         float    mass = 0.0f;     // kg (the body's own; the player's character mass)
     };
     void take_water_events(std::vector<WaterEvent>& out) { out.swap(water_events_); water_events_.clear(); }
+    // Everything in the water at the last step, for what it does TO the
+    // water (ADR-026 phase 1: the wakes): where, how fast, its footprint's
+    // half extents in x and z (a character's radius), how deep its lowest
+    // point is under the surface, its mass. Characters included (the player
+    // unless carried, every walker with any of it under).
+    struct WaterBody {
+        float pos[3] = {0, 0, 0};
+        float vel[3] = {0, 0, 0};
+        float half[2] = {0.3f, 0.3f};
+        float depth = 0.0f;
+        float mass = 0.0f;
+        bool  character = false;
+    };
+    void water_bodies(std::vector<WaterBody>& out) const;
 
     // The sea. Set every frame, because time and sea state move.
     void set_sea(const SeaParams& s) { sea_ = s; }
@@ -538,6 +552,7 @@ private:
     std::unordered_map<uint32_t, float> wet_;               // body key -> the surface over it last step
     std::unordered_map<uint32_t, float> asleep_surf_;       // a sleeping body's water when it slept
     std::vector<WaterEvent> water_events_;
+    std::vector<WaterBody>  wet_list_;   // the props and ragdoll parts in the water, last step
 
     // THE PLAYER IS 1.80 M TALL. Jolt's capsule takes the half height of
     // its CYLINDER, so the body is 2 x (half_height_ + radius_) -- and at

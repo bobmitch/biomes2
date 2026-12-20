@@ -1,0 +1,338 @@
+#include "engine/render/wakes.h"
+#include "engine/render/shader_compile.h"
+
+#include <cmath>
+#include <cstring>
+
+namespace engine {
+
+namespace {
+// Matches cbuffer WakeConstants in shaders/wakes.hlsl.
+struct WakeConstants {
+    int   origin[2];
+    int   prev_origin[2];
+    float dt, sea_level, texel;
+    unsigned reset;
+    float damp0, damp1, depth_d;
+    unsigned mode;
+    float mutant_c;
+    unsigned nsrc;
+    float sponge, scale;
+    float src_a[Wakes::kMaxSources][4];
+    float src_b[Wakes::kMaxSources][4];
+};
+static_assert(sizeof(WakeConstants) == 64 + 2 * 16 * Wakes::kMaxSources, "WakeConstants must match wakes.hlsl");
+const UINT kCbBytes = (sizeof(WakeConstants) + 255u) & ~255u;
+
+const char* kWakeShader = "engine/render/shaders/wakes.hlsl";
+
+float half_to_float(uint16_t h) {
+    const uint32_t s = uint32_t(h >> 15) << 31;
+    const int e = (h >> 10) & 31;
+    const uint32_t m = h & 1023u;
+    uint32_t f;
+    if (e == 0) {
+        if (m == 0) f = s;
+        else {   // subnormal
+            int ee = -1;
+            uint32_t mm = m;
+            do { ++ee; mm <<= 1; } while ((mm & 1024u) == 0);
+            f = s | uint32_t(127 - 15 - ee) << 23 | (mm & 1023u) << 13;
+        }
+    } else if (e == 31) {
+        f = s | 0x7F800000u | (m << 13);
+    } else {
+        f = s | uint32_t(e - 15 + 127) << 23 | (m << 13);
+    }
+    float out;
+    std::memcpy(&out, &f, 4);
+    return out;
+}
+}  // namespace
+
+bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& error) {
+    ready_ = false;
+    heap_ = heap;
+    inc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    auto buffer = [&](ComPtr<ID3D12Resource>& out, D3D12_HEAP_TYPE type, UINT64 bytes, bool uav,
+                      D3D12_RESOURCE_STATES st) -> bool {
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = type;
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = bytes;
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        bd.Flags = uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+        return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, st, nullptr, IID_PPV_ARGS(&out)));
+    };
+    const UINT64 nn = UINT64(kN) * kN;
+    // ROOT UAVs: ALLOW_UNORDERED_ACCESS is not optional (CLAUDE.md, the M1 hang).
+    const D3D12_RESOURCE_STATES ua = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    if (!buffer(state_, D3D12_HEAP_TYPE_DEFAULT, nn * 8, true, ua) ||
+        !buffer(a_, D3D12_HEAP_TYPE_DEFAULT, nn * 8 * 2, true, ua) ||
+        !buffer(b_, D3D12_HEAP_TYPE_DEFAULT, nn * 8 * 2, true, ua) ||
+        !buffer(depth_, D3D12_HEAP_TYPE_DEFAULT, nn * 4, true, ua)) {
+        error = "wake fields";
+        return false;
+    }
+    for (int f = 0; f < 2; ++f) {
+        if (!buffer(cb_[f], D3D12_HEAP_TYPE_UPLOAD, kCbBytes, false, D3D12_RESOURCE_STATE_GENERIC_READ)) {
+            error = "wake constants";
+            return false;
+        }
+        cb_[f]->Map(0, nullptr, &cb_cpu_[f]);
+    }
+    if (!buffer(readback_, D3D12_HEAP_TYPE_READBACK, nn * 8, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+        error = "wake readback";
+        return false;
+    }
+    {
+        D3D12_HEAP_PROPERTIES hp = {};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC td = {};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = kN;
+        td.Height = kN;
+        td.DepthOrArraySize = 1;
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, ua, nullptr, IID_PPV_ARGS(&out_)))) {
+            error = "wake texture";
+            return false;
+        }
+        out_readable_ = false;
+        D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += SIZE_T(kSrvSlot) * inc_;
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Texture2D.MipLevels = 1;
+        device->CreateShaderResourceView(out_.Get(), &sd, h);
+        h = heap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += SIZE_T(kUavSlot) * inc_;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        device->CreateUnorderedAccessView(out_.Get(), nullptr, &ud, h);
+    }
+    {
+        // b0 ours, b1 the world's, u11..u20 the world's (real_field.hlsl),
+        // u0..u3 the fields, u4 the texture through a table.
+        D3D12_DESCRIPTOR_RANGE ru = {};
+        ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ru.NumDescriptors = 1;
+        ru.BaseShaderRegister = 4;
+        D3D12_ROOT_PARAMETER p[17] = {};
+        p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        p[0].Descriptor.ShaderRegister = 0;
+        p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        p[1].Descriptor.ShaderRegister = 1;
+        for (UINT i = 0; i < 10; ++i) {
+            p[2 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            p[2 + i].Descriptor.ShaderRegister = 11 + i;
+        }
+        for (UINT i = 0; i < 4; ++i) {
+            p[12 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            p[12 + i].Descriptor.ShaderRegister = i;
+        }
+        p[16].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[16].DescriptorTable.NumDescriptorRanges = 1;
+        p[16].DescriptorTable.pDescriptorRanges = &ru;
+        for (int k = 0; k < 17; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_SIGNATURE_DESC rsd = {};
+        rsd.NumParameters = 17;
+        rsd.pParameters = p;
+        ComPtr<ID3DBlob> sig, err;
+        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
+            error = "wake root signature";
+            if (err) error += std::string(": ") + static_cast<const char*>(err->GetBufferPointer());
+            return false;
+        }
+        if (FAILED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&root_)))) {
+            error = "wake CreateRootSignature";
+            return false;
+        }
+    }
+    const char* entries[6] = {"cs_prepare", "cs_fwd_rows", "cs_fwd_cols", "cs_rotate", "cs_inv_rows", "cs_inv_cols"};
+    ComPtr<ID3D12PipelineState>* psos[6] = {&prepare_, &fwd_rows_, &fwd_cols_, &rotate_, &inv_rows_, &inv_cols_};
+    for (int k = 0; k < 6; ++k) {
+        ComPtr<ID3DBlob> cs;
+        if (!compile_shader(kWakeShader, entries[k], "cs_5_1", cs, error)) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
+        cd.pRootSignature = root_.Get();
+        cd.CS.pShaderBytecode = cs->GetBufferPointer();
+        cd.CS.BytecodeLength = cs->GetBufferSize();
+        if (FAILED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(psos[k]->GetAddressOf())))) {
+            error = std::string("wake pso ") + entries[k];
+            return false;
+        }
+    }
+    src_.reserve(size_t(kMaxSources) * 8);
+    ready_ = true;
+    return true;
+}
+
+void Wakes::update(float cx, float cz, float dt, float sea_level, const std::vector<Source>& sources) {
+    dt_ = dt < 0.0f ? 0.0f : (dt > 0.1f ? 0.1f : dt);
+    sea_level_ = sea_level;
+    prev_origin_[0] = origin_[0];
+    prev_origin_[1] = origin_[1];
+    origin_[0] = int(std::floor(cx / kTexel));
+    origin_[1] = int(std::floor(cz / kTexel));
+    // A jump of more than the window is a fresh start, which it would be
+    // anyway texel by texel; saying so skips nothing but is explicit.
+    if (std::abs(origin_[0] - prev_origin_[0]) >= int(kN) || std::abs(origin_[1] - prev_origin_[1]) >= int(kN))
+        reset_ = true;
+    src_.clear();
+    nsrc_ = 0;
+    for (const Source& s : sources) {
+        if (nsrc_ >= size_t(kMaxSources)) break;
+        if (s.pressure_m <= 0.0f && s.impulse_m <= 0.0f) continue;
+        const float hl = std::sqrt(s.heading[0] * s.heading[0] + s.heading[1] * s.heading[1]);
+        const float h0 = hl > 1e-6f ? s.heading[0] / hl : 1.0f, h1 = hl > 1e-6f ? s.heading[1] / hl : 0.0f;
+        // Never narrower than two texels: a source the grid cannot resolve is
+        // noise at the Nyquist rate.
+        const float al = s.along > 2.0f * kTexel ? s.along : 2.0f * kTexel;
+        const float ac = s.across > 2.0f * kTexel ? s.across : 2.0f * kTexel;
+        const float v[8] = {s.x, s.z, al, ac, h0, h1, s.pressure_m, s.impulse_m};
+        src_.insert(src_.end(), v, v + 8);
+        ++nsrc_;
+    }
+    // Nothing pressed for long enough that what was there has died away:
+    // stop solving (and start clean the next time something goes in).
+    quiet_s_ = nsrc_ ? 0.0f : quiet_s_ + dt_;
+    const bool was = live_;
+    live_ = tune_.on && quiet_s_ < 3.0f * tune_.damp_s;
+    if (live_ && !was) reset_ = true;
+}
+
+void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL_ADDRESS world_cb,
+                   ID3D12Resource* const world_bufs[10]) {
+    if (!ready_ || !live()) return;
+    WakeConstants wc = {};
+    wc.origin[0] = origin_[0];
+    wc.origin[1] = origin_[1];
+    wc.prev_origin[0] = prev_origin_[0];
+    wc.prev_origin[1] = prev_origin_[1];
+    wc.dt = dt_;
+    wc.sea_level = sea_level_;
+    wc.texel = kTexel;
+    wc.reset = reset_ ? 1u : 0u;
+    wc.damp0 = tune_.damp_s > 0.0f ? 1.0f / tune_.damp_s : 0.0f;
+    wc.damp1 = tune_.damp_short;
+    wc.depth_d = tune_.depth_m;
+    wc.mode = mutant_c_ > 0.0f ? 1u : 0u;
+    wc.mutant_c = mutant_c_;
+    wc.nsrc = unsigned(nsrc_);
+    wc.sponge = tune_.sponge_m / kTexel;
+    wc.scale = 1.0f / (float(kN) * float(kN));
+    for (size_t k = 0; k < nsrc_; ++k) {
+        for (int c = 0; c < 4; ++c) {
+            wc.src_a[k][c] = src_[k * 8 + c];
+            wc.src_b[k][c] = src_[k * 8 + 4 + c];
+        }
+    }
+    std::memcpy(cb_cpu_[frame & 1u], &wc, sizeof wc);
+    reset_ = false;
+
+    auto uavb = [&](ID3D12Resource* r) {
+        D3D12_RESOURCE_BARRIER b = {};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        b.UAV.pResource = r;
+        cmd->ResourceBarrier(1, &b);
+    };
+    auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+        D3D12_RESOURCE_BARRIER rb = {};
+        rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        rb.Transition.pResource = r;
+        rb.Transition.StateBefore = a;
+        rb.Transition.StateAfter = b;
+        rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmd->ResourceBarrier(1, &rb);
+    };
+    const D3D12_RESOURCE_STATES ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const D3D12_RESOURCE_STATES ua = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    if (out_readable_) tr(out_.Get(), ps, ua);
+
+    D3D12_GPU_DESCRIPTOR_HANDLE t = heap_->GetGPUDescriptorHandleForHeapStart();
+    t.ptr += UINT64(kUavSlot) * inc_;
+    cmd->SetComputeRootSignature(root_.Get());
+    cmd->SetComputeRootConstantBufferView(0, cb_[frame & 1u]->GetGPUVirtualAddress());
+    cmd->SetComputeRootConstantBufferView(1, world_cb);
+    for (UINT i = 0; i < 10; ++i) cmd->SetComputeRootUnorderedAccessView(2 + i, world_bufs[i]->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(12, state_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(13, a_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(14, b_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(15, depth_->GetGPUVirtualAddress());
+    cmd->SetComputeRootDescriptorTable(16, t);
+    cmd->SetPipelineState(prepare_.Get());
+    cmd->Dispatch(kN / 8, kN / 8, 1);
+    uavb(a_.Get());
+    cmd->SetPipelineState(fwd_rows_.Get());
+    cmd->Dispatch(kN, 1, 1);
+    uavb(b_.Get());
+    cmd->SetPipelineState(fwd_cols_.Get());
+    cmd->Dispatch(kN, 1, 1);
+    uavb(a_.Get());
+    cmd->SetPipelineState(rotate_.Get());
+    cmd->Dispatch(kN / 8, kN / 8, 1);
+    uavb(b_.Get());
+    cmd->SetPipelineState(inv_rows_.Get());
+    cmd->Dispatch(kN, 1, 1);
+    uavb(a_.Get());
+    cmd->SetPipelineState(inv_cols_.Get());
+    cmd->Dispatch(kN, 1, 1);
+    uavb(state_.Get());
+    if (want_readback_) {
+        tr(out_.Get(), ua, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
+        dst.pResource = readback_.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        dst.PlacedFootprint.Footprint.Width = kN;
+        dst.PlacedFootprint.Footprint.Height = kN;
+        dst.PlacedFootprint.Footprint.Depth = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = kN * 8;   // 4096: a multiple of 256
+        src.pResource = out_.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        tr(out_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, ps);
+        want_readback_ = false;
+        readback_ready_ = true;
+    } else {
+        tr(out_.Get(), ua, ps);
+    }
+    out_readable_ = true;
+}
+
+bool Wakes::read(std::vector<float>& out) const {
+    if (!readback_ready_ || !readback_) return false;
+    const size_t n = size_t(kN) * kN * 4;
+    void* p = nullptr;
+    D3D12_RANGE r = {0, n * 2};
+    if (FAILED(readback_->Map(0, &r, &p)) || !p) return false;
+    out.resize(n);
+    const uint16_t* h = static_cast<const uint16_t*>(p);
+    for (size_t i = 0; i < n; ++i) out[i] = half_to_float(h[i]);
+    D3D12_RANGE w = {0, 0};
+    readback_->Unmap(0, &w);
+    return true;
+}
+
+float Wakes::height_from(const std::vector<float>& field, float x, float z) {
+    if (field.size() < size_t(kN) * kN * 4) return 0.0f;
+    const int ix = ((int(std::floor(x / kTexel)) % int(kN)) + int(kN)) % int(kN);
+    const int iz = ((int(std::floor(z / kTexel)) % int(kN)) + int(kN)) % int(kN);
+    return field[(size_t(iz) * kN + size_t(ix)) * 4];
+}
+
+}  // namespace engine

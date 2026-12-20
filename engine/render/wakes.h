@@ -1,0 +1,110 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// Wakes, ripples and splashes (docs/adr-026-water-interaction.md, phase 1).
+//
+// The sea's third layer: a 512^2 field of 0.25 m texels (128 m) centred on the
+// camera, stored toroidally and solved exactly in Fourier space with the
+// deep-water dispersion relation (shaders/wakes.hlsl says how). Whatever is in
+// the water presses on it -- a hull, a swimmer, a log -- and a moving pressure
+// leaves a Kelvin wake behind it because each wavelength travels at its own
+// speed. The sea samples the result: the projected grid's vertices take its
+// height, the pixel shader its slopes.
+//
+// Presentation only: no hash, no save, no physics (decided: visual first).
+// ---------------------------------------------------------------------------
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <string>
+#include <vector>
+
+namespace engine {
+
+class Wakes {
+public:
+    static const unsigned kN = 512;
+    static constexpr float kTexel = 0.25f;
+    static constexpr float kExtent = float(kN) * kTexel;   // 128 m
+    static const int kMaxSources = 64;
+    static const unsigned kSrvSlot = 77, kUavSlot = 78;     // in the renderer's heap
+
+    // One thing pressing on the water this frame: an ellipse round (x, z)
+    // `along` x `across` half-axes on `heading` (a unit xz vector), pressing
+    // `pressure_m` metres of head on the potential, and `impulse_m` metres of
+    // height taken out at once (a body going in fast).
+    struct Source {
+        float x = 0.0f, z = 0.0f;
+        float along = 0.5f, across = 0.5f;
+        float heading[2] = {1.0f, 0.0f};
+        float pressure_m = 0.0f;
+        float impulse_m = 0.0f;
+    };
+
+    // The numbers (archetypes.json `wakes`).
+    struct Tuning {
+        bool  on = true;
+        float damp_s = 40.0f;          // a long wave's e-folding time, s
+        float damp_short = 0.004f;     // ... and k^2 x this more per second: short ripples die first
+        float depth_m = 16.0f;         // the dispersion's depth (tanh(k D))
+        float sponge_m = 8.0f;         // the absorbing band round the window's edge
+        float body_pressure = 0.30f;   // a floating body's head over its submerged depth
+        float body_pressure_max_m = 0.25f;
+        float character_pressure_m = 0.15f;   // a swimmer / wader
+        float stroke_impulse_m = 0.025f;      // ... and each stroke while moving through it
+        float stroke_s = 0.9f;                // ... one every this many seconds
+        float hull_pressure = 0.6f;    // a raft's head over its draft
+        float entry_impulse = 0.025f;  // metres per m/s of entry speed, scaled by sqrt(mass / 80 kg)
+        float entry_impulse_max_m = 0.4f;
+    };
+
+    bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& error);
+    bool ready() const { return ready_; }
+    void set_tuning(const Tuning& t) { tune_ = t; }
+    const Tuning& tuning() const { return tune_; }
+
+    // This frame: the window follows (cx, cz); `sources` press on it.
+    void update(float cx, float cz, float dt, float sea_level, const std::vector<Source>& sources);
+    // Records the passes. The caller has bound the renderer's heap and gives
+    // the world buffers (the same b1 and u11..u20 the sea's vertex shader
+    // takes): a texel that scrolls in asks the field how deep the water is.
+    void record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL_ADDRESS world_cb,
+                ID3D12Resource* const world_bufs[10]);
+    // Where the window's middle is, for the sea's shader (world metres).
+    void centre(float out[2]) const {
+        out[0] = (float(origin_[0]) + 0.5f) * kTexel;
+        out[1] = (float(origin_[1]) + 0.5f) * kTexel;
+    }
+    bool live() const { return ready_ && tune_.on && live_; }
+    ID3D12Resource* texture() const { return out_.Get(); }
+    // Starts afresh on the next frame (a teleport, a new world).
+    void reset() { reset_ = true; }
+
+    // The test's instruments: the dispersion relation's mutant (omega = c k,
+    // every wavelength at one speed), and a read-back of the field.
+    void set_mutant(float c) { mutant_c_ = c; }
+    void request_readback() { want_readback_ = true; }
+    // After the renderer has flushed: (h, dh/dx, dh/dz, 0) per texel, by index.
+    bool read(std::vector<float>& out) const;
+    // The height at a world point from the last read-back.
+    static float height_from(const std::vector<float>& field, float x, float z);
+    size_t sources() const { return nsrc_; }
+
+private:
+    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
+    bool ready_ = false, live_ = false, reset_ = true, want_readback_ = false, readback_ready_ = false;
+    Tuning tune_;
+    ComPtr<ID3D12Resource> state_, a_, b_, depth_, out_, cb_[2], readback_;
+    void* cb_cpu_[2] = {};
+    ComPtr<ID3D12RootSignature> root_;
+    ComPtr<ID3D12PipelineState> prepare_, fwd_rows_, fwd_cols_, rotate_, inv_rows_, inv_cols_;
+    ID3D12DescriptorHeap* heap_ = nullptr;
+    UINT inc_ = 0;
+    bool out_readable_ = false;
+    int origin_[2] = {0, 0}, prev_origin_[2] = {0, 0};
+    float dt_ = 0.0f, sea_level_ = 0.0f, mutant_c_ = 0.0f;
+    size_t nsrc_ = 0;
+    float quiet_s_ = 1e9f;   // seconds since anything pressed on the water
+    std::vector<float> src_;  // 8 floats a source
+};
+
+}  // namespace engine

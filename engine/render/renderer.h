@@ -31,6 +31,7 @@
 #include "engine/render/fog.h"
 #include "engine/render/weather.h"
 #include "engine/render/ocean_detail.h"
+#include "engine/render/wakes.h"
 #include "engine/render/clouds.h"
 #include "engine/render/rain.h"
 #include "engine/render/lightning.h"
@@ -351,6 +352,11 @@ public:
     void set_lightning(bool on) { lightning_on_ = on; }
     bool lightning_on() const { return lightning_on_; }
     void  set_wave_detail(bool on) { detail_on_ = on; }
+    // Wakes, ripples and splashes (ADR-026 phase 1): what presses on the
+    // water this frame. Taken and cleared by the next render.
+    void  set_wake_sources(const std::vector<Wakes::Source>& s) { wake_sources_ = s; }
+    Wakes& wakes() { return wakes_; }
+    const Wakes& wakes() const { return wakes_; }
     bool  wave_detail() const { return detail_on_; }
     const OceanDetail& ocean() const { return ocean_; }
     // LOD transitions: hold the outgoing chunk until its replacements are
@@ -1413,6 +1419,9 @@ private:
     bool ssr_on_ = true;
     // The ripples: two FFT tiles a frame (ocean_detail.h). F4, --no-wave-detail.
     OceanDetail ocean_;
+    Wakes wakes_;
+    std::vector<Wakes::Source> wake_sources_;
+    float wakes_t_ = -1.0f;
     // Volumetric clouds (ADR-005, clouds.h). F3, --no-clouds.
     Clouds clouds_;
     bool clouds_on_ = true;
