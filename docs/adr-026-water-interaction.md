@@ -1,0 +1,370 @@
+# ADR-026: Water that answers back -- wakes, ripples and splashes
+
+Status: **proposed, investigation only** (2026-12-20). Nothing here is built.
+This is the research and a recommended design, put up for discussion on the
+branch `water-wakes-investigation`. Asked for by Mitch: "the best and most
+visually realistic but still performant way to have physics objects create
+waves and ripples in the water ... wakes for any type of water craft, players
+and NPCs entering water, as well as any currently active physics objects ...
+both geometry and shaders ... if our approach to current water needs to
+change, I am open to this."
+
+**Read before changing anything here**: CLAUDE.md's "The sea", "Weather: the
+wind, and the sea it raises", "The sea's ripples and whitecaps", "The
+shoreline", "Edges and foam, per pixel", "Under the water" and "The raft
+(ADR-023)"; `engine/render/water_wave.h`, `engine/render/shaders/water.hlsl`
+(`vs_main`), `engine/render/ocean_detail.{h,cpp}`,
+`engine/render/shaders/ocean_fft.hlsl`, `engine/foliage/trample.h` (the
+toroidal camera-centred map this borrows its shape from).
+
+## The short answer
+
+**Keep the sea as it is and add a third layer to it: a small, camera-centred,
+dynamic wave field, solved EXACTLY in Fourier space with the deep-water
+dispersion relation (the exponential integrator of Tessendorf's eWave), fed by
+a list of "disturbers" -- hulls, swimmers, creatures and any physics body
+crossing the surface -- as pressure on the water.** It is drawn as geometry
+(the projected grid's vertices sample its height) and as shading (its slopes
+on the normal, its folding and a foam field on the foam), and it costs on the
+order of 0.15 ms a frame at 512^2 (to be measured; the engine's existing FFT
+tiles cost 0.03 ms for six transforms of 256^2).
+
+Three things make that the recommendation rather than one option among five:
+
+1. **A wake is a dispersion pattern, and only a solver with the right
+   dispersion draws one.** The V behind a boat (half angle 19.47 degrees,
+   curved transverse crests a wavelength 2 pi U^2 / g apart, short diverging
+   waves along the arms) is not drawn by anyone -- it falls out of deep-water
+   waves of different lengths travelling at different speeds. A solver whose
+   waves all travel at one speed (the plain wave equation, which is what most
+   game "interactive water" is) draws a shock cone, like a supersonic jet's,
+   and expanding rings that look like sound rather than water. In Fourier
+   space the exact dispersion is free: each wavenumber is rotated by its own
+   omega, unconditionally stable at any frame time.
+2. **This engine already has the hard half.** `ocean_fft.hlsl` does radix-2
+   FFTs in group memory for 256^2 tiles every frame; `trample.h` already
+   keeps a toroidal map centred on the camera with a WRAP sampler; the
+   projected grid already samples a texture-driven function per vertex. And
+   an FFT domain is periodic by construction, which is exactly what a
+   toroidal camera-centred window is.
+3. **The current sea does not need to change**, and must not lose what it
+   has: the 32 Gerstner trains are one function shared by the shader, the
+   swimmer, the raft and `--sea-report`, and that agreement is worth more than
+   anything a replacement would buy. The dynamic field is a small-amplitude
+   PERTURBATION that rides on top of it, the way the FFT ripples already do.
+
+The one structural change it does ask for is outside the renderer:
+**rigid bodies have no buoyancy at all** (felled logs, dropped items, gibs,
+pebbles and ragdolls fall through the sea as if it were air;
+`physics_world.cpp` floats only characters). "Active physics objects make
+waves" first needs them to know they are in water. Jolt has
+`BodyInterface::ApplyBuoyancyImpulse` for exactly this, and the surface
+height is `ww_sea_at`, which physics already asks.
+
+## What the sea is today (and why it cannot make a wake on its own)
+
+- **Geometry**: a 257^2-vertex PROJECTED grid (`vs_main`) laid out on the
+  screen and dropped onto the sea plane, so a cell is the same few pixels
+  wherever it lands -- about 0.3 m across at the camera's feet. Each vertex
+  evaluates the 32 Gerstner trains (`ww_surface`) at its rest point, faded
+  by what the grid can carry (`minwl = 6 x spacing`), depth-tamed by the
+  GENERATED column, plus the swash on the low beach.
+- **Shading**: two 256^2 FFT tiles (31 m and 7.7 m, Phillips spectrum, deep
+  dispersion) synthesised every frame as slopes and the Jacobian -- normals
+  and foam only, never geometry and never physics; whitecaps where the
+  surface folds; per-pixel shore edge and contact foam from the depth copy.
+- **Physics**: the swimmer and the raft ask `ww_sea_at` on the CPU -- the
+  identical function. Rigid bodies ask nothing.
+
+Every term is a pure function of (x, z, t, weather). That is why it is
+cheap, deterministic and in agreement with physics -- and also why it cannot
+remember that a raft passed through a minute ago. A wake is HISTORY. Some
+layer has to store state.
+
+## What a wake, a splash and a swimmer actually look like (the targets)
+
+| source | what you see | numbers |
+| --- | --- | --- |
+| raft at full sail, a reach (3.7 m/s, measured ADR-023) | Kelvin V, transverse crests ~8.8 m apart, short diverging waves on the arms, white water at the stern and along the centreline | lambda_T = 2 pi U^2 / g = 8.8 m; half angle 19.47 deg (narrower above Froude ~0.5 by hull length, Rabaud & Moisy 2013) |
+| raft paddled (1.49 m/s) | a small V, ~1.4 m crests | 1.4 m |
+| swimmer (~1 m/s) / swimming creature | a small V of sub-metre ripples plus a ring each stroke, foam at the head | lambda_T ~0.6 m -- below a 0.25 m grid's honest reach |
+| body entering (player off a cliff, a log, a gib) | a crown splash (particles), then a ring train spreading out with the long waves leading and the short ones trailing -- the dispersive signature | rings outrun at the group speed of each length |
+| raft heaving on the swell | rings radiating from the hull each heave | falls out of the pressure source |
+| rain | the existing screen-space rings (`rain.hlsl`) already sell it | -- |
+
+## The options, measured against this engine
+
+### A. Spectral deep-water solver (eWave's exponential integrator) -- RECOMMENDED
+
+Tessendorf's iWave (Game Programming Gems 4, 2004) put the linear water-wave
+equations on a heightfield and evaluated the vertical derivative operator as
+a 13x13 convolution; his eWave note (2014) replaced the time stepping with an
+EXACT exponential integrator in Fourier space. Jeschke & Wojtan (2023) use
+the same integrator for their Airy-wave half and report "a numerically
+perfect re-creation of theoretical water wave dispersion patterns".
+
+For a height h and surface velocity potential phi, linear deep(ish) water is,
+per wavenumber k (|k| = k):
+
+    dh^/dt   =  k tanh(k D) phi^
+    dphi^/dt = -g h^ - p^ / rho          (p: pressure on the surface -- the source)
+
+which has the exact solution over a step dt, omega = sqrt(g k tanh(k D)):
+
+    h^'   = h^ cos(omega dt) + (k tanh(kD) / omega) phi^ sin(omega dt)
+    phi^' = phi^ cos(omega dt) - (g / omega) h^ sin(omega dt)
+
+times a damping exp(-(gamma0 + gamma1 k^2) dt) (artistic, so a wake fades in
+tens of seconds rather than the physical viscosity's hours). It is
+**unconditionally stable** and its dispersion is **exact at any frame time**
+-- a 33 ms frame and an 8 ms frame draw the same wake. Horizontal (choppy)
+displacement and slopes are the same spectrum times -i k/|k| and i k, so
+the crests sharpen and the normals come out of the same inverse transforms the
+existing ripple tiles already do.
+
+**Shape for this engine**:
+
+- **One field, 512^2 texels of 0.25 m = 128 m, centred on the camera,
+  TOROIDAL** (`trample.h`'s rule: world texel w lives at w mod N, a WRAP
+  sampler is `frac(xz / 128 m)`). The FFT treats the domain as periodic,
+  which a toroidal store is. When the camera crosses a texel the strip that
+  scrolls in is cleared in the spatial domain; a sponge layer (h and phi
+  multiplied down over the outer ~8 m) stops waves wrapping round to the far
+  side. 64 m to the edge in every direction: a raft's full-sail wake is
+  visible for several crests behind it, and a wake behind the camera's own
+  raft is the one that matters.
+- **State in the spatial domain** (h, phi as one packed complex buffer), so
+  that scrolling, the sponge, the land mask and the sources are all simple
+  per-texel operations. Each frame: splat sources -> one forward FFT
+  (h + i phi) -> rotate and damp each texel -> inverse FFTs of (h + i phi),
+  (slope x + i slope z) and (Dx + i Dz) -> mask land, sponge the edge ->
+  write a texture (height, Dx, Dz, Jacobian) for the sea to sample.
+  Four complex 512^2 transforms; the existing kernel does a whole 256-line
+  per group, and a 512-line fits in 4 KB of group memory.
+- **Depth**: a single representative depth (D in tanh(kD), say 16 m) in the
+  first version, which is deep for every wavelength the field carries. Over
+  a shoal real wakes slow and steepen; Jeschke's answer -- integrate at 4
+  depths (1, 4, 16, 64 m) and interpolate per texel by the local depth --
+  is the later refinement (phase 5), at four times the rotate step (not
+  four times the FFTs).
+- **Land**: zero h and phi where the ground is over sea level, from the near
+  field's per-column top map (`cs_nf_top`, 1 m, edits included, the same
+  128 m window). Crude -- part absorption, part reflection -- and enough:
+  wakes washing onto a beach are the swash's job, which already exists.
+  Limitation: a flooded TUNNEL under a roof reads as land and gets no
+  ripples (the top map sees the roof).
+- **Rendering, geometry**: `vs_main` samples the field at the vertex's rest
+  point (bilinear, faded over the domain's last 8 m) and adds height and
+  horizontal throw after the Gerstner displacement. The projected grid is
+  ~0.3 m at the camera, so geometry carries the field's waves from about a
+  metre up -- every raft wake and splash ring -- and the shading carries
+  the rest.
+- **Rendering, shading**: the field's slopes go into the normal (before the
+  ripple tiles, so the wind's ripples ride on the wake), its Jacobian into
+  the whitecap test, and a FOAM field (below) through the existing bubble
+  pattern (`foam_pattern.h`), so wake foam reads exactly as surf foam does.
+- **Cost, estimated**: ~0.1 ms for the four transforms (the existing six
+  256^2 transforms are 0.03 ms; a 512^2 is ~4.5x a 256^2), plus the splat,
+  the rotate, the mask and the foam, ~0.15 ms in all; 12-16 MB. Nothing at
+  all when nothing is in the water: the field can be skipped wholesale
+  while it is empty and no disturber has been seen for its decay time.
+
+**What it cannot do**: waves shorter than ~1 m (a swimmer's V, a pebble's
+ring) at 0.25 m texels -- hence the fine cascade (phase 3); breaking and
+spray -- particles do that; wakes beyond 64 m -- see E.
+
+### B. Wave equation on a grid (iWave without the exact operator; Crest's "dynamic waves")
+
+A damped finite-difference wave equation on a camera-centred grid, the
+cheapest stateful option and the most common in games. Crest (Unity) runs one
+per LOD of its multi-resolution grid with each LOD's wave speed set for its
+own wavelength, so dispersion is approximated band by band. Its own docs warn
+of "ring" artefacts at strong settings and an origin limit of ~10 km (our
+world is 24 km across), and it needs a Courant number and substeps.
+**Rejected**: a single-speed wave equation draws shock cones and sound-like
+rings -- exactly the look Jeschke & Wojtan describe as "ripples similar to
+acoustic shock waves" -- and the multi-LOD patch is more code than the
+spectral solver for a worse answer.
+
+### C. Wave particles (Yuksel, House & Keyser, SIGGRAPH 2007)
+
+Each disturbance emits particles carrying a fixed-shape bump that travel and
+subdivide as their fronts spread; the surface is their splat. Analytic,
+unbounded (no domain edge), scales to hundreds of interacting objects, and
+two-way coupled with rigid bodies in the original. **Not the core** because
+every particle travels at one speed with one shape, so there is no
+dispersion: a boat draws a fan of bumps, not a Kelvin wake. **Worth keeping
+in mind for the far field** (E) and if dozens of boats ever share a sea.
+
+### D. Shallow water + Airy decomposition (Jeschke & Wojtan, ToG 2023)
+
+The current state of the art for a heightfield: each step splits the surface
+into a bulk flow (solved with the shallow-water equations, so it floods,
+runs up beaches and spills over dams) and surface waves (solved with the
+exponential integrator, so wakes are exact), and recombines them. 512^2 at
+1 m, ~100 fps for the simulation alone on a laptop RTX 2080 -- i.e. ~10 ms,
+87% of it in the decomposition. **Rejected for now**: our water is a
+half-space with no flow by design (ADR-006 was superseded for exactly that
+reason), so the shallow-water half buys nothing we want, and its cost is two
+orders of magnitude over A. Its surface-wave half IS option A, so A is the
+upgrade path should water ever move (rivers were shelved; see "Rivers
+shelved").
+
+### E. Analytic far field: a Kelvin decal, or Water Surface Wavelets
+
+A Kelvin wake for a hull on a steady course is a stationary pattern scaled by
+U^2 (thin-ship theory; the Liege thesis renders it in Unreal from Michell's
+integral). As a decal it costs nothing and is unbounded -- and it is wrong
+the moment the boat turns. Jeschke et al.'s Water Surface Wavelets (2018)
+store wave amplitude per position AND direction and wavenumber, which is
+unbounded and handles turning, at a much higher memory and code cost.
+**Neither is needed while there is one raft and the camera is on it.** If
+NPC boats ever sail past at a distance, a per-boat analytic wake texture
+beyond the 64 m field is the cheap answer.
+
+### Who does what in shipped games
+
+Rare's Sea of Thieves (SIGGRAPH 2018 talk) is a Tessendorf FFT ocean with a
+separate GPU water simulation (after Mei et al. 2007) for the shallow,
+splashing water on deck; Atlas (GDC 2019, NVIDIA and Grapeshot: "Wakes,
+Explosions and Lighting") built interactive wakes and explosions on a
+Tessendorf ocean -- its slides were too large to fetch for this
+investigation, so its method is not summarised here. World of Warships has a
+SIGGRAPH talk on its sea surface. The pattern across all of them is the one
+recommended: a spectral open ocean that never changes, plus a local
+interactive layer near the camera, plus particles for what breaks.
+
+## Sources: how things put energy into the field
+
+All sources are PRESSURE on the surface (the -p/rho term), splatted into
+the spatial grid each frame. A moving pressure patch is physically what a
+hull is, which is why the Kelvin wake comes out without being asked for.
+
+- **The DISTURBER list**, built on the CPU each frame, capped (64, nearest
+  the camera first -- the trample map's budget rule): shape footprint (a
+  capsule, sphere or box, flattened to an ellipse where it cuts the water),
+  position, velocity, how deep it is in the water and how fast that is
+  changing. From:
+  - **rafts** (`Rafts`): the hull's footprint and draft; the heave, pitch and
+    roll already computed against `ww_sea_at` are what make the heave rings;
+  - **the player and creatures** (`PhysicsWorld` walkers, the mimic swims):
+    the body capsule where it is in the water, plus a pulse on each swim
+    stroke from the animator's own phase (the footstep rule: the caller,
+    not the layer, decides the moment);
+  - **every dynamic Jolt body crossing sea level in the domain** (felled logs,
+    drops, gibs, pebbles, ragdoll parts) -- a broadphase box query at sea
+    level round the camera.
+- **Pressure** = rho g x submerged depth over the footprint (hydrostatic: a
+  floating thing simply presses down by its weight), plus an impulse term
+  when the submerged volume CHANGES fast (entry, a heave, a stroke). A body
+  resting on still water makes a static dimple hidden under it; a body
+  moving makes a wake; a body falling in makes rings in proportion to its
+  momentum.
+- **Turbulence -> foam**: the same list deposits foam into a second
+  toroidal field (R16F, same window) by speed x draft at the stern and along
+  a hull's sides, and by impact energy at an entry. The foam field decays
+  over ~15-30 s and diffuses a little; it is drawn through the bubble
+  pattern. The white water in a wake is, at a distance, more visible than its
+  waves -- especially in a storm, where a 30 cm wake is lost among 3 m seas
+  but its foam line is not.
+- **Splashes and spray** are particles, not waves: an entry above a speed
+  throws a `splash` row (cutout droplets, the existing ballistic layer) and
+  a `spray` row (translucent, the dust card's machinery), and posts a
+  `splash` sound event. **The particle layer does not know the sea exists**
+  -- droplets would fall through it -- so a sea-level plane test in
+  `cs_integrate` (kill, optionally inject a tiny ring) comes with it.
+
+## Physics feedback
+
+**One-way first** (the field is drawn; physics floats on `ww_sea_at` alone).
+Wakes are tens of centimetres against a swimmer's and a raft's own waves, so
+nothing reads wrong for a first version. Two-way later (phase 4): an async
+readback of the field downsampled to 128^2 (64 KB, two frames late -- the
+engine's existing readback pattern) that `ww_sea_at`'s callers add to the
+analytic sea, so a log bobs in the raft's wake and the raft rocks crossing
+another wake. Presentation and physics stay one sea that way, which is the
+rule water_wave.h exists for.
+
+## Phases (proposed)
+
+0. **Rigid bodies float** (prerequisite): `ApplyBuoyancyImpulse` per dynamic
+   body under sea level, the surface from `ww_sea_at`, per-shape density
+   (wood floats, stone sinks, gibs sink slowly); water-ENTRY and EXIT events
+   from the transition, which phase 2's splashes hang off. A gameplay change
+   on its own -- logs float -- and worth deciding separately.
+1. **The dynamic field**: 512^2 x 0.25 m, spectral, toroidal, sponge, land
+   mask; the disturber list; the projected grid's height and throw and the
+   normal; `--no-wakes` the A/B; `--wake-test` the guard (below).
+2. **Foam, splashes and sound**: the foam field; `splash` / `spray`
+   particle rows and the sea-plane kill; `splash` audio event.
+3. **The fine cascade**: 256^2 x 0.0625 m = 16 m round the camera, the same
+   solver, keeping only wavelengths under ~1 m (trivial in Fourier space:
+   zero the modes the coarse field owns, so nothing is counted twice) --
+   a swimmer's V, stroke rings, pebbles, raindrops on the sea if wanted.
+4. **Two-way physics**: the readback above.
+5. **Depth-dependent dispersion** (Jeschke's four-depth interpolation), and
+   a far-field analytic wake only if boats other than the player's exist.
+
+## How it is measured (the guard, in this engine's style)
+
+`--wake-test`, headless, on calm water: drive a raft (or a scripted pressure
+patch) in a straight line at a known U, read the field back, and assert
+- the **wake half-angle** -- the envelope of the crests -- within a degree of
+  19.47 at moderate Froude number;
+- the **transverse wavelength** along the track within 5% of 2 pi U^2 / g;
+- a **dropped body's ring**: crest radius against time follows each
+  wavelength's group speed (long waves lead), not one speed;
+- **nothing leaks**: the field's energy falls monotonically once the sources
+  stop; nothing wraps round the domain; nothing grows on land.
+The mutant is the one that matters: replace omega(k) with c |k| (a
+non-dispersive wave equation) and the angle and the wavelength checks must
+go red. A guard that passes with the dispersion deleted is not measuring a
+wake. Cost by `--gpu-profile` marks ("sea: wakes"), at 1440p and 4K, with
+and without disturbers.
+
+## Open questions for Mitch
+
+1. **Visual only first, or should wakes push things** (a raft rocking on
+   another wake, logs bobbing)? The recommendation is visual first, physics
+   in phase 4.
+2. **Rigid bodies floating (phase 0) is a gameplay change** -- felled logs in
+   the sea would float off. Wanted? (It is also what makes "a log dropped in
+   the water makes rings" possible at all.)
+3. **How many boats, ever?** One player raft near the camera is the 128 m
+   field's sweet spot. NPC ships at a distance would want the far-field
+   analytic wake (E).
+4. **Should wakes appear in dug water** -- a pit, a flooded channel, a pool
+   in a crater? The design does it for free wherever the near field's top
+   map shows open water, except under a roof.
+5. **How much foam** is the look -- a realistic thin wake line, or the
+   heavier white water some games use so a wake reads from a mile off?
+
+## Sources
+
+- Tessendorf, "Interactive Water Surfaces", Game Programming Gems 4 (2004):
+  https://jtessen.people.clemson.edu/reports/papers_files/Interactive_Water_Surfaces.pdf
+- Tessendorf, "eWave: Using an Exponential Solver on the iWave Problem" (2014):
+  https://jtessen.people.clemson.edu/reports/papers_files/ewavealgorithm.pdf
+- Tessendorf, "Simulating Interactive Surface Waves":
+  https://jtessen.people.clemson.edu/reports/papers_files/SimInterSurfWaves.pdf
+- Jeschke & Wojtan, "Generalizing Shallow Water Simulations with Dispersive
+  Surface Waves", ACM ToG 2023 (DOI 10.1145/3592098):
+  https://research-explorer.ista.ac.at/download/14240/14725/2023_ACMToG_Jeschke.pdf
+- Jeschke et al., "Water Surface Wavelets", SIGGRAPH 2018:
+  https://pub.ista.ac.at/group_wojtan/projects/2018_Jeschke_WaterSurfaceWavelets/WaterSurfaceWavelets.pdf
+- Yuksel, House & Keyser, "Wave Particles", SIGGRAPH 2007:
+  https://cemyuksel.com/research/waveparticles/
+- Crest ocean system, dynamic waves:
+  https://crest.readthedocs.io/en/4.23.0/user/waves.html
+- Kelvin wake pattern: https://en.wikipedia.org/wiki/Kelvin_wake_pattern
+- Real-time ship wakes from thin-ship theory (Liege thesis):
+  https://matheo.uliege.be/handle/2268.2/25042
+- Chalmers thesis, boat-centred GPU wake simulation:
+  https://odr.chalmers.se/bitstreams/72eeb17c-9864-4265-8b9f-81ab66f05545/download
+- Ang, "The Technical Art of Sea of Thieves", SIGGRAPH 2018 talks:
+  https://history.siggraph.org/wp-content/uploads/2022/09/2018-Talks-Ang_The-Technical-Art-of-Sea-of-Thieves.pdf
+- Mihelich & Tcheblokov, "Wakes, Explosions and Lighting: Interactive Water
+  Simulation in Atlas", GDC 2019 (not read: too large to fetch):
+  https://gpuopen.com/gdc-presentations/2019/gdc-2019-agtd6-interactive-water-simulation-in-atlas.pdf
+- Müller et al., heightfield fluids:
+  https://matthias-research.github.io/pages/publications/hfFluid.pdf
