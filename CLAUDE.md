@@ -155,6 +155,12 @@ surface looked down on reflects 2%): stronger sources, a shading-only
 shows a wake from afar), a milky lane, and CAUSTICS on a shallow bed from the
 wakes' and the ripples' curvature (`--no-caustics`, `--water-debug 16`).
 `BIOMES_WAKE_PLAIN=1` / `BIOMES_WAKE_SEA` are the test's before-and-after.
+**Phase 1c**: caustics are drawn by the GROUND now (`caustics.hlsli`'s
+`caustic_gain` on the direct sun in `mesh.hlsl` and `rocks.hlsl`, the ripple
+tiles and the wakes at t32/t33 of the terrain's table, constants in
+ShadowConstants' `l_caus` / `l_caus_wake`), so they show from under the
+water too; and the solver no longer damps the last 40 cm of water (a splash
+in knee-deep water makes rings).
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

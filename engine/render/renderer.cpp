@@ -197,12 +197,9 @@ struct ShadowConstants {
     float near_field[4];   // the near field (near_field.h): the volume's min world voxel xyz; w ready
     float look3[4];        // ... hex-tiling on, far detail strength, far detail scale; rock hex-tiling on (RockLook)
     float look4[4];        // rock (RockLook): far layer's strength, its scale, the fade's start and end, metres
-    // WHERE THE BUILDING IS, as one sphere: its centre and the radius
-    // within which a near-field probe can be piece-aware (0: nothing
-    // built). ADR-011 phase 4: the reader's gate is the probes themselves,
-    // and asking them costs eight structured reads, so this is what keeps
-    // a meadow a hundred metres from a shed from paying for it.
-    float build[4];
+    // CAUSTICS (caustics.hlsli, ADR-026), in the hole ADR-012 left: sea
+    // level, strength, the wind's ripples' strength for them, on.
+    float caus[4];
     float fill[4];         // a local light's bounce (local_lights.hlsli): its share, its reach
     float shadow2[4];      // the cascades' normal offset, in texels (cascade_pcss)
     // FIRE BY DAY (shadow.hlsli's `fire_glow`): x the gain on what a flame,
@@ -210,9 +207,8 @@ struct ShadowConstants {
     // exposure (Renderer::fire_gain). The rest is spare. It was ADR-011's
     // `nf2`, dead since ADR-012.
     float fire[4];
-    // ADR-011 phase 3: the 0.5 m analytic cascade's origin (its own min
-    // probe index, in half-metre units) and whether it is being filled.
-    float cas[4];
+    // ... and the wakes' window for them: its middle x, z, 1 / extent, on.
+    float caus_wake[4];
     // Motion vectors (motion.hlsli): this frame's and last frame's unjittered
     // view-projections, each taking a point relative to THIS frame's camera;
     // then on, the frame's step, spare.
@@ -1032,7 +1028,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         params[3].Descriptor.ShaderRegister = 2;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
-        D3D12_DESCRIPTOR_RANGE sr[12] = {};
+        D3D12_DESCRIPTOR_RANGE sr[14] = {};
         // The near field's probe visibility volume (t30).
         sr[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr[10].NumDescriptors = 1;
@@ -1098,7 +1094,17 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         sr[6].OffsetInDescriptorsFromTableStart = 65;
         params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[4].DescriptorTable.NumDescriptorRanges = 12;
+        // CAUSTICS (ADR-026, caustics.hlsli): the ripple tiles (t32) and the
+        // wakes (t33), last frame's, under the water.
+        sr[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[12].NumDescriptors = 1;
+        sr[12].BaseShaderRegister = 32;
+        sr[12].OffsetInDescriptorsFromTableStart = OceanDetail::kSrvSlot;
+        sr[13].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr[13].NumDescriptors = 1;
+        sr[13].BaseShaderRegister = 33;
+        sr[13].OffsetInDescriptorsFromTableStart = Wakes::kSrvSlot;
+        params[4].DescriptorTable.NumDescriptorRanges = 14;
         params[4].DescriptorTable.pDescriptorRanges = sr;
         // Each vertex's surface material (ADR-004 L1), parallel to t0.
         params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -1739,7 +1745,29 @@ void Renderer::record_shadows(const ViewConstants& view) {
     // the same hook (build_gi.h). The pieces are no longer voxelised into
     // the near field or the sky-access flood at all: a 1 m lattice cannot
     // represent a doorway, which is measured in that header.
-    sc.build[3] = 0.0f;
+    // CAUSTICS (ADR-026): the sun focused on what lies under the water, from
+    // LAST frame's wakes and ripple tiles (they are made in record_water,
+    // after the scene). Only once each has been written and left readable.
+    {
+        const Wakes::Tuning& wt = wakes_.tuning();
+        const bool on = caustics_on_ && water_ && mode_ != Mode::Wireframe && wt.caustics > 0.0f;
+        sc.caus[0] = world_.params().sea_level;
+        sc.caus[1] = wt.caustics;
+        // The wind's ripples, as the sea's shader weighs them: no capillary
+        // ripples under ~1.2 m/s of mean wind, grown by ~3.8.
+        const float u = tree_settings_.wind_v[2];
+        const float rk = u <= 1.2f ? 0.0f : (u >= 3.8f ? 1.0f : (u - 1.2f) / 2.6f);
+        sc.caus[2] = (detail_on_ && ocean_.readable()) ? rk * rk * (3.0f - 2.0f * rk) : 0.0f;
+        sc.caus[3] = on ? 1.0f : 0.0f;
+        if (on && wakes_.live() && wakes_.readable()) {
+            float c[2];
+            wakes_.centre(c);
+            sc.caus_wake[0] = c[0];
+            sc.caus_wake[1] = c[1];
+            sc.caus_wake[2] = 1.0f / Wakes::kExtent;
+            sc.caus_wake[3] = 1.0f;
+        }
+    }
     build_cam_enclosure_ = 1.0f;
     const bool build_gi_on = structures_ != nullptr && build_gi_ && mode_ != Mode::Wireframe;
     // ADR-011 PHASE 4: ONE GATHER, AND THE NEAR FIELD IS WHAT READS IT.

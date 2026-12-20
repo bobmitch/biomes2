@@ -104,6 +104,7 @@ public:
         out[1] = (float(origin_[1]) + 0.5f) * kTexel;
     }
     bool live() const { return ready_ && tune_.on && live_; }
+    bool readable() const { return out_readable_; }
     ID3D12Resource* texture() const { return out_.Get(); }
     // Starts afresh on the next frame (a teleport, a new world).
     void reset() { reset_ = true; }

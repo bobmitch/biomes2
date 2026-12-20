@@ -464,6 +464,38 @@ instead:
   draw +0.04 ms with a wake in view; caustics +0.27 ms with sunlit shallows
   filling the screen, the worst case.
 
+## Phase 1c: caustics where they fall, and the shallows (2026-12-20)
+
+**Played: no caustics seen on the ground under the water, and nothing in
+very shallow water.**
+
+- **Caustics moved from the sea's shader to the GROUND'S**
+  (`shaders/caustics.hlsli`, `caustic_gain`, called by `mesh.hlsl` and
+  `rocks.hlsl` on their direct sun). Drawn by the sea, they existed only on
+  the bed seen THROUGH the water from above -- never from under it -- and
+  brightened the bed's whole colour, ambient included. Now any terrain or
+  rock under sea level takes them on its own sun: from where the sun's ray
+  crossed the surface (along the key light, not straight up), the wakes'
+  and both ripple tiles' curvature there, `1 / det(I + 0.248 d H)` over the
+  ray's length in the water. The ripple tiles (t32) and the wakes (t33) are
+  two more ranges of the terrain's table, LAST frame's (they are made in
+  `record_water`, after the scene), read only once written; the constants
+  ride in the two holes ADR-012 left in ShadowConstants (`l_build` ->
+  `l_caus`, `l_cas` -> `l_caus_wake`). Underwater on the shallow shelf by the
+  spawn: 330k pixels of a 720p still move over 8 levels, up to 72.
+  **They still need sun and a breeze**: no direct sun (cloud or terrain
+  shadow), no caustics; mean wind under ~1.2 m/s, no capillary ripples and so
+  none from the wind (a wake still casts them).
+  Cost at 3840 x 2160: +0.12 ms of the terrain pass with a shallow bed
+  filling the screen (the sea's version was +0.27 of its pass), none on land.
+- **The shallows had no wakes because the solver killed them**:
+  `cs_prepare` multiplied the waves by depth / 0.4 m every frame, so in 30
+  cm of water x0.75 a frame -- nothing within a second. It is depth / 0.06 m
+  now: the land, not the shallows. `--wake-test` asserts a 5 cm splash in
+  knee-deep water (0.2-0.32 m) still has rings 1.5-3 m out after 1.5 s:
+  3.1 mm, and **0.0000 with the old 40 cm put back**. Waves in shallows still
+  travel at deep-water speed (phase 5's depth-dependent dispersion).
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

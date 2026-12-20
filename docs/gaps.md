@@ -285,14 +285,15 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   (16 m) everywhere: a wake does not slow over a shoal. All characters stroke
   on one clock. The window does not follow a raft that outruns the camera
   (it follows the camera). Tuned on stills, not played. [ADR-026]
-- **Phase 1b's look (ADR-026)**: tuned on stills of one hull run and one
-  shallow shelf, not played. Caustics come from the wakes and the two ripple
-  tiles, not the Gerstner trains or the swell, so a swell over a shallow bed
-  in still air casts none; they brighten the bed's whole colour by the sun's
-  share rather than only its direct light, and are not seen from under the
-  water. The milky lane's noise and the white water do not move with the
-  water (nothing carries them). No reflection cubemap (set aside as later
-  polish). [ADR-026]
+- **Phase 1b/1c's look (ADR-026)**: tuned on stills of one hull run and one
+  shallow shelf. Caustics come from the wakes and the two ripple tiles, not
+  the Gerstner trains or the swell, so a swell over a shallow bed in still
+  air casts none; they are on terrain and rocks only (not the character,
+  trees, drops or built pieces under the water), a frame late, and the dug
+  or edited bed takes them by the generated depth's sea level like any other
+  point under it. The milky lane's noise and the white water do not move
+  with the water (nothing carries them). No reflection cubemap (set aside as
+  later polish). [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

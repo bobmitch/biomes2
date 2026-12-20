@@ -34,6 +34,7 @@ StructuredBuffer<uint3> g_vertex_wts : register(t3);
 #include "engine/render/shaders/scan.hlsli"
 #include "engine/render/shaders/forest.hlsli"
 #include "engine/render/water_wave.h"
+#include "engine/render/shaders/caustics.hlsli"
 
 cbuffer MeshConstants : register(b0) {
     row_major float4x4 view_proj;
@@ -726,7 +727,9 @@ SceneOut ps_main(VSOut i) {
     const Surface s = make_surface(albedo, rough, ns, v);
     // Direct and ambient apart (scene_out.hlsli): the post chain shades
     // each with its own occlusion. The scan's occlusion is ambient only.
-    float3 dir = sun_light(s, sh);
+    // Under the water, the sun comes through the waves: focused into the
+    // bright moving web of caustics (caustics.hlsli, ADR-026).
+    float3 dir = sun_light(s, sh * caustic_gain(i.world, l_sun_dir.xyz, foot));
     float3 amb = ambient_light(s, i.world) * ao + local_lights(s, i.world, i.clip);
     // Standing water's reflection leaves the ambient for the puddle mask
     // (scene_out.hlsli): the composite marches it through the depth buffer

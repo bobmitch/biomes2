@@ -127,8 +127,13 @@ void cs_prepare(uint3 id : SV_DispatchThreadID) {
         tb += float2(st, st);
     }
     // The land: no water, no waves (a shore absorbs, a little reflects).
-    s *= saturate(dep / 0.4f);
-    tb = min(tb * saturate(dep / 0.4f), float2(1.5f, 1.2f));
+    // Only the last few centimetres: this ran over 40 cm, which multiplied
+    // every wave in knee-deep water down a little every frame -- and a
+    // little every frame is nothing within a second -- so the shallows,
+    // where a player wades and most splashes happen, had no wakes at all.
+    const float wet = saturate(dep / 0.06f);
+    s *= wet;
+    tb = min(tb * wet, float2(1.5f, 1.2f));
     g_turb_out[idx] = tb;
     // The sponge round the edge, so nothing wraps round to the far side.
     const int ex = min(wx - (origin.x - WK_HALF), origin.x + WK_HALF - 1 - wx);

@@ -39453,6 +39453,58 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const bool m_lam = std::fabs(m.lam - lam_kelvin) < 0.12 * lam_kelvin;
             const bool m_ang = m.angle > 15.0 && m.angle < 24.0;
             check(!(m_lam && m_ang), "the mutant fails the Kelvin checks (so they measure the dispersion)");
+            // THE SHALLOWS: a splash in knee-deep water must still make rings.
+            // The solver once damped everything over its last 40 cm of depth
+            // a little every frame -- at 30 cm, x0.75 a frame, nothing in a
+            // second -- so the water a player wades in had no wakes at all.
+            {
+                float sxw = 0.0f, szw = 0.0f;
+                bool shallow = false;
+                for (float r = 10.0f; r < 1500.0f && !shallow; r += 4.0f) {
+                    const int n = (std::max)(8, int(6.2831853f * r / 4.0f));
+                    for (int a = 0; a < n && !shallow; ++a) {
+                        const float x = g_spawn.x + r * std::sin(6.2831853f * float(a) / float(n));
+                        const float z = g_spawn.z + r * std::cos(6.2831853f * float(a) / float(n));
+                        const float d = sea - wg.height(x, z);
+                        if (d < 0.2f || d > 0.32f) continue;   // where 40 cm of damping bit
+                        bool ok = true;   // shallow, not dry, for 3 m round
+                        for (int q = 0; q < 8 && ok; ++q) {
+                            const float qa = 6.2831853f * float(q) / 8.0f;
+                            const float dq = sea - wg.height(x + 3.0f * std::sin(qa), z + 3.0f * std::cos(qa));
+                            ok = dq > 0.15f && dq < 0.7f;
+                        }
+                        if (ok) { sxw = x; szw = z; shallow = true; }
+                    }
+                }
+                check(shallow, "knee-deep water near the spawn");
+                if (shallow) {
+                    engine::Camera keep = g_camera;
+                    g_camera.x = sxw; g_camera.y = sea + 20.0f; g_camera.z = szw;
+                    W.reset();
+                    for (int i = 0; i < 10; ++i) frame(nullptr);
+                    engine::Wakes::Source splash;
+                    splash.x = sxw; splash.z = szw;
+                    splash.along = splash.across = 0.5f;
+                    splash.impulse_m = 0.05f;
+                    frame(&splash);
+                    const double t0 = t;
+                    while (t - t0 < 1.5) frame(nullptr);
+                    std::vector<float> sh;
+                    read(sh);
+                    float ring = 0.0f;
+                    for (float rr = 1.5f; rr <= 3.0f; rr += 0.25f)
+                        for (int q = 0; q < 32; ++q) {
+                            const float qa = 6.2831853f * float(q) / 32.0f;
+                            ring = (std::max)(ring, std::fabs(engine::Wakes::height_from(sh, sxw + rr * std::sin(qa),
+                                                                                          szw + rr * std::cos(qa))));
+                        }
+                    std::fprintf(f, "\nthe shallows (%.2f m deep at (%.1f, %.1f)): a 5 cm splash's rings 1.5-3 m out "
+                                    "after 1.5 s, %.4f m at most\n",
+                                 sea - wg.height(sxw, szw), sxw, szw, ring);
+                    check(ring > 0.002f, fmt("a splash in knee-deep water makes rings (%.4f m 1.5-3 m out after 1.5 s)", ring));
+                    g_camera = keep;
+                }
+            }
             for (int i = 0; i < 4; ++i) frame(nullptr);
         }
         std::fprintf(f, fails ? "\nFAILED: %d failed\n" : "\nALL PASSED: %d failed\n", fails);

@@ -674,58 +674,9 @@ float4 water_colour(VSOut i) {
     const float3 ext = extinction * (1.0f + storm_turbidity * sea_state * sea_state);
     const float3 t_view = exp(-ext * min(under_len, 1e4f));
     const float3 t_down = exp(-ext * min(down, 1e4f));
-    // CAUSTICS (ADR-026): the waves over a shallow bed are lenses, and the
-    // sun under them is focused into bright moving bands. A ray down through
-    // a surface of slope grad h leaves bent by (1 - 1/1.33) of it, so the
-    // light falling on the bed at depth d comes through x + c d grad h, and
-    // its intensity there is 1 / det(I + c d H) -- H the surface's curvature
-    // over the bed point, from the wakes' slopes and the 31 m ripple tile's
-    // by central differences. Only on the bed's sunlit share, faded out with
-    // depth (deep caustics blur away) and where the bed is seen at all.
-    float caus = 1.0f;
-    if (!below && wake_r.y > 0.0f && zb < 1.0f && down > 0.05f && down < 8.0f && l.y > 0.0f) {
-        const float e = 0.25f;
-        const float2 bx = seabed_p.xz;
-        float2 gxp = wake_at(bx + float2(e, 0)).yz, gxm = wake_at(bx - float2(e, 0)).yz;
-        float2 gzp = wake_at(bx + float2(0, e)).yz, gzm = wake_at(bx - float2(0, e)).yz;
-        if (f0 > 0.0f) {
-            const float k0 = f0 * s0;
-            gxp += g_detail.SampleLevel(g_wrap, float3((bx + float2(e, 0)) / od_tile[0], 0.0f), 0).xy * k0;
-            gxm += g_detail.SampleLevel(g_wrap, float3((bx - float2(e, 0)) / od_tile[0], 0.0f), 0).xy * k0;
-            gzp += g_detail.SampleLevel(g_wrap, float3((bx + float2(0, e)) / od_tile[0], 0.0f), 0).xy * k0;
-            gzm += g_detail.SampleLevel(g_wrap, float3((bx - float2(0, e)) / od_tile[0], 0.0f), 0).xy * k0;
-        }
-        float hxx = (gxp.x - gxm.x) / (2.0f * e), hzz = (gzp.y - gzm.y) / (2.0f * e);
-        float hxz = 0.25f * ((gxp.y - gxm.y) + (gzp.x - gzm.x)) / e;
-        // The SHORT ripples (the 7.7 m tile: 6 cm to 0.6 m) are what really
-        // focus the sun over a metre or two of water -- the long ones bend it
-        // too gently -- so they are what draw the bright web. Their own fade
-        // is the pattern's on the BED (a few tenths of a metre) against the
-        // pixel's footprint, not the surface ripples' 6 cm, or it would be
-        // gone a few metres off; and at 1 / det they sparkle as they alias,
-        // so it goes early.
-        const float fc1 = detail_on * saturate(2.0f - fp / 0.06f) * s1;
-        if (fc1 > 0.0f) {
-            const float e1 = 0.08f;
-            const float2 q = bx / od_tile[1];
-            const float2 hxp = g_detail.SampleLevel(g_wrap, float3(q + float2(e1, 0) / od_tile[1], 1.0f), 0).xy;
-            const float2 hxm = g_detail.SampleLevel(g_wrap, float3(q - float2(e1, 0) / od_tile[1], 1.0f), 0).xy;
-            const float2 hzp = g_detail.SampleLevel(g_wrap, float3(q + float2(0, e1) / od_tile[1], 1.0f), 0).xy;
-            const float2 hzm = g_detail.SampleLevel(g_wrap, float3(q - float2(0, e1) / od_tile[1], 1.0f), 0).xy;
-            hxx += fc1 * (hxp.x - hxm.x) / (2.0f * e1);
-            hzz += fc1 * (hzp.y - hzm.y) / (2.0f * e1);
-            hxz += fc1 * 0.25f * ((hxp.y - hxm.y) + (hzp.x - hzm.x)) / e1;
-        }
-        const float cd = 0.248f * down;
-        const float det = (1.0f + cd * hxx) * (1.0f + cd * hzz) - cd * cd * hxz * hxz;
-        const float ci = clamp(1.0f / max(abs(det), 0.12f), 0.2f, 6.0f);
-        const float w = wake_r.y * cls * saturate(l.y * 3.0f) * saturate(down / 0.15f) * (1.0f - smoothstep(3.0f, 8.0f, down));
-        caus = lerp(1.0f, ci, w);
-    }
-    // 16: the caustics -- red their gain over 3, green the sun's share
-    // (clouds and terrain), blue the bed's depth over 8 m.
-    if (debug_mode > 15.5f && debug_mode < 16.5f) return float4(saturate(caus / 3.0f), cls, saturate(down / 8.0f), 0.0f);
-    const float3 under = behind * caus * (t_view * t_down) + deep_in * (1.0f - t_view);
+    // Caustics on the bed are the bed's own (caustics.hlsli, drawn by the
+    // terrain under the water): the scene copy behind already has them.
+    const float3 under = behind * (t_view * t_down) + deep_in * (1.0f - t_view);
 
     // --- reflection -------------------------------------------------------
     // Schlick, with water's real normal-incidence reflectance: the grazing
