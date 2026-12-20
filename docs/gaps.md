@@ -294,11 +294,11 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   point under it. The milky lane's noise and the white water do not move
   with the water (nothing carries them). No reflection cubemap (set aside as
   later polish). [ADR-026]
-- **Splashes (ADR-026 phase 2)**: the sounds are synthesised and nobody has
-  listened to them yet; a wader's footsteps in the shallows throw nothing and
+- **Splashes (ADR-026 phase 2)** are SILENT: synthesised sounds were built
+  and removed as artificial (commit be1adab has the generator), and the
+  Kenney packs hold no water -- recorded CC0 splashes are wanted; a wader's footsteps in the shallows throw nothing and
   stay silent (footsteps are not posted in water at all); the particles end at
-  the MEAN sea level, not the wave they meet; the raft's bow spray has no
-  sound; an entry dimple reads dark at a low angle the frame after a heavy
+  the MEAN sea level, not the wave they meet; an entry dimple reads dark at a low angle the frame after a heavy
   body goes in. [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]

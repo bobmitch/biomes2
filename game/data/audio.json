@@ -13,14 +13,6 @@
     {"id": "player_hurt", "files": ["kenney/impact/impactPunch_heavy_000.ogg", "kenney/impact/impactPunch_heavy_001.ogg", "kenney/impact/impactPunch_heavy_002.ogg", "kenney/impact/impactPunch_heavy_003.ogg", "kenney/impact/impactPunch_heavy_004.ogg"],
      "volume": 0.8, "pitch": [0.8, 0.95], "spatial": false, "voices": 2},
 
-    {"_note": "Water (ADR-026 phase 2): what goes in makes a splash -- main.cpp's splash_frame, off physics' water events, gain by the body's speed and mass. MADE, not recorded: tools/audio/make_splashes.py (an impact, the water churning, and Minnaert bubbles), since the Kenney packs hold no water."},
-    {"id": "splash", "files": ["synth/splash_0.wav", "synth/splash_1.wav", "synth/splash_2.wav", "synth/splash_3.wav"],
-     "volume": 0.9, "pitch": [0.8, 1.1], "min_m": 2, "max_m": 60, "voices": 4, "cooldown_s": 0.05},
-    {"id": "plop", "files": ["synth/plop_0.wav", "synth/plop_1.wav", "synth/plop_2.wav", "synth/plop_3.wav"],
-     "volume": 0.6, "pitch": [0.85, 1.25], "min_m": 1, "max_m": 25, "voices": 6},
-    {"id": "swim_stroke", "files": ["synth/stroke_0.wav", "synth/stroke_1.wav", "synth/stroke_2.wav", "synth/stroke_3.wav"],
-     "volume": 0.45, "pitch": [0.9, 1.1], "min_m": 1.5, "max_m": 25, "voices": 3},
-
     {"_note": "Swinging, chopping, felling. axe_swing is heard at the swing's IMPACT whatever it meets (its db is the stealth spike); what it meets adds its own."},
     {"id": "axe_swing", "files": ["kenney/rpg/drawKnife1.ogg", "kenney/rpg/drawKnife2.ogg", "kenney/rpg/drawKnife3.ogg"],
      "db": 82, "volume": 0.35, "pitch": [0.65, 0.8], "min_m": 1.5, "max_m": 40, "voices": 2},

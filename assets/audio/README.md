@@ -23,12 +23,3 @@ table refuse to load and says which.
 
 The environment -- wind, rain, surf, fire, thunder -- is not here and will not
 be: it is synthesised from the weather (ADR-020 decision 5).
-
-## synth/ -- splashes (ADR-026 phase 2)
-
-`splash_*`, `plop_*` and `stroke_*` are MADE, not recorded, by
-`tools/audio/make_splashes.py` (`python -I tools/audio/make_splashes.py`
-rewrites them identically from fixed seeds): a burst of noise for the impact,
-noise churning down for the body, and Minnaert bubbles -- each a damped sine
-at 3.26 kHz over its radius in millimetres, rising a little in pitch. CC0, as
-the rest of what this repository makes. The packs above hold no water.

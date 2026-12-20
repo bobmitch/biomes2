@@ -496,7 +496,7 @@ very shallow water.**
   3.1 mm, and **0.0000 with the old 40 cm put back**. Waves in shallows still
   travel at deep-water speed (phase 5's depth-dependent dispersion).
 
-## Phase 2, as built (2026-12-20): splashes, heard and seen
+## Phase 2, as built (2026-12-20): splashes
 
 The foam half of phase 2 arrived early, as 1b's white water. What was left:
 
@@ -514,20 +514,18 @@ The foam half of phase 2 arrived early, as 1b's white water. What was left:
   degree cone) and `spray` (fine mist, wider and slower, in the wind), both
   CUTOUT -- the translucent sort is all but full (2,030 of 2,048).
 - **`splash_frame`** (main.cpp, from `water_frame`): a body going in --
-  physics' water events -- throws a burst and is heard, by its speed down
+  physics' water events -- throws a burst by its speed down
   (and a third of its speed across) and, gently, its mass: under 3 kg a few
-  drops and a `plop`, heavier up to ~105 drops and ~165 motes of spray and a
-  `splash` pitched down for the heavy. A swimmer throws a little with each
-  stroke (the wakes' stroke clock, now `water_frame`'s) and is heard
-  (`swim_stroke`); a raft over 1.2 m/s throws spray off both sides of its bow,
+  drops, heavier up to ~105 drops and ~165 motes of spray. A swimmer throws
+  a little with each stroke (the wakes' stroke clock, now `water_frame`'s); a
+  raft over 1.2 m/s throws spray off both sides of its bow,
   as often as it is fast.
-- **The sounds are MADE** (`tools/audio/make_splashes.py` ->
-  `assets/audio/synth/{splash,plop,stroke}_{0..3}.wav`, 916 KB, fixed
-  seeds): the Kenney packs hold no water. An impact (a burst of bright
-  noise), a body (noise churning down, its brightness falling as it settles)
-  and Minnaert bubbles -- each a damped sine at 3.26 kHz over its radius in
-  millimetres, rising a little in pitch -- which is what makes water sound
-  like water. Not yet heard by anyone but the code.
+- **The sounds were MADE, and taken out** (played: "incredibly artificial").
+  `tools/audio/make_splashes.py` built them -- an impact, the churn, and
+  Minnaert bubbles (a damped sine at 3.26 kHz over the radius in mm) -- since
+  the Kenney packs hold no water; it is in the history at commit be1adab
+  for whoever comes back to it. Splashes are silent until recorded ones are
+  found.
 - **`--float-test`** now asserts the splashes (7 bursts and 3 plops for the
   twelve bodies and the player going in) and that **40 drops thrown down at
   the sea from 2 m are all gone 0.8 s later -- 39 of 40 still alive under it

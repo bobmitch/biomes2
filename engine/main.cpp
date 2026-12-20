@@ -2180,10 +2180,11 @@ void wake_sources_frame(float dt) {
     g_renderer.set_wake_sources(g_wake_sources);
 }
 
-// SPLASHES (ADR-026 phase 2): what goes into the water throws it up and is
-// heard. A body going in -- off physics' water events -- by its speed down
-// and its mass: a big one a burst of drops and mist and a splash, a small one
-// (a pebble, a gib) a few drops and a plop. A swimmer on each stroke, and a
+// SPLASHES (ADR-026 phase 2): what goes into the water throws it up. A body
+// going in -- off physics' water events -- by its speed down and its mass: a
+// big one a burst of drops and mist, a small one (a pebble, a gib) a few
+// drops. (No sound yet: synthesised splashes were built and taken out --
+// they sounded artificial -- and recorded ones are for later.) A swimmer on each stroke, and a
 // raft under way off both sides of its bow. Particles that fall back through
 // the sea end there (particles.hlsl), so they rain back into it.
 std::unordered_map<uint32_t, float> g_bow_spray;   // raft id -> seconds to its next burst
@@ -2202,7 +2203,6 @@ void splash_frame(float dt) {
         const float hit = (std::min)(1.0f, (vy + 0.3f * vh) / 6.0f);
         if (m < 3.0f) {
             g_renderer.emit_particles("splash", at, up, 0.08f, 0.6f, 3 + int(8.0f * hit));
-            sound("plop", at, 0.4f + 0.6f * hit, 1.0f + 0.3f * (1.0f - (std::min)(m, 3.0f) / 3.0f));
             ++g_splash_tally.plops;
             continue;
         }
@@ -2212,7 +2212,6 @@ void splash_frame(float dt) {
         const float r = (std::min)(1.5f, (std::max)(0.3f, 0.25f * std::cbrt(m / 50.0f)));
         g_renderer.emit_particles("splash", at, up, r, 0.8f + 0.5f * s, 15 + int(90.0f * s));
         g_renderer.emit_particles("spray", at, up, r * 1.3f, 1.0f, 25 + int(140.0f * s));
-        sound("splash", at, (std::min)(1.0f, 0.35f + 0.65f * s), 1.1f - 0.25f * (std::min)(1.0f, m / 300.0f));
         ++g_splash_tally.bursts;
     }
     // Swimmers' strokes: a little thrown up with each one.
@@ -2225,7 +2224,6 @@ void splash_frame(float dt) {
             const float k = (std::min)(1.0f, sp / 1.5f);
             g_renderer.emit_particles("splash", at, up, 0.35f, 0.6f, 4 + int(6.0f * k));
             g_renderer.emit_particles("spray", at, up, 0.4f, 0.8f, 6 + int(10.0f * k));
-            sound("swim_stroke", at, 0.5f + 0.5f * k);
             ++g_splash_tally.strokes;
         }
     }
