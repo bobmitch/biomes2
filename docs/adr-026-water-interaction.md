@@ -406,6 +406,64 @@ rule water_wave.h exists for.
   that phase -- so it reads as flakiness that predates it, not confirmed
   against main.
 
+## Phase 1b: making it SEEN (2026-12-20)
+
+**Played: "physically correct, extremely hard to see".** The diagnosis was
+arithmetic, not lighting: the test hull's wake is 6 cm on 4 m waves, a slope
+of ~0.09 at most, against the wind's ripples' rms slope of ~0.18 at 6 m/s and
+~0.11 at 2 m/s -- the wake was no steeper than the noise it lay in -- and
+looking down, the surface reflects ~2%, so a slope barely shows at all. A
+reflection cubemap was considered and set aside (later visual polish): the
+sea already reflects the composited sky, and the cubemap would help the
+grazing view, which already worked. What makes real wakes visible was built
+instead:
+
+- **Stronger sources** (data): the raft `hull_pressure` 0.6 -> 1.6 (a
+  quarter-metre of head on its 0.16 m draft), bodies 0.3 -> 0.6 (at most 0.4
+  m), characters 0.10 -> 0.25 and their strokes 0.025 -> 0.04 m. A real raft
+  or dinghy makes 10-30 cm.
+- **`slope_gain`** (2): the wakes' slopes doubled in the SHADING only.
+- **Crests catching the light** (`crest_tint` 0.35): the body brighter on a
+  wake's crest and darker in its trough, per 10 cm -- the one cue that works
+  looking straight down into deep water.
+- **TURBULENCE**, a second field the solver keeps beside the waves (not
+  dispersive: spatial only, ping-ponged so it spreads at `spread_m2_s`): WHITE
+  WATER (`white_s` 3 s) and the SLICK (`slick_s` 45 s), stirred in by every
+  source at `Wakes::stir_rate` (a hull's pass leaves `stir` 1.5 behind it at 2
+  m/s and over) and at once by a body going in (`splash_stir`). The texture
+  is two slices now: [1] holds them. The sea draws:
+  - the SLICK: the wind's ripples flattened by `slick` (0.85) x 2 x the slick,
+    so the unresolved roughness falls with them -- a smoother lane, which is
+    what shows a ship's wake from kilometres off and in a breeze;
+  - WHITE WATER: the stern's froth and a splash's (and a wake crest steep
+    enough to break) as foam through the bubble pattern, never more than three
+    quarters whole -- whole, it was a white raft at a low angle;
+  - the MILKY LANE (`bubbles` 0.6): churned water paler and greener, in
+    clouds of a noise rather than a band (a smooth band read as a beam of
+    light), from the white water and only a little from the slick.
+- **CAUSTICS** (`caustics` 1, `--no-caustics`): the bed under shallow water
+  brightened by 1 / det(I + 0.248 d H) -- the sun refracted by a surface of
+  curvature H onto a bed d deep -- with H from the wakes' slopes and both
+  ripple tiles' by central differences at the bed point. The SHORT ripples
+  (the 7.7 m tile) are what draw the bright web; the 31 m tile alone made
+  soft mottling. On the sun's share only (clouds and terrain), faded out from
+  3 to 8 m of water and by the pattern's footprint on the bed. They come from
+  the ripples with no wake at all, so every sunlit shallow in a breeze has
+  them; in calm air (under 1.2 m/s, no capillary ripples) and in cloud shade
+  they go, as real ones do. `--water-debug 16`: red the gain over 3, green
+  the sun's share, blue the depth over 8 m.
+- **Measured**: `--wake-test` now also asserts the turbulence -- white water
+  0.92 two metres behind the hull and 0.008 thirty metres back; the slick 0.43
+  on the track twenty metres back and 0.000 eight metres beside it. Stills
+  `wake_steep.bmp` (7 m up, 45 degrees down: the view the wake was invisible
+  from) beside `wake_sea.bmp`; `BIOMES_WAKE_PLAIN=1` takes the new look away
+  and `BIOMES_WAKE_SEA=<dial>` sets the weather, for a before and after.
+  Caustics over a 1-5 m shelf at noon in a 4 m/s breeze: 207k pixels of a
+  720p still move by more than 8 levels, up to 70.
+- **Cost at 3840 x 2160**: the solver 0.099 ms (turbulence +0.02); the sea's
+  draw +0.04 ms with a wake in view; caustics +0.27 ms with sunlit shallows
+  filling the screen, the worst case.
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

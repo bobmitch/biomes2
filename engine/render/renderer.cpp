@@ -102,8 +102,10 @@ struct WaterConstants {
     float far_map[4];      // the far terrain shadow (far_shadow.h): corner x, z, extent; w on
     float haze_shade[4];   // the haze's terrain shadow (haze.hlsli), as PostConstants
     float wake[4];         // the wakes (Wakes): 1 / extent, the window's middle x, z; w on
+    float wake_q[4];       // ... how they are seen: slope gain, crest tint, slick, white water
+    float wake_r[4];       // ... bubbles, caustics
 };
-static_assert(sizeof(WaterConstants) == 720, "WaterConstants must match water.hlsl");
+static_assert(sizeof(WaterConstants) == 752, "WaterConstants must match water.hlsl");
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -1974,6 +1976,17 @@ bool Renderer::load_water_optics(const char* archetypes_path, std::string& error
             num("body_pressure_max_m", t.body_pressure_max_m);
             num("character_pressure_m", t.character_pressure_m);
             num("stroke_impulse_m", t.stroke_impulse_m);
+            num("slope_gain", t.slope_gain);
+            num("crest_tint", t.crest_tint);
+            num("slick", t.slick);
+            num("white", t.white);
+            num("bubbles", t.bubbles);
+            num("caustics", t.caustics);
+            num("white_s", t.white_s);
+            num("slick_s", t.slick_s);
+            num("spread_m2_s", t.spread_m2_s);
+            num("stir", t.stir);
+            num("splash_stir", t.splash_stir);
             num("stroke_s", t.stroke_s);
             num("hull_pressure", t.hull_pressure);
             num("entry_impulse", t.entry_impulse);
@@ -6625,6 +6638,17 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             wc.wake[1] = c[0];
             wc.wake[2] = c[1];
             wc.wake[3] = 1.0f;
+        }
+        {
+            // How they are seen -- and the caustics, which the wind's ripples
+            // cast in shallows with no wake at all.
+            const Wakes::Tuning& wt = wakes_.tuning();
+            wc.wake_q[0] = wt.slope_gain;
+            wc.wake_q[1] = wt.crest_tint;
+            wc.wake_q[2] = wt.slick;
+            wc.wake_q[3] = wt.white;
+            wc.wake_r[0] = wt.bubbles;
+            wc.wake_r[1] = caustics_on_ ? wt.caustics : 0.0f;
         }
         wc.frame = float(post_frame_ % 64);
         std::memcpy(water_cb_cpu_[frame_], &wc, sizeof wc);

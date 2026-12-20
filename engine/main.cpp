@@ -2101,6 +2101,12 @@ void wake_sources_frame(float dt) {
     const double prev_clock = g_wake_clock;
     g_wake_clock += double(dt > 0.0f ? dt : 0.0f);
     const bool stroke = std::floor(g_wake_clock / T.stroke_s) != std::floor(prev_clock / T.stroke_s);
+    // Turbulence a source stirs in, per second: a footprint `half` long at
+    // `speed` spends 2 half / speed on a texel, so this leaves `stir` x
+    // `share` behind it whatever its speed over 2 m/s, and less slower.
+    auto stir_rate = [&](float speed, float half, float share) {
+        return engine::Wakes::stir_rate(T, speed, half, share);
+    };
     auto heading = [](Src& s, const float v[3]) {
         const float l = std::sqrt(v[0] * v[0] + v[2] * v[2]);
         if (l > 0.05f) { s.heading[0] = v[0] / l; s.heading[1] = v[2] / l; }
@@ -2121,6 +2127,8 @@ void wake_sources_frame(float dt) {
         s.along = 0.5f * (hi[2] - lo[2]);
         s.across = 0.5f * (hi[0] - lo[0]);
         s.pressure_m = T.hull_pressure * g_rafts.def(r).vessel.draft_m;
+        const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
+        s.stir = stir_rate(sp, s.along, 1.0f);
         g_wake_sources.push_back(s);
     }
     g_physics.water_bodies(g_water_bodies);
@@ -2137,10 +2145,13 @@ void wake_sources_frame(float dt) {
             s.pressure_m = T.character_pressure_m * (std::min)(1.0f, b.depth / 0.5f);
             const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
             if (stroke && sp > 0.3f) s.impulse_m = T.stroke_impulse_m * (std::min)(1.0f, sp / 1.5f);
+            s.stir = stir_rate(sp, s.along, 0.5f);
         } else {
             s.along = (std::max)(b.half[0], 0.15f);
             s.across = (std::max)(b.half[1], 0.15f);
             s.pressure_m = (std::min)(T.body_pressure * b.depth, T.body_pressure_max_m);
+            const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
+            s.stir = stir_rate(sp, (std::max)(s.along, s.across), 0.5f);
         }
         g_wake_sources.push_back(s);
     }
@@ -2159,6 +2170,7 @@ void wake_sources_frame(float dt) {
                             : (std::min)(1.5f, (std::max)(0.3f, 0.25f * std::cbrt(m / 50.0f)));
         s.along = s.across = r;
         s.impulse_m = (std::min)(T.entry_impulse * vy * std::sqrt(m / 80.0f), T.entry_impulse_max_m);
+        s.stir_now = T.splash_stir * (std::min)(1.0f, vy / 6.0f);
         if (s.impulse_m > 0.005f) g_wake_sources.push_back(s);
     }
     const float cx = g_camera.x, cz = g_camera.z;
@@ -22802,6 +22814,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     }
     if (swell_hs >= 0.0f) g_renderer.weather().set_swell(swell_hs);
     g_renderer.set_water_debug(water_debug);
+    // ADR-026: the A/Bs for the wakes' look. --no-wakes stops the solver (and
+    // the slick and white water with it); --no-caustics keeps the wakes and
+    // takes the sun's focusing off a shallow bed.
+    {
+        const std::string cl = cmdline ? cmdline : "";
+        if (cl.find("--no-wakes") != std::string::npos) {
+            engine::Wakes::Tuning wt = g_renderer.wakes().tuning();
+            wt.on = false;
+            g_renderer.wakes().set_tuning(wt);
+        }
+        if (cl.find("--no-caustics") != std::string::npos) g_renderer.set_caustics(false);
+    }
     if (no_water) g_renderer.set_water(false);
     if (cmdline && std::string(cmdline).find("--no-ssr") != std::string::npos) g_renderer.set_ssr(false);
     if (cmdline && std::string(cmdline).find("--no-wave-detail") != std::string::npos) g_renderer.set_wave_detail(false);
@@ -39213,9 +39237,25 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         };
         const engine::WorldGpu& wg = g_renderer.world();
         const float sea = wg.params().sea_level;
-        g_renderer.set_sea_state(0.0f);   // calm: the trains are not what is measured
+        // Calm by default: the trains are not what is measured.
+        // BIOMES_WAKE_SEA=<0..1> sets the weather's dial (a breeze, to judge
+        // the look where the wind's ripples compete), and BIOMES_WAKE_PLAIN=1
+        // takes the look away -- no slope gain, crest tint, slick, white water,
+        // bubbles or caustics -- for the before of a before-and-after.
+        {
+            const char* s = std::getenv("BIOMES_WAKE_SEA");
+            g_renderer.set_sea_state(s ? float(std::atof(s)) : 0.0f);
+        }
         g_renderer.set_rain_on(false);
         engine::Wakes& W = g_renderer.wakes();
+        if (const char* plain = std::getenv("BIOMES_WAKE_PLAIN")) {
+            if (plain[0] == '1') {
+                engine::Wakes::Tuning pt = W.tuning();
+                pt.slope_gain = 1.0f;
+                pt.crest_tint = pt.slick = pt.white = pt.bubbles = pt.caustics = 0.0f;
+                W.set_tuning(pt);
+            }
+        }
         check(W.ready(), "the wakes' solver is up");
         // Open deep water: 5 m or more under the middle and every point of
         // rings at 25, 45 and 60 m.
@@ -39256,6 +39296,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             hull.across = 0.75f;
             hull.heading[0] = -1.0f; hull.heading[1] = 0.0f;
             hull.pressure_m = 0.15f;
+            // The turbulence a pass stirs in, as wake_sources_frame works it out
+            // for a hull: the data's `stir` behind it at 2 m/s and over.
+            hull.stir = engine::Wakes::stir_rate(g_renderer.wakes().tuning(), U, hull.along, 1.0f);
             auto frame = [&](const engine::Wakes::Source* s) {
                 std::vector<engine::Wakes::Source> v;
                 if (s) v.push_back(*s);
@@ -39266,11 +39309,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_renderer.render(vc);
                 t += dt;
             };
+            std::vector<float> turb;
             auto read = [&](std::vector<float>& field) {
                 W.request_readback();
                 frame(nullptr);
                 g_renderer.flush();
-                return W.read(field);
+                return W.read(field, &turb);
             };
             struct Wake { double lam = 0, angle = 0, amp = 0; int crossings = 0, angles = 0; };
             // Drive it from +40 m to -25 m along x, then measure behind it.
@@ -39335,6 +39379,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             check(std::fabs(k.lam - lam_kelvin) < 0.12 * lam_kelvin,
                   fmt("the transverse waves are 2 pi U^2 / g apart: %.2f m against %.2f", k.lam, lam_kelvin));
             check(k.angle > 15.0 && k.angle < 24.0, fmt("the wake's arms are Kelvin's: %.1f degrees off the track (15..24)", k.angle));
+            // THE TURBULENCE: white water right behind the hull and gone a
+            // few hull lengths back; the slick a narrow lane along the track,
+            // lasting.
+            {
+                using engine::Wakes;
+                const float white_near = Wakes::channel_from(turb, sx + 2.0f, wz, 0);
+                const float white_far = Wakes::channel_from(turb, sx + 30.0f, wz, 0);
+                const float slick_lane = Wakes::channel_from(turb, sx + 20.0f, wz, 1);
+                const float slick_side = Wakes::channel_from(turb, sx + 20.0f, wz + 8.0f, 1);
+                std::fprintf(f, "the turbulence: white water %.2f 2 m behind the hull and %.3f at 30 m; the slick %.2f "
+                                "on the track 20 m back and %.3f 8 m to the side\n",
+                             white_near, white_far, slick_lane, slick_side);
+                check(white_near > 0.3f && white_far < 0.05f,
+                      fmt("white water at the stern (%.2f) and gone 30 m back (%.3f)", white_near, white_far));
+                check(slick_lane > 0.3f && slick_side < 0.1f,
+                      fmt("the slick is a lane along the track (%.2f) and not beside it (%.3f)", slick_lane, slick_side));
+            }
             // Stills: the field itself from above, and the sea as drawn.
             {
                 engine::ViewConstants vc = {};
@@ -39354,6 +39415,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_camera.pitch = -0.28f;
                 fill_view(g_camera, g_res_w, g_res_h, float(t), vc);
                 check(g_renderer.capture(vc, "build/wake_sea.bmp", err), "build/wake_sea.bmp " + err);
+                // Steeply down at it, from 7 m: where the surface reflects a few
+                // percent and a wake's slope alone barely shows.
+                g_camera.x = sx + 6.0f; g_camera.y = sea + 7.0f; g_camera.z = wz - 6.0f;
+                {
+                    const float ax = sx + 14.0f - g_camera.x, az = wz - g_camera.z;
+                    g_camera.yaw = std::atan2(ax, az);
+                }
+                g_camera.pitch = -0.75f;
+                fill_view(g_camera, g_res_w, g_res_h, float(t), vc);
+                check(g_renderer.capture(vc, "build/wake_steep.bmp", err), "build/wake_steep.bmp " + err);
                 g_camera = keep;
             }
             // The decay: twenty seconds with nothing pressing.

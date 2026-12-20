@@ -38,6 +38,10 @@ public:
         float heading[2] = {1.0f, 0.0f};
         float pressure_m = 0.0f;
         float impulse_m = 0.0f;
+        // TURBULENCE stirred in (white water and the slick, wakes.hlsl): per
+        // second over the footprint, and at once (a splash).
+        float stir = 0.0f;
+        float stir_now = 0.0f;
     };
 
     // The numbers (archetypes.json `wakes`).
@@ -55,7 +59,32 @@ public:
         float hull_pressure = 0.6f;    // a raft's head over its draft
         float entry_impulse = 0.025f;  // metres per m/s of entry speed, scaled by sqrt(mass / 80 kg)
         float entry_impulse_max_m = 0.4f;
+        // HOW IT IS SEEN (the sea's shader; the solver ignores these).
+        float slope_gain = 2.0f;       // the wakes' slopes in the SHADING only, never the geometry
+        float crest_tint = 0.35f;      // the body brighter on a wake's crest, darker in its trough (per 10 cm)
+        float slick = 0.85f;           // how much of the wind's ripples the slick flattens
+        float white = 1.0f;            // white water's foam
+        float bubbles = 0.6f;          // ... and the milky lane it leaves in the body
+        float caustics = 1.0f;         // the sun focused on a shallow bed by the waves' curvature
+        // THE TURBULENCE (the solver's): how long each kind lasts, how fast
+        // it spreads, and how much a hull stirs in.
+        float white_s = 3.0f;
+        float slick_s = 45.0f;
+        float spread_m2_s = 0.04f;
+        float stir = 1.5f;             // a hull's whole pass leaves this much (at 2 m/s and over)
+        float splash_stir = 1.0f;      // a body going in at 6 m/s and over leaves this much at once
     };
+
+    // The turbulence a source `half` metres long (along its heading) stirs in
+    // per second at `speed`: it spends 2 half / speed on a texel under a
+    // footprint whose profile averages 8/15 of its peak along the track, so
+    // this leaves `stir` x `share` on the track behind it at 2 m/s and over,
+    // and less slower. One rule for the game and --wake-test.
+    static float stir_rate(const Tuning& t, float speed, float half, float share) {
+        if (speed < 0.2f) return 0.0f;
+        const float h = half > 0.25f ? half : 0.25f;
+        return t.stir * share * (speed < 2.0f ? speed / 2.0f : 1.0f) * speed / (2.0f * h) * (15.0f / 8.0f);
+    }
 
     bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& error);
     bool ready() const { return ready_; }
@@ -84,16 +113,19 @@ public:
     void set_mutant(float c) { mutant_c_ = c; }
     void request_readback() { want_readback_ = true; }
     // After the renderer has flushed: (h, dh/dx, dh/dz, 0) per texel, by index.
-    bool read(std::vector<float>& out) const;
+    bool read(std::vector<float>& out, std::vector<float>* turb = nullptr) const;
     // The height at a world point from the last read-back.
     static float height_from(const std::vector<float>& field, float x, float z);
+    // ... and any of its four channels (the turbulence's: 0 white water, 1 the slick).
+    static float channel_from(const std::vector<float>& field, float x, float z, int c);
     size_t sources() const { return nsrc_; }
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     bool ready_ = false, live_ = false, reset_ = true, want_readback_ = false, readback_ready_ = false;
     Tuning tune_;
-    ComPtr<ID3D12Resource> state_, a_, b_, depth_, out_, cb_[2], readback_;
+    ComPtr<ID3D12Resource> state_, a_, b_, depth_, out_, cb_[2], readback_, turb_[2];
+    unsigned turb_flip_ = 0;
     void* cb_cpu_[2] = {};
     ComPtr<ID3D12RootSignature> root_;
     ComPtr<ID3D12PipelineState> prepare_, fwd_rows_, fwd_cols_, rotate_, inv_rows_, inv_cols_;

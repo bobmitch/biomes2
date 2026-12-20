@@ -356,6 +356,8 @@ public:
     // water this frame. Taken and cleared by the next render.
     void  set_wake_sources(const std::vector<Wakes::Source>& s) { wake_sources_ = s; }
     Wakes& wakes() { return wakes_; }
+    // The sun focused on a shallow bed (ADR-026): --no-caustics is the A/B.
+    void  set_caustics(bool on) { caustics_on_ = on; }
     const Wakes& wakes() const { return wakes_; }
     bool  wave_detail() const { return detail_on_; }
     const OceanDetail& ocean() const { return ocean_; }
@@ -1422,6 +1424,7 @@ private:
     Wakes wakes_;
     std::vector<Wakes::Source> wake_sources_;
     float wakes_t_ = -1.0f;
+    bool  caustics_on_ = true;
     // Volumetric clouds (ADR-005, clouds.h). F3, --no-clouds.
     Clouds clouds_;
     bool clouds_on_ = true;

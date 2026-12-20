@@ -147,7 +147,14 @@ height per vertex and its slopes per pixel (`wake_at`, t10;
 their strokes, entry impulses -- numbers in archetypes.json `wakes`.
 `--wake-test` measures a driven hull's wake against Kelvin (4.05 m against
 2 pi U^2 / g = 4.00, arms at 17.7 degrees) and the non-dispersive mutant
-fails it.
+fails it. **Phase 1b makes it SEEN** (played: "physically correct, extremely
+hard to see" -- the wake was no steeper than the wind's ripples, and a
+surface looked down on reflects 2%): stronger sources, a shading-only
+`slope_gain`, crests tinted, a TURBULENCE field beside the waves (white water
+3 s, the SLICK 45 s: the wind's ripples flattened in the lane, which is what
+shows a wake from afar), a milky lane, and CAUSTICS on a shallow bed from the
+wakes' and the ripples' curvature (`--no-caustics`, `--water-debug 16`).
+`BIOMES_WAKE_PLAIN=1` / `BIOMES_WAKE_SEA` are the test's before-and-after.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

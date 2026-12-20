@@ -78,6 +78,8 @@ cbuffer WaterConstants : register(b0) {
     float4 haze_far;       // the far terrain shadow (far_shadow.h): corner x, z, extent; w on
     float4 haze_shade;    // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
     float4 wake_p;        // the wakes (wakes.h): 1 / the window's extent, its middle x, z; w on
+    float4 wake_q;        // ... how they are seen: slope gain, crest tint, slick, white water
+    float4 wake_r;        // ... bubbles (the milky lane), caustics
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -107,7 +109,7 @@ Texture3D<float2> g_haze_shadow : register(t9);
 // The wakes (ADR-026 phase 1, wakes.hlsl): (h, dh/dx, dh/dz, 0), a 128 m
 // window round the camera stored TOROIDALLY, so read at xz / extent through
 // the wrap sampler with no origin at all (the trample map's rule).
-Texture2D<float4> g_wake : register(t10);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
+Texture2DArray<float4> g_wake : register(t10);   // [0] h, dh/dx, dh/dz; [1] white water, slick   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
 #define HAZE_TERRAIN_SHADOW
 float sea_terrain_shadow(float3 world) {
     if (haze_far.w < 0.5f) return 1.0f;
@@ -133,13 +135,21 @@ WwSwash frame_swash() {
 
 // The wakes here: height and slopes, faded out before the window's absorbing
 // edge (the sponge) so its last few metres never show.
-float4 wake_at(float2 xz) {
-    if (wake_p.w <= 0.0f) return float4(0, 0, 0, 0);
+float wake_fade(float2 xz) {
+    if (wake_p.w <= 0.0f) return 0.0f;
     const float2 d = abs(xz - wake_p.yz);
-    const float e = max(d.x, d.y);
-    const float f = saturate((0.5f / wake_p.x - 10.0f - e) / 6.0f);
+    return saturate((0.5f / wake_p.x - 10.0f - max(d.x, d.y)) / 6.0f);
+}
+float4 wake_at(float2 xz) {
+    const float f = wake_fade(xz);
     if (f <= 0.0f) return float4(0, 0, 0, 0);
-    return g_wake.SampleLevel(g_wrap, xz * wake_p.x, 0) * f;
+    return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 0.0f), 0) * f;
+}
+// ... and the turbulence there: white water, the slick.
+float2 wake_turb(float2 xz) {
+    const float f = wake_fade(xz);
+    if (f <= 0.0f) return float2(0, 0);
+    return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 1.0f), 0).xy * f;
 }
 
 WwSea frame_sea() {
@@ -567,10 +577,18 @@ float4 water_colour(VSOut i) {
     const float e_mean = od_cox_munk(u_mean) * smoothstep(1.2f, 3.8f, u_mean);
     const float e_here = od_cox_munk(u_here) * smoothstep(1.2f, 3.8f, u_here);
     const float gs = clamp(sqrt(e_here / max(e_mean, 1e-5f)), 0.0f, 2.0f);
-    const float s1 = gs, s0 = lerp(1.0f, gs, 0.6f);
+    // THE SLICK (ADR-026): where a hull, a swimmer or a splash has churned the
+    // water, the wind's ripples are flattened for most of a minute -- a
+    // smoother lane, which is what shows a wake from far off and in a breeze,
+    // where its own waves are no steeper than the ripples round them.
+    const float4 wk = wake_at(P.xz);
+    const float2 wt = wake_turb(P.xz);
+    const float smooth_k = 1.0f - wake_q.z * saturate(2.0f * wt.y);
+    const float s1 = gs * smooth_k, s0 = lerp(1.0f, gs, 0.6f) * smooth_k;
     // ... and the wakes' own slopes (ADR-026 phase 1): the wind's ripples
-    // ride on a wake as on any other wave.
-    const float2 dslope = d0.xy * (f0 * s0) + d1.xy * (f1 * s1) + wake_at(P.xz).yz;
+    // ride on a wake as on any other wave. Exaggerated in the SHADING by
+    // wake_q.x (the geometry and physics keep the field's own).
+    const float2 dslope = d0.xy * (f0 * s0) + d1.xy * (f1 * s1) + wk.yz * wake_q.x;
     // Slopes add: the trains' (from their normal) and the ripples'.
     float3 n = normalize(float3(-(-base.x / base.y + dslope.x), 1.0f, -(-base.z / base.y + dslope.y)));
     const float var_unres = detail_on * (detail_var0 * (1.0f - f0) * s0 * s0 + detail_var1 * (1.0f - f1) * s1 * s1);
@@ -590,7 +608,19 @@ float4 water_colour(VSOut i) {
     const float diffuse = 0.25f + 0.75f * saturate(dot(n, l));
     const float3 light_in = (kSunLux * (max(kSunDir.y, 0.0f) * diffuse * cls) + kPi * kSkyMean) / kPi;
     // What deep water sends back: the light scattered up out of the body.
-    const float3 deep_in = deep_colour * light_in;
+    float3 deep_in = deep_colour * light_in;
+    // A WAKE'S CRESTS catch the light (ADR-026): a crest is thinner water the
+    // light gets through, a trough deeper, so the body is brighter on one and
+    // darker in the other -- the one cue that shows a wake looking straight
+    // down, where the surface reflects 2% and its slope hardly matters.
+    deep_in *= 1.0f + wake_q.y * clamp(wk.x / 0.1f, -0.6f, 1.5f);
+    // ... and churned water is milky: bubbles scatter light back up, paler
+    // and greener than the clear body -- in clouds, not a flat band (a smooth
+    // lane of it read as a beam of light), and mostly where it is fresh: the
+    // slick's own share is small, the slick being a SMOOTHNESS, not a colour.
+    const float churn = saturate(0.45f + 0.9f * wnoise(P.xz * 0.7f + float2(time * 0.05f, -time * 0.03f)));
+    deep_in = lerp(deep_in, light_in * float3(0.10f, 0.16f, 0.15f),
+                   wake_r.x * saturate(0.7f * wt.x + 0.04f * wt.y) * churn);
 
     // --- refraction: the seabed through the water ------------------------
     // The view ray's length under the surface is the scene's depth behind
@@ -644,7 +674,58 @@ float4 water_colour(VSOut i) {
     const float3 ext = extinction * (1.0f + storm_turbidity * sea_state * sea_state);
     const float3 t_view = exp(-ext * min(under_len, 1e4f));
     const float3 t_down = exp(-ext * min(down, 1e4f));
-    const float3 under = behind * (t_view * t_down) + deep_in * (1.0f - t_view);
+    // CAUSTICS (ADR-026): the waves over a shallow bed are lenses, and the
+    // sun under them is focused into bright moving bands. A ray down through
+    // a surface of slope grad h leaves bent by (1 - 1/1.33) of it, so the
+    // light falling on the bed at depth d comes through x + c d grad h, and
+    // its intensity there is 1 / det(I + c d H) -- H the surface's curvature
+    // over the bed point, from the wakes' slopes and the 31 m ripple tile's
+    // by central differences. Only on the bed's sunlit share, faded out with
+    // depth (deep caustics blur away) and where the bed is seen at all.
+    float caus = 1.0f;
+    if (!below && wake_r.y > 0.0f && zb < 1.0f && down > 0.05f && down < 8.0f && l.y > 0.0f) {
+        const float e = 0.25f;
+        const float2 bx = seabed_p.xz;
+        float2 gxp = wake_at(bx + float2(e, 0)).yz, gxm = wake_at(bx - float2(e, 0)).yz;
+        float2 gzp = wake_at(bx + float2(0, e)).yz, gzm = wake_at(bx - float2(0, e)).yz;
+        if (f0 > 0.0f) {
+            const float k0 = f0 * s0;
+            gxp += g_detail.SampleLevel(g_wrap, float3((bx + float2(e, 0)) / od_tile[0], 0.0f), 0).xy * k0;
+            gxm += g_detail.SampleLevel(g_wrap, float3((bx - float2(e, 0)) / od_tile[0], 0.0f), 0).xy * k0;
+            gzp += g_detail.SampleLevel(g_wrap, float3((bx + float2(0, e)) / od_tile[0], 0.0f), 0).xy * k0;
+            gzm += g_detail.SampleLevel(g_wrap, float3((bx - float2(0, e)) / od_tile[0], 0.0f), 0).xy * k0;
+        }
+        float hxx = (gxp.x - gxm.x) / (2.0f * e), hzz = (gzp.y - gzm.y) / (2.0f * e);
+        float hxz = 0.25f * ((gxp.y - gxm.y) + (gzp.x - gzm.x)) / e;
+        // The SHORT ripples (the 7.7 m tile: 6 cm to 0.6 m) are what really
+        // focus the sun over a metre or two of water -- the long ones bend it
+        // too gently -- so they are what draw the bright web. Their own fade
+        // is the pattern's on the BED (a few tenths of a metre) against the
+        // pixel's footprint, not the surface ripples' 6 cm, or it would be
+        // gone a few metres off; and at 1 / det they sparkle as they alias,
+        // so it goes early.
+        const float fc1 = detail_on * saturate(2.0f - fp / 0.06f) * s1;
+        if (fc1 > 0.0f) {
+            const float e1 = 0.08f;
+            const float2 q = bx / od_tile[1];
+            const float2 hxp = g_detail.SampleLevel(g_wrap, float3(q + float2(e1, 0) / od_tile[1], 1.0f), 0).xy;
+            const float2 hxm = g_detail.SampleLevel(g_wrap, float3(q - float2(e1, 0) / od_tile[1], 1.0f), 0).xy;
+            const float2 hzp = g_detail.SampleLevel(g_wrap, float3(q + float2(0, e1) / od_tile[1], 1.0f), 0).xy;
+            const float2 hzm = g_detail.SampleLevel(g_wrap, float3(q - float2(0, e1) / od_tile[1], 1.0f), 0).xy;
+            hxx += fc1 * (hxp.x - hxm.x) / (2.0f * e1);
+            hzz += fc1 * (hzp.y - hzm.y) / (2.0f * e1);
+            hxz += fc1 * 0.25f * ((hxp.y - hxm.y) + (hzp.x - hzm.x)) / e1;
+        }
+        const float cd = 0.248f * down;
+        const float det = (1.0f + cd * hxx) * (1.0f + cd * hzz) - cd * cd * hxz * hxz;
+        const float ci = clamp(1.0f / max(abs(det), 0.12f), 0.2f, 6.0f);
+        const float w = wake_r.y * cls * saturate(l.y * 3.0f) * saturate(down / 0.15f) * (1.0f - smoothstep(3.0f, 8.0f, down));
+        caus = lerp(1.0f, ci, w);
+    }
+    // 16: the caustics -- red their gain over 3, green the sun's share
+    // (clouds and terrain), blue the bed's depth over 8 m.
+    if (debug_mode > 15.5f && debug_mode < 16.5f) return float4(saturate(caus / 3.0f), cls, saturate(down / 8.0f), 0.0f);
+    const float3 under = behind * caus * (t_view * t_down) + deep_in * (1.0f - t_view);
 
     // --- reflection -------------------------------------------------------
     // Schlick, with water's real normal-incidence reflectance: the grazing
@@ -766,7 +847,14 @@ float4 water_colour(VSOut i) {
     // and never in dug water. The ripples' folding and the wind's streaks are
     // in the base layer everywhere, and unweighted they laid gale whitecaps on
     // a pit dug into a beach.
-    const float crest_raw = saturate(breaking * (0.55f + 0.9f * d0.w) + 0.25f * trail) * saturate(i.gen) * (1.0f - dug);
+    float crest_raw = saturate(breaking * (0.55f + 0.9f * d0.w) + 0.25f * trail) * saturate(i.gen) * (1.0f - dug);
+    // WHITE WATER (ADR-026): the stern's froth and a splash's, and the
+    // steepest of a wake's own crests breaking -- in any water the wakes
+    // reach, dug or not.
+    // Never whole: at most three quarters, so the bubbles' holes always show
+    // (whole, the stern's froth was a solid white raft at a low angle).
+    crest_raw = saturate(crest_raw + wake_q.w * (0.75f * smoothstep(0.35f, 1.1f, wt.x) +
+                                                  0.45f * saturate((length(wk.yz) * wake_q.x - 0.35f) / 0.25f)));
 
     // --- foam's fine structure, by the pixel's footprint ----------------------
     // Up close sea foam is a froth of holes of many sizes in a white film, and

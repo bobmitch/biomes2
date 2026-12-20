@@ -27,6 +27,15 @@
 //   cs_inv_rows / cs_inv_cols    the inverse FFTs: h + i phi back into the
 //                state, and (h, dh/dx, dh/dz) into the texture the sea reads
 //
+// Beside the waves, TURBULENCE -- what a hull, a swimmer or a splash leaves
+// in the water that is not a wave: two amounts per texel, kept in the
+// spatial domain only (it is carried by nothing and spreads slowly sideways):
+//   x WHITE WATER, gone in a few seconds: the stern's froth and a splash;
+//   y the SLICK, lasting most of a minute: the lane where the wind's ripples
+//     have been flattened, which is what shows a wake from far off.
+// Ping-ponged (g_turb_in last frame's, g_turb_out this frame's) so each texel
+// can read its neighbours to spread.
+//
 // The FFT is periodic over the window by construction, which is exactly what a
 // toroidal store is: the solver never knows where the window is.
 // ---------------------------------------------------------------------------
@@ -43,15 +52,19 @@ cbuffer WakeConstants : register(b0) {
     float dt;  float sea_level;  float texel;  uint reset;
     float damp0;  float damp1;  float depth_d;  uint mode;   // mode 1: non-dispersive (omega = mutant_c k)
     float mutant_c;  uint nsrc;  float sponge;  float scale;   // sponge in texels; scale = 1 / N^2
+    float4 turb_k;              // what white water and the slick keep a frame; the spread (D dt / texel^2)
     float4 src_a[WK_SOURCES];   // x, z, half length along the heading, half width across
     float4 src_b[WK_SOURCES];   // heading x, z; pressure head (m); impulse (m of height, this frame)
+    float4 src_c[WK_SOURCES];   // turbulence stirred in: per second, and at once (this frame)
 };
 
 RWStructuredBuffer<float2> g_state : register(u0);   // h, phi: the field between frames
 RWStructuredBuffer<float2> g_a     : register(u1);   // 2 complex fields, scratch
 RWStructuredBuffer<float2> g_b     : register(u2);   // 2 complex fields, scratch
 RWStructuredBuffer<float>  g_depth : register(u3);   // metres of GENERATED water under each texel
-RWTexture2D<float4>        g_out   : register(u4);   // h, dh/dx, dh/dz, 0
+RWTexture2DArray<float4>   g_out   : register(u4);   // [0] h, dh/dx, dh/dz, 0; [1] white water, slick, 0, 0
+RWStructuredBuffer<float2> g_turb_in  : register(u5);   // last frame's turbulence (white, slick)
+RWStructuredBuffer<float2> g_turb_out : register(u6);   // this frame's
 
 uint at(uint f, uint x, uint y) { return (f * WK_N + y) * WK_N + x; }
 
@@ -72,6 +85,17 @@ void cs_prepare(uint3 id : SV_DispatchThreadID) {
     const int wx = world_texel(int(x), origin.x), wz = world_texel(int(y), origin.y);
     float2 s = g_state[idx];
     float dep = g_depth[idx];
+    // Turbulence spreads a little sideways (a diffusion step against last
+    // frame's, neighbours by index -- world neighbours, the store being
+    // toroidal -- and none across the seam, where they are fresh).
+    float2 tb = g_turb_in[idx];
+    {
+        const uint xm = (x + WK_N - 1u) & (WK_N - 1u), xp = (x + 1u) & (WK_N - 1u);
+        const uint ym = (y + WK_N - 1u) & (WK_N - 1u), yp = (y + 1u) & (WK_N - 1u);
+        const float2 lap = g_turb_in[y * WK_N + xm] + g_turb_in[y * WK_N + xp] +
+                           g_turb_in[ym * WK_N + x] + g_turb_in[yp * WK_N + x] - 4.0f * tb;
+        tb = (tb + turb_k.z * lap) * turb_k.xy;
+    }
     // Scrolled in (or the first frame): a texel the window did not hold last
     // frame starts still, and learns how deep the water under it is.
     const bool fresh = reset != 0u || wx < prev_origin.x - WK_HALF || wx >= prev_origin.x + WK_HALF ||
@@ -79,6 +103,7 @@ void cs_prepare(uint3 id : SV_DispatchThreadID) {
     const float2 c = (float2(wx, wz) + 0.5f) * texel;
     if (fresh) {
         s = float2(0.0f, 0.0f);
+        tb = float2(0.0f, 0.0f);
         const float r = sqrt(c.x * c.x + c.y * c.y) / w_radius;
         dep = sea_level - real_terrain_height(c.x, c.y, r, 0.0f);
         g_depth[idx] = dep;
@@ -98,9 +123,13 @@ void cs_prepare(uint3 id : SV_DispatchThreadID) {
         const float p = (1.0f - q) * (1.0f - q);
         s.y -= 9.81f * b.z * p * dt;
         s.x -= b.w * p;
+        const float st = (src_c[k].x * dt + src_c[k].y) * p;
+        tb += float2(st, st);
     }
     // The land: no water, no waves (a shore absorbs, a little reflects).
     s *= saturate(dep / 0.4f);
+    tb = min(tb * saturate(dep / 0.4f), float2(1.5f, 1.2f));
+    g_turb_out[idx] = tb;
     // The sponge round the edge, so nothing wraps round to the far side.
     const int ex = min(wx - (origin.x - WK_HALF), origin.x + WK_HALF - 1 - wx);
     const int ez = min(wz - (origin.y - WK_HALF), origin.y + WK_HALF - 1 - wz);
@@ -229,6 +258,7 @@ void cs_inv_cols(uint3 g : SV_GroupID, uint t : SV_GroupThreadID) {
         // value is two real fields, and both halves are kept.
         const float2 s = s_f[0][y];
         g_state[y * WK_N + x] = s;
-        g_out[uint2(x, y)] = float4(s.x, s_f[1][y].x, s_f[1][y].y, 0.0f);
+        g_out[uint3(x, y, 0u)] = float4(s.x, s_f[1][y].x, s_f[1][y].y, 0.0f);
+        g_out[uint3(x, y, 1u)] = float4(g_turb_out[y * WK_N + x], 0.0f, 0.0f);
     }
 }
