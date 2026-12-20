@@ -3522,7 +3522,7 @@ are the guards. ADR-015's phase 7 has the reasoning.
   across, budget 40 -- the translucent budgets now sum to 2,030 of the
   sort's 2,048, and `budget.total` is 64,100) and 3-4 PEBBLES that are real
   physics bodies: gibs of the drop layer (`Drops::throw_gib` kind 3,
-  `Shape::GibPebble`, mat 9 in drops.hlsl, 4-7.5 cm), thrown back towards
+  `Shape::GibPebble`, mat 9 in drops.hlsl, 6-10 cm), thrown back towards
   the swinger and up so they land beside the hole, not on ground the dig is
   about to take. A gib now takes `rest_life` (a pebble goes 1.2 s after it
   comes to rest) and `max_travel` (8 m from where it was thrown -- down a

@@ -5912,7 +5912,7 @@ void pick_debris(const float hit[3], const float fwd[3], bool refused) {
         const float vel[3] = {dx * hs, vs, dz * hs};
         const float spin[3] = {(swing_roll(k ^ 4u) - 0.5f) * 24.0f, (swing_roll(k ^ 5u) - 0.5f) * 12.0f,
                                (swing_roll(k ^ 6u) - 0.5f) * 24.0f};
-        const float size = 0.04f + 0.035f * swing_roll(k ^ 7u);
+        const float size = 0.06f + 0.04f * swing_roll(k ^ 7u);
         const float* tint = kTints[int(swing_roll(k ^ 8u) * 3.999f)];
         if (g_renderer.drops().throw_gib(3, size, tint, pos, vel, spin, 10.0f, 1.2f, 8.0f)) ++g_pick_pebbles;
     }
