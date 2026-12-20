@@ -166,6 +166,13 @@ physics' water events, a swimmer's strokes and a raft's bow (silent:
 synthesised splash sounds were built and removed as artificial); and a colliding particle that
 falls through sea level ends there (`BIOMES_NO_PARTICLE_SEA=1` the A/B).
 Caustics are 1.8 strong, their focal lines up to 12x the sun.
+**Phase 3 is built**: a FINE window (4 cm texels, 20 m, round the player's
+feet: `set_wake_focus`) beside the coarse one, the same `Wakes` with a hard
+band split at 1 m (coarse above, fine below: nothing counted twice), surface
+tension in the dispersion, its own light damping; drawn as shading (t11,
+`--water-debug 16`) and in the caustics (t34, `l_caus_fine`), where a wake's
+focusing is held under 0.3 of a focus (a swimmer's wake had drawn a neon V).
+`--no-fine-wakes` is the A/B; 0.1 ms at 4K.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

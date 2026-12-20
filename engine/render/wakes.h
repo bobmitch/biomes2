@@ -20,13 +20,19 @@
 
 namespace engine {
 
+// TWO of these run (phase 3): the COARSE window, 0.25 m texels round the
+// camera (128 m), for every wave from a metre up; and the FINE one, 4 cm
+// texels round the player (20 m), for the sub-metre ripples a swimmer, a
+// stroke or a pebble makes. One solver, two texel sizes, and a hard band
+// split between them (set_band) so no wavelength is counted twice.
 class Wakes {
 public:
     static const unsigned kN = 512;
-    static constexpr float kTexel = 0.25f;
-    static constexpr float kExtent = float(kN) * kTexel;   // 128 m
     static const int kMaxSources = 64;
-    static const unsigned kSrvSlot = 77, kUavSlot = 78;     // in the renderer's heap
+    // The coarse window's numbers, which the renderer and the tests name.
+    static constexpr float kCoarseTexel = 0.25f;
+    static constexpr float kFineTexel = 0.04f;
+    static const unsigned kSrvSlot = 77, kUavSlot = 78;     // the coarse window's, in the renderer's heap
 
     // One thing pressing on the water this frame: an ellipse round (x, z)
     // `along` x `across` half-axes on `heading` (a unit xz vector), pressing
@@ -53,7 +59,7 @@ public:
         float sponge_m = 8.0f;         // the absorbing band round the window's edge
         float body_pressure = 0.30f;   // a floating body's head over its submerged depth
         float body_pressure_max_m = 0.25f;
-        float character_pressure_m = 0.15f;   // a swimmer / wader
+        float character_pressure_m = 0.05f;   // a swimmer / wader (the fine window carries its wake)
         float stroke_impulse_m = 0.025f;      // ... and each stroke while moving through it
         float stroke_s = 0.9f;                // ... one every this many seconds
         float hull_pressure = 0.6f;    // a raft's head over its draft
@@ -66,6 +72,14 @@ public:
         float white = 1.0f;            // white water's foam
         float bubbles = 0.6f;          // ... and the milky lane it leaves in the body
         float caustics = 1.8f;         // the sun focused on a shallow bed by the waves' curvature (over 1: stronger than the lens)
+        // THE FINE WINDOW (phase 3): on, the wavelength the two windows split
+        // at, its sponge (its window is 20 m), and its own short-wave damping
+        // -- the coarse one's would kill a 10 cm ripple in a twentieth of a
+        // second, which is grid noise there and the whole point here.
+        bool  fine = true;
+        float split_m = 1.0f;
+        float fine_sponge_m = 1.5f;
+        float fine_damp_short = 0.0002f;
         // THE TURBULENCE (the solver's): how long each kind lasts, how fast
         // it spreads, and how much a hull stirs in.
         float white_s = 3.0f;
@@ -86,7 +100,16 @@ public:
         return t.stir * share * (speed < 2.0f ? speed / 2.0f : 1.0f) * speed / (2.0f * h) * (15.0f / 8.0f);
     }
 
-    bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& error);
+    // `texel` metres a texel; its SRV and UAV at `srv_slot`, `uav_slot` of
+    // the renderer's heap.
+    bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, unsigned srv_slot, unsigned uav_slot,
+              float texel, std::string& error);
+    float texel() const { return texel_; }
+    float extent() const { return float(kN) * texel_; }
+    unsigned srv_slot() const { return srv_slot_; }
+    // The band this window carries, as wavelengths: [lo_m, hi_m) metres (0
+    // for no bound). The coarse window above the split, the fine below it.
+    void set_band(float lo_m, float hi_m) { band_lo_m_ = lo_m; band_hi_m_ = hi_m; }
     bool ready() const { return ready_; }
     void set_tuning(const Tuning& t) { tune_ = t; }
     const Tuning& tuning() const { return tune_; }
@@ -100,8 +123,8 @@ public:
                 ID3D12Resource* const world_bufs[10]);
     // Where the window's middle is, for the sea's shader (world metres).
     void centre(float out[2]) const {
-        out[0] = (float(origin_[0]) + 0.5f) * kTexel;
-        out[1] = (float(origin_[1]) + 0.5f) * kTexel;
+        out[0] = (float(origin_[0]) + 0.5f) * texel_;
+        out[1] = (float(origin_[1]) + 0.5f) * texel_;
     }
     bool live() const { return ready_ && tune_.on && live_; }
     bool readable() const { return out_readable_; }
@@ -116,9 +139,9 @@ public:
     // After the renderer has flushed: (h, dh/dx, dh/dz, 0) per texel, by index.
     bool read(std::vector<float>& out, std::vector<float>* turb = nullptr) const;
     // The height at a world point from the last read-back.
-    static float height_from(const std::vector<float>& field, float x, float z);
+    float height_from(const std::vector<float>& field, float x, float z) const;
     // ... and any of its four channels (the turbulence's: 0 white water, 1 the slick).
-    static float channel_from(const std::vector<float>& field, float x, float z, int c);
+    float channel_from(const std::vector<float>& field, float x, float z, int c) const;
     size_t sources() const { return nsrc_; }
 
 private:
@@ -135,6 +158,8 @@ private:
     bool out_readable_ = false;
     int origin_[2] = {0, 0}, prev_origin_[2] = {0, 0};
     float dt_ = 0.0f, sea_level_ = 0.0f, mutant_c_ = 0.0f;
+    float texel_ = kCoarseTexel, band_lo_m_ = 0.0f, band_hi_m_ = 0.0f;
+    unsigned srv_slot_ = kSrvSlot, uav_slot_ = kUavSlot;
     size_t nsrc_ = 0;
     float quiet_s_ = 1e9f;   // seconds since anything pressed on the water
     std::vector<float> src_;  // 8 floats a source

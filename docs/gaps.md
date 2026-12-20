@@ -300,6 +300,12 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   stay silent (footsteps are not posted in water at all); the particles end at
   the MEAN sea level, not the wave they meet; an entry dimple reads dark at a low angle the frame after a heavy
   body goes in. [ADR-026]
+- **The fine window (ADR-026 phase 3)** covers 20 m round the player only:
+  a swimmer 15 m from the player shows no sub-metre ripples, and nothing under
+  a metre exists past ~8 m from the player's feet. Raindrops do not press on
+  it yet (the rain's screen-space rings stand in). A wake's caustics are held
+  to 2x by design, so they read as bands rather than a real caustic's thin
+  lines. [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

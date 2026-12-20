@@ -2255,6 +2255,9 @@ void splash_frame(float dt) {
 }
 
 void water_frame(float dt) {
+    // The fine wakes' window round the player (ADR-026 phase 3), on foot or
+    // swimming; round the camera when flying.
+    if (g_walk) g_renderer.set_wake_focus(g_feet[0], g_feet[2]);
     {
         // The strokes' clock (wakes and splashes alike).
         const engine::Wakes::Tuning& T = g_renderer.wakes().tuning();
@@ -22905,9 +22908,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (cl.find("--no-wakes") != std::string::npos) {
             engine::Wakes::Tuning wt = g_renderer.wakes().tuning();
             wt.on = false;
-            g_renderer.wakes().set_tuning(wt);
+            g_renderer.set_wake_tuning(wt);
         }
         if (cl.find("--no-caustics") != std::string::npos) g_renderer.set_caustics(false);
+        // --no-fine-wakes: the coarse window carries the whole spectrum again
+        // (no band split), as phases 1 and 2 had it.
+        if (cl.find("--no-fine-wakes") != std::string::npos) {
+            engine::Wakes::Tuning wt = g_renderer.wakes().tuning();
+            wt.fine = false;
+            g_renderer.set_wake_tuning(wt);
+        }
     }
     if (no_water) g_renderer.set_water(false);
     if (cmdline && std::string(cmdline).find("--no-ssr") != std::string::npos) g_renderer.set_ssr(false);
@@ -39336,7 +39346,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 engine::Wakes::Tuning pt = W.tuning();
                 pt.slope_gain = 1.0f;
                 pt.crest_tint = pt.slick = pt.white = pt.bubbles = pt.caustics = 0.0f;
-                W.set_tuning(pt);
+                g_renderer.set_wake_tuning(pt);
             }
         }
         check(W.ready(), "the wakes' solver is up");
@@ -39417,7 +39427,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // Along the track behind it: zero crossings of h from 6 to 30 m.
                 std::vector<float> line;
                 for (float d = 6.0f; d <= 30.0f; d += 0.05f)
-                    line.push_back(engine::Wakes::height_from(field, sx + d, wz));
+                    line.push_back(W.height_from(field, sx + d, wz));
                 double first = -1, last = -1;
                 for (size_t i = 1; i < line.size(); ++i)
                     if ((line[i - 1] < 0.0f) != (line[i] < 0.0f)) {
@@ -39435,8 +39445,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     for (float y = 1.0f; y <= 22.0f; y += 0.25f) {
                         double e = 0.0;
                         for (float dd = -0.5f; dd <= 0.5f; dd += 0.25f) {
-                            const float a = engine::Wakes::height_from(field, sx + d + dd, wz + y);
-                            const float b = engine::Wakes::height_from(field, sx + d + dd, wz - y);
+                            const float a = W.height_from(field, sx + d + dd, wz + y);
+                            const float b = W.height_from(field, sx + d + dd, wz - y);
                             e += double(a) * a + double(b) * b;
                         }
                         if (e > best) { best = e; by = y; }
@@ -39466,11 +39476,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // few hull lengths back; the slick a narrow lane along the track,
             // lasting.
             {
-                using engine::Wakes;
-                const float white_near = Wakes::channel_from(turb, sx + 2.0f, wz, 0);
-                const float white_far = Wakes::channel_from(turb, sx + 30.0f, wz, 0);
-                const float slick_lane = Wakes::channel_from(turb, sx + 20.0f, wz, 1);
-                const float slick_side = Wakes::channel_from(turb, sx + 20.0f, wz + 8.0f, 1);
+                const float white_near = W.channel_from(turb, sx + 2.0f, wz, 0);
+                const float white_far = W.channel_from(turb, sx + 30.0f, wz, 0);
+                const float slick_lane = W.channel_from(turb, sx + 20.0f, wz, 1);
+                const float slick_side = W.channel_from(turb, sx + 20.0f, wz + 8.0f, 1);
                 std::fprintf(f, "the turbulence: white water %.2f 2 m behind the hull and %.3f at 30 m; the slick %.2f "
                                 "on the track 20 m back and %.3f 8 m to the side\n",
                              white_near, white_far, slick_lane, slick_side);
@@ -39578,7 +39587,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     for (float rr = 1.5f; rr <= 3.0f; rr += 0.25f)
                         for (int q = 0; q < 32; ++q) {
                             const float qa = 6.2831853f * float(q) / 32.0f;
-                            ring = (std::max)(ring, std::fabs(engine::Wakes::height_from(sh, sxw + rr * std::sin(qa),
+                            ring = (std::max)(ring, std::fabs(W.height_from(sh, sxw + rr * std::sin(qa),
                                                                                           szw + rr * std::cos(qa))));
                         }
                     std::fprintf(f, "\nthe shallows (%.2f m deep at (%.1f, %.1f)): a 5 cm splash's rings 1.5-3 m out "
@@ -39587,6 +39596,68 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     check(ring > 0.002f, fmt("a splash in knee-deep water makes rings (%.4f m 1.5-3 m out after 1.5 s)", ring));
                     g_camera = keep;
                 }
+            }
+            // THE FINE WINDOW (phase 3): a swimmer-sized source -- 0.6 m across
+            // at 1 m/s, Froude 0.41 on its length -- leaves a Kelvin wake whose
+            // transverse waves are 2 pi U^2 / g = 0.64 m apart, under the split:
+            // the fine window must carry it and the coarse one must not (the
+            // band split counts nothing twice).
+            {
+                engine::Wakes& Wf = g_renderer.wakes_fine();
+                engine::Camera keep = g_camera;
+                g_camera.x = wx; g_camera.y = sea + 20.0f; g_camera.z = wz;
+                W.reset();
+                Wf.reset();
+                for (int i = 0; i < 10; ++i) frame(nullptr);
+                const float Us = 1.0f;
+                engine::Wakes::Source sw;
+                sw.along = sw.across = 0.3f;
+                sw.heading[0] = -1.0f; sw.heading[1] = 0.0f;
+                sw.pressure_m = g_renderer.wakes().tuning().character_pressure_m;   // a swimmer's, from the data
+                const double t0 = t;
+                while (t - t0 < 9.0) {
+                    sw.x = wx + 6.0f - Us * float(t - t0);
+                    sw.z = wz;
+                    frame(&sw);
+                }
+                const float ssx = sw.x;
+                std::vector<float> fine, coarse;
+                Wf.request_readback();
+                W.request_readback();
+                frame(nullptr);
+                g_renderer.flush();
+                const bool rf = Wf.read(fine), rc = W.read(coarse);
+                check(rf && rc, "both windows read back");
+                const float lam_s = 6.2831853f * Us * Us / 9.81f;
+                int cross = 0;
+                double first = -1, last = -1;
+                float amp_f = 0.0f, amp_c = 0.0f;
+                float prev = Wf.height_from(fine, ssx + 0.6f, wz);
+                for (float d = 0.62f; d <= 4.5f; d += 0.02f) {
+                    const float h = Wf.height_from(fine, ssx + d, wz);
+                    if ((prev < 0.0f) != (h < 0.0f)) {
+                        if (first < 0) first = d;
+                        last = d;
+                        ++cross;
+                    }
+                    prev = h;
+                    amp_f = (std::max)(amp_f, std::fabs(h));
+                    amp_c = (std::max)(amp_c, std::fabs(W.height_from(coarse, ssx + d, wz) -
+                                                        W.height_from(coarse, ssx + 6.0f, wz)));
+                }
+                const double lam_f = cross > 2 ? 2.0 * (last - first) / double(cross - 1) : 0.0;
+                std::fprintf(f, "\nthe fine window (a 0.6 m swimmer at %.1f m/s): transverse waves %.2f m apart "
+                                "(%d crossings; 2 pi U^2 / g = %.2f m), %.4f m high on the track; the coarse window's "
+                                "own ripple there %.4f m\n", Us, lam_f, cross, lam_s, amp_f, amp_c);
+                check(amp_f > 0.003f && std::fabs(lam_f - lam_s) < 0.15 * lam_s,
+                      fmt("the fine window carries a swimmer's wake: %.2f m apart against %.2f", lam_f, lam_s));
+                // How big, from the data's swimmer: a swimmer's waves are
+                // centimetres, not half a metre (0.25 m of head made 0.48 m).
+                check(amp_f < 0.15f, fmt("... centimetres high, as a swimmer's are: %.3f m", amp_f));
+                check(amp_c < 0.5f * amp_f,
+                      fmt("... and the coarse one does not (%.4f against the fine's %.4f): nothing counted twice",
+                          amp_c, amp_f));
+                g_camera = keep;
             }
             for (int i = 0; i < 4; ++i) frame(nullptr);
         }

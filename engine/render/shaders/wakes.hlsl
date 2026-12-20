@@ -53,6 +53,7 @@ cbuffer WakeConstants : register(b0) {
     float damp0;  float damp1;  float depth_d;  uint mode;   // mode 1: non-dispersive (omega = mutant_c k)
     float mutant_c;  uint nsrc;  float sponge;  float scale;   // sponge in texels; scale = 1 / N^2
     float4 turb_k;              // what white water and the slick keep a frame; the spread (D dt / texel^2)
+    float4 band;                // k under which, and over which, this window carries nothing; tension / rho
     float4 src_a[WK_SOURCES];   // x, z, half length along the heading, half width across
     float4 src_b[WK_SOURCES];   // heading x, z; pressure head (m); impulse (m of height, this frame)
     float4 src_c[WK_SOURCES];   // turbulence stirred in: per second, and at once (this frame)
@@ -214,21 +215,28 @@ void cs_rotate(uint3 id : SV_DispatchThreadID) {
     float2 H2 = float2(0.0f, 0.0f), P2 = float2(0.0f, 0.0f);
     // The mean and the Nyquist lines carry nothing (a mean height is sea
     // level's business; a Nyquist mode has no Hermitian partner).
-    if (k > 1e-6f && x != WK_N / 2u && y != WK_N / 2u) {
+    // THE BAND (phase 3): the coarse window carries nothing under the split
+    // wavelength and the fine one nothing over it, so the two sum to one
+    // spectrum. A hard edge, which leaves every mode inside it untouched.
+    if (k > 1e-6f && x != WK_N / 2u && y != WK_N / 2u && k >= band.x && k < band.y) {
+        // The restoring force: gravity, and at a few centimetres SURFACE
+        // TENSION as well (dphi/dt = -(g + T k^2 / rho) h), which is what
+        // makes a capillary ripple outrun a longer one.
+        const float geff = 9.81f + band.z * k * k;
         float sigma, w;
         if (mode == 1u) {
             w = mutant_c * k;
-            sigma = w * w / 9.81f;
+            sigma = w * w / geff;
         } else {
             const float kd = k * depth_d;
             sigma = k * (kd > 9.0f ? 1.0f : tanh(kd));
-            w = sqrt(9.81f * sigma);
+            w = sqrt(geff * sigma);
         }
         float sw, cw;
         sincos(w * dt, sw, cw);
         const float decay = exp(-(damp0 + damp1 * k * k) * dt) * scale;
         H2 = (H * cw + P * (sigma / w * sw)) * decay;
-        P2 = (P * cw - H * (9.81f / w * sw)) * decay;
+        P2 = (P * cw - H * (geff / w * sw)) * decay;
     }
     // h + i phi, and the gradient i kx h + i (i kz h).
     g_b[at(0u, x, y)] = float2(H2.x - P2.y, H2.y + P2.x);

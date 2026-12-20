@@ -115,6 +115,9 @@ cbuffer ShadowConstants : register(b2) {
     // static and the post chain reprojects by depth); y the frame's step in
     // seconds; zw spare.
     float4 l_mv;
+    // CAUSTICS from the FINE wakes (ADR-026 phase 3, caustics.hlsli): the
+    // window's middle x, z, 1 / its extent, w on.
+    float4 l_caus_fine;
 };
 
 // WHAT A FIRE GIVES OFF, at this hour. Every flame, spark and ember is

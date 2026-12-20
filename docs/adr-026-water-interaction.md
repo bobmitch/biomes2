@@ -533,6 +533,49 @@ The foam half of phase 2 arrived early, as 1b's white water. What was left:
   they go in (the drops, the entry dimples and their white water, and ring
   caustics on the bed 5.7 m down under the splash rings).
 
+## Phase 3, as built (2026-12-20): the fine window
+
+- **A second solver, the same code**: `Wakes` takes its texel size, heap
+  slots and BAND at init; the renderer runs the coarse window (0.25 m texels,
+  128 m, round the camera) and a FINE one (4 cm texels, 20.48 m, round the
+  PLAYER -- `set_wake_focus`, the feet on foot or swimming, since a
+  third-person camera is 4.5 m behind them). A HARD band split at `split_m`
+  (1 m): the coarse window carries nothing under it and the fine one nothing
+  over it, in `cs_rotate`, so the two sum to one spectrum and no wavelength
+  is counted twice -- a hard edge, because zeroing out-of-band modes every
+  frame leaves every in-band one untouched.
+- **Surface tension** joins gravity in the dispersion in both windows,
+  `dphi/dt = -(g + T k^2 / rho) h` with T / rho 7.28e-5 m^3/s^2: what makes a
+  capillary ripple outrun a longer one; nothing over ~10 cm notices.
+- **The fine window's own damping and sponge** (`fine_damp_short` 0.0002,
+  `fine_sponge_m` 1.5): the coarse window's short-wave damping, there to
+  kill grid noise, would end a 10 cm ripple in a twentieth of a second.
+- **Drawn as SHADING only** (t11 in the sea's table, `wake_fine_at`): its
+  slopes and height join the coarse window's in the normal and the crest
+  tint (the steep-crest foam stays the coarse window's, or every stroke ring
+  foamed). The grid, ~0.3 m at the camera, cannot carry a 10 cm ripple as
+  geometry. `--water-debug 16` paints its height (+/- 5 cm).
+- **Caustics** take its curvature too (t34 in the terrain's table,
+  ShadowConstants' `l_caus_fine`), and **a wake's focusing is now held**:
+  both windows' curvature together under 0.3 of a focus, so a wake brightens
+  the bed by at most 2x (about 3x at `caustics` 1.8). Unheld, a swimmer's wake
+  -- smooth waves near a metre long, focusing near the bed across a broad
+  band -- drew a saturated neon V on the bed at the gain's 12x cap. The wind's
+  ripples keep the full range: they draw the thin web, and the shallow shelf
+  by the spawn is pixel-identical to before.
+- **The swimmer's pressure came DOWN**, 0.25 -> 0.05 m: 1b raised it while
+  only the coarse window existed, damped short waves hard and needed help to
+  show anything; in the fine window, almost undamped and near the Froude
+  number at which a body makes its biggest waves, 0.25 m of head made a wake
+  0.48 m high.
+- **`--wake-test`** adds the fine window: a 0.6 m swimmer at 1 m/s leaves
+  transverse waves **0.64 m apart against Kelvin's 0.64**, 9.6 cm high, and
+  the coarse window holds **0.0078 m** there against the fine's 0.096 --
+  nothing counted twice. The coarse wake is unmoved by the split (4.05 m
+  against 4.00, the arms at 17.8 degrees), and the shallows' splash rings are
+  3.4 mm. `--no-fine-wakes` puts the whole spectrum back in the coarse window.
+- **Cost**: the fine window 0.097 ms at 3840 x 2160, the coarse 0.096.
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

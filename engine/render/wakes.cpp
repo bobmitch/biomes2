@@ -19,11 +19,12 @@ struct WakeConstants {
     unsigned nsrc;
     float sponge, scale;
     float turb_k[4];
+    float band[4];   // k under which and over which this window carries nothing; capillary tension / rho; spare
     float src_a[Wakes::kMaxSources][4];
     float src_b[Wakes::kMaxSources][4];
     float src_c[Wakes::kMaxSources][4];
 };
-static_assert(sizeof(WakeConstants) == 80 + 3 * 16 * Wakes::kMaxSources, "WakeConstants must match wakes.hlsl");
+static_assert(sizeof(WakeConstants) == 96 + 3 * 16 * Wakes::kMaxSources, "WakeConstants must match wakes.hlsl");
 const UINT kCbBytes = (sizeof(WakeConstants) + 255u) & ~255u;
 
 const char* kWakeShader = "engine/render/shaders/wakes.hlsl";
@@ -52,9 +53,13 @@ float half_to_float(uint16_t h) {
 }
 }  // namespace
 
-bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& error) {
+bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, unsigned srv_slot, unsigned uav_slot,
+                 float texel, std::string& error) {
     ready_ = false;
     heap_ = heap;
+    srv_slot_ = srv_slot;
+    uav_slot_ = uav_slot;
+    texel_ = texel > 0.0f ? texel : kCoarseTexel;
     inc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     auto buffer = [&](ComPtr<ID3D12Resource>& out, D3D12_HEAP_TYPE type, UINT64 bytes, bool uav,
                       D3D12_RESOURCE_STATES st) -> bool {
@@ -112,7 +117,7 @@ bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& 
         }
         out_readable_ = false;
         D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += SIZE_T(kSrvSlot) * inc_;
+        h.ptr += SIZE_T(srv_slot_) * inc_;
         D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
         sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -121,7 +126,7 @@ bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::string& 
         sd.Texture2DArray.ArraySize = 2;
         device->CreateShaderResourceView(out_.Get(), &sd, h);
         h = heap->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += SIZE_T(kUavSlot) * inc_;
+        h.ptr += SIZE_T(uav_slot_) * inc_;
         D3D12_UNORDERED_ACCESS_VIEW_DESC ud = {};
         ud.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
@@ -194,8 +199,8 @@ void Wakes::update(float cx, float cz, float dt, float sea_level, const std::vec
     sea_level_ = sea_level;
     prev_origin_[0] = origin_[0];
     prev_origin_[1] = origin_[1];
-    origin_[0] = int(std::floor(cx / kTexel));
-    origin_[1] = int(std::floor(cz / kTexel));
+    origin_[0] = int(std::floor(cx / texel_));
+    origin_[1] = int(std::floor(cz / texel_));
     // A jump of more than the window is a fresh start, which it would be
     // anyway texel by texel; saying so skips nothing but is explicit.
     if (std::abs(origin_[0] - prev_origin_[0]) >= int(kN) || std::abs(origin_[1] - prev_origin_[1]) >= int(kN))
@@ -209,8 +214,8 @@ void Wakes::update(float cx, float cz, float dt, float sea_level, const std::vec
         const float h0 = hl > 1e-6f ? s.heading[0] / hl : 1.0f, h1 = hl > 1e-6f ? s.heading[1] / hl : 0.0f;
         // Never narrower than two texels: a source the grid cannot resolve is
         // noise at the Nyquist rate.
-        const float al = s.along > 2.0f * kTexel ? s.along : 2.0f * kTexel;
-        const float ac = s.across > 2.0f * kTexel ? s.across : 2.0f * kTexel;
+        const float al = s.along > 2.0f * texel_ ? s.along : 2.0f * texel_;
+        const float ac = s.across > 2.0f * texel_ ? s.across : 2.0f * texel_;
         const float v[12] = {s.x, s.z, al, ac, h0, h1, s.pressure_m, s.impulse_m, s.stir, s.stir_now, 0.0f, 0.0f};
         src_.insert(src_.end(), v, v + 12);
         ++nsrc_;
@@ -233,7 +238,7 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
     wc.prev_origin[1] = prev_origin_[1];
     wc.dt = dt_;
     wc.sea_level = sea_level_;
-    wc.texel = kTexel;
+    wc.texel = texel_;
     wc.reset = reset_ ? 1u : 0u;
     wc.damp0 = tune_.damp_s > 0.0f ? 1.0f / tune_.damp_s : 0.0f;
     wc.damp1 = tune_.damp_short;
@@ -241,13 +246,18 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
     wc.mode = mutant_c_ > 0.0f ? 1u : 0u;
     wc.mutant_c = mutant_c_;
     wc.nsrc = unsigned(nsrc_);
-    wc.sponge = tune_.sponge_m / kTexel;
+    wc.sponge = tune_.sponge_m / texel_;
     wc.scale = 1.0f / (float(kN) * float(kN));
     wc.turb_k[0] = std::exp(-dt_ / (tune_.white_s > 0.05f ? tune_.white_s : 0.05f));
     wc.turb_k[1] = std::exp(-dt_ / (tune_.slick_s > 0.05f ? tune_.slick_s : 0.05f));
     // Explicit diffusion: stable under a quarter.
-    const float dk = tune_.spread_m2_s * dt_ / (kTexel * kTexel);
+    const float dk = tune_.spread_m2_s * dt_ / (texel_ * texel_);
     wc.turb_k[2] = dk < 0.2f ? dk : 0.2f;
+    // The band, as wavenumbers: none outside it (a hard split, so the two
+    // windows sum to the whole spectrum and count nothing twice).
+    wc.band[0] = band_hi_m_ > 0.0f ? 6.2831853f / band_hi_m_ : 0.0f;
+    wc.band[1] = band_lo_m_ > 0.0f ? 6.2831853f / band_lo_m_ : 1e9f;
+    wc.band[2] = 7.28e-5f;   // water's surface tension over its density, m^3/s^2
     for (size_t k = 0; k < nsrc_; ++k) {
         for (int c = 0; c < 4; ++c) {
             wc.src_a[k][c] = src_[k * 12 + c];
@@ -279,7 +289,7 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
     if (out_readable_) tr(out_.Get(), ps, ua);
 
     D3D12_GPU_DESCRIPTOR_HANDLE t = heap_->GetGPUDescriptorHandleForHeapStart();
-    t.ptr += UINT64(kUavSlot) * inc_;
+    t.ptr += UINT64(uav_slot_) * inc_;
     cmd->SetComputeRootSignature(root_.Get());
     cmd->SetComputeRootConstantBufferView(0, cb_[frame & 1u]->GetGPUVirtualAddress());
     cmd->SetComputeRootConstantBufferView(1, world_cb);
@@ -356,14 +366,14 @@ bool Wakes::read(std::vector<float>& out, std::vector<float>* turb) const {
     return true;
 }
 
-float Wakes::height_from(const std::vector<float>& field, float x, float z) {
+float Wakes::height_from(const std::vector<float>& field, float x, float z) const {
     return channel_from(field, x, z, 0);
 }
 
-float Wakes::channel_from(const std::vector<float>& field, float x, float z, int c) {
+float Wakes::channel_from(const std::vector<float>& field, float x, float z, int c) const {
     if (field.size() < size_t(kN) * kN * 4 || c < 0 || c > 3) return 0.0f;
-    const int ix = ((int(std::floor(x / kTexel)) % int(kN)) + int(kN)) % int(kN);
-    const int iz = ((int(std::floor(z / kTexel)) % int(kN)) + int(kN)) % int(kN);
+    const int ix = ((int(std::floor(x / texel_)) % int(kN)) + int(kN)) % int(kN);
+    const int iz = ((int(std::floor(z / texel_)) % int(kN)) + int(kN)) % int(kN);
     return field[(size_t(iz) * kN + size_t(ix)) * 4 + size_t(c)];
 }
 

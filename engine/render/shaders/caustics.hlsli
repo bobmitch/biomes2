@@ -24,6 +24,7 @@
 
 Texture2DArray<float4> g_caus_ripples : register(t32);   // the ripple tiles: slope x, slope z, J - 1, foam
 Texture2DArray<float4> g_caus_wake    : register(t33);   // the wakes: [0] h, dh/dx, dh/dz
+Texture2DArray<float4> g_caus_fine    : register(t34);   // ... the fine window's (phase 3), round the player
 
 // The wakes' slopes at xz, faded out before the window's absorbing edge, as
 // water.hlsl's wake_at fades them.
@@ -33,6 +34,15 @@ float2 caus_wake_slope(float2 xz) {
     const float f = saturate((0.5f / l_caus_wake.z - 10.0f - max(d.x, d.y)) / 6.0f);
     if (f <= 0.0f) return float2(0.0f, 0.0f);
     return g_caus_wake.SampleLevel(g_scan_samp, float3(xz * l_caus_wake.z, 0.0f), 0).yz * f;
+}
+
+// ... and the fine window's, faded before its own edge (1.5 m of sponge).
+float2 caus_fine_slope(float2 xz) {
+    if (l_caus_fine.w <= 0.0f) return float2(0.0f, 0.0f);
+    const float2 d = abs(xz - l_caus_fine.xy);
+    const float f = saturate((0.5f / l_caus_fine.z - 2.5f - max(d.x, d.y)) / 1.5f);
+    if (f <= 0.0f) return float2(0.0f, 0.0f);
+    return g_caus_fine.SampleLevel(g_scan_samp, float3(xz * l_caus_fine.z, 0.0f), 0).yz * f;
 }
 
 float2 caus_ripple_slope(float2 xz, int c) {
@@ -48,20 +58,48 @@ float caustic_gain(float3 p, float3 l, float foot) {
     if (d <= 0.02f || d >= 8.0f) return 1.0f;
     const float dr = d / l.y;   // along the sun's ray, to where it came through the surface
     const float2 s = p.xz + l.xz * dr;
-    const float e = 0.25f;
-    float2 gxp = caus_wake_slope(s + float2(e, 0)), gxm = caus_wake_slope(s - float2(e, 0));
-    float2 gzp = caus_wake_slope(s + float2(0, e)), gzm = caus_wake_slope(s - float2(0, e));
+    const float cd = 0.248f * dr;
+    // THE WAKES' curvature, both windows, held under 0.3 of a focus: a wake's
+    // waves are smooth and metres long, so where one focuses near the bed it
+    // does so over a broad band, which at this sampling drew a saturated
+    // neon streak at the gain's cap under a swimmer's wake. Held, its own
+    // focusing is at most 1 / (1 - 0.3)^2 = 2x (~3x at `caustics` 1.8): a
+    // wake's caustics show as bright moving bands without ever burning. At
+    // 0.6 they were still 6x, and the streak stayed.
+    float hxx = 0.0f, hzz = 0.0f, hxz = 0.0f;
+    {
+        const float e = 0.25f;
+        const float2 gxp = caus_wake_slope(s + float2(e, 0)), gxm = caus_wake_slope(s - float2(e, 0));
+        const float2 gzp = caus_wake_slope(s + float2(0, e)), gzm = caus_wake_slope(s - float2(0, e));
+        float wxx = (gxp.x - gxm.x) / (2.0f * e), wzz = (gzp.y - gzm.y) / (2.0f * e);
+        float wxz = 0.25f * ((gxp.y - gxm.y) + (gzp.x - gzm.x)) / e;
+        if (l_caus_fine.w > 0.0f) {
+            const float kf = saturate(2.0f - foot / 0.08f);
+            if (kf > 0.0f) {
+                const float ef = 0.08f;
+                const float2 fxp = caus_fine_slope(s + float2(ef, 0)), fxm = caus_fine_slope(s - float2(ef, 0));
+                const float2 fzp = caus_fine_slope(s + float2(0, ef)), fzm = caus_fine_slope(s - float2(0, ef));
+                wxx += kf * (fxp.x - fxm.x) / (2.0f * ef);
+                wzz += kf * (fzp.y - fzm.y) / (2.0f * ef);
+                wxz += kf * 0.25f * ((fxp.y - fxm.y) + (fzp.x - fzm.x)) / ef;
+            }
+        }
+        const float ws = cd * max(max(abs(wxx), abs(wzz)), abs(wxz));
+        const float lim = ws > 0.3f ? 0.3f / ws : 1.0f;
+        hxx = wxx * lim; hzz = wzz * lim; hxz = wxz * lim;
+    }
     // The wind's ripples: l_caus.z is their strength for the wind (none in
-    // still air -- no capillary ripples under ~1.2 m/s -- full by ~3.8).
+    // still air -- no capillary ripples under ~1.2 m/s -- full by ~3.8). The
+    // long tile, then the SHORT one, which draws the bright web.
     const float k0 = l_caus.z;
     if (k0 > 0.0f) {
-        gxp += caus_ripple_slope(s + float2(e, 0), 0) * k0;
-        gxm += caus_ripple_slope(s - float2(e, 0), 0) * k0;
-        gzp += caus_ripple_slope(s + float2(0, e), 0) * k0;
-        gzm += caus_ripple_slope(s - float2(0, e), 0) * k0;
+        const float e = 0.25f;
+        const float2 gxp = caus_ripple_slope(s + float2(e, 0), 0) * k0, gxm = caus_ripple_slope(s - float2(e, 0), 0) * k0;
+        const float2 gzp = caus_ripple_slope(s + float2(0, e), 0) * k0, gzm = caus_ripple_slope(s - float2(0, e), 0) * k0;
+        hxx += (gxp.x - gxm.x) / (2.0f * e);
+        hzz += (gzp.y - gzm.y) / (2.0f * e);
+        hxz += 0.25f * ((gxp.y - gxm.y) + (gzp.x - gzm.x)) / e;
     }
-    float hxx = (gxp.x - gxm.x) / (2.0f * e), hzz = (gzp.y - gzm.y) / (2.0f * e);
-    float hxz = 0.25f * ((gxp.y - gxm.y) + (gzp.x - gzm.x)) / e;
     const float k1 = k0 * saturate(2.0f - foot / 0.06f);
     if (k1 > 0.0f) {
         const float e1 = 0.08f;
@@ -71,7 +109,6 @@ float caustic_gain(float3 p, float3 l, float foot) {
         hzz += k1 * (hzp.y - hzm.y) / (2.0f * e1);
         hxz += k1 * 0.25f * ((hxp.y - hxm.y) + (hzp.x - hzm.x)) / e1;
     }
-    const float cd = 0.248f * dr;
     const float det = (1.0f + cd * hxx) * (1.0f + cd * hzz) - cd * cd * hxz * hxz;
     // Up to 12x in the focal lines (a real caustic's lines are tens of times
     // the sun's light; 6x left the web dim against an eye kept to the bed).

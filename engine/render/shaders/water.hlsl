@@ -80,6 +80,7 @@ cbuffer WaterConstants : register(b0) {
     float4 wake_p;        // the wakes (wakes.h): 1 / the window's extent, its middle x, z; w on
     float4 wake_q;        // ... how they are seen: slope gain, crest tint, slick, white water
     float4 wake_r;        // ... bubbles (the milky lane), caustics
+    float4 wake_f;        // the FINE wakes (phase 3): the window's middle x, z, 1 / extent; w on
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -109,7 +110,10 @@ Texture3D<float2> g_haze_shadow : register(t9);
 // The wakes (ADR-026 phase 1, wakes.hlsl): (h, dh/dx, dh/dz, 0), a 128 m
 // window round the camera stored TOROIDALLY, so read at xz / extent through
 // the wrap sampler with no origin at all (the trample map's rule).
-Texture2DArray<float4> g_wake : register(t10);   // [0] h, dh/dx, dh/dz; [1] white water, slick   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
+Texture2DArray<float4> g_wake : register(t10);   // [0] h, dh/dx, dh/dz; [1] white water, slick
+// The FINE wakes (phase 3): the same, 4 cm texels round the player (20 m),
+// every wave under a metre -- the coarse window carries none of them.
+Texture2DArray<float4> g_wake_fine : register(t11);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
 #define HAZE_TERRAIN_SHADOW
 float sea_terrain_shadow(float3 world) {
     if (haze_far.w < 0.5f) return 1.0f;
@@ -144,6 +148,16 @@ float4 wake_at(float2 xz) {
     const float f = wake_fade(xz);
     if (f <= 0.0f) return float4(0, 0, 0, 0);
     return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 0.0f), 0) * f;
+}
+// ... and the fine window's (h, dh/dx, dh/dz), faded before its 1.5 m of
+// sponge. Shading only: the grid is ~0.3 m at the camera and cannot carry
+// a 10 cm ripple as geometry.
+float4 wake_fine_at(float2 xz) {
+    if (wake_f.w <= 0.0f) return float4(0, 0, 0, 0);
+    const float2 d = abs(xz - wake_f.xy);
+    const float f = saturate((0.5f / wake_f.z - 2.5f - max(d.x, d.y)) / 1.5f);
+    if (f <= 0.0f) return float4(0, 0, 0, 0);
+    return g_wake_fine.SampleLevel(g_wrap, float3(xz * wake_f.z, 0.0f), 0) * f;
 }
 // ... and the turbulence there: white water, the slick.
 float2 wake_turb(float2 xz) {
@@ -342,6 +356,10 @@ float4 debug_view(VSOut i, float3 n, float foam, float ssr_conf) {
     if (debug_mode > 14.5f && debug_mode < 15.5f) {   // 15: the wakes' height, red up and blue down, +/- 0.2 m
         const float h = wake_at(i.world.xz).x;
         return float4(saturate(h * 5.0f), 0.05f, saturate(-h * 5.0f), 0.0f);
+    }
+    if (debug_mode > 15.5f && debug_mode < 16.5f) {   // 16: the FINE wakes' height (phase 3), red up and blue down, +/- 5 cm
+        const float h = wake_fine_at(i.world.xz).x;
+        return float4(saturate(h * 20.0f), 0.05f, saturate(-h * 20.0f), 0.0f);
     }
     if (debug_mode < 0.5f || debug_mode > 6.5f) return float4(0, 0, 0, 1);
     if (debug_mode < 1.5f) {           // depth, 0..50 m
@@ -581,7 +599,10 @@ float4 water_colour(VSOut i) {
     // water, the wind's ripples are flattened for most of a minute -- a
     // smoother lane, which is what shows a wake from far off and in a breeze,
     // where its own waves are no steeper than the ripples round them.
-    const float4 wk = wake_at(P.xz);
+    // Both windows: the coarse one's waves and the fine one's ripples sum to
+    // one spectrum (a hard band split between them).
+    const float4 wkc = wake_at(P.xz);   // the coarse window alone, for what breaks
+    const float4 wk = wkc + wake_fine_at(P.xz);
     const float2 wt = wake_turb(P.xz);
     const float smooth_k = 1.0f - wake_q.z * saturate(2.0f * wt.y);
     const float s1 = gs * smooth_k, s0 = lerp(1.0f, gs, 0.6f) * smooth_k;
@@ -805,7 +826,7 @@ float4 water_colour(VSOut i) {
     // Never whole: at most three quarters, so the bubbles' holes always show
     // (whole, the stern's froth was a solid white raft at a low angle).
     crest_raw = saturate(crest_raw + wake_q.w * (0.75f * smoothstep(0.35f, 1.1f, wt.x) +
-                                                  0.45f * saturate((length(wk.yz) * wake_q.x - 0.35f) / 0.25f)));
+                                                  0.45f * saturate((length(wkc.yz) * wake_q.x - 0.35f) / 0.25f)));
 
     // --- foam's fine structure, by the pixel's footprint ----------------------
     // Up close sea foam is a froth of holes of many sizes in a white film, and
