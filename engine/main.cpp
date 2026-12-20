@@ -5732,6 +5732,119 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
     return 1;
 }
 
+// THE GROUND UNDER A PICK (a tool's `dig` block, items.h). The renderer
+// searches its offset table out to the most a row may ask for.
+static_assert(engine::kOriginalDepthMax == engine::player::kDigDepthMax,
+              "the depth search must reach every dig.depth_m the loader allows");
+uint64_t g_pick_digs = 0, g_pick_dig_refusals = 0, g_pick_dig_yields = 0;   // this session (the tests)
+float    g_last_dig_depth = 0.0f;     // the last pick dig's depth from the original surface
+double   g_last_dig_ms = 0.0;         // ... and what it cost, the depth search included
+float    g_last_dig_centre[3] = {0.0f, 0.0f, 0.0f};   // ... and the lattice point it took
+
+// What a pick refused for depth says: the pick that WOULD reach, named
+// from the item table (the shallowest pick digging deeper than this one).
+std::string pick_too_deep_text(float limit) {
+    std::string best;
+    float best_depth = 1e30f;
+    if (g_surv_ok)
+        for (int i = 0; i < g_items.size(); ++i) {
+            const engine::player::ItemDef& d = g_items[i];
+            if (d.use != engine::player::ToolUse::Pick || d.tool.dig_depth_m <= limit + 1e-3f ||
+                d.tool.dig_depth_m >= best_depth) continue;
+            best_depth = d.tool.dig_depth_m;
+            best = d.name;
+        }
+    if (best.empty()) return "Too deep to dig with any pick you can make yet";
+    return "Too deep for this pick -- it needs a " + lower_case(best);
+}
+
+// WHETHER A TOOL MAY DIG THIS LATTICE POINT, and if not, what it says. The
+// ONE place a tool's dig is refused, so every rule that guards the ground
+// lands here: today the depth below the ORIGINAL surface (`depth` is set
+// either way, searched out to `limit`); PROTECTED GROUND -- a site's pad,
+// a world-owned hut -- belongs here too when it is decided, and nothing
+// else needs to learn of it. The jackhammer is a debug tool and does not
+// ask.
+// THE LIMIT IS ON THE FLOOR, not on the point: taking a lattice point at
+// depth d with a sphere of radius r leaves the hole's floor at d + r, so a
+// pick of `depth_m` 2 lowers the ground by up to 2 m.
+std::string dig_refusal(const float centre[3], const engine::player::ToolStats& tool, float limit, float& depth) {
+    depth = g_renderer.original_depth(centre, limit);
+    if (depth + tool.dig_radius_m > tool.dig_depth_m + 1e-3f) return pick_too_deep_text(tool.dig_depth_m);
+    return std::string();
+}
+
+// A PICK'S SWING THAT STRUCK NOTHING ELSE, at the ground under the
+// crosshair. The crosshair is the CAMERA's ray; the reach is from the HAND
+// (chop_origin) -- the drops' and the build layer's lesson, since in third
+// person the camera is metres behind the player. One lattice point (the
+// tool's dig.radius_m) comes out if dig_refusal allows it; past the soil a
+// spot may throw the tool's dig.yield, from a hash of the lattice point and
+// the world. 0 nothing in reach, 1 dug, 2 refused.
+int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
+    const auto start = std::chrono::steady_clock::now();
+    float hand[3];
+    chop_origin(hand);
+    const float cam[3] = {g_camera.x, g_camera.y, g_camera.z};
+    const float hx = hand[0] - cam[0], hy = hand[1] - cam[1], hz = hand[2] - cam[2];
+    const float cam_to_hand = std::sqrt(hx * hx + hy * hy + hz * hz);
+    engine::Renderer::AimedDig a = g_renderer.dig_target(cam, fwd, cam_to_hand + tool.reach_m + 1.0f);
+    if (!a.hit) return 0;
+    {
+        const float dx = a.hit_pos[0] - hand[0], dy = a.hit_pos[1] - hand[1], dz = a.hit_pos[2] - hand[2];
+        if (dx * dx + dy * dy + dz * dz > (tool.reach_m + 0.5f * engine::kEditVoxel) * (tool.reach_m + 0.5f * engine::kEditVoxel))
+            return 0;
+    }
+    // Searched no further than a point that could still be dug (its floor,
+    // the point plus the radius, within the limit), or the yield's soil.
+    const float limit = (std::max)(tool.dig_depth_m - tool.dig_radius_m, tool.dig_item.empty() ? 0.0f : tool.dig_below_m);
+    float depth = 0.0f;
+    const std::string why = dig_refusal(a.centre, tool, limit, depth);
+    g_last_dig_depth = depth;
+    for (int k = 0; k < 3; ++k) g_last_dig_centre[k] = a.centre[k];
+    if (!why.empty()) {
+        ++g_pick_dig_refusals;
+        hud_say(why);
+        sound("mine_hit", a.hit_pos, 0.6f);
+        const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
+        g_renderer.emit_particles("grit", a.hit_pos, back);
+        g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        return 2;
+    }
+    const size_t before = g_renderer.edits().edited_voxels();
+    const bool dug = g_renderer.dig(a.centre[0], a.centre[1], a.centre[2], tool.dig_radius_m, -4.0f, 1);
+    const size_t voxels = g_renderer.edits().edited_voxels() - before;
+    ++g_pick_digs;
+    if (g_walk) g_ev_dug = true;
+    sound("dig", a.hit_pos);
+    {
+        const float back[3] = {-fwd[0] * 0.9f, 1.1f, -fwd[2] * 0.9f};
+        g_renderer.emit_particles("dirt", a.hit_pos, back);
+    }
+    if (dug && g_nav_ok) nav_invalidate_around(a.centre, tool.dig_radius_m + engine::kEditBand + 0.5f);
+    // THE YIELD: only a point this dig newly took (a re-dig of the same
+    // spot writes nothing and gives nothing), only past the soil.
+    if (voxels > 0 && !tool.dig_item.empty() && depth >= tool.dig_below_m - 1e-3f && g_items.find(tool.dig_item) >= 0) {
+        const int vx = int(std::lround(a.centre[0] / engine::kEditVoxel));
+        const int vy = int(std::lround(a.centre[1] / engine::kEditVoxel));
+        const int vz = int(std::lround(a.centre[2] / engine::kEditVoxel));
+        const uint64_t key = (uint64_t(uint32_t(vx)) * 0x9E3779B1ull) ^ (uint64_t(uint32_t(vy)) * 0x85EBCA77ull << 21) ^
+                             (uint64_t(uint32_t(vz)) * 0xC2B2AE3Dull << 42) ^ (uint64_t(g_renderer.world().field_id()) << 7);
+        if (swing_roll(key) < tool.dig_chance) {
+            const float pos[3] = {a.hit_pos[0] - fwd[0] * 0.3f, a.hit_pos[1] + 0.3f, a.hit_pos[2] - fwd[2] * 0.3f};
+            const float vel[3] = {-fwd[0] * 1.8f, 3.0f, -fwd[2] * 1.8f};
+            const float spin[3] = {4.0f, 2.0f, 3.0f};
+            g_renderer.drops().throw_out(tool.dig_item, 1, pos, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            ++g_pick_dig_yields;
+        }
+    }
+    if (g_skills_ok && voxels > 0) train_action(engine::player::Action::Mine, g_skills.xp_mine * tool.dig_xp);
+    std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug %zu voxels, %.1f m from the original surface (the pick reaches %.1f)",
+                  voxels, double(depth), double(tool.dig_depth_m));
+    g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return 1;
+}
+
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     if (out) *out = engine::TreeFelling::Blow();
     float fwd[3], right[3], up[3];
@@ -5861,6 +5974,17 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
                 g_renderer.emit_particles("blood", tg.point, back);
             }
         }
+    // THE GROUND, LAST AND ONLY IF NOTHING ELSE TOOK THE SWING: a pick
+    // whose swing struck no creature, sapling, ore or piece, and whose
+    // crosshair is not on any shape first (a trunk in the way, say), digs
+    // where the crosshair meets the terrain. Fighting a sheep in the grass
+    // must not pock the ground under it.
+    int dug = 0;
+    if (pick && tool0.dig_depth_m > 0.0f && !other && !piece && !ore) {
+        bool blocked = false;
+        for (const SwingTarget& tg : targets) blocked = blocked || tg.centre_first;
+        if (!blocked) dug = pick_dig(fwd, tool0);
+    }
     // What it trained: a hit trains the weapon's type AND its use, for
     // every creature struck; each piece of wood bitten trains woodcutting.
     // A swing at the air trains nothing.
@@ -5881,7 +6005,7 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
             hud_say("Too thick to break with bare hands -- make an axe");
         else
             std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
-    } else if (!other && !piece && !wood_seen && !ore) {
+    } else if (!other && !piece && !wood_seen && !ore && !dug) {
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
     }
     return r;
@@ -20695,6 +20819,7 @@ int run_survival_test(HWND hwnd) {
             }
             g_mining.clear();
             const int ore0 = ore_lying();
+            const size_t voxels_b6 = g_renderer.edits().edited_voxels();
             // An axe rings off it, and says what it wants.
             give_hand(axe);
             g_hud_msgs.clear();
@@ -20799,9 +20924,222 @@ int run_survival_test(HWND hwnd) {
             g_mining.load("build/survival_test_mined.bin", fid, err, mm);
             g_mining.clear();
             apply_mined();
+            check(g_renderer.edits().edited_voxels() == voxels_b6,
+                  num("swinging the pick at the node dug no ground (%.0f voxels edited)",
+                      double(g_renderer.edits().edited_voxels() - voxels_b6)));
             g_walk = was_walk;
             g_surv_run = was_run;
         }
+    }
+
+    // --- B7. the pick digs the ground -----------------------------------------
+    // Through the window's own swing (g_swing, land_swing): a pick whose swing
+    // strikes nothing else takes the lattice point under the crosshair, from
+    // a third-person eye; the reach is the hand's, not the camera's; and it
+    // digs no deeper than its `dig.depth_m` below the ORIGINAL surface -- a
+    // shaft dug straight down stops at 2 m with the horn pick, names the
+    // copper pick, and goes on to 4 m with that. Past the soil a dig may
+    // throw a stone. The edits are put back afterwards.
+    std::fprintf(f, "\nB7. the pick digs\n");
+    if (g_surv_ok && g_renderer.forage().ready()) {
+        const int horn = g_items.find("horn_pick"), cup = g_items.find("copper_pick");
+        check(horn >= 0 && cup >= 0 && g_items[horn].tool.dig_depth_m > 0.0f &&
+                  g_items[cup].tool.dig_depth_m > g_items[horn].tool.dig_depth_m,
+              num("the horn pick digs to %.1f m and the copper pick deeper", horn >= 0 ? g_items[horn].tool.dig_depth_m : 0.0));
+        std::string err;
+        bool mm = false;
+        const bool kept = g_renderer.save_edits("build/survival_test_edits.bin", err);
+        // A patch of open ground near the spawn: no trunk within 5 m, no
+        // sapling or plant the swing could strike, dry and gentle.
+        float px = 0.0f, pz = 0.0f, py = 0.0f;
+        bool found = false;
+        for (int ring = 2; ring < 60 && !found; ++ring)
+            for (int k = 0; k < 16 && !found; ++k) {
+                const float a = 6.2831853f * float(k) / 16.0f;
+                const float x = std::floor((g_spawn.x + std::cos(a) * float(ring) * 4.0f) / engine::kEditVoxel) * engine::kEditVoxel;
+                const float z = std::floor((g_spawn.z + std::sin(a) * float(ring) * 4.0f) / engine::kEditVoxel) * engine::kEditVoxel;
+                const float y = g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 30.0f, false);
+                if (y < 6.0f) continue;
+                bool clear = true;
+                for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing())
+                    if ((tr.x - x) * (tr.x - x) + (tr.z - z) * (tr.z - z) < 25.0f) { clear = false; break; }
+                if (!clear) continue;
+                std::vector<engine::Forage::StrikeShape> ss;
+                const float p[3] = {x, y, z};
+                g_renderer.forage().strike_shapes(p, 6.0f, g_renderer.game_time(), ss);
+                if (!ss.empty()) continue;
+                // Gentle: the ground a metre and a half out each way within 0.6 m.
+                float lo = y, hi = y;
+                for (int s = 0; s < 4; ++s) {
+                    const float ox = s == 0 ? 1.5f : s == 1 ? -1.5f : 0.0f, oz = s == 2 ? 1.5f : s == 3 ? -1.5f : 0.0f;
+                    const float h = g_renderer.ground_below(x + ox, z + oz, y + 10.0f, false);
+                    lo = (std::min)(lo, h); hi = (std::max)(hi, h);
+                }
+                if (hi - lo > 0.6f) continue;
+                px = x; pz = z; py = y; found = true;
+            }
+        check(found, "a patch of open ground near the spawn");
+        std::fprintf(f, "      at (%.1f, %.1f, %.1f)\n", px, py, pz);
+        auto give_hand = [&](int item) {
+            if (g_surv.inventory().count_of(item) == 0) g_surv.give(item, 1);
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (g_surv.inventory().at(i).item == item) {
+                    if (g_surv.equipped() != i) g_surv.use_slot(i);
+                    break;
+                }
+        };
+        auto swing_with = [&](const engine::player::ToolStats& tool) {
+            g_swing.clear();
+            g_swing.begin(tool);
+            for (int fr = 0; fr < 90; ++fr)
+                if (g_swing.update(1.0f / 60.0f)) { land_swing(float(t0)); break; }
+            g_swing.clear();
+        };
+        if (found && horn >= 0 && cup >= 0) {
+            const bool was_walk = g_walk, was_run = g_surv_run;
+            const float was_feet[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            const float was_dist = g_cam_dist;
+            g_surv_run = true;
+            give_hand(horn);
+            check(g_surv.hand() == engine::player::ToolUse::Pick, "the horn pick is in hand");
+            // 1. THIRD PERSON: the feet at the patch, the camera 4.5 m behind
+            // and over the head, the crosshair on the ground 1.6 m ahead.
+            g_walk = true;
+            g_cam_dist = 4.5f;
+            const float ahead = 1.6f;
+            auto stand_and_aim = [&](float reach_out) {
+                g_feet[0] = px - ahead; g_feet[1] = g_renderer.ground_below(px - ahead, pz, py + 10.0f); g_feet[2] = pz;
+                const float tx = g_feet[0] + reach_out, tz = pz;
+                const float ty = g_renderer.ground_below(tx, tz, py + 10.0f);
+                g_camera.x = g_feet[0] - 4.2f; g_camera.z = pz; g_camera.y = g_feet[1] + kEyeAboveFeet + 1.4f;
+                const float ax = tx - g_camera.x, ay = ty - g_camera.y, az = tz - g_camera.z;
+                g_camera.yaw = std::atan2(ax, az);
+                g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
+            };
+            stand_and_aim(ahead);
+            const size_t v0 = g_renderer.edits().edited_voxels();
+            const uint64_t d0 = g_pick_digs;
+            swing_with(hand_tool());
+            const size_t v1 = g_renderer.edits().edited_voxels();
+            const float d_here = g_renderer.edited_density(g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2]);
+            const float ex = g_last_dig_centre[0] - px, ey = g_last_dig_centre[1] - g_renderer.ground_below(px, pz, py + 10.0f, false),
+                        ez = g_last_dig_centre[2] - pz;
+            const float off_aim = std::sqrt(ex * ex + ey * ey + ez * ez);
+            float hand[3];
+            chop_origin(hand);
+            const float cdx = g_camera.x - hand[0], cdz = g_camera.z - hand[2];
+            std::fprintf(f, "      third person: camera %.1f m behind the hand, %zu voxels written, \"%s\"\n",
+                         std::sqrt(cdx * cdx + cdz * cdz), v1 - v0, g_tree_msg);
+            check(std::sqrt(cdx * cdx + cdz * cdz) > 3.0f, "the eye is metres behind the hand (third person)");
+            check(g_pick_digs == d0 + 1 && v1 > v0, "a swing at the ground 1.6 m ahead digs it");
+            check(d_here < 0.0f && off_aim < 1.0f,
+                  num("the lattice point it took, %.2f m from where the crosshair met the ground, is now air", off_aim));
+            // Out of the HAND's reach, though well within the camera's: nothing.
+            stand_and_aim(5.0f);
+            const size_t v2 = g_renderer.edits().edited_voxels();
+            swing_with(hand_tool());
+            check(g_renderer.edits().edited_voxels() == v2 && g_pick_digs == d0 + 1,
+                  "the ground 5 m ahead is out of the hand's reach: nothing dug");
+            // 2. A SHAFT straight down at the patch, the eye 1.2 m over its
+            // bottom each swing (first person: the eye is the camera), until
+            // the pick refuses. The horn pick with its yield made certain, so
+            // the yield's rule is seen; then the copper pick as shipped.
+            g_walk = false;
+            const float sx = px + 2.0f, sz = pz;
+            const float sy0 = g_renderer.ground_below(sx, sz, py + 10.0f, false);
+            auto dig_shaft = [&](const engine::player::ToolStats& tool, int max_swings, float& deepest, int& yields_past,
+                                 int& yields_soil, std::string& refusal) {
+                for (int s = 0; s < max_swings; ++s) {
+                    const float bottom = g_renderer.ground_below(sx, sz, sy0 + 2.0f);
+                    g_camera.x = sx; g_camera.z = sz; g_camera.y = bottom + 1.2f;
+                    g_camera.yaw = 0.0f; g_camera.pitch = -1.5707f;
+                    const uint64_t digs = g_pick_digs, refused = g_pick_dig_refusals, yields = g_pick_dig_yields;
+                    g_hud_msgs.clear();
+                    swing_with(tool);
+                    if (g_pick_dig_refusals > refused) {
+                        std::fprintf(f, "        refused: (%.2f, %.2f, %.2f), %.2f m from the original air (surface %.2f)\n",
+                                     g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2], g_last_dig_depth, sy0);
+                        refusal = g_hud_msgs.empty() ? std::string() : g_hud_msgs.back();
+                        return;
+                    }
+                    if (g_pick_digs == digs) { refusal = "nothing dug"; return; }
+                    deepest = (std::max)(deepest, g_last_dig_depth);
+                    std::fprintf(f, "        dig %d: (%.2f, %.2f, %.2f), %.2f m from the original air, the bottom %.2f m down\n", s,
+                                 g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2], g_last_dig_depth,
+                                 sy0 - g_renderer.ground_below(sx, sz, sy0 + 2.0f));
+                    if (g_pick_dig_yields > yields) (g_last_dig_depth >= tool.dig_below_m - 1e-3f ? yields_past : yields_soil) += 1;
+                }
+                refusal = "never refused";
+            };
+            give_hand(horn);
+            engine::player::ToolStats sure = hand_tool();
+            sure.dig_chance = 1.0f;
+            float deep_h = 0.0f;
+            int yp = 0, ys = 0;
+            std::string why_h;
+            const uint64_t digs_h0 = g_pick_digs;
+            dig_shaft(sure, 60, deep_h, yp, ys, why_h);
+            const double refuse_ms_h = g_last_dig_ms;
+            const float floor_h = g_renderer.ground_below(sx, sz, sy0 + 2.0f);
+            std::fprintf(f, "      horn pick: %d digs, the deepest %.2f m from the original air, the shaft %.2f m deep; "
+                            "refused with \"%s\" (%.2f ms with the search); %d stones past the soil, %d in it\n",
+                         int(g_pick_digs - digs_h0), deep_h, sy0 - floor_h, why_h.c_str(), refuse_ms_h, yp, ys);
+            const float hr = g_items[horn].tool.dig_depth_m, rr = g_items[horn].tool.dig_radius_m;
+            // The depth search's grid is exact to 2 m and coarser beyond,
+            // leaning to let a dig through: the floor within half a metre
+            // over the limit, and never more than a metre short of it.
+            check(deep_h <= hr - rr + 1e-3f && sy0 - floor_h <= hr + 0.51f && sy0 - floor_h >= hr - 1.0f,
+                  num("the horn pick lowered the ground %.2f m, within half a metre of its %.1f m", sy0 - floor_h, hr));
+            check(why_h.find("copper pick") != std::string::npos, "then it refused, naming the copper pick: \"" + why_h + "\"");
+            check(yp > 0 && ys == 0, num("with its yield made certain, a stone for each dig past the soil (%.0f) and none in it", yp));
+            give_hand(cup);
+            float deep_c = 0.0f;
+            int yc = 0, ycs = 0;
+            std::string why_c;
+            const uint64_t digs_c0 = g_pick_digs, yields_c0 = g_pick_dig_yields;
+            dig_shaft(hand_tool(), 60, deep_c, yc, ycs, why_c);
+            const double refuse_ms_c = g_last_dig_ms;
+            const float floor_c = g_renderer.ground_below(sx, sz, sy0 + 2.0f);
+            std::fprintf(f, "      copper pick: %d more digs, the deepest %.2f m, the shaft %.2f m deep; refused with \"%s\" "
+                            "(%.2f ms with the search); %d stones at its own 15%%\n",
+                         int(g_pick_digs - digs_c0), deep_c, sy0 - floor_c, why_c.c_str(), refuse_ms_c,
+                         int(g_pick_dig_yields - yields_c0));
+            const float cr = g_items[cup].tool.dig_depth_m;
+            check(deep_c <= cr - rr + 1e-3f && sy0 - floor_c <= cr + 0.51f && sy0 - floor_c >= cr - 1.0f,
+                  num("the copper pick went on to lower it %.2f m, within half a metre of its %.1f m", sy0 - floor_c, cr));
+            check(why_c.find("Too deep") != std::string::npos, "and refused there: \"" + why_c + "\"");
+            check(refuse_ms_c < 6.0, num("a refusal at %.1f m, the whole search on one core, costs %.2f ms", cr, refuse_ms_c));
+            {
+                // The same swing again: the answer is remembered.
+                float d2 = 0.0f;
+                int y2 = 0, y3 = 0;
+                std::string why2;
+                dig_shaft(hand_tool(), 1, d2, y2, y3, why2);
+                check(why2.find("Too deep") != std::string::npos && g_last_dig_ms < 1.0,
+                      num("refused again at the same floor in %.3f ms (remembered)", g_last_dig_ms));
+            }
+            {
+                // The shaft and the third person's dimple beside it, from
+                // over the patch, trees left in.
+                g_camera.x = sx + 2.6f; g_camera.z = sz - 2.6f; g_camera.y = sy0 + 2.4f;
+                const float ax = (sx - 1.0f) - g_camera.x, ay = (sy0 - 1.0f) - g_camera.y, az = sz - g_camera.z;
+                g_camera.yaw = std::atan2(ax, az);
+                g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                std::string e2;
+                check(g_renderer.capture(v, "build/pick_dig.bmp", e2), "build/pick_dig.bmp " + e2);
+                std::fprintf(f, "      --cam %.2f %.2f %.2f %.4f %.4f\n", g_camera.x, g_camera.y, g_camera.z,
+                             g_camera.yaw, g_camera.pitch);
+            }
+            g_walk = was_walk;
+            g_surv_run = was_run;
+            g_cam_dist = was_dist;
+            for (int k = 0; k < 3; ++k) g_feet[k] = was_feet[k];
+        }
+        // The ground put back as it was before this section.
+        if (kept) g_renderer.load_edits("build/survival_test_edits.bin", err, mm);
+        for (int i = 0; i < 600; ++i) g_renderer.drops().update(1.0f / 60.0f, t0);
     }
 
     // --- C. stills ------------------------------------------------------------

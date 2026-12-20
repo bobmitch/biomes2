@@ -2599,6 +2599,54 @@ capabilities and breath"). What it leaves:
   axe's 4). Nothing measured them as play.
 - **Picks do not wear out**, like every other tool.
 
+## The pick digs the ground (built 2026-12-19; what is left)
+
+A pick swing that strikes nothing else digs half a metre where the
+crosshair meets terrain, no deeper than its `dig.depth_m` under the
+ORIGINAL surface (CLAUDE.md, "Mining, capabilities and breath"). What it
+leaves:
+
+- **Not yet played in the window.** `--survival-test` B7 drives the
+  window's own swing (`g_swing`, `land_swing`) from a third-person eye and
+  down a shaft; nobody has dug by hand.
+- **Protected ground is a hook with nothing in it**: `dig_refusal` is the
+  one place a refusal goes, and today it only asks the depth. A site's
+  pad, the hermit's world-owned hut and the shrine can all be dug under.
+  Nor is a STRUCTURE told the ground went from under it (its `grounded`
+  goes stale, as for the jackhammer).
+- **The navmesh rebuilds round every dig** (~350 ms on a worker). Fine at
+  one half-metre dig a second; a hoe levelling a disc, or a bigger pick,
+  will want the rebuilds coalesced.
+- **The depth search is approximate past 2 m, on purpose**: a 1 m grid to
+  4 m and a 1.5 m grid beyond, its error centred, so a floor lands within
+  about half a metre of a pick's limit either way (the copper pick's test
+  shaft stops at 8.42 m). Measured on a flat patch with the air straight
+  above; air off the axes (a hillside, a cave wall) can be off by a little
+  more. A refusal costs 1.0 ms at 4 m and 2.2 ms at 8 m on one core, once
+  a lattice point; 16 m, the loader's cap, would be ~8 ms.
+- **A one-voxel shaft is a pinhole**: half a metre a swing straight down
+  leaves a hole about a voxel across, which the grass bake bares a metre
+  square round. Widening a pit is a swing per lattice point.
+- **A thrown stone is boulder-sized**: a drop is drawn at the one global
+  `drops.size` (0.85 m), so a stone -- and every copper ore lump before it
+  -- reads as a rock the size of a forage boulder. A size per item, or per
+  drop shape, would fix both.
+- **An open pit's floor wears the biome's surface ground**: a floor under
+  a ROOF is already rock (mesh.hlsl, by the near field's top map), and the
+  grass is already bared over any dug column, but a pit open to the sky
+  keeps the meadow's soil scan however deep it is. The `dug` flag already
+  reaches the pixel shader (the shore's wet band reads it); a per-biome
+  SUBSOIL (a dirt or gravel scan for the first metre or two, the biome's
+  rock below) would want the mesher to pack how far the surface sits inside
+  the generated rock, not one bit. Deferred as presentation (2026-12-19).
+- **The yield is one item a dig**: no soil, clay or sand by biome, and
+  nothing from digging soil. The hoe's raise (when it comes) is meant to
+  spend stone.
+- **Not built, decided (2026-12-19)**: buried ore, as layer 9 MESHES
+  arranged to read as a voxel structure (Valheim's way), not an ore field
+  in worldgen; and the hoe -- level, raise for stone, and paths through
+  the edit store's material byte, which is saved and read by nothing.
+
 ## ADR-015 phase 3: the trace bar has 20% of headroom
 
 `validate`'s rocks check allows a kind a trace of up to 5% of its own

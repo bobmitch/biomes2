@@ -8452,8 +8452,101 @@ void Renderer::settle_rocks(float dt, bool settle) {
 
 Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], float reach, float radius,
                                        bool fill) {
-    AimedDig r;
     const auto start = std::chrono::steady_clock::now();
+    AimedDig r = dig_target(from, dir, reach, fill);
+    if (r.hit) {
+        const size_t before = edits_.edited_voxels();
+        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, fill ? 4.0f : -4.0f, 1);
+        // Newly owned points only: a re-dig of the same spot writes none.
+        r.voxels = edits_.edited_voxels() - before;
+    }
+    r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return r;
+}
+
+namespace {
+// THE DEPTH SEARCH'S OFFSETS, on a grid that coarsens with distance, which
+// is the "spirit" of a depth limit and not a survey: every 0.5 m lattice
+// point within 2 m of the dug point (exact, where a hole meets the
+// surface), every other one (1 m) out to 4 m, every third (1.5 m) beyond.
+// A coarse grid finds air up to a stride minus a lattice step further
+// off than it is, so each coarse offset counts as its distance less HALF
+// that -- 0.25 m on the 1 m grid, 0.5 m on the 1.5 m one -- which centres
+// the error: a floor lands within half a metre of a pick's limit, either
+// way. (Less a whole half-stride let the copper pick's floor 0.92 m past
+// its 8 m.) Sorted by that count, nearest first, so a point beside the
+// original surface stops on the first ring. ~1,000 field samples to
+// refuse at 8 m on one core, where every 0.5 m point out to 7.5 m was ~14
+// thousand.
+struct DepthOffset { int8_t x, y, z; float d; };
+const std::vector<DepthOffset>& depth_offsets() {
+    static const std::vector<DepthOffset> table = [] {
+        std::vector<DepthOffset> t;
+        const int n = int(std::ceil(kOriginalDepthMax / kEditVoxel));
+        for (int z = -n; z <= n; ++z)
+            for (int y = -n; y <= n; ++y)
+                for (int x = -n; x <= n; ++x) {
+                    const float r = std::sqrt(float(x * x + y * y + z * z)) * kEditVoxel;
+                    if (r > kOriginalDepthMax + 1e-4f) continue;
+                    // The tier this distance is in, its stride in lattice
+                    // units, and the shell it starts at.
+                    int stride = 1;
+                    float lo = 0.0f;
+                    if (r > 4.0f + 1e-4f) { stride = 3; lo = 4.0f; }
+                    else if (r > 2.0f + 1e-4f) { stride = 2; lo = 2.0f; }
+                    if (x % stride || y % stride || z % stride) continue;
+                    const float d = (std::max)(r - 0.5f * float(stride - 1) * kEditVoxel, lo);
+                    t.push_back(DepthOffset{int8_t(x), int8_t(y), int8_t(z), d});
+                }
+        std::stable_sort(t.begin(), t.end(), [](const DepthOffset& a, const DepthOffset& b) { return a.d < b.d; });
+        return t;
+    }();
+    return table;
+}
+}  // namespace
+
+float Renderer::original_depth(const float centre[3], float limit) const {
+    const int cx = int(std::lround(centre[0] / kEditVoxel));
+    const int cy = int(std::lround(centre[1] / kEditVoxel));
+    const int cz = int(std::lround(centre[2] / kEditVoxel));
+    limit = (std::min)(limit, kOriginalDepthMax);
+    // REMEMBERED by lattice point: the generated field never changes, so a
+    // depth found is found for good, and a point refused within one limit
+    // is refused within any smaller one. A player swinging at the floor of
+    // a finished pit asks the same few points again and again.
+    const uint64_t key = (uint64_t(uint32_t(cx)) & 0x1FFFFFull) | ((uint64_t(uint32_t(cy)) & 0x1FFFFFull) << 21) |
+                         ((uint64_t(uint32_t(cz)) & 0x1FFFFFull) << 42);
+    {
+        const auto it = depth_memo_.find(key);
+        if (it != depth_memo_.end()) {
+            if (it->second.found) {
+                if (it->second.depth <= limit + 1e-4f) return it->second.depth;
+                return limit + kEditVoxel;
+            }
+            if (it->second.depth >= limit - 1e-4f) return limit + kEditVoxel;
+        }
+    }
+    if (depth_memo_.size() > 8192) depth_memo_.clear();
+    const float got = original_depth_search(cx, cy, cz, limit);
+    DepthMemo m;
+    m.found = got <= limit + 1e-4f;
+    m.depth = m.found ? got : limit;
+    depth_memo_[key] = m;
+    return got;
+}
+
+float Renderer::original_depth_search(int cx, int cy, int cz, float limit) const {
+    for (const DepthOffset& o : depth_offsets()) {
+        if (o.d > limit + 1e-4f) break;
+        const float d = world_.density(float(cx + o.x) * kEditVoxel, float(cy + o.y) * kEditVoxel,
+                                       float(cz + o.z) * kEditVoxel, kEditVoxel);
+        if (d <= 0.0f) return o.d;
+    }
+    return limit + kEditVoxel;
+}
+
+Renderer::AimedDig Renderer::dig_target(const float from[3], const float dir[3], float reach, bool fill) const {
+    AimedDig r;
     if (aim_terrain(from, dir, reach, r.hit_pos, r.dist)) {
         r.hit = true;
         // Half a voxel past the surface along the ray, then the nearest of
@@ -8477,7 +8570,12 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
             const float q = dx * dx + dy * dy + dz * dz;
             if (q < any_best) { any_best = q; ax = vx; ay = vy; az = vz; }
             const float d = lattice_density(edits_, world_, vx, vy, vz);
-            if (q < best && (fill ? d <= 0.0f : d > 0.0f)) {
+            // A point at EXACTLY zero is ON the surface, and counts as rock
+            // to a dig: a dig writes its neighbours along an axis as d - r =
+            // 0, so the floor of every hole sits on such a point, and a
+            // re-dig that wanted d > 0 skipped it and took the one past --
+            // a metre a swing down a shaft, never half a metre.
+            if (q < best && (fill ? d <= 0.0f : d >= 0.0f)) {
                 best = q; bx = vx; by = vy; bz = vz;
             }
         }
@@ -8485,12 +8583,7 @@ Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], 
         r.centre[0] = float(bx) * kEditVoxel;
         r.centre[1] = float(by) * kEditVoxel;
         r.centre[2] = float(bz) * kEditVoxel;
-        const size_t before = edits_.edited_voxels();
-        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, fill ? 4.0f : -4.0f, 1);
-        // Newly owned points only: a re-dig of the same spot writes none.
-        r.voxels = edits_.edited_voxels() - before;
     }
-    r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return r;
 }
 

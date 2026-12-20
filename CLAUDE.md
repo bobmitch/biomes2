@@ -819,7 +819,7 @@ configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-
 `--boss-test` (ADR-015 phase 6, the tier-1 loop end to end: the tablet, the summon, the Gift in radius and not outside it, the breach bored once; see Saves and progression),
 `--guide-test` (ADR-022 phase 1: dialogue.json's refusals, player state through a save, rocks.nearest against a brute-force scan, and the hermit through E -- the rebuke, a conversation walked away from, the copper marked, `again`, the axe refused; see Talking),
 `--map-test` (ADR-016: the map's paint, its orientation and a still of it; see The map) and
-`--survival-test` (the player's rules -- breath and capabilities in A1c -- the forage layer, and B6, a copper node mined through the window's swing; see Survival and Mining).
+`--survival-test` (the player's rules -- breath and capabilities in A1c -- the forage layer, and B6, a copper node mined through the window's swing, and B7, the pick digging the ground to its depth limit; see Survival and Mining).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view
 measured in this file is seed 0), `--character male|female` (which pack; male by default) and
 `--time <hours>` (ADR-004 L2: 14 by default, which is the
@@ -3462,6 +3462,44 @@ are the guards. ADR-015's phase 7 has the reasoning.
 - **Measured** (`--survival-test` B6, seed 0): the copper node nearest the
   spawn is 41 m off and 2.00 m across -- 61 health, 2 chunks, 7 ore -- and
   the horn pick takes it in 3 swings, health / damage exactly.
+- **THE PICK DIGS THE GROUND** (2026-12-19; `pick_dig`, `dig_refusal` in
+  main.cpp, a tool's `dig` block in items.json). A pick swing that strikes
+  NOTHING else -- no creature, sapling, ore or piece, and no shape first on
+  the crosshair -- takes the lattice point where the crosshair meets the
+  terrain (`Renderer::dig_target`, dig_aimed's aim without the write) with a
+  sphere of `dig.radius_m` (0.5: half a metre a swing). The ray is the
+  CAMERA's, the reach the HAND's (`chop_origin`), the drops' lesson.
+  **Depth is the gate**: the hole's FLOOR (the point's depth plus the
+  radius) may be at most `dig.depth_m` from the ORIGINAL air in any
+  direction (`Renderer::original_depth`, a nearest-first walk of lattice
+  offsets against the GENERATED field, edits ignored) -- so a hillside or a
+  cave wall can be dug into and a tunnel never extends its own reach. Horn
+  pick 4 m, copper pick 8 m (doubled from 2 and 4 on first sight); a
+  refusal names the pick that would reach.
+  `dig_refusal` is the ONE place a tool's dig is refused, where protected
+  ground goes when it is decided; the jackhammer is debug and does not ask.
+  Past `yield.below_m` (1 m) a dig throws `yield.item` (a stone) at
+  `chance` (15%), from a hash of the lattice point and the world, only for
+  a point newly taken; a dig trains `pickaxes` at `xp` (0.25) of a strike.
+  **A dig's target counts a point at exactly ZERO as rock**: a dig writes
+  its axis neighbours as d - r = 0, the floor of every hole sits on one,
+  and wanting d > 0 skipped it -- a metre a swing down a shaft (the
+  jackhammer's re-digs too). Stone drops as a grey `lump` now (it had no
+  drop shape and fell as a heap of logs). `--survival-test` B7: third
+  person from 4.2 m behind the hand, out of reach at 5 m, a shaft stopping
+  at 3.92 m (horn) and 8.42 m (copper) under the generated surface, a stone
+  per dig past the soil with the chance made certain, `build/pick_dig.bmp`;
+  B6 asserts its pick swings at the node dug nothing. **The depth search is
+  a COARSENING GRID, in the spirit of a limit and not a survey**: every
+  0.5 m lattice point within 2 m (exact), every 1 m to 4 m, every 1.5 m
+  beyond, each coarse one counted as its distance less half of (its stride
+  less a lattice step) -- 0.25 m and 0.5 m -- which CENTRES the error, so a
+  floor lands within half a metre of the limit either way (a whole
+  half-stride off let the copper pick's floor 0.92 m past its 8 m). Nearest
+  first on one core, out to `depth_m - radius` only: a refusal at 8 m is
+  ~1,000 samples, 2.2 ms (the exact search was ~14 thousand, 6.5-7 ms on
+  every core), at 4 m 1.0 ms, and the same point asked again 0.003 ms
+  (`depth_memo_`, by lattice point -- the generated field never changes).
 - **Not done**: see gaps.md -- smelting is instant with no charcoal; ore
   is a tinted outcrop, not a mineral; grass grows through a node, which
   hides a small one; no test visits meteoric iron; and the copper tools'

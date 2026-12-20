@@ -34,6 +34,28 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
         throw std::runtime_error(who + ": tool damage >= 0, reach_m > 0");
     if (out.impact_s < 0.0f || out.recover_s < 0.0f)
         throw std::runtime_error(who + ": tool impact_s and recover_s >= 0");
+    if (t.has("dig")) {
+        const jsonlite::Value& d = t.at("dig");
+        out.dig_depth_m = float(d.number("depth_m"));
+        if (d.has("radius_m")) out.dig_radius_m = float(d.number("radius_m"));
+        if (d.has("xp")) out.dig_xp = float(d.number("xp"));
+        // The depth search walks a table of lattice offsets built once for
+        // kDigDepthMax; a deeper limit would be cut short in silence.
+        if (out.dig_depth_m <= 0.0f || out.dig_depth_m > kDigDepthMax)
+            throw std::runtime_error(who + ": tool dig.depth_m is over 0 and at most 16");
+        if (out.dig_radius_m < 0.5f || out.dig_radius_m > 3.0f)
+            throw std::runtime_error(who + ": tool dig.radius_m is 0.5 to 3");
+        if (out.dig_xp < 0.0f || out.dig_xp > 10.0f)
+            throw std::runtime_error(who + ": tool dig.xp is 0 to 10");
+        if (d.has("yield")) {
+            const jsonlite::Value& y = d.at("yield");
+            out.dig_item = y.string("item");   // checked against the table once it is whole
+            out.dig_chance = float(y.number("chance"));
+            if (y.has("below_m")) out.dig_below_m = float(y.number("below_m"));
+            if (out.dig_item.empty() || out.dig_chance < 0.0f || out.dig_chance > 1.0f || out.dig_below_m < 0.0f)
+                throw std::runtime_error(who + ": tool dig.yield wants an item, a chance 0 to 1 and below_m >= 0");
+        }
+    }
 }
 
 
@@ -363,6 +385,10 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (find(d.id) >= 0) throw std::runtime_error(d.id + " twice");
             items_.push_back(d);
         }
+        // A dig's yield names an item: a typo would dig and give nothing.
+        for (const ItemDef& d : items_)
+            if (!d.tool.dig_item.empty() && find(d.tool.dig_item) < 0)
+                throw std::runtime_error(d.id + ": dig.yield names unknown item " + d.tool.dig_item);
         if (root.has("start")) {
             const jsonlite::Array& st = root.array("start");
             for (size_t i = 0; i < st.size(); ++i) {

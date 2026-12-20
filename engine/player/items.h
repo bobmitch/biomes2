@@ -71,6 +71,10 @@ struct IconShape {
 // is for. A weapon's blow lands impact_s after the press -- where the head
 // meets the wood in its clip -- and nothing else may be swung until
 // recover_s after that.
+// The deepest a tool's `dig.depth_m` may reach (the loader refuses more):
+// the renderer's depth search is a table of lattice offsets out to it.
+constexpr float kDigDepthMax = 16.0f;
+
 struct ToolStats {
     float damage = 0.0f;
     float reach_m = 2.6f;      // from the eye along the swing
@@ -99,6 +103,23 @@ struct ToolStats {
     // (Minds::unaware_s) -- is multiplied by this. 1 for an ordinary
     // weapon; the hunting knife is what it is for.
     float sneak_mult = 1.0f;
+    // THE GROUND (a pick's `dig` block): a swing that strikes nothing else
+    // and lands on terrain under the crosshair takes a sphere of
+    // `dig_radius_m` out of it (0.5, one edit voxel), if the hole's FLOOR
+    // stays within `dig_depth_m` of the ORIGINAL (generated) air in any
+    // direction (the point's own depth plus the radius) -- the player's own
+    // digging never extends it, which is what makes depth the gate a better
+    // pick raises. 0 depth: it does not dig.
+    // Past `dig_below_m` of that depth a dig may throw a `dig_item` (the
+    // chance from a hash of the lattice point, so a spot always gives the
+    // same). `dig_xp` is the share of a mining strike's experience a dig
+    // trains.
+    float dig_depth_m = 0.0f;
+    float dig_radius_m = 0.5f;
+    std::string dig_item;
+    float dig_chance = 0.0f;
+    float dig_below_m = 1.0f;
+    float dig_xp = 0.25f;
 };
 
 struct ItemDef {

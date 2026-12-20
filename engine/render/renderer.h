@@ -153,6 +153,11 @@ struct FrameStats {
     double mesh_ms = 0.0;
 };
 
+// How far Renderer::original_depth will search: its table of lattice
+// offsets is built out to this. Equal to player::kDigDepthMax, the most a
+// tool's `dig.depth_m` may be (main.cpp asserts it).
+constexpr float kOriginalDepthMax = 16.0f;
+
 class Renderer {
 public:
     // Returns false and fills `error` rather than throwing: the caller puts it
@@ -1201,6 +1206,27 @@ public:
     // jackhammer (ADR-009 decision 13) nothing called the fill.
     AimedDig dig_aimed(const float from[3], const float dir[3], float reach, float radius,
                        bool fill = false);
+    // dig_aimed's AIM alone: the hit and the lattice point it would centre
+    // on (`centre`), with nothing written -- so a caller can refuse first.
+    AimedDig dig_target(const float from[3], const float dir[3], float reach, bool fill = false) const;
+    // How far the lattice point at `centre` is from the nearest ORIGINAL
+    // air -- a lattice point the GENERATED field calls air, edits ignored --
+    // in any direction, searched out to `limit` metres (at most
+    // kOriginalDepthMax). Returns a value over `limit` if there is none
+    // within it. A point the field already calls air is 0. The depth limit
+    // a pick digs to (ToolStats::dig_depth_m): the player's own digging
+    // never moves it, so a tunnel cannot extend its own reach. EXACT
+    // within 2 m and on a coarsening grid beyond (1 m, then 2 m), leaning
+    // towards the shorter answer: about half a metre either way at depth.
+    // Remembered by lattice point.
+    float original_depth(const float centre[3], float limit) const;
+private:
+    float original_depth_search(int cx, int cy, int cz, float limit) const;
+    // What original_depth has found, by lattice point: a depth (found), or
+    // that there was none within `depth` (not found).
+    struct DepthMemo { float depth = 0.0f; bool found = false; };
+    mutable std::unordered_map<uint64_t, DepthMemo> depth_memo_;
+public:
     // The first ground at or below `from_y` on the vertical through (x, z),
     // edits included; `from_y` itself if there is none within 200 m.
     float ground_below(float x, float z, float from_y, bool with_edits = true) const;
