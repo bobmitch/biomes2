@@ -114,6 +114,15 @@ struct LocomotionInput {
     float time = 0.0f;
     bool  torch = false;      // carrying one: the right arm holds it up
     bool  crouch = false;     // crouched: Crouch_Idle_Loop to Crouch_Fwd_Loop by speed
+    bool  held = false;       // something in the right hand: its fingers are a fist (ADR-025)
+};
+
+// What the grip socket was worked out from (ADR-025 decision 1), for a report.
+struct GripReport {
+    bool  ok = false;
+    float hole_r = 0.0f;        // the curled fingers' joints from the hole's axis, mean, m
+    float palm = 0.0f;          // the hole's centre from hand_r's origin, m
+    float axis_dot_edge = 0.0f; // before squaring: how far the two directions were from square
 };
 
 class CharacterAnimator {
@@ -147,6 +156,19 @@ public:
     void  set_scale(float s) { scale_ = s > 0.05f ? s : 1.0f; }
     float scale() const { return scale_; }
 
+    // THE GRIP SOCKET (ADR-025): a frame in hand_r's own space worked out
+    // once from this model's fist (Idle_Loop's first frame) -- origin the
+    // middle of the hole through the fist, +Y the handle's way out on the
+    // thumb side (pinky knuckle to index knuckle), +Z the way an edge faces
+    // (wrist to knuckles, squared). held_matrix gives it in the world for the
+    // same placement skin() uses, as a 3 x 4 row matrix: an item's vertices
+    // are in that frame. False with no clips or no right hand.
+    bool held_matrix(const float feet[3], float yaw, float out[12]) const;
+    const GripReport& grip_report() const { return grip_report_; }
+    // The largest angle, degrees, between the right fingers' local rotations
+    // in this frame's pose and the fist's: 0 when the fist is held exactly.
+    float fist_error_deg() const;
+
     // Instruments, for a report.
     float phase() const { return phase_; }
     void  set_phase(float p) { phase_ = p - std::floor(p); }
@@ -162,6 +184,7 @@ private:
     void pose_clips(const LocomotionInput& in);
     void sample(int clip, float time, AnimPose& out) const;
     void sample_phase(int clip, float phase, AnimPose& out) const;
+    void compute_grip();
 
     const CharacterModel* model_ = nullptr;
     const AnimLibrary* lib_ = nullptr;
@@ -193,6 +216,14 @@ private:
     // The rotation that lowers each arm from the T-pose to hanging, model space.
     float arm_down_[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}};
     float arm_half_[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}};   // raised half way, for a jump
+    // ADR-025: the grip in hand_r's frame (3 x 4 rows), the fist it came
+    // from, and the right hand's fingers (hand_r's descendants) to hold it.
+    bool  grip_ok_ = false;
+    float grip_[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    GripReport grip_report_;
+    AnimPose fist_;
+    std::vector<uint8_t> right_fingers_mask_;
+    float held_ = 0.0f;
 };
 
 }  // namespace engine

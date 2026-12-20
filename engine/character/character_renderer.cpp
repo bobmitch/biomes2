@@ -331,8 +331,26 @@ int CharacterRenderer::add_model(const CharacterModel& m, std::string& error) {
     me.indices = UINT(m.indices.size());
     me.joints = m.joints.size();
     me.height = m.height;
+    for (const CharacterVertex& v : m.vertices)
+        me.reach = (std::max)(me.reach, std::sqrt(v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]));
     meshes_.push_back(me);
     return int(meshes_.size()) - 1;
+}
+
+void CharacterRenderer::set_held(int model, const float* socket) {
+    const bool ok = visible_ && socket && model > 0 && size_t(model) < meshes_.size() &&
+                    meshes_[size_t(model)].indices > 0 && model_.joints.size() <= kHeldBone;
+    held_model_ = ok ? model : -1;
+    if (!ok) return;
+    std::memcpy(held_m_, socket, sizeof held_m_);
+    // The item reaches past the joints' sphere: an axe held out is most of a
+    // metre past the fist, and the local lights' cached faces key on the
+    // bound (decision 6). The matrix carries the body's scale.
+    const float sc = std::sqrt(socket[0] * socket[0] + socket[4] * socket[4] + socket[8] * socket[8]);
+    const float o[3] = {socket[3], socket[7], socket[11]};
+    const float dx = o[0] - bound_c_[0], dy = o[1] - bound_c_[1], dz = o[2] - bound_c_[2];
+    const float need = std::sqrt(dx * dx + dy * dy + dz * dz) + sc * meshes_[size_t(model)].reach + 0.05f;
+    bound_r_ = (std::max)(bound_r_, need);
 }
 
 void CharacterRenderer::set_pose(const std::vector<float>& bones, bool visible) {
@@ -455,12 +473,33 @@ void CharacterRenderer::prepare(UINT frame) {
         t[11] = fade;      // r2.w: the share of its pixels thrown away
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
+    held_draw_[frame] = -1;
     if (visible_) {
         write(0, pose_.data(), model_.joints.size() * 12, white, 0.0f, &prev_pose_);
         drawn_[frame] = true;
         prev_pose_ = pose_;
+        // What the hand holds: its record this frame, and last frame's in the
+        // block's second half (motion vectors), or this frame's when it was
+        // not held then or has jumped.
+        if (held_model_ >= 0) {
+            float* dst = bones_cpu_[frame];
+            std::memcpy(dst + size_t(kHeldBone) * 12, held_m_, sizeof held_m_);
+            const float* last = held_m_;
+            if (prev_held_ok_) {
+                const float dx = prev_held_[3] - held_m_[3], dy = prev_held_[7] - held_m_[7],
+                            dz = prev_held_[11] - held_m_[11];
+                if (dx * dx + dy * dy + dz * dz < 16.0f) last = prev_held_;
+            }
+            std::memcpy(dst + size_t(kMaxJoints + kHeldBone) * 12, last, sizeof held_m_);
+            std::memcpy(prev_held_, held_m_, sizeof held_m_);
+            prev_held_ok_ = true;
+            held_draw_[frame] = held_model_;
+        } else {
+            prev_held_ok_ = false;
+        }
     } else {
         prev_pose_.clear();
+        prev_held_ok_ = false;
     }
     std::unordered_map<uint64_t, std::vector<float>> seen;
     for (size_t i = 0; i < creature_n_; ++i) {
@@ -533,6 +572,15 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
         }
         cmd->SetGraphicsRootShaderResourceView(1, base + stride * b);
         cmd->DrawIndexedInstanced(me.indices, 1, 0, 0, 0);
+        // What the player holds, with the same block bound (ADR-025).
+        const int hm = b == 0 ? held_draw_[frame] : -1;
+        if (hm >= 0 && size_t(hm) < meshes_.size()) {
+            const Mesh& hmesh = meshes_[size_t(hm)];
+            cmd->IASetVertexBuffers(0, 1, &hmesh.vbv);
+            cmd->IASetIndexBuffer(&hmesh.ibv);
+            bound = hm;
+            cmd->DrawIndexedInstanced(hmesh.indices, 1, 0, 0, 0);
+        }
     }
 }
 

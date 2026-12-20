@@ -466,6 +466,133 @@ void CharacterAnimator::bind(const CharacterModel* m, const AnimLibrary* lib) {
         pose_b_.resize(n);
         pose_c_.resize(n);
     }
+    compute_grip();
+}
+
+// ADR-025 decision 1: the grip socket from this model's own fist. The library
+// holds a closed fist through nearly every clip (Idle_Loop's fingers are
+// curled 77 degrees), so its first frame is the fist; the curled fingers'
+// joints, knuckle to tip, run three quarters of the way round the hole and
+// their mean is its middle. The socket is stored in hand_r's frame, so it
+// rides the hand through every clip and the swing.
+void CharacterAnimator::compute_grip() {
+    grip_ok_ = false;
+    grip_report_ = GripReport();
+    right_fingers_mask_.clear();
+    if (!model_ || !lib_ || c_idle_ < 0 || hand_[1] < 0) return;
+    const CharacterModel& M = *model_;
+    const size_t n = M.joints.size();
+    const int hand = hand_[1];
+    const int idx1 = M.find("index_01_r"), pnk1 = M.find("pinky_01_r"), mid1 = M.find("middle_01_r");
+    if (idx1 < 0 || pnk1 < 0 || mid1 < 0) return;
+    // The right hand's fingers: everything hand_r carries, not hand_r itself.
+    right_fingers_mask_.assign(n, 0);
+    for (size_t j = 0; j < n; ++j)
+        for (int a = M.joints[j].parent; a >= 0; a = M.joints[size_t(a)].parent)
+            if (a == hand) { right_fingers_mask_[j] = 1; break; }
+    fist_.resize(n);
+    sample(c_idle_, 0.0f, fist_);
+    // Pose the whole body in it, to read the joints in model space.
+    std::memcpy(local_q_.data(), fist_.q.data(), fist_.q.size() * sizeof(float));
+    std::memcpy(pelvis_t_, fist_.pelvis, sizeof pelvis_t_);
+    pelvis_t_on_ = true;
+    pelvis_offset_[0] = pelvis_offset_[1] = pelvis_offset_[2] = 0.0f;
+    finish_globals();
+    auto pos = [&](int j, float o[3]) {
+        const float* g = &global_m_[size_t(j) * 12];
+        o[0] = g[3]; o[1] = g[7]; o[2] = g[11];
+    };
+    float c[3] = {0, 0, 0};
+    std::vector<int> loop;
+    for (const char* f : {"index", "middle", "ring", "pinky"})
+        for (const char* k : {"_01_r", "_02_r", "_03_r", "_04_leaf_r"}) {
+            const int j = M.find((std::string(f) + k).c_str());
+            if (j < 0) continue;
+            loop.push_back(j);
+            float p[3];
+            pos(j, p);
+            for (int a = 0; a < 3; ++a) c[a] += p[a];
+        }
+    if (loop.size() < 8) { pelvis_t_on_ = false; return; }
+    for (float& v : c) v /= float(loop.size());
+    float pi[3], pp[3], pm[3], ph[3];
+    pos(idx1, pi); pos(pnk1, pp); pos(mid1, pm); pos(hand, ph);
+    float y[3] = {pi[0] - pp[0], pi[1] - pp[1], pi[2] - pp[2]};
+    float yl = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+    if (yl < 1e-5f) { pelvis_t_on_ = false; return; }
+    for (float& v : y) v /= yl;
+    float z[3] = {pm[0] - ph[0], pm[1] - ph[1], pm[2] - ph[2]};
+    float zl = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+    if (zl < 1e-5f) { pelvis_t_on_ = false; return; }
+    for (float& v : z) v /= zl;
+    const float d = y[0] * z[0] + y[1] * z[1] + y[2] * z[2];
+    grip_report_.axis_dot_edge = d;
+    for (int a = 0; a < 3; ++a) z[a] -= d * y[a];
+    zl = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+    if (zl < 1e-5f) { pelvis_t_on_ = false; return; }
+    for (float& v : z) v /= zl;
+    const float x[3] = {y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]};
+    // How wide the hole is: the loop's joints from the axis through c.
+    float r = 0.0f;
+    for (int j : loop) {
+        float p[3];
+        pos(j, p);
+        float v[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]};
+        const float along = v[0] * y[0] + v[1] * y[1] + v[2] * y[2];
+        for (int a = 0; a < 3; ++a) v[a] -= along * y[a];
+        r += std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    }
+    grip_report_.hole_r = r / float(loop.size());
+    grip_report_.palm = std::sqrt((c[0] - ph[0]) * (c[0] - ph[0]) + (c[1] - ph[1]) * (c[1] - ph[1]) +
+                                  (c[2] - ph[2]) * (c[2] - ph[2]));
+    // Into hand_r's frame: grip = G_hand^-1 * S, G_hand's rotation orthonormal.
+    const float* G = &global_m_[size_t(hand) * 12];
+    const float S[3][4] = {{x[0], y[0], z[0], c[0]}, {x[1], y[1], z[1], c[1]}, {x[2], y[2], z[2], c[2]}};
+    const float t[3] = {G[3], G[7], G[11]};
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 4; ++col) {
+            // (R^T)[row][k] = G[k][row]
+            float s = 0.0f;
+            for (int k = 0; k < 3; ++k) s += G[k * 4 + row] * (col < 3 ? S[k][col] : S[k][3] - t[k]);
+            grip_[row * 4 + col] = s;
+        }
+    pelvis_t_on_ = false;
+    grip_ok_ = true;
+    grip_report_.ok = true;
+}
+
+bool CharacterAnimator::held_matrix(const float feet[3], float yaw, float out[12]) const {
+    if (!model_ || !grip_ok_ || hand_[1] < 0) return false;
+    const float* G = &global_m_[size_t(hand_[1]) * 12];
+    float H[12];   // model space: G_hand * grip
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            H[r * 4 + k] = G[r * 4 + 0] * grip_[0 * 4 + k] + G[r * 4 + 1] * grip_[1 * 4 + k] +
+                           G[r * 4 + 2] * grip_[2 * 4 + k] + (k == 3 ? G[r * 4 + 3] : 0.0f);
+    // The world placement skin() uses.
+    const float k = scale_;
+    const float c = std::cos(yaw) * k, s = std::sin(yaw) * k;
+    const float W[12] = {c, 0, s, feet[0], 0, k, 0, feet[1] - k * drop_, -s, 0, c, feet[2]};
+    for (int r = 0; r < 3; ++r)
+        for (int kk = 0; kk < 4; ++kk)
+            out[r * 4 + kk] = W[r * 4 + 0] * H[0 * 4 + kk] + W[r * 4 + 1] * H[1 * 4 + kk] +
+                              W[r * 4 + 2] * H[2 * 4 + kk] + (kk == 3 ? W[r * 4 + 3] : 0.0f);
+    return true;
+}
+
+float CharacterAnimator::fist_error_deg() const {
+    if (!grip_ok_ || right_fingers_mask_.empty()) return 0.0f;
+    float worst = 0.0f;
+    for (size_t j = 0; j < right_fingers_mask_.size(); ++j) {
+        if (!right_fingers_mask_[j]) continue;
+        const float* a = &local_q_[j * 4];
+        const float* b = &fist_.q[j * 4];
+        float d = std::fabs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+        d = d > 1.0f ? 1.0f : d;
+        const float deg = 2.0f * std::acos(d) * 57.29578f;
+        if (deg > worst) worst = deg;
+    }
+    return worst;
 }
 
 // Fold a MODEL-SPACE rotation at the rest pose into joint j's local rotation:
@@ -711,6 +838,12 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
                        false);
         }
     }
+    // ADR-025 decision 2: something in the right hand, and its fingers are
+    // the fist the grip was worked out from, whatever the clip says. Most
+    // clips already hold that fist; the crouch clips open the hand, and a
+    // tool would float in an open palm.
+    held_ = approach(held_, in.held ? 1.0f : 0.0f, 12.0f, dt);
+    if (grip_ok_ && held_ > 0.001f) pose_blend(P, fist_, held_, &right_fingers_mask_, false);
     std::memcpy(local_q_.data(), P.q.data(), P.q.size() * sizeof(float));
     std::memcpy(pelvis_t_, P.pelvis, sizeof pelvis_t_);
     pelvis_t_on_ = true;

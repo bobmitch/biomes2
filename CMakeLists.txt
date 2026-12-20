@@ -308,6 +308,7 @@ if(BIOMES2_ENGINE)
     engine/player/icons.cpp
     engine/character/character_model.cpp
     engine/character/quadruped.cpp
+    engine/character/held_item.cpp
     engine/character/bird.cpp
     engine/guide/guide.cpp
     engine/character/ragdoll.cpp

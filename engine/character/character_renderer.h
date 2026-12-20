@@ -42,6 +42,12 @@ public:
     // motion vectors (motion.hlsli).
     static const UINT kBlockRecords = 2 * kMaxJoints;
     static const UINT kMaxBodies = 32;    // the player and 31 creatures
+    // ADR-025: the record before the tint is what the body HOLDS -- the grip
+    // socket's world matrix (CharacterAnimator::held_matrix) -- and a held
+    // item's mesh weights every vertex to it, drawn with its body's block
+    // bound, so it is skinned, shadowed, lit and given motion vectors exactly
+    // as the body is. A model may have at most kHeldBone joints.
+    static const UINT kHeldBone = kMaxJoints - 2;
     // Heap slots of the two texture arrays: t49..t50, a range of the
     // terrain's table (Renderer::create_mesh_pipeline).
     static const UINT kSrvA = 110, kSrvB = 111;
@@ -57,6 +63,12 @@ public:
     // This frame's pose: 12 floats a joint. visible false draws nothing.
     void set_pose(const std::vector<float>& bones, bool visible);
     bool visible() const { return visible_; }
+    // What the player holds this frame (ADR-025): a model from add_model whose
+    // vertices are weighted to kHeldBone, and the socket's world matrix (12
+    // floats); -1 / nullptr for nothing. After set_pose: it widens the
+    // body's bound by the item's reach.
+    void set_held(int model, const float* socket);
+    int held() const { return held_model_; }
     // The body's bounding sphere this frame; false when nothing is drawn.
     bool bounds(float c[3], float& r) const;
     // A procedural model (ADR-017: a quadruped built from numbers) drawn
@@ -121,6 +133,7 @@ private:
         UINT indices = 0;
         size_t joints = 0;
         float height = 0.0f;
+        float reach = 0.0f;   // the furthest vertex from the model's origin
     };
     bool create_pipes(ID3D12Device* device, ID3D12RootSignature* mesh_root, std::string& error);
     void bind(ID3D12GraphicsCommandList* cmd);
@@ -140,6 +153,9 @@ private:
     // Motion vectors: each body's pose as last prepared (the player's, and
     // the creatures' by id), and this frame's ids.
     std::vector<float> prev_pose_;
+    int   held_model_ = -1, held_draw_[kFrames] = {-1, -1};
+    float held_m_[12] = {}, prev_held_[12] = {};
+    bool  prev_held_ok_ = false;
     std::unordered_map<uint64_t, std::vector<float>> prev_creature_;
     std::vector<uint64_t> creature_ids_;
     size_t creature_n_ = 0;

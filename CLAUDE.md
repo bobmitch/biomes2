@@ -146,6 +146,19 @@ The SDK is fetched, never committed:
 python -I tools/fsr/fetch_fsr.py
 ```
 
+**ADR-025 (`docs/adr-025-held-items.md`, 2026-12-20) draws what the
+character holds in its hand.** Phase 1 is built, not yet played: a GRIP
+SOCKET worked out from each pack's own fist (`CharacterAnimator::
+compute_grip`, in hand_r's frame), the right fingers held to that fist while
+anything is equipped (the crouch clips open the hand), and the item drawn by
+the body's own skinned draw through bone record 253
+(`CharacterRenderer::kHeldBone`, `set_held`) -- so it is shadowed, lit and
+given motion vectors as the body is. Every equipped item draws one TEST HAFT
+(`engine/character/held_item.cpp`) until phase 2 builds each tool from its
+items.json row; phase 3 puts the torch's flame at the drawn head.
+`--pose-sheet --pose-held` is the guard (exit code = failures), with
+`pose_hand_*` close-ups; judge them with `--no-foliage --no-trees`.
+
 ## Layout
 
 | Path | What |

@@ -272,6 +272,13 @@ void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float 
         }
         rough = 0.72f;
         ns = q_bump(n, q, 0.004f);
+    } else if (q.cls == 6u) {
+        // WOOD (a held item's haft, ADR-025; engine/character/held_item.cpp):
+        // grain along the item's +Y, which is up its handle.
+        const float grain = q_noise(i.rest * float3(160.0f, 7.0f, 160.0f));
+        const float fleck = q_noise(i.rest * float3(420.0f, 30.0f, 420.0f));
+        albedo *= lerp(1.0f, 0.78f + 0.3f * grain, k1) * lerp(1.0f, 0.93f + 0.1f * fleck, k2);
+        rough = 0.7f;
     } else {
         rough = 0.12f;                           // EYE: wet and glossy
     }

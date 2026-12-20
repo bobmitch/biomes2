@@ -51,6 +51,7 @@
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
 #include "engine/character/bird.h"
+#include "engine/character/held_item.h"
 #include "engine/guide/guide.h"
 #include "engine/character/ragdoll.h"
 #include "engine/particles/env_probe.h"
@@ -196,6 +197,12 @@ const float kEyeAboveFeet = 1.60f;
 // terrain height pull the camera in so it never sits inside a hill.
 engine::CharacterAnimator g_anim;
 engine::AnimLibrary g_anim_lib;   // the Universal Animation Library, retargeted
+// ADR-025: what the player holds, drawn in the hand -- the model the renderer
+// draws through the grip socket's record (-1: none built), and a flag that
+// holds something whatever is equipped (--pose-sheet --pose-held).
+int  g_held_model = -1;
+bool g_held_force = false;
+bool held_in_hand();   // after the survival layer, below
 // On foot: a jog by default, Shift sprints, Caps Lock (toggled) walks --
 // each near the speed its clip covers (5.4, 8.3 and 1.0 m/s), so the
 // stride a clip shows is the stride physics moves.
@@ -285,6 +292,7 @@ void update_character(float dt, float t, float vx, float vz) {
     in.time = t;
     in.torch = g_renderer.carried_torch();
     in.crouch = g_crouch || raft != nullptr;
+    in.held = held_in_hand();
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
     g_anim.update(in);
 }
@@ -768,6 +776,15 @@ void publish_character() {
     const bool show = g_walk && g_anim.ready() && !first_person();
     if (show) g_anim.skin(g_feet, g_char_yaw, g_bones);
     g_renderer.character().set_pose(g_bones, show);
+    // What the hand holds (ADR-025), placed by the grip socket the animator
+    // worked out from this character's own fist. Phase 1 draws one test haft
+    // for every item in hand.
+    {
+        float socket[12];
+        const bool held = show && g_held_model >= 0 && held_in_hand() &&
+                          g_anim.held_matrix(g_feet, g_char_yaw, socket);
+        g_renderer.character().set_held(held ? g_held_model : -1, held ? socket : nullptr);
+    }
     static int hand = -2;
     if (hand == -2) hand = g_anim.ready() ? g_renderer.character().model().find("hand_r") : -1;
     float p[3];
@@ -4509,6 +4526,9 @@ bool equip_item(const char* id) {
 
 // Empty hands: a swing is a punch.
 bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUse::None; }
+
+// Something in the right hand, to be drawn there and gripped (ADR-025).
+bool held_in_hand() { return g_held_force || (g_surv_ok && g_surv.hand() != engine::player::ToolUse::None); }
 
 // THE PLAYER'S SWING, at a sapling (layer 10's struck kind): any swing --
 // a punch, the axe, a club -- shakes leaves out of its crown, as a struck
@@ -21972,6 +21992,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
         g_anim.bind(&g_renderer.character().model(), clips ? &g_anim_lib : nullptr);
+        // ADR-025 phase 1: the grip socket from this pack's fist, and one test
+        // haft to hold in it -- its radius the hole the fist leaves.
+        {
+            const engine::GripReport& gr = g_anim.grip_report();
+            std::string herr;
+            if (gr.ok) {
+                engine::CharacterModel haft;
+                engine::build_test_haft(haft, 0.016f);
+                g_held_model = g_renderer.character().add_model(haft, herr);
+            }
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                if (gr.ok)
+                    std::fprintf(sf, "          grip socket -- the fist's hole %.1f cm round its axis (joint centres), "
+                                     "its middle %.1f cm from hand_r, axis . edge %.2f before squaring; held model %d%s%s\n",
+                                 100.0f * gr.hole_r, 100.0f * gr.palm, gr.axis_dot_edge, g_held_model,
+                                 herr.empty() ? "" : " -- ", herr.c_str());
+                else
+                    std::fprintf(sf, "          grip socket -- none (no clips, or no right hand): nothing is drawn held\n");
+                std::fclose(sf);
+            }
+        }
         // DRAWN TO FIT THE BODY IT WALKS IN: the model's own top is its hair,
         // 1.84 m on the male pack, and the capsule is 1.70 -- unscaled, a
         // head that physics lets under an eave goes through it on screen.
@@ -38772,11 +38813,31 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             {"crouch_idle", 0.0f, false, false, false, -1.0f, 0.0f, side, -0.05f, 3.2f, 0.8f, true},
             {"crouch_walk", 1.4f, false, false, false, -1.0f, 0.0f, side, -0.05f, 3.2f, 0.8f, true},
             {"crouch_front", 1.4f, false, false, false, -1.0f, 0.0f, front, -0.05f, 3.2f, 0.8f, true},
+            // Close on the right hand (ADR-025: what it holds), from the
+            // character's right: idle, crouched, and the swing.
+            {"hand_idle", 0.0f, false, false, false, -1.0f, 0.0f, -side, -0.15f, 0.9f, 0.95f},
+            {"hand_crouch", 0.0f, false, false, false, -1.0f, 0.0f, -side, -0.25f, 1.0f, 0.65f, true},
+            {"hand_chop", 0.0f, false, false, false, 0.55f, 0.0f, -side + 0.6f, -0.1f, 1.4f, 1.0f},
         };
+        // --pose-held (ADR-025): every pose with the test haft in the hand, the
+        // right fingers held to the fist the grip socket came from. Checked:
+        // the socket exists, and in every pose the fingers ARE that fist (the
+        // crouch clips open the hand) -- the exit code counts what fails.
+        const bool pose_held = std::string(cmdline ? cmdline : "").find("--pose-held") != std::string::npos;
+        g_held_force = pose_held;
+        int held_fails = 0;
         FILE* rf = std::fopen("build/pose_sheet.txt", "w");
         if (rf) std::fprintf(rf, "%s\n%s\nfeet at (%.2f, %.2f, %.2f)\n", g_renderer.character().note().c_str(),
                              g_anim.clips() ? g_anim_lib.note.c_str() : "no clips: the procedural gait",
                              g_feet[0], g_feet[1], g_feet[2]);
+        if (rf && pose_held) {
+            const engine::GripReport& gr = g_anim.grip_report();
+            std::fprintf(rf, "held: grip socket %s -- the fist's joints %.1f cm round the hole's axis, its middle "
+                             "%.1f cm from hand_r, axis . edge %.2f before squaring; held model %d\n",
+                         gr.ok ? "ok" : "MISSING", 100.0f * gr.hole_r, 100.0f * gr.palm, gr.axis_dot_edge,
+                         g_held_model);
+            if (!gr.ok || g_held_model < 0) ++held_fails;
+        }
         for (const Pose& p : poses) {
             engine::LocomotionInput in;
             in.dt = 0.05f;
@@ -38785,6 +38846,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             in.swimming = p.swim;
             in.torch = p.torch;
             in.crouch = p.crouch;
+            in.held = pose_held;
             for (int i = 0; i < 60; ++i) {
                 in.time = float(i) * in.dt;
                 g_anim.set_phase(p.phase);
@@ -38812,11 +38874,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (rf) std::fprintf(rf, "%-13s speed %.1f %s phase %.2f: run %.2f air %.2f drop %.3f m%s%s\n", p.name,
                                  p.speed, p.swim ? "swim  " : (p.air ? "air   " : "ground"), g_anim.phase(), g_anim.run_blend(),
                                  g_anim.air_blend(), g_anim.foot_drop(), err.empty() ? "" : " -- ", err.c_str());
+            if (rf && pose_held) {
+                const float fe = g_anim.fist_error_deg();
+                const bool drawn = g_renderer.character().held() >= 0;
+                const bool ok = fe < 2.0f && drawn;
+                if (!ok) ++held_fails;
+                std::fprintf(rf, "              held: %s, fingers %.2f deg from the fist -- %s\n",
+                             drawn ? "drawn" : "NOT DRAWN", fe, ok ? "ok" : "FAIL");
+            }
         }
+        if (rf && pose_held) std::fprintf(rf, "held: %d failures\n", held_fails);
         if (rf) std::fclose(rf);
         g_renderer.shutdown();
         g_physics.shutdown();
-        return 0;
+        return pose_held ? held_fails : 0;
     }
 
     if (walk_seconds > 0.0) {
