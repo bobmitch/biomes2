@@ -496,6 +496,45 @@ very shallow water.**
   3.1 mm, and **0.0000 with the old 40 cm put back**. Waves in shallows still
   travel at deep-water speed (phase 5's depth-dependent dispersion).
 
+## Phase 2, as built (2026-12-20): splashes, heard and seen
+
+The foam half of phase 2 arrived early, as 1b's white water. What was left:
+
+- **Caustics brighter first** (asked for): `caustics` 1.0 -> 1.8, which
+  strengthens the pattern past the lens's own, and the focal lines may reach
+  12x the sun (6x before); the gaps are floored at 0.12, so a strength over 1
+  never takes the sun away altogether.
+- **The particles know the sea** (`particles.hlsl` cs_integrate, the sea
+  level in the simulation's two spare constants): a COLLIDING particle that
+  falls through the still water's level ends there, with its `on_hit`, as on
+  rock -- only crossing from above, since under sea level is water already.
+  So a splash's drops, sparks, chips and blood rain back INTO the sea, where
+  they had fallen through it. `BIOMES_NO_PARTICLE_SEA=1` is the A/B.
+- **Two rows** (particles.json): `splash` (big drops, 2-5.5 m/s up a 32
+  degree cone) and `spray` (fine mist, wider and slower, in the wind), both
+  CUTOUT -- the translucent sort is all but full (2,030 of 2,048).
+- **`splash_frame`** (main.cpp, from `water_frame`): a body going in --
+  physics' water events -- throws a burst and is heard, by its speed down
+  (and a third of its speed across) and, gently, its mass: under 3 kg a few
+  drops and a `plop`, heavier up to ~105 drops and ~165 motes of spray and a
+  `splash` pitched down for the heavy. A swimmer throws a little with each
+  stroke (the wakes' stroke clock, now `water_frame`'s) and is heard
+  (`swim_stroke`); a raft over 1.2 m/s throws spray off both sides of its bow,
+  as often as it is fast.
+- **The sounds are MADE** (`tools/audio/make_splashes.py` ->
+  `assets/audio/synth/{splash,plop,stroke}_{0..3}.wav`, 916 KB, fixed
+  seeds): the Kenney packs hold no water. An impact (a burst of bright
+  noise), a body (noise churning down, its brightness falling as it settles)
+  and Minnaert bubbles -- each a damped sine at 3.26 kHz over its radius in
+  millimetres, rising a little in pitch -- which is what makes water sound
+  like water. Not yet heard by anyone but the code.
+- **`--float-test`** now asserts the splashes (7 bursts and 3 plops for the
+  twelve bodies and the player going in) and that **40 drops thrown down at
+  the sea from 2 m are all gone 0.8 s later -- 39 of 40 still alive under it
+  with `BIOMES_NO_PARTICLE_SEA=1`**; `build/float_splash.bmp` is the moment
+  they go in (the drops, the entry dimples and their white water, and ring
+  caustics on the bed 5.7 m down under the splash rings).
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

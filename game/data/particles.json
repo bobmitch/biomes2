@@ -49,7 +49,7 @@
     "         newest, so a burst always shows something."
   ],
 
-  "budget": { "total": 64100 },
+  "budget": { "total": 70100 },
 
   "kinds": [
     {
@@ -212,6 +212,54 @@
       "drag": 1.5,
       "collide": "none",
       "budget": 300
+    },
+    {
+      "_note": [
+        "SPLASHES (ADR-026 phase 2): what a body throws up going into the",
+        "water, a swimmer's stroke and a hull's bow -- main.cpp's splash_frame,",
+        "off physics' water events, sized by the body's speed and mass. Cutout",
+        "droplets lit as any surface; `die` on landing, and a colliding",
+        "particle that falls back through the sea's still level ends there",
+        "(particles.hlsl), so they rain back INTO the water. `splash` is the",
+        "big drops, `spray` the fine mist round them. Cutout, not translucent:",
+        "the translucent sort is all but full."
+      ],
+      "id": "splash",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.018, 0.055],
+      "colour": [222, 234, 238],
+      "life_s": [0.7, 1.6],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 32,
+        "radius_m": 0.3,
+        "speed": [2.0, 5.5],
+        "count": [20, 40]
+      },
+      "forces": ["gravity", "drag"],
+      "drag": 0.5,
+      "collide": "die",
+      "budget": 3000
+    },
+    {
+      "id": "spray",
+      "layer": "ballistic",
+      "draw": "cutout",
+      "size_m": [0.007, 0.018],
+      "colour": [236, 243, 246],
+      "life_s": [0.4, 1.0],
+      "emit": {
+        "shape": "cone",
+        "half_angle_deg": 62,
+        "radius_m": 0.4,
+        "speed": [1.0, 3.8],
+        "count": [30, 60]
+      },
+      "forces": ["gravity", "drag", "wind"],
+      "drag": 2.4,
+      "collide": "die",
+      "budget": 3000
     },
     {
       "id": "spark",

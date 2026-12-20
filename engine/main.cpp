@@ -2086,6 +2086,9 @@ std::vector<engine::PhysicsWorld::WaterEvent> g_water_events;   // this frame's,
 std::vector<engine::PhysicsWorld::WaterBody> g_water_bodies;
 std::vector<engine::Wakes::Source> g_wake_sources;   // this frame's, for the reports
 double g_wake_clock = 0.0;   // the strokes' clock: real seconds of water frames
+bool   g_stroke_now = false;  // a stroke falls this frame (water_frame)
+struct SplashTally { uint64_t bursts = 0, plops = 0, strokes = 0, bow = 0; };
+SplashTally g_splash_tally;   // what splash_frame threw, for the reports
 
 void wake_sources_frame(float dt) {
     const engine::Wakes::Tuning& T = g_renderer.wakes().tuning();
@@ -2098,9 +2101,7 @@ void wake_sources_frame(float dt) {
     // A STROKE: every stroke_s, one pulse at each character moving through
     // the water -- the rings round a swimmer, which at a swimmer's size are
     // what reads, more than the small wake its body leaves.
-    const double prev_clock = g_wake_clock;
-    g_wake_clock += double(dt > 0.0f ? dt : 0.0f);
-    const bool stroke = std::floor(g_wake_clock / T.stroke_s) != std::floor(prev_clock / T.stroke_s);
+    const bool stroke = g_stroke_now;
     // Turbulence a source stirs in, per second: a footprint `half` long at
     // `speed` spends 2 half / speed on a texel, so this leaves `stir` x
     // `share` behind it whatever its speed over 2 m/s, and less slower.
@@ -2131,7 +2132,6 @@ void wake_sources_frame(float dt) {
         s.stir = stir_rate(sp, s.along, 1.0f);
         g_wake_sources.push_back(s);
     }
-    g_physics.water_bodies(g_water_bodies);
     for (const engine::PhysicsWorld::WaterBody& b : g_water_bodies) {
         Src s;
         s.x = b.pos[0];
@@ -2180,8 +2180,92 @@ void wake_sources_frame(float dt) {
     g_renderer.set_wake_sources(g_wake_sources);
 }
 
+// SPLASHES (ADR-026 phase 2): what goes into the water throws it up and is
+// heard. A body going in -- off physics' water events -- by its speed down
+// and its mass: a big one a burst of drops and mist and a splash, a small one
+// (a pebble, a gib) a few drops and a plop. A swimmer on each stroke, and a
+// raft under way off both sides of its bow. Particles that fall back through
+// the sea end there (particles.hlsl), so they rain back into it.
+std::unordered_map<uint32_t, float> g_bow_spray;   // raft id -> seconds to its next burst
+
+void splash_frame(float dt) {
+    if (!g_renderer.water()) return;
+    const float sea = g_renderer.world().params().sea_level;
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
+        if (!e.enter) continue;
+        const float vy = e.vel[1] < 0.0f ? -e.vel[1] : 0.0f;
+        const float vh = std::sqrt(e.vel[0] * e.vel[0] + e.vel[2] * e.vel[2]);
+        if (vy < 0.8f && vh < 1.5f) continue;   // eased in, not thrown
+        const float m = (std::max)(e.mass, 0.05f);
+        const float at[3] = {e.pos[0], sea + 0.05f, e.pos[2]};
+        const float hit = (std::min)(1.0f, (vy + 0.3f * vh) / 6.0f);
+        if (m < 3.0f) {
+            g_renderer.emit_particles("splash", at, up, 0.08f, 0.6f, 3 + int(8.0f * hit));
+            sound("plop", at, 0.4f + 0.6f * hit, 1.0f + 0.3f * (1.0f - (std::min)(m, 3.0f) / 3.0f));
+            ++g_splash_tally.plops;
+            continue;
+        }
+        // How big: speed and, gently, mass (a sheep and a log at one speed
+        // are not one splash, nor ten).
+        const float s = (std::min)(1.6f, hit * std::sqrt((std::min)(m, 400.0f) / 80.0f));
+        const float r = (std::min)(1.5f, (std::max)(0.3f, 0.25f * std::cbrt(m / 50.0f)));
+        g_renderer.emit_particles("splash", at, up, r, 0.8f + 0.5f * s, 15 + int(90.0f * s));
+        g_renderer.emit_particles("spray", at, up, r * 1.3f, 1.0f, 25 + int(140.0f * s));
+        sound("splash", at, (std::min)(1.0f, 0.35f + 0.65f * s), 1.1f - 0.25f * (std::min)(1.0f, m / 300.0f));
+        ++g_splash_tally.bursts;
+    }
+    // Swimmers' strokes: a little thrown up with each one.
+    if (g_stroke_now) {
+        for (const engine::PhysicsWorld::WaterBody& b : g_water_bodies) {
+            if (!b.character || b.depth < 0.3f) continue;
+            const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
+            if (sp < 0.3f) continue;
+            const float at[3] = {b.pos[0], sea + 0.05f, b.pos[2]};
+            const float k = (std::min)(1.0f, sp / 1.5f);
+            g_renderer.emit_particles("splash", at, up, 0.35f, 0.6f, 4 + int(6.0f * k));
+            g_renderer.emit_particles("spray", at, up, 0.4f, 0.8f, 6 + int(10.0f * k));
+            sound("swim_stroke", at, 0.5f + 0.5f * k);
+            ++g_splash_tally.strokes;
+        }
+    }
+    // A raft under way: spray off both sides of the bow, as often as it is fast.
+    for (const engine::build::Raft& r : g_rafts.list()) {
+        const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
+        float& wait = g_bow_spray[r.id];
+        if (sp < 1.2f) { wait = 0.0f; continue; }
+        wait -= dt;
+        if (wait > 0.0f) continue;
+        wait += 0.25f / sp;
+        float lo[3], hi[3];
+        g_rafts.hull_box(r, lo, hi);
+        const float bow[3] = {0.0f, 0.0f, hi[2]};
+        float w[3];
+        g_rafts.to_world(r, bow, w);
+        w[1] = sea + 0.05f;
+        const float fx = std::sin(r.yaw), fz = std::cos(r.yaw);
+        for (int side = -1; side <= 1; side += 2) {
+            // Out to the side (right is (-cos, sin) for a heading (sin, cos)),
+            // forward a little and up.
+            float d[3] = {fx * 0.35f - fz * 0.8f * float(side), 0.9f, fz * 0.35f + fx * 0.8f * float(side)};
+            const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            for (float& c : d) c /= l;
+            g_renderer.emit_particles("spray", w, d, 0.25f, 0.8f, 4 + int(4.0f * sp));
+        }
+        ++g_splash_tally.bow;
+    }
+}
+
 void water_frame(float dt) {
+    {
+        // The strokes' clock (wakes and splashes alike).
+        const engine::Wakes::Tuning& T = g_renderer.wakes().tuning();
+        const double prev = g_wake_clock;
+        g_wake_clock += double(dt > 0.0f ? dt : 0.0f);
+        g_stroke_now = std::floor(g_wake_clock / T.stroke_s) != std::floor(prev / T.stroke_s);
+    }
     g_physics.take_water_events(g_water_events);
+    g_physics.water_bodies(g_water_bodies);
     for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
         if (e.enter) ++g_water_tally.enter; else ++g_water_tally.leave;
         if (e.kind == engine::PhysicsWorld::WaterEvent::Prop) ++g_water_tally.props;
@@ -2189,6 +2273,7 @@ void water_frame(float dt) {
         else ++g_water_tally.characters;
     }
     wake_sources_frame(dt);
+    splash_frame(dt);
 }
 
 void drops_frame(float dt) {
@@ -39659,8 +39744,19 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             for (size_t k = 0; k < th.size(); ++k) if (const engine::Drops::Drop* d = find(th[k].id)) prev_y[k] = d->pos[1];
             float log_lo = 1e9f, log_hi = -1e9f;
             const auto t_drop = t;
+            const SplashTally sp0 = g_splash_tally;
+            bool splash_shot = false;
             while (t - t_drop < 25.0) {
                 step(false);
+                // The splash as they go in (ADR-026 phase 2): a still a moment
+                // after the first of them meets the water.
+                if (!splash_shot && t - t_drop > 0.62) {
+                    splash_shot = true;
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, float(t), v);
+                    std::string err;
+                    check(g_renderer.capture(v, "build/float_splash.bmp", err), "build/float_splash.bmp " + err);
+                }
                 for (size_t k = 0; k < th.size(); ++k) {
                     const engine::Drops::Drop* d = find(th[k].id);
                     if (!d) continue;
@@ -39733,6 +39829,45 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                          (unsigned long long)(g_water_tally.characters - chars0));
             check(entered >= 12, fmt("every one of the 12 bodies (and the carcass's parts) was reported going in: %.0f", double(entered)));
             check(g_water_tally.characters > chars0, "the player falling in was reported going in");
+            // SPLASHES (ADR-026 phase 2): what went in threw water up and was
+            // heard -- the heavy ones a splash, the small ones a plop.
+            {
+                const uint64_t bursts = g_splash_tally.bursts - sp0.bursts, plops = g_splash_tally.plops - sp0.plops;
+                std::fprintf(f, "  splashes: %llu bursts, %llu plops\n", (unsigned long long)bursts, (unsigned long long)plops);
+                check(bursts >= 2 && plops >= 2,
+                      fmt("what went in splashed: %.0f bursts (the trunk, the carcass, the player), %.0f plops (the light things)",
+                          double(bursts), double(plops)));
+            }
+            // THE SEA ENDS A FALLING PARTICLE (particles.hlsl): splash drops
+            // thrown straight down from 2 m over the water must be gone 0.8 s
+            // later. Without the sea they would still be sinking towards the
+            // bed, 5.7 m down.
+            {
+                g_renderer.set_particle_readback(true);
+                const float above[3] = {wx - 4.0f, sea + 2.0f, wz + 6.0f};
+                const float downv[3] = {0.0f, -1.0f, 0.0f};
+                const int thrown = g_renderer.emit_particles("splash", above, downv, 0.1f, 1.0f, 40);
+                const auto t_e = t;
+                while (t - t_e < 0.8) step(true);
+                g_renderer.flush();
+                unsigned pn = 0;
+                const engine::Particles::Readback* pool = g_renderer.particle_pool(pn);
+                const int sk = g_renderer.particle_kind_index("splash");
+                int below = 0, alive = 0;
+                if (pool && sk >= 0) {
+                    for (unsigned i = 0; i < pn; ++i) {
+                        if (pool[i].life <= 0.0f || int(pool[i].kind & 0xFFFFu) != sk) continue;
+                        ++alive;
+                        if (pool[i].pos[1] < sea - 0.1f) ++below;
+                    }
+                }
+                g_renderer.set_particle_readback(false);
+                std::fprintf(f, "  the sea and particles: %d drops thrown down at it, %d alive 0.8 s later, %d of them under it\n",
+                             thrown, alive, below);
+                check(pool != nullptr && thrown >= 30 && below == 0,
+                      fmt("drops thrown down at the sea end at its surface (%.0f thrown, %.0f under it 0.8 s later)",
+                          double(thrown), double(below)));
+            }
 
             // THE MUTANT: buoyancy off, and a fresh log must go to the bottom.
             engine::PhysicsWorld::Buoyancy b0 = g_physics.buoyancy();

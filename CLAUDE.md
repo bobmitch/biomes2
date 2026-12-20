@@ -160,7 +160,13 @@ wakes' and the ripples' curvature (`--no-caustics`, `--water-debug 16`).
 tiles and the wakes at t32/t33 of the terrain's table, constants in
 ShadowConstants' `l_caus` / `l_caus_wake`), so they show from under the
 water too; and the solver no longer damps the last 40 cm of water (a splash
-in knee-deep water makes rings).
+in knee-deep water makes rings). **Phase 2 is built**: splashes --
+`splash_frame` (main.cpp) throws particles.json's `splash` / `spray` and the
+`splash` / `plop` / `swim_stroke` sounds (made by
+`tools/audio/make_splashes.py`, `assets/audio/synth/`) off physics' water
+events, a swimmer's strokes and a raft's bow; and a colliding particle that
+falls through sea level ends there (`BIOMES_NO_PARTICLE_SEA=1` the A/B).
+Caustics are 1.8 strong, their focal lines up to 12x the sun.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

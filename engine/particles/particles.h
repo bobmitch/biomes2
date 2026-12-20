@@ -77,6 +77,10 @@ public:
         int nf_origin[3] = {0, 0, 0};
         int nf_dims[3] = {128, 64, 128};
         int bound = 0;
+        // The sea (ADR-026): a colliding particle that falls through its
+        // still level ends there. `sea_on` false: there is no sea.
+        float sea_level = 0.0f;
+        bool  sea_on = false;
     };
 
     // `mesh_root` is the TERRAIN's root signature, which the draw runs

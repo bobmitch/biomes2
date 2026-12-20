@@ -6219,6 +6219,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             pf.nf_dims[1] = NearField::kNy;
             pf.nf_dims[2] = NearField::kNz;
             pf.bound = near_.have_origin() ? 1 : 0;
+            pf.sea_level = world_.params().sea_level;
+            // BIOMES_NO_PARTICLE_SEA=1: particles fall through the sea, as
+            // before ADR-026 phase 2 (the A/B --float-test's check bites on).
+            static const bool no_sea = std::getenv("BIOMES_NO_PARTICLE_SEA") != nullptr;
+            pf.sea_on = water_ && !no_sea;
             if (pf.bound) {
                 pf.nf_origin[0] = near_.origin()[0];
                 pf.nf_origin[1] = near_.origin()[1];

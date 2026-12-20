@@ -73,11 +73,16 @@ float caustic_gain(float3 p, float3 l, float foot) {
     }
     const float cd = 0.248f * dr;
     const float det = (1.0f + cd * hxx) * (1.0f + cd * hzz) - cd * cd * hxz * hxz;
-    const float ci = clamp(1.0f / max(abs(det), 0.12f), 0.2f, 6.0f);
+    // Up to 12x in the focal lines (a real caustic's lines are tens of times
+    // the sun's light; 6x left the web dim against an eye kept to the bed).
+    const float ci = clamp(1.0f / max(abs(det), 0.07f), 0.2f, 12.0f);
     // From the waterline (a film of water focuses nothing) to 3 m whole,
     // gone by 8 (deep caustics blur away, and the light is mostly spent).
+    // `caustics` over 1 strengthens the pattern past the lens's own (a
+    // brighter web, darker gaps); the gaps are floored, so the sun is never
+    // taken away altogether.
     const float w = l_caus.y * saturate(d / 0.15f) * (1.0f - smoothstep(3.0f, 8.0f, d));
-    return lerp(1.0f, ci, w);
+    return max(lerp(1.0f, ci, w), 0.12f);
 }
 
 #endif  // ENGINE_CAUSTICS_HLSLI

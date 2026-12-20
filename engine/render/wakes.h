@@ -65,7 +65,7 @@ public:
         float slick = 0.85f;           // how much of the wind's ripples the slick flattens
         float white = 1.0f;            // white water's foam
         float bubbles = 0.6f;          // ... and the milky lane it leaves in the body
-        float caustics = 1.0f;         // the sun focused on a shallow bed by the waves' curvature
+        float caustics = 1.8f;         // the sun focused on a shallow bed by the waves' curvature (over 1: stronger than the lens)
         // THE TURBULENCE (the solver's): how long each kind lasts, how fast
         // it spreads, and how much a hull stirs in.
         float white_s = 3.0f;

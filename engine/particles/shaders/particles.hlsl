@@ -75,7 +75,7 @@ static const uint kMaxHits = 256u;        // a frame's worth; the rest are lost
 static const uint kMaxHitSpawn = 8u;      // ...and this many from each
 
 cbuffer Sim : register(b0) {
-    float4 g_dt_time;        // dt, time, (unused), (unused)
+    float4 g_dt_time;        // dt, time, sea level, 1 if there is a sea
     float4 g_wind_dir_drift; // wind_dir.xy, drift.xy
     float4 g_wind;           // speed, gust, cover_from, cover_to
     int4   g_nf_origin;      // the near field volume's origin voxel, w: 1 if bound
@@ -291,6 +291,30 @@ void cs_integrate(uint3 id : SV_DispatchThreadID) {
     const float3 want = p.pos + p.vel * dt;
 
     const uint mode = uint(k.bounce.z);   // 0 none, 1 bounce, 2 stick, 3 die
+    // THE SEA (ADR-026): a colliding particle that falls through the still
+    // water's level ends there -- a splash's droplets, a spark, a chip,
+    // blood -- with its on_hit, as on rock. Only crossing it from ABOVE:
+    // water is every bit of air under sea level, and something thrown under
+    // it (a kill in a flooded pit) has no surface to meet. Mean level, not
+    // the waves': a drop vanishing a few centimetres into a trough's air or
+    // a crest's water is not something the eye can follow.
+    if (mode != 0u && g_dt_time.w > 0.5f && p.pos.y >= g_dt_time.z && want.y < g_dt_time.z) {
+        if (k.hit.x >= 0.0f && (p.kind & PT_HIT_SPENT_BIT) == 0u && rnd(p.seed + 101u) < k.hit.y) {
+            uint slot;
+            InterlockedAdd(u_cursor[g_counts.w], 1u, slot);
+            if (slot < kMaxHits) {
+                HitEvent e;
+                e.pos = float3(want.x, g_dt_time.z, want.z);
+                e.kind = uint(k.hit.x);
+                e.nrm = float3(0, 1, 0);
+                e.seed = p.seed ^ (slot * 2654435761u);
+                u_hits[slot] = e;
+            }
+        }
+        p.life = 0.0f;
+        u_pool[id.x] = p;
+        return;
+    }
     if (mode != 0u) {
         const PtEnvRaw there = sample_env(want);
         if (there.known > 0.5f && pt_solid(there.density)) {

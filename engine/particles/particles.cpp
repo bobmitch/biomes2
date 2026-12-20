@@ -576,6 +576,8 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     } sim = {};
     sim.dt_time[0] = f.dt;
     sim.dt_time[1] = f.time;
+    sim.dt_time[2] = f.sea_level;
+    sim.dt_time[3] = f.sea_on ? 1.0f : 0.0f;
     sim.wind_dir_drift[0] = f.wind_dir[0]; sim.wind_dir_drift[1] = f.wind_dir[1];
     sim.wind_dir_drift[2] = f.drift[0];    sim.wind_dir_drift[3] = f.drift[1];
     sim.wind[0] = f.wind_speed; sim.wind[1] = f.gust;
