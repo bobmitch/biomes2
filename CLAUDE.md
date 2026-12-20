@@ -3634,7 +3634,26 @@ Valheim's rules, deliberately (`engine/player/`, data in
   at a workbench) is claimed with E -- a per-world record on the
   CHARACTER, checked against the pieces when it is needed, so a bed taken
   down simply stops being found. The death screen (`game/ui/death.rml`)
-  holds four seconds over the place they wake.
+  holds four seconds over the place they wake. **E on your OWN bed sleeps**
+  (`try_sleep` / `sleep_frame` in main.cpp): from sundown (the sky's own
+  sun) until items.json's `clock.sleep_latest_hour` (03:00 -- no naps), the
+  game paused, the screen faded down by the engine (`engine.player().sleep`,
+  `game/ui/sleep.rml`), the clock jumped to `sleep_wake_hour` (06:00) while
+  dark, health to its maximum, the foods untouched (they run in seconds of
+  play, not on the clock). **The weather sleeps through it too**: the
+  weather, sea, clouds and lightning run on the window loop's own `t` (real
+  seconds of play), not the game clock, so `sleep_now` adds the night's
+  worth of play (game seconds slept over the clock's rate: 7.5 h is 562.5 s)
+  to `g_clock_skip` and the loop adds it to `t` while the screen is dark.
+  `--session-test` C is the guard. **Not with an
+  ENEMY within 20 m of the bed** (a live creature whose kind has an
+  `attack` and is not an `npc`; a sheep is none): "There is an enemy
+  nearby". **And nothing SPAWNS within 20 m of an interactable piece**
+  (`PieceDef::interactable`, derived from a `station`, `bed`, `fuel` or
+  `cook` block, `"interactable"` on a row overrides; creatures.json
+  `zones.clear_of_build_m`, the spawner's `SpawnEnv::build_within`).
+  Scripted spawns (a boss, the hermit) are not the spawner's and ignore it.
+  `--wildlife-test` W10b is the guard.
 - **The inventory** is 8 x 4; the top row is the hotbar. A pick-up stacks
   onto the same item, then fills the first empty slot from the top left, so
   new kinds land in the hotbar. **1-8** use a slot: eat a food, equip or put

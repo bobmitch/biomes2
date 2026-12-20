@@ -104,6 +104,9 @@ struct SpawnEnv {
     // trunk stands within r (ADR-017 decision 7). Unset: 0 and false.
     std::function<float(float x, float z)> slope;
     std::function<bool(float x, float z, float r)> trees_within;
+    // Whether an interactable built piece (a workbench, bed, campfire...)
+    // stands within r of (x, z): nothing spawns there (zones.clear_of_build_m).
+    std::function<bool(float x, float z, float r)> build_within;
 };
 
 class Creatures {
@@ -146,6 +149,7 @@ public:
         uint64_t attempts = 0, rolls_won = 0, spawned = 0;
         uint64_t no_point = 0, capped = 0, out_of_hours = 0;
         uint64_t frozen = 0, thawed = 0, killed = 0;
+        uint64_t near_build = 0;   // spawn points refused beside an interactable piece
     };
     const Stats& stats() const { return stats_; }
 

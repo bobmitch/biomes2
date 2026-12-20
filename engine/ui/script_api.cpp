@@ -230,6 +230,8 @@ int l_player(lua_State* L) {
     set_num(L, "deaths", p.deaths);
     set_bool(L, "death_grave", p.death_grave);
     set_bool(L, "death_bed", p.death_bed);
+    set_num(L, "sleep", p.sleep);
+    set_num(L, "sleep_day", p.sleep_day);
     lua_newtable(L);
     for (size_t i = 0; i < p.foods.size(); ++i) {
         const FoodView& f = p.foods[i];

@@ -1,0 +1,28 @@
+<rml>
+<!--
+  The sleep screen (game/scripts/sleep.lua): the engine fades it down when
+  the player lies down in their bed, jumps the clock to morning while it is
+  dark, and fades it back up. Paused throughout, by the engine.
+-->
+<head>
+	<title>Sleep</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			width: 100%;
+			height: 100%;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			align-items: center;
+			background-color: #000000;
+		}
+		#day { font-size: 44dp; font-weight: bold; letter-spacing: 6dp; color: #d8dde6; }
+		#what { font-size: 20dp; color: #9aa3b0; margin-top: 14dp; text-align: center; }
+	</style>
+</head>
+<body>
+	<div id="day"></div>
+	<div id="what"></div>
+</body>
+</rml>

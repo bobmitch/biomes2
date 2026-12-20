@@ -291,6 +291,8 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
                 if (sl < R.slope_min || sl > R.slope_max) continue;
             }
             if (R.clear_of_trees_m > 0.0f && env.trees_within && env.trees_within(x, zz, R.clear_of_trees_m)) continue;
+            const float camp = table_->zones.clear_of_build_m;
+            if (camp > 0.0f && env.build_within && env.build_within(x, zz, camp)) { ++stats_.near_build; continue; }
             bool crowded = false;
             for (const Mob& m : live_) {
                 if (m.kind != R.kind) continue;

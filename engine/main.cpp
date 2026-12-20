@@ -3013,6 +3013,8 @@ std::string piece_cook_unknown(const engine::build::PieceTable& t, const engine:
 void take_grave(uint32_t id);
 bool aim_bed(uint32_t& id);
 bool bed_is_mine(uint32_t id);
+bool try_sleep(uint32_t bed);
+std::string sleep_refusal(uint32_t bed);
 // Talking (ADR-022), defined with the creatures below.
 bool talk_open();
 void talk_next();
@@ -3091,7 +3093,7 @@ void pick_up() {
         uint32_t bed = 0;
         if (aim_bed(bed) && g_surv_ok) {
             const engine::build::Placed* q = g_structures.find(bed);
-            if (bed_is_mine(bed)) hud_say("This is already your bed");
+            if (bed_is_mine(bed)) try_sleep(bed);   // says why when it cannot
             else if (q) {
                 g_surv.set_bed(g_renderer.world().field_id(), q->pos);
                 hud_say("This bed is yours now: you will wake here");
@@ -3224,7 +3226,13 @@ void update_prompt() {
     {
         uint32_t bed = 0;
         if (aim_bed(bed)) {
-            g_prompt = bed_is_mine(bed) ? std::string("Your bed -- you wake here") : std::string("[E] Make this your bed");
+            if (!bed_is_mine(bed)) g_prompt = "[E] Make this your bed";
+            else {
+                std::string why = g_surv_ok ? sleep_refusal(bed) : std::string("You wake here");
+                if (!why.empty()) why[0] = char(std::tolower(static_cast<unsigned char>(why[0])));
+                g_prompt = why.empty() ? std::string("[E] Sleep until morning   (your bed)")
+                                       : "Your bed -- " + why;
+            }
             return;
         }
     }
@@ -3800,6 +3808,33 @@ bool player_could_see(const engine::Camera& cam, float aspect, const float feet[
     return clear(head) || clear(feet);
 }
 
+// INTERACTABLE PIECES (PieceDef::interactable: a workbench, a bed, a
+// campfire, a spit): where they stand, kept from the structures'
+// generation, so the spawner's test is a short list and not every piece.
+std::vector<std::array<float, 3> > g_camp_points;
+uint64_t g_camp_gen = ~0ull;
+
+const std::vector<std::array<float, 3> >& camp_points() {
+    if (!g_build_ok) { g_camp_points.clear(); return g_camp_points; }
+    if (g_camp_gen != g_structures.generation()) {
+        g_camp_gen = g_structures.generation();
+        g_camp_points.clear();
+        for (const engine::build::Placed& q : g_structures.pieces())
+            if (int(q.type) < g_pieces.size() && g_pieces[int(q.type)].interactable)
+                g_camp_points.push_back({q.pos[0], q.pos[1], q.pos[2]});
+    }
+    return g_camp_points;
+}
+
+// Whether an interactable piece stands within r of (x, z), on the plan.
+bool build_within(float x, float z, float r) {
+    for (const std::array<float, 3>& p : camp_points()) {
+        const float dx = p[0] - x, dz = p[2] - z;
+        if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+}
+
 engine::mobs::SpawnEnv creature_env(const engine::Camera& cam, float aspect) {
     engine::mobs::SpawnEnv env;
     env.ground = creature_ground;
@@ -3809,6 +3844,7 @@ engine::mobs::SpawnEnv creature_env(const engine::Camera& cam, float aspect) {
     };
     env.slope = creature_slope;
     env.trees_within = trees_within;
+    env.build_within = build_within;
     return env;
 }
 
@@ -6905,6 +6941,132 @@ bool bed_is_mine(uint32_t id) {
     return dx * dx + dy * dy + dz * dz <= 0.75f * 0.75f;
 }
 
+// SLEEP in a claimed bed: from sundown until items.json's sleep_latest_hour
+// (03:00) -- no naps, only a night's sleep -- waking at sleep_wake_hour
+// (06:00) with the health full and the foods as they were. The screen fades
+// down, the clock jumps while it is dark, and fades back up; the game is
+// paused throughout, so nothing happens to a sleeper.
+struct SleepState {
+    int phase = 0;          // 0 awake, 1 falling asleep, 2 asleep, 3 waking
+    float t = 0.0f;         // seconds into the phase (wall clock)
+    float dark = 0.0f;      // 0..1, what the screen shows
+    int day = 0;            // the day they wake on
+    bool was_paused = false;
+} g_sleep;
+constexpr float kSleepFall = 1.2f, kSleepHold = 1.6f, kSleepWake = 1.2f;
+// THE WEATHER SLEEPS THROUGH THE NIGHT TOO. The weather, the sea, the clouds
+// and the lightning run on the window loop's own clock (`t`, real seconds of
+// play), not the game clock, so a sleep that jumps only the game clock wakes
+// to the evening's weather. sleep_now adds the night's worth of PLAY -- the
+// game seconds slept over the clock's rate, 10 minutes for 8 hours at a
+// 30-minute day -- here, and the loop adds it to `t` on its next frame,
+// while the screen is still dark. Every one of those is a pure function of
+// `t`, so a jump forward is the same weather as having played through it.
+double g_clock_skip = 0.0;
+
+// Is the sun down at `hour`? From the sky's own sun, so "sundown" follows
+// the sky rather than a typed hour.
+bool sun_down(float hour) {
+    float sun[3], moon[3];
+    engine::Sky::light_dirs(hour, sun, moon);
+    return sun[1] <= 0.0f;
+}
+
+// An ENEMY near the bed: a live creature whose kind can strike the player
+// (an `attack` with damage) and is not a person, within the zones'
+// clear_of_build_m (20 m) of it. Its id, or 0.
+uint32_t enemy_near_bed(uint32_t bed) {
+    const engine::build::Placed* q = g_structures.find(bed);
+    if (!q || !g_creatures_ok || !g_creatures.table()) return 0;
+    const engine::mobs::CreatureTable& t = *g_creatures.table();
+    const float r = t.zones.clear_of_build_m;
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        if (m.kind < 0 || m.kind >= int(t.kinds.size())) continue;
+        const engine::mobs::CreatureKind& k = t.kinds[size_t(m.kind)];
+        if (k.npc || k.attack.damage <= 0.0f) continue;
+        const float dx = m.pos[0] - q->pos[0], dy = m.pos[1] - q->pos[1], dz = m.pos[2] - q->pos[2];
+        if (dx * dx + dy * dy + dz * dz < r * r) return m.id;
+    }
+    return 0;
+}
+
+// Why a sleep in `bed` cannot happen now, or empty when it can.
+std::string sleep_refusal(uint32_t bed) {
+    if (!g_surv_ok) return "No one to sleep";
+    const float h = g_surv.hour();
+    const bool night = h < g_items.sleep_latest_hour ||            // after midnight, before 03:00
+                       (h >= 12.0f && sun_down(h));                // after sundown
+    if (!night) {
+        if (h < g_items.sleep_wake_hour) return "It is too close to morning to sleep";
+        return "You can only sleep after sundown";
+    }
+    if (enemy_near_bed(bed)) return "There is an enemy nearby -- you cannot sleep";
+    return std::string();
+}
+
+// The game second they wake: the next sleep_wake_hour.
+double sleep_wake_seconds() {
+    const double now = g_surv.game_seconds();
+    double wake = std::floor(now / 86400.0) * 86400.0 + double(g_items.sleep_wake_hour) * 3600.0;
+    if (wake <= now) wake += 86400.0;
+    return wake;
+}
+
+bool sleeping() { return g_sleep.phase != 0; }
+
+// E on their own bed. False, with the reason said, when they cannot sleep.
+bool try_sleep(uint32_t bed) {
+    if (sleeping()) return false;
+    if (!bed_is_mine(bed)) return false;
+    const std::string why = sleep_refusal(bed);
+    if (!why.empty()) { hud_say(why); return false; }
+    g_sleep.phase = 1;
+    g_sleep.t = 0.0f;
+    g_sleep.dark = 0.0f;
+    g_sleep.was_paused = g_paused;
+    g_sleep.day = int(sleep_wake_seconds() / 86400.0) + 1;
+    g_paused = true;
+    g_swing.clear();
+    return true;
+}
+
+// The night passes, while the screen is dark.
+void sleep_now() {
+    const double before = g_surv.game_seconds();
+    g_surv.sleep_until(sleep_wake_seconds());
+    const float rate = g_surv.clock_rate();
+    if (rate > 0.0f) g_clock_skip += (g_surv.game_seconds() - before) / double(rate);
+    g_renderer.set_time_of_day(float(std::floor(double(g_surv.hour()) * 600.0) / 600.0));
+    g_renderer.set_game_time(g_surv.game_seconds());
+    g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Milestone,
+                         "You slept until morning", std::string(), false);
+}
+
+// A frame of a sleep, on the wall clock (the game is paused).
+void sleep_frame(float wall_dt) {
+    if (!sleeping()) return;
+    g_sleep.t += wall_dt;
+    if (g_sleep.phase == 1) {
+        g_sleep.dark = (std::min)(1.0f, g_sleep.t / kSleepFall);
+        if (g_sleep.t >= kSleepFall) {
+            sleep_now();
+            g_sleep.phase = 2;
+            g_sleep.t = 0.0f;
+            g_sleep.dark = 1.0f;
+        }
+    } else if (g_sleep.phase == 2) {
+        if (g_sleep.t >= kSleepHold) { g_sleep.phase = 3; g_sleep.t = 0.0f; }
+    } else {
+        g_sleep.dark = (std::max)(0.0f, 1.0f - g_sleep.t / kSleepWake);
+        if (g_sleep.t >= kSleepWake) {
+            g_sleep.phase = 0;
+            g_sleep.dark = 0.0f;
+            g_paused = g_sleep.was_paused;
+            hud_say("You wake rested");
+        }
+    }
+}
+
 enum class Enter { Entered, Relaunch, Refused };
 
 // Enters `world` with `character` in THIS process if it can: the world must
@@ -8096,6 +8258,8 @@ void setup_ui(HWND hwnd) {
             p.deaths = g_deaths;
             p.death_grave = g_last_death_grave;
             p.death_bed = g_last_death_bed;
+            p.sleep = g_sleep.dark;
+            p.sleep_day = g_sleep.day;
             for (const engine::player::ActiveFood& f : g_surv.foods()) {
                 engine::ui::FoodView v;
                 v.id = g_items[f.item].id;
@@ -12549,6 +12713,79 @@ int run_wildlife_test() {
                       "%d nearer the player than their rule, %d sheep spawned at night", bad_slope, treed, too_near, odd_hour);
         check(bad_slope == 0 && treed == 0 && too_near == 0 && odd_hour == 0, buf);
         C.clear();
+
+        // ---- W10b. a camp is safe ground: the same 24 hours again with a
+        // campfire standing where each creature spawned the first time, and
+        // nothing may spawn within clear_of_build_m (20 m) of one. Then a bed:
+        // no sleep with an enemy within 20 m of it, a sheep is no enemy.
+        std::fprintf(f, "\nW10b. nothing spawns beside an interactable piece; no sleep beside an enemy\n");
+        const int fire_t = g_pieces.find("campfire"), bed_t = g_pieces.find("bed");
+        check(g_build_ok && fire_t >= 0 && g_pieces[fire_t].interactable && bed_t >= 0 &&
+                  g_pieces[bed_t].interactable,
+              "W10b a campfire and a bed are interactable (derived from their fuel and bed blocks)");
+        const int wall_t = g_pieces.find("wood_wall_2x2");
+        check(wall_t < 0 || !g_pieces[wall_t].interactable, "W10b a wall is not");
+        if (g_build_ok && fire_t >= 0 && bed_t >= 0) {
+            const float camp = C.table()->zones.clear_of_build_m;
+            const float q0[4] = {0, 0, 0, 1};
+            std::vector<uint32_t> fires;
+            for (const Seen& sn : seen) fires.push_back(g_structures.place(fire_t, sn.pos, q0, 0.0));
+            build_world_changed();
+            const uint64_t refused0 = C.stats().near_build;
+            int spawned = 0, by_fire = 0;
+            float nearest = 1e9f;
+            double now2 = 6.0 * 3600.0;
+            std::unordered_map<uint32_t, bool> known2;
+            for (int step = 0; step < 24 * 60; ++step) {
+                now2 += 60.0;
+                C.update(now2, player, env);
+                for (const Mob& m : C.live()) {
+                    if (known2.count(m.id)) continue;
+                    known2[m.id] = true;
+                    ++spawned;
+                    for (const Seen& sn : seen) {
+                        const float d = flat_dist(m.pos, sn.pos);
+                        nearest = (std::min)(nearest, d);
+                        if (d < camp) { ++by_fire; break; }
+                    }
+                }
+            }
+            std::snprintf(buf, sizeof buf,
+                          "W10b %d campfires where %d creatures spawned: %d spawned this time, %d within %.0f m of a fire "
+                          "(nearest %.1f m), %llu spawn points refused beside one",
+                          int(fires.size()), int(seen.size()), spawned, by_fire, double(camp),
+                          spawned ? double(nearest) : -1.0,
+                          static_cast<unsigned long long>(C.stats().near_build - refused0));
+            check(!seen.empty() && by_fire == 0 && C.stats().near_build > refused0, buf);
+            C.clear();
+            for (uint32_t id : fires) g_structures.remove(id);
+
+            // The bed: claimed, at 23:00.
+            const float bp[3] = {player[0] + 3.0f, player[1], player[2] + 3.0f};
+            const uint32_t bed = g_structures.place(bed_t, bp, q0, 0.0);
+            build_world_changed();
+            const engine::build::Placed* bq = g_structures.find(bed);
+            if (bq) g_surv.set_bed(g_renderer.world().field_id(), bq->pos);
+            g_surv.set_game_seconds(5.0 * 86400.0 + 23.0 * 3600.0);
+            const int mimic = C.table()->find("mimic");
+            const float at10[3] = {bp[0] + 10.0f, bp[1], bp[2]};
+            const float at25[3] = {bp[0] + 25.0f, bp[1], bp[2]};
+            check(bed_is_mine(bed) && sleep_refusal(bed).empty(), "W10b the claimed bed at 23:00, nothing near: sleep allowed");
+            C.spawn_at(mimic, at10, 0.0f, g_surv.game_seconds());
+            const std::string why = sleep_refusal(bed);
+            const bool refused = !try_sleep(bed) && !sleeping();
+            check(refused && why.find("enemy nearby") != std::string::npos,
+                  "W10b a mimic 10 m from the bed: \"" + why + "\"");
+            C.clear();
+            C.spawn_at(mimic, at25, 0.0f, g_surv.game_seconds());
+            check(sleep_refusal(bed).empty(), "W10b a mimic 25 m off: sleep allowed");
+            C.clear();
+            C.spawn_at(sheep, at10, 0.0f, g_surv.game_seconds());
+            check(sleep_refusal(bed).empty(), "W10b a sheep 10 m off is no enemy: sleep allowed");
+            C.clear();
+            g_structures.remove(bed);
+            build_world_changed();
+        }
     }
 
     // ---- W11. the swing volume (docs/gaps.md "A swing is ONE RAY") ---------
@@ -15093,6 +15330,103 @@ int run_session_test(HWND hwnd) {
         const engine::build::Placed* pl = g_structures.find(bed_id);
         if (pl) g_surv.set_bed(fid, pl->pos);   // what E on it does
         check(bed_id != 0 && bed_is_mine(bed_id), "a bed placed and claimed");
+        // SLEEP: E on the claimed bed, from sundown to 03:00, to 06:00 with
+        // full health and the foods kept -- driven through try_sleep and the
+        // frame's own sleep_frame on the wall clock.
+        {
+            const double day0 = 4.0 * 86400.0;
+            auto at = [&](double h) {
+                g_surv.set_game_seconds(day0 + h * 3600.0);
+                g_renderer.set_game_time(g_surv.game_seconds());
+            };
+            const bool was_pause = g_paused;
+            g_paused = false;
+            at(14.0);
+            check(!try_sleep(bed_id) && !sleeping(), "no sleep at 14:00: " + sleep_refusal(bed_id));
+            at(18.5);
+            check(!try_sleep(bed_id) && !sleeping(), "nor at 18:30, before sundown: " + sleep_refusal(bed_id));
+            at(4.0);
+            check(!try_sleep(bed_id) && !sleeping(), "nor at 04:00, no naps: " + sleep_refusal(bed_id));
+            at(3.02);
+            check(!sleep_refusal(bed_id).empty(), "nor a minute past 03:00");
+            at(2.9);
+            check(sleep_refusal(bed_id).empty(), "but at 02:54 they may");
+            // A food eaten, and hurt: the night heals and the food is kept.
+            const int berry = g_items.find("strawberry");
+            int food_n = 0;
+            float food_left = 0.0f;
+            if (berry >= 0) g_surv.eat(berry);   // eat() leaves the bag alone, so the grave's count below holds
+            food_n = int(g_surv.foods().size());
+            if (food_n > 0) food_left = g_surv.foods()[0].time_left;
+            g_surv.damage(g_surv.health() * 0.6f);
+            at(22.5);
+            const float hurt = g_surv.health();
+            g_clock_skip = 0.0;
+            const bool began = try_sleep(bed_id);
+            check(began && sleeping() && g_paused, "at 22:30 E on their own bed lies them down, paused");
+            const double clock_down = g_surv.game_seconds();
+            int frames = 0;
+            bool dark_before_jump = true;
+            while (sleeping() && frames < 1000) {
+                const double c0 = g_surv.game_seconds();
+                sleep_frame(1.0f / 30.0f);
+                if (g_surv.game_seconds() != c0 && g_sleep.dark < 0.999f) dark_before_jump = false;
+                ++frames;
+            }
+            const double want = day0 + 86400.0 + double(g_items.sleep_wake_hour) * 3600.0;
+            char sb[200];
+            std::snprintf(sb, sizeof sb, "they wake on day %d at %.2f h (wanted day %d 06:00), %d frames, unpaused",
+                          g_surv.day(), double(g_surv.hour()), int(want / 86400.0) + 1, frames);
+            check(!sleeping() && !g_paused && std::fabs(g_surv.game_seconds() - want) < 1.0 &&
+                      g_surv.game_seconds() > clock_down,
+                  sb);
+            check(dark_before_jump, "the clock moves only once the screen is dark");
+            // The WEATHER's clock (the loop's `t`, real seconds of play) moves
+            // by the night's worth of play: 7.5 game hours over the day's rate.
+            {
+                const double night = (want - clock_down) / double(g_surv.clock_rate());
+                const double skip = g_clock_skip;
+                engine::Weather& wx = g_renderer.weather();
+                // A morning an hour of play later, against the evening: the
+                // storm dial is a slow noise, so it must have moved somewhere
+                // over the night's ten minutes.
+                const double t0 = 100.0;
+                float moved = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    const double base = t0 + 1500.0 * k;
+                    moved = (std::max)(moved, std::fabs(wx.storm_at(base + skip) - wx.storm_at(base)));
+                }
+                std::snprintf(sb, sizeof sb,
+                              "the weather's clock jumps %.1f s of play with the night (%.1f s wanted, %.0fx the "
+                              "game clock); the storm dial moves up to %.2f over such a jump",
+                              skip, night, double(g_surv.clock_rate()), double(moved));
+                check(std::fabs(skip - night) < 0.01 && skip > 300.0 && moved > 0.05f, sb);
+                g_clock_skip = 0.0;
+            }
+            std::snprintf(sb, sizeof sb, "health %.1f -> %.1f of %.1f", double(hurt), double(g_surv.health()),
+                          double(g_surv.max_health()));
+            check(hurt < g_surv.max_health() && std::fabs(g_surv.health() - g_surv.max_health()) < 1e-3, sb);
+            std::snprintf(sb, sizeof sb, "the foods kept: %d -> %d, time left %.1f -> %.1f s", food_n,
+                          int(g_surv.foods().size()), double(food_left),
+                          g_surv.foods().empty() ? 0.0 : double(g_surv.foods()[0].time_left));
+            check(berry >= 0 && food_n == 1 && int(g_surv.foods().size()) == food_n &&
+                      std::fabs(g_surv.foods()[0].time_left - food_left) < 1e-3,
+                  sb);
+            // After midnight, before 03:00, wakes the SAME day.
+            at(1.5);
+            check(try_sleep(bed_id), "at 01:30 too");
+            for (int k = 0; k < 1000 && sleeping(); ++k) sleep_frame(1.0f / 30.0f);
+            check(std::fabs(g_surv.game_seconds() - (day0 + double(g_items.sleep_wake_hour) * 3600.0)) < 1.0,
+                  "and from 01:30 they wake at 06:00 the same morning");
+            // Another bed is not theirs to sleep in: E claims it instead.
+            const float bp2[3] = {bp[0] + 4.0f, bp[1], bp[2]};
+            const uint32_t other = g_structures.place(bt, bp2, q, g_surv.game_seconds());
+            at(23.0);
+            check(other != 0 && !try_sleep(other) && !sleeping(), "an unclaimed bed is not slept in");
+            g_structures.remove(other);
+            g_paused = was_pause;
+            g_clock_skip = 0.0;
+        }
         g_surv.give(g_items.find("wood"), 10);
         g_surv.give(g_items.find("stone"), 3);
         g_surv.damage(1000.0f);
@@ -38730,6 +39064,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const double wall_dt = dt;
         if (g_paused) dt = 0.0;
         t += static_cast<float>(dt);
+        // A night slept (sleep_now): the weather's clock jumps with it.
+        if (g_clock_skip > 0.0) {
+            t += static_cast<float>(g_clock_skip);
+            g_clock_skip = 0.0;
+        }
         engine::CpuProfile& cpu = engine::cpu_profile();
         cpu.frame_start();
 
@@ -38853,6 +39192,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!g_walk) g_camera.update(static_cast<float>(dt));
         }
         survival_frame(float(dt), walk_moving, walk_sprinting);
+        sleep_frame(float(wall_dt));   // a night in a claimed bed: the game is paused, so on the wall clock
 
         // BIOMES_AUTO_ORBIT=<rad/s>: turn the third-person camera round the
         // feet as a mouse would, so a stall that comes from LOOKING ABOUT can

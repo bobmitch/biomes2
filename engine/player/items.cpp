@@ -252,6 +252,14 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (c.has("start_hour")) start_hour = float(c.number("start_hour"));
             if (start_hour < 0.0f || start_hour >= 24.0f)
                 throw std::runtime_error("clock.start_hour must be in [0, 24)");
+            if (c.has("sleep_wake_hour")) sleep_wake_hour = float(c.number("sleep_wake_hour"));
+            if (c.has("sleep_latest_hour")) sleep_latest_hour = float(c.number("sleep_latest_hour"));
+            // The latest hour to lie down is after midnight and before the
+            // waking hour, or a sleep could wake the sleeper the evening before.
+            if (sleep_wake_hour <= 0.0f || sleep_wake_hour >= 12.0f)
+                throw std::runtime_error("clock.sleep_wake_hour must be in (0, 12)");
+            if (sleep_latest_hour < 0.0f || sleep_latest_hour >= sleep_wake_hour)
+                throw std::runtime_error("clock.sleep_latest_hour must be in [0, sleep_wake_hour)");
         }
         capabilities.clear();
         if (root.has("capabilities")) {

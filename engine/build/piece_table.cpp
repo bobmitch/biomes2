@@ -2352,6 +2352,11 @@ bool PieceTable::load(const char* path, std::string& error) {
                 throw std::runtime_error(m);
             }
             if (d.snaps.empty()) throw std::runtime_error(d.id + ": no snap points");
+            // INTERACTABLE: derived from what E does with it -- a station, a
+            // bed, a fire you feed, a spit -- so the next such row needs no
+            // flag; `"interactable"` on a row overrides it either way.
+            d.interactable = e.has("interactable") ? e.boolean("interactable")
+                                                   : (d.station.is || d.bed || d.fuelled() || d.cooks());
             p_.push_back(d);
             // A RAFT IS DRAWN IN TWO PARTS (the third pass): the hull, and a
             // rig for each sail level and each step of fill, turned about the

@@ -103,6 +103,13 @@ ToolUse Survival::hand() const {
     return s.empty() ? ToolUse::None : (*table_)[s.item].use;
 }
 
+void Survival::sleep_until(double wake_s) {
+    if (wake_s > clock_) set_game_seconds(wake_s);
+    if (!dead_) health_ = max_health();
+    regen_timer_ = 0.0f;
+    airborne_ = false;
+}
+
 int Survival::day() const { return int(clock_ / kDay) + 1; }
 float Survival::hour() const { return float(std::fmod(clock_, kDay) / 3600.0); }
 float Survival::clock_rate() const { return float(kDay / double(table_->day_length_s)); }

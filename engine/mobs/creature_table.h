@@ -172,6 +172,10 @@ struct ZoneTuning {
     float active_m = 128.0f;   // a zone whose centre is this near the player wakes
     float release_m = 160.0f;  // ... and freezes again past this (hysteresis)
     int   max_drawn = 31;      // bodies drawn, nearest first
+    // Nothing spawns within this of an INTERACTABLE piece (a workbench, a
+    // bed, a campfire, a spit -- PieceDef::interactable), so a camp is safe
+    // ground. And no one sleeps with a hostile creature this near their bed.
+    float clear_of_build_m = 20.0f;
 };
 
 class CreatureTable {

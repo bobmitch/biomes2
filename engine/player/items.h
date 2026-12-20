@@ -289,6 +289,12 @@ public:
     // seconds before sunrise (05:08) at a 30-minute day: one game hour is
     // 75 real seconds, so a start hour is a short wait, not a long one.
     float start_hour = 14.0f;
+    // SLEEP (the `clock` block's `sleep_wake_hour`, `sleep_latest_hour`): a
+    // claimed bed may be slept in from sundown until `sleep_latest_hour`
+    // (no naps -- only a night's sleep), and the sleeper wakes at
+    // `sleep_wake_hour` with their health full.
+    float sleep_wake_hour = 6.0f;
+    float sleep_latest_hour = 3.0f;
     std::vector<StartItem> start;
     // The closed list of capabilities (items.json `capabilities`): an item's
     // `grants` and an ore's `needs` must name one. id -> what it means.

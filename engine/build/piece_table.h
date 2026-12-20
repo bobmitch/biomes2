@@ -497,6 +497,12 @@ struct PieceDef {
         return -1;
     }
     StationDef station;
+    // Something the player USES (E or a station): a workbench, a bed, a
+    // campfire, a spit. Derived by the loader from the blocks above (a
+    // station, `bed`, `fuel`, `cook`); pieces.json's `"interactable"`
+    // overrides. Creatures do not spawn near one (creatures.json
+    // `zones.clear_of_build_m`).
+    bool interactable = false;
     // A RAFT (ADR-023): how it sails, which sail level this type draws
     // (0 stowed .. 3 full), and the types drawing each level. The loader
     // derives `id@1` .. `id@3` from the row; they have no recipe and are

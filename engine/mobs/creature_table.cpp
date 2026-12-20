@@ -184,6 +184,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (z.has("active_m")) zones.active_m = float(z.number("active_m"));
             if (z.has("release_m")) zones.release_m = float(z.number("release_m"));
             if (z.has("max_drawn")) zones.max_drawn = int(z.number("max_drawn"));
+            if (z.has("clear_of_build_m")) zones.clear_of_build_m = float(z.number("clear_of_build_m"));
+            if (zones.clear_of_build_m < 0.0f) throw std::runtime_error("zones: clear_of_build_m >= 0");
             if (zones.size_m < 8.0f || zones.active_m <= 0.0f || zones.release_m < zones.active_m)
                 throw std::runtime_error("zones: size_m >= 8, active_m > 0, release_m >= active_m");
         }

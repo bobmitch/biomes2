@@ -181,6 +181,10 @@ struct PlayerView {
     // the last one went: a grave was left, and they woke in their bed.
     int deaths = 0;
     bool death_grave = false, death_bed = false;
+    // SLEEP in a claimed bed: how dark the screen is (0 awake, 1 asleep;
+    // the engine fades it down and up), and the day they wake on.
+    float sleep = 0.0f;
+    int sleep_day = 0;
     // BREATH (seconds left, and the most there can be) and the CAPABILITIES
     // held (ADR-015 decision 0): what Gifts this character carries.
     float breath = 0.0f, max_breath = 0.0f;

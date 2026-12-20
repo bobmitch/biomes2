@@ -27,6 +27,7 @@ require("map")          -- M: the full map (ADR-016)
 require("menu")
 require("mainmenu")     -- what a window opens on: characters, worlds, play
 require("death")
+require("sleep")       -- a night in a claimed bed, faded by the engine
 require("dialogue")    -- what is said to the player (ADR-022)
 require("tuning")
 require("profile")     -- F2: where a frame goes
@@ -50,6 +51,8 @@ function game.on_key(name)
 		if name == "escape" then death.close() end
 		return true
 	end
+	-- Asleep, nothing is the player's to do: the engine wakes them.
+	if sleep.is_open() then return true end
 	if name == "escape" then
 		if map.is_open() then map.close()
 		elseif build.is_open() then build.close()
@@ -124,6 +127,7 @@ function game.on_update(dt)
 	menu.update()
 	mainmenu.update()
 	death.update(dt)
+	sleep.update()
 	if menu.is_open() and inventory.is_open() then inventory.close(false) end
 	if menu.is_open() and journal.is_open() then journal.close(false) end
 	if menu.is_open() and build.is_open() then build.close(false) end
@@ -132,7 +136,7 @@ function game.on_update(dt)
 	journal.update()
 	build.update()
 	-- The minimap shows whenever nothing covers the play view.
-	local front = mainmenu.is_open() or death.is_open()
+	local front = mainmenu.is_open() or death.is_open() or sleep.is_open()
 	map.update(not (front or menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()))
 	-- The HUD would draw over the map's chrome; the map has the player.
 	hud.update(front or menu.is_open() or map.is_open())
@@ -148,6 +152,7 @@ map.init(ctx)
 if not menu.init(ctx) then error("the pause menu did not load") end
 if not mainmenu.init(ctx) then error("the main menu did not load") end
 death.init(ctx)
+sleep.init(ctx)
 dialogue.init(ctx)
 tuning.init(ctx)
 profile.init(ctx)

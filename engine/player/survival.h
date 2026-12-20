@@ -238,6 +238,10 @@ public:
     double game_seconds() const { return clock_; }
     void   set_game_seconds(double s) { clock_ = s < 0.0 ? 0.0 : s; }
     void   advance_clock(double game_s) { set_game_seconds(clock_ + game_s); }
+    // A NIGHT'S SLEEP: the clock to `wake_s` and the health to its maximum.
+    // The foods are untouched -- they run down in seconds of play, not on
+    // the clock, so a night asleep costs none of them.
+    void   sleep_until(double wake_s);
     int    day() const;      // 1, 2, ...
     float  hour() const;     // 0..24
     float  clock_rate() const;   // game seconds a second of play
