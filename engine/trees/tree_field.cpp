@@ -24,6 +24,31 @@ void tree_standing_rotation(const worldgen::TreeInstance& t, float q[4]) {
     q[3] = lw * cy;
 }
 
+// The ground's slope round a tree's base, from the 2.5D height a metre either
+// way: about where the root flare meets the ground. The trunk stands on the
+// real surface at its centre (layer 8's bisection); the flare reaches a metre
+// or more out, and on a slope its downhill side and its roots came out of the
+// ground. Presentation only -- the engine's, never the hash's.
+static void slope_at(const WorldGpu* w, float x, float z, float out[2]) {
+    const float d = 1.0f;
+    const worldgen::WorldParams& wp = w->params();
+    auto h = [&](float px, float pz) {
+        return worldgen::terrain_height(w->world(), wp, w->table(), px, pz, std::sqrt(px * px + pz * pz) / wp.radius);
+    };
+    const float hx0 = h(x - d, z), hx1 = h(x + d, z), hz0 = h(x, z - d), hz1 = h(x, z + d);
+    // Capped: past 1.5 the ground is a cliff the 2.5D height draws as a
+    // step, and a flare bent that far would hang off it.
+    const float cap = 1.5f;
+    out[0] = (std::max)(-cap, (std::min)(cap, 0.5f * (hx1 - hx0) / d));
+    out[1] = (std::max)(-cap, (std::min)(cap, 0.5f * (hz1 - hz0) / d));
+}
+
+void TreeField::ground_slope(uint32_t id, float x, float z, float out[2]) const {
+    out[0] = out[1] = 0.0f;
+    if (!world_ || bases_.count(id)) return;
+    slope_at(world_, x, z, out);
+}
+
 TreeField::TreeField() {}
 TreeField::~TreeField() { shutdown(); }
 
@@ -67,6 +92,8 @@ void TreeField::worker() {
         const int n = kTreeTileCells;
         worldgen::trees_in_cells(world_->world(), world_->params(), world_->table(),
                                  k.x * n, k.z * n, k.x * n + n, k.z * n + n, t.trees);
+        t.slope.resize(t.trees.size() * 2);
+        for (size_t i = 0; i < t.trees.size(); ++i) slope_at(world_, t.trees[i].x, t.trees[i].z, &t.slope[2 * i]);
         QueryPerformanceCounter(&t1);
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -155,15 +182,20 @@ void TreeField::set_felled(uint32_t id, bool felled) {
 
 void TreeField::rebuild() {
     standing_.clear();
+    standing_slope_.clear();
     for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
         const std::vector<worldgen::TreeInstance>& ts = it->second.trees;
+        const std::vector<float>& sl = it->second.slope;
         for (size_t i = 0; i < ts.size(); ++i) {
             if (felled_.count(ts[i].id)) continue;
             standing_.push_back(ts[i]);
+            float gx = sl[2 * i], gz = sl[2 * i + 1];
             if (!bases_.empty()) {
                 std::unordered_map<uint32_t, float>::const_iterator b = bases_.find(ts[i].id);
-                if (b != bases_.end()) standing_.back().y = b->second;
+                if (b != bases_.end()) { standing_.back().y = b->second; gx = gz = 0.0f; }
             }
+            standing_slope_.push_back(gx);
+            standing_slope_.push_back(gz);
         }
     }
     bases_dirty_ = false;

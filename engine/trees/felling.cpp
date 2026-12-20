@@ -444,6 +444,7 @@ void TreeFelling::publish() {
         g.mode = tree_mode(kTreeStump);
         g.hit_time = -100.0f;
         g.id = s.id;
+        g.axis_hi[0] = s.slope[0]; g.axis_hi[1] = s.slope[1];
         extra.push_back(g);
     }
     for (std::unordered_map<uint64_t, Piece>::const_iterator it = pieces_.begin(); it != pieces_.end(); ++it) {
@@ -754,6 +755,9 @@ TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, 
     for (int k = 0; k < 4; ++k) st.rot[k] = stand_rot[k];
     st.r = r;
     st.top = kCutHeight * s;
+    // The stump keeps the standing tree's bent flare, or it would jump the
+    // moment the tree came down.
+    if (!no_flare_bend()) renderer_->tree_field().ground_slope(id, base[0], base[2], st.slope);
     // Uprooted (a blast): nothing is left standing in the ground, which is
     // about to be dug out from under where a stump would be.
     if (!uprooted && !stumps_.count(id)) {
@@ -1806,6 +1810,7 @@ bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, 
         const TreeModel& m = tr.model(s.model / kTreeVariants, s.model % kTreeVariants);
         s.r = m.trunk_radius * s.scale * 0.85f;
         s.top = kCutHeight * s.scale;
+        if (!no_flare_bend()) renderer_->tree_field().ground_slope(s.id, s.base[0], s.base[2], s.slope);
         renderer_->tree_field().set_felled(s.id, true);
         damage_.erase(s.id);
         std::unordered_map<uint32_t, uint32_t>::iterator c = colliders_.find(s.id);

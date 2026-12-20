@@ -2342,6 +2342,24 @@ archetypes.json `shape.roots`: beech 1.5, oak 1.3, willow 1.1, maple and
 spruce 1.0, fir, alder and snag 0.9, pine 0.8, birch 0.5, scrub 0.
 Presentation only (validate's golden hashes unchanged); walking cost within
 noise. The flare is bark, in the casters like the trunk.
+**On a slope the flare is BENT onto the ground** (2026-12-19, trees.hlsl
+`flare_bend`). A tree stands on the real surface at its centre, and the
+flare reaches a metre or more out and only 0.6 m under, so on a slope its
+downhill side and roots stood in the air. The tree field's workers take each
+tree's ground slope from four 2.5D heights a metre round it (`TreeField::
+ground_slope`, capped at 1.5; zero for a tree settled into dug ground) and it
+rides in the instance's `axis_hi`, unused by a standing tree or a stump;
+everything below the cut (`kCutHeight`) is lifted onto that plane -- fully at
+and under the ground, fading to nothing at the cut, so a stump and the log
+cut from it still meet -- with a little extra drop by distance out
+(`kFlareSink` 0.25) for a convex slope. The NORMAL goes through the same
+map's Jacobian: unturned, a buttress stretched down a 0.7 slope shaded as a
+pale flat slab. A stump keeps its tree's slope. Worked out from the rest
+position, so the prepass, every shadow pass and both frames of a motion
+vector agree. No seed, hash or collider moves; `BIOMES_NO_FLARE_BEND=1` is
+the A/B. Every shot report now prints each nearby tree's ground slope and
+the steepest big rooted tree within 300 m, which is how to find a subject
+(seed 0: an oak at (365.8, 43.0, 443.0) on a 0.72 slope).
 
 **Distant leaf cards are solid clusters, not a halftone.** Once a card is
 too small for its leaves (`blur * 6`, ~30 m on), its coverage used to be

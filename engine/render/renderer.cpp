@@ -4239,10 +4239,13 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         const char* e = std::getenv("BIOMES_TREE_SPECIES");
         return e ? std::atoi(e) : -1;
     }();
+    const std::vector<float>& slope = tree_field_.standing_slope();
     for (size_t i = 0; i < st.size(); ++i) {
         const worldgen::TreeInstance& t = st[i];
         TreeGpuInstance g = {};
         g.pos[0] = t.x; g.pos[1] = t.y; g.pos[2] = t.z;
+        // The ground's slope round its base: the root flare is bent onto it.
+        if (!no_flare_bend()) { g.axis_hi[0] = slope[2 * i]; g.axis_hi[1] = slope[2 * i + 1]; }
         const uint32_t sp = draw_as >= 0 && draw_as < trees_.species_count() ? uint32_t(draw_as) : t.species;
         g.scale = t.height / trees_.look(sp).nominal_height;
         tree_standing_rotation(t, g.rot);

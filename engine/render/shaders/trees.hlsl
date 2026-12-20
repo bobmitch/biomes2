@@ -384,6 +384,45 @@ float3 tree_vertex_offset(float3 p, TreeVertex v, TreeInstance inst, ModelInfo m
     return float3(0.0f, 0.0f, 0.0f);
 }
 
+// THE ROOT FLARE FOLLOWS THE GROUND. A tree stands on the real surface at
+// its trunk's centre, and its flare reaches a metre or more out and only
+// 0.6 m under: on a slope its downhill side and its roots stood out of the
+// ground. A standing tree and a stump carry the ground's slope round their
+// base (axis_hi, TreeField::ground_slope), and everything below the cut
+// moves vertically onto that plane -- fully at and under the ground, fading
+// to nothing at the cut, so a stump and the log cut from it still meet. A
+// little extra drop with distance out (kFlareSink) covers a convex slope,
+// which falls away faster than its plane. Worked out from the REST position,
+// so it is the same in every pass and both frames of a motion vector.
+static const float kFlareTop  = 0.55f;   // kCutHeight (tree_mesh.h), model metres
+static const float kFlareSink = 0.25f;
+// x: the world-space lift; yzw: its gradient in world space, which turns the
+// normal (a buttress stretched down a slope faces the slope, not the sky it
+// faced before; unturned, it shaded as a pale flat slab).
+float4 flare_bend(TreeInstance inst, uint kind, float3 p_rest) {
+    if ((kind != 0u && kind != 2u) || p_rest.y >= kFlareTop) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float2 g = inst.axis_hi;
+    const float gl = length(g);
+    if (gl <= 0.0f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float2 d = qrot(inst.rot, p_rest * inst.scale).xz;
+    const float dl = length(d);
+    const float t = saturate(p_rest.y / kFlareTop);
+    const float w = 1.0f - t * t * (3.0f - 2.0f * t);
+    const float f = dot(g, d) - kFlareSink * gl * dl;
+    const float2 df = g - kFlareSink * gl * (dl > 1e-4f ? d / dl : float2(0.0f, 0.0f));
+    // dw/dy in world metres: the smoothstep's slope over the model's height,
+    // through the scale (a lean of three degrees is ignored).
+    const float dw = p_rest.y > 0.0f ? -6.0f * t * (1.0f - t) / (kFlareTop * max(inst.scale, 0.05f)) : 0.0f;
+    return float4(w * f, w * df.x, dw * f, w * df.y);
+}
+// The normal through the bend y' = y + b(x, y, z): n' = J^-T n, which for a
+// lift along y alone is n - grad b * n.y / (1 + db/dy).
+float3 flare_normal(float3 n, float4 bend) {
+    if (bend.x == 0.0f && bend.y == 0.0f && bend.w == 0.0f) return n;
+    const float3 gb = bend.yzw;
+    return normalize(n - gb * (n.y / max(1.0f + gb.y, 0.1f)));
+}
+
 // `lit`: the camera's pass, which reads the canopy map; the shadow passes
 // bind other constants where the map's would be and need no sky.
 MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
@@ -426,11 +465,12 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
     const float3 p_rest = p;
     p += tree_vertex_offset(p_rest, v, inst, mi, lk, kind, foliage, time, wind_v, wind_drift);
 
-    const float3 world = inst.pos + qrot(inst.rot, p * inst.scale);
+    const float4 bend = flare_bend(inst, kind, p_rest);
+    const float3 world = inst.pos + qrot(inst.rot, p * inst.scale) + float3(0.0f, bend.x, 0.0f);
     MeshOut o;
     o.clip = mul(float4(world, 1.0f), view_proj);
     o.world = world;
-    o.nrm = qrot(inst.rot, v.nrm);
+    o.nrm = flare_normal(qrot(inst.rot, v.nrm), bend);
     o.uv = v.uv;
     o.ao = v.ao;
     o.kind = v.kind + (v.kind > 1.5f && v.kind < 2.5f ? 0.25f * lk.needle : 0.0f);
@@ -458,7 +498,7 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
         if (motion_on()) {
             const float3 pp = p_rest + tree_vertex_offset(p_rest, v, inst, mi, lk, kind, foliage, prev_time,
                                                           prev_wind_v, prev_wind_drift);
-            const float3 was = inst.prev_pos + qrot(inst.prev_rot, pp * inst.scale);
+            const float3 was = inst.prev_pos + qrot(inst.prev_rot, pp * inst.scale) + float3(0.0f, bend.x, 0.0f);
             o.mv_now = motion_clip_now(world - cam_pos);
             o.mv_prev = motion_clip_prev(was - cam_pos);
         }

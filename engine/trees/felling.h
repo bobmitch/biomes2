@@ -435,6 +435,7 @@ private:
         float    base[3] = {0, 0, 0};
         float    rot[4] = {0, 0, 0, 1};
         float    r = 0.0f, top = 0.0f;
+        float    slope[2] = {0, 0};   // the ground's, for the flare (TreeField::ground_slope)
         uint32_t body = 0;
     };
 

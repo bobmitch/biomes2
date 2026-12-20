@@ -857,11 +857,36 @@ void write_rock_report(FILE* f, float x, float z, bool probe) {
                           [](const std::pair<float, const worldgen::TreeInstance*>& a,
                              const std::pair<float, const worldgen::TreeInstance*>& b) { return a.first < b.first; });
         const std::vector<worldgen::TreeSpecies>& sp = g_renderer.world().table().trees.species;
+        const std::vector<worldgen::TreeInstance>& st = g_renderer.tree_field().standing();
+        const std::vector<float>& sl = g_renderer.tree_field().standing_slope();
+        auto slope_of = [&](const worldgen::TreeInstance* t) {
+            const size_t i = size_t(t - st.data());
+            return i < st.size() && 2 * i + 1 < sl.size() ? std::sqrt(sl[2 * i] * sl[2 * i] + sl[2 * i + 1] * sl[2 * i + 1])
+                                                          : 0.0f;
+        };
         for (size_t i = 0; i < k; ++i) {
             const worldgen::TreeInstance& t = *close[i].second;
-            std::fprintf(f, "  tree %s (variant %u): (%.1f, %.1f, %.1f) %.1f m tall, %.0f m away\n",
+            std::fprintf(f, "  tree %s (variant %u): (%.1f, %.1f, %.1f) %.1f m tall, %.0f m away, ground slope %.2f\n",
                          t.species < sp.size() ? sp[t.species].name.c_str() : "?", unsigned(t.variant % 4u),
-                         t.x, t.y, t.z, t.height, std::sqrt(close[i].first));
+                         t.x, t.y, t.z, t.height, std::sqrt(close[i].first), slope_of(&t));
+        }
+        // And the tallest-and-steepest within 300 m: the subject for a look at
+        // the root flare bent onto a hillside (trees.hlsl's flare_bend).
+        const worldgen::TreeInstance* best = nullptr;
+        float best_s = 0.0f, best_score = 0.0f;
+        for (size_t i = 0; i < close.size(); ++i) {
+            if (close[i].first > 300.0f * 300.0f || close[i].second->height < 10.0f) continue;
+            // Scored by how far the flare reaches down the slope: slope x size
+            // x the species' roots (a birch has almost none, a beech the most).
+            const float s = slope_of(close[i].second);
+            const float score = s * close[i].second->height * g_renderer.trees().look(close[i].second->species).roots;
+            if (score > best_score) { best_score = score; best_s = s; best = close[i].second; }
+        }
+        if (best) {
+            const size_t bi = size_t(best - st.data());
+            std::fprintf(f, "  steepest big rooted tree: %s (%.1f, %.1f, %.1f) %.1f m tall, ground slope %.2f (dh/dx %.2f, dh/dz %.2f)\n",
+                         best->species < sp.size() ? sp[best->species].name.c_str() : "?",
+                         best->x, best->y, best->z, best->height, best_s, sl[2 * bi], sl[2 * bi + 1]);
         }
     }
     const std::vector<worldgen::RockInstance>& rs = g_renderer.rock_field().rocks();

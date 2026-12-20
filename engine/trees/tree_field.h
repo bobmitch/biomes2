@@ -18,6 +18,7 @@
 #include "worldgen/world.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -65,6 +66,10 @@ struct TreeGpuInstance {
     float    axis_hi[2]; //     each end: it wanders, so a disc on the model's
                          //     axis would sit off the opening by a third of a
                          //     radius at the top of a tall trunk.
+                         // A STANDING tree or a STUMP (no end discs) carries
+                         // the GROUND'S SLOPE here instead, dh/dx and dh/dz
+                         // round its base (TreeField::ground_slope): the
+                         // vertex shader bends the root flare onto it.
     // MOTION VECTORS (motion.hlsli): where it stood LAST frame. A standing
     // tree's is its own (only its sway moves, and the shader works that out
     // from the wind last frame); a felled thing's is what the renderer
@@ -95,6 +100,12 @@ public:
     // Every standing tree resident, minus the felled ones. Valid until the
     // next update that returns true.
     const std::vector<worldgen::TreeInstance>& standing() const { return standing_; }
+    // The ground's slope round each standing tree (dh/dx, dh/dz), two floats
+    // per entry of standing(), in the same order; zero for a tree that has
+    // settled into dug ground, where the generated slope says nothing.
+    const std::vector<float>& standing_slope() const { return standing_slope_; }
+    // The same for one tree, worked out now (a stump when it is cut or loaded).
+    void ground_slope(uint32_t id, float x, float z, float out[2]) const;
     unsigned long long version() const { return version_; }
 
     // Felled trees no longer stand; the renderer and physics carry them as
@@ -132,6 +143,7 @@ private:
     };
     struct Tile {
         std::vector<worldgen::TreeInstance> trees;
+        std::vector<float> slope;   // two per tree: dh/dx, dh/dz
     };
 
     void worker();
@@ -143,6 +155,7 @@ private:
     std::unordered_map<uint32_t, float> bases_;
     bool bases_dirty_ = false;
     std::vector<worldgen::TreeInstance> standing_;
+    std::vector<float> standing_slope_;
     unsigned long long version_ = 0;
     bool dirty_ = false;
     bool settled_ = false;
@@ -161,6 +174,12 @@ private:
     double gen_ms_total_ = 0.0;
     unsigned long long tiles_generated_ = 0;
 };
+
+// BIOMES_NO_FLARE_BEND=1: leave every root flare unbent (the A/B).
+inline bool no_flare_bend() {
+    static const bool off = [] { const char* e = std::getenv("BIOMES_NO_FLARE_BEND"); return e && e[0] == '1'; }();
+    return off;
+}
 
 // The rotation a standing tree is drawn with: its yaw, and a lean of up to
 // 3 degrees in a direction of its own. Presentation; sin and cos are fine.
