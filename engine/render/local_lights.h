@@ -145,5 +145,11 @@ static const uint32_t kMaxBodyFacesPerFrame = 12;
 // The carried torch's flame sits just over the fist: nothing of the body
 // within this many metres of it casts, or the hand would black it out.
 static const float    kTorchBodyClear   = 0.4f;
+// Every flickering light's flame is drawn as FLAME CARDS (docs/adr-025,
+// Particles::FlameCard), never as particles: one card under this many
+// lumens (a carried torch, a candle), a cluster of five at or over it (a
+// campfire). Within kFlameCardReach metres of the eye, nearest first.
+static const float    kFlameClusterLumens = 1000.0f;
+static const float    kFlameCardReach = 150.0f;
 
 }  // namespace engine

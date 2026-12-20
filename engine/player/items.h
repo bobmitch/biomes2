@@ -122,6 +122,46 @@ struct ToolStats {
     float dig_xp = 0.25f;
 };
 
+// HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
+// numbers engine/character/held_item.cpp builds its mesh from, in the grip
+// socket's frame -- metres, +Y up the handle from the middle of the fist, +Z
+// the way an edge faces. A material is one of a closed list (kHeldMaterials)
+// and picks a shading class; a colour is sRGB as typed. Not loaded: nothing
+// is drawn in the hand.
+enum HeldHead { kHeadNone, kHeadAxe, kHeadPick, kHeadKnob, kHeadPoint, kHeadBlade, kHeadHammer, kHeadTorch };
+const char* held_head_name(int head);
+enum HeldMaterial { kMatWood, kMatStone, kMatCopper, kMatHorn, kMatLeather, kMatEmbers, kMatMetal, kHeldMaterials };
+const char* held_material_name(int m);
+struct HeldPart {
+    int   material = kMatWood;
+    float colour[3] = {0.54f, 0.36f, 0.19f};
+};
+struct HeldShape {
+    bool  has = false;
+    // The handle: butt_m below the fist to length_m above it, radius_m at the
+    // fist, `taper` of that at the top.
+    float length_m = 0.55f, butt_m = 0.12f, radius_m = 0.016f, taper = 0.85f;
+    HeldPart haft;
+    // The head: a kind, where its middle sits up the handle (at_m), and its
+    // size -- length_m how far it reaches (out from the handle, or on up
+    // past its top for a point, blade, knob or torch), width_m across that,
+    // thick_m through it. curve_m bends a pick's point down at its tip;
+    // back_m is a pick's second point, or an axe's poll, on the -Z side.
+    int   head = kHeadNone;
+    float at_m = 0.5f, head_length_m = 0.12f, width_m = 0.1f, thick_m = 0.03f, curve_m = 0.0f, back_m = 0.0f;
+    HeldPart head_part;
+    // Bindings round the handle: a lashing at the head, a grip.
+    struct Wrap { float at_m = 0.0f, length_m = 0.06f; HeldPart part; };
+    std::vector<Wrap> wraps;
+    // How the right ARM carries it at rest: a clip of the animation library
+    // blended over the right arm by `hold_weight` while it is in hand -- the
+    // torch is held up before the body on Pistol_Idle_Loop's arm, whose fist
+    // is thumb-up so the handle stands upright. Empty: the arm as the clips
+    // have it.
+    std::string hold_anim;
+    float hold_weight = 1.0f;
+};
+
 struct ItemDef {
     std::string id;            // stable: saves and the forage table name items by it
     std::string name;
@@ -141,6 +181,7 @@ struct ItemDef {
     FoodStats food;
     ToolStats tool;
     WearStats wear;
+    HeldShape held;
     std::vector<IconShape> icon;
     // A CLUE (ADR-016 decision 3): holding it reveals a site of `clue_kind`
     // on the map, picked by `clue_pick` -- "seeded" (by the world and this

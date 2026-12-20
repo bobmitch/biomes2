@@ -1,7 +1,9 @@
 #include "engine/player/items.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace engine {
@@ -95,7 +97,105 @@ IconShape parse_shape(const jsonlite::Value& v) {
     return s;
 }
 
+// ADR-025: an item's `held` block. A closed set of keys at every level -- a
+// typo would otherwise draw a tool the wrong size and nobody would be told.
+void held_keys(const jsonlite::Value& v, const std::string& who, std::initializer_list<const char*> ok) {
+    for (const auto& kv : v.obj) {
+        if (!kv.first.empty() && kv.first[0] == '_') continue;
+        bool known = false;
+        for (const char* k : ok) known = known || kv.first == k;
+        if (!known) throw std::runtime_error(who + ": unknown key '" + kv.first + "'");
+    }
+}
+
+void parse_held_part(const jsonlite::Value& v, const std::string& who, HeldPart& out) {
+    if (v.has("material")) {
+        const std::string m = v.string("material");
+        out.material = -1;
+        for (int k = 0; k < kHeldMaterials; ++k) if (m == held_material_name(k)) out.material = k;
+        if (out.material < 0)
+            throw std::runtime_error(who + ": material '" + m +
+                                     "' is not wood, stone, copper, horn, leather, embers or metal");
+    }
+    if (v.has("colour")) {
+        float c[4];
+        parse_colour(v.string("colour"), c);
+        for (int k = 0; k < 3; ++k) out.colour[k] = c[k];
+    }
+}
+
+void parse_held(const jsonlite::Value& v, const std::string& id, HeldShape& h) {
+    const std::string who = id + ": held";
+    held_keys(v, who, {"haft", "head", "wraps", "hold_anim", "hold_weight"});
+    h.has = true;
+    if (v.has("hold_anim")) h.hold_anim = v.string("hold_anim");
+    if (v.has("hold_weight")) h.hold_weight = float(v.number("hold_weight"));
+    if (h.hold_weight < 0.0f || h.hold_weight > 1.0f) throw std::runtime_error(who + ": hold_weight is 0..1");
+    auto num = [&](const jsonlite::Value& o, const char* k, float& f) { if (o.has(k)) f = float(o.number(k)); };
+    if (v.has("haft")) {
+        const jsonlite::Value& a = v.at("haft");
+        held_keys(a, who + ".haft", {"length_m", "butt_m", "radius_m", "taper", "material", "colour"});
+        num(a, "length_m", h.length_m);
+        num(a, "butt_m", h.butt_m);
+        num(a, "radius_m", h.radius_m);
+        num(a, "taper", h.taper);
+        parse_held_part(a, who + ".haft", h.haft);
+    }
+    if (h.length_m <= 0.02f || h.length_m > 2.5f || h.butt_m < 0.0f || h.butt_m > 1.0f || h.radius_m < 0.004f ||
+        h.radius_m > 0.05f || h.taper < 0.2f || h.taper > 2.0f)
+        throw std::runtime_error(who + ".haft: length_m 0.02..2.5, butt_m 0..1, radius_m 0.004..0.05, taper 0.2..2");
+    if (v.has("head")) {
+        const jsonlite::Value& a = v.at("head");
+        held_keys(a, who + ".head", {"kind", "at_m", "length_m", "width_m", "thick_m", "curve_m", "back_m",
+                                     "material", "colour"});
+        const std::string k = a.string("kind");
+        h.head = -1;
+        for (int i = kHeadNone; i <= kHeadTorch; ++i) if (k == held_head_name(i)) h.head = i;
+        if (h.head < 0)
+            throw std::runtime_error(who + ".head: kind '" + k +
+                                     "' is not none, axe, pick, knob, point, blade, hammer or torch");
+        h.at_m = h.length_m;
+        num(a, "at_m", h.at_m);
+        num(a, "length_m", h.head_length_m);
+        num(a, "width_m", h.width_m);
+        num(a, "thick_m", h.thick_m);
+        num(a, "curve_m", h.curve_m);
+        num(a, "back_m", h.back_m);
+        parse_held_part(a, who + ".head", h.head_part);
+        if (h.at_m < -h.butt_m || h.at_m > h.length_m + 0.5f || h.head_length_m <= 0.0f || h.head_length_m > 1.5f ||
+            h.width_m <= 0.0f || h.width_m > 0.6f || h.thick_m <= 0.0f || h.thick_m > 0.3f || h.back_m < 0.0f ||
+            h.back_m > 0.6f || std::fabs(h.curve_m) > 0.3f)
+            throw std::runtime_error(who + ".head: at_m on the handle, length_m 0..1.5, width_m 0..0.6, "
+                                     "thick_m 0..0.3, back_m 0..0.6, |curve_m| <= 0.3");
+    }
+    if (v.has("wraps")) {
+        const jsonlite::Array& ws = v.array("wraps");
+        for (size_t i = 0; i < ws.size(); ++i) {
+            held_keys(ws[i], who + ".wraps", {"at_m", "length_m", "material", "colour"});
+            HeldShape::Wrap w;
+            w.part.material = kMatLeather;
+            w.part.colour[0] = 0.42f; w.part.colour[1] = 0.29f; w.part.colour[2] = 0.18f;
+            num(ws[i], "at_m", w.at_m);
+            num(ws[i], "length_m", w.length_m);
+            parse_held_part(ws[i], who + ".wraps", w.part);
+            if (w.length_m <= 0.0f || w.at_m < -h.butt_m || w.at_m > h.length_m)
+                throw std::runtime_error(who + ".wraps: length_m > 0, at_m on the handle");
+            h.wraps.push_back(w);
+        }
+    }
+}
+
 }  // namespace
+
+const char* held_head_name(int head) {
+    static const char* k[] = {"none", "axe", "pick", "knob", "point", "blade", "hammer", "torch"};
+    return head >= 0 && head <= kHeadTorch ? k[head] : "";
+}
+
+const char* held_material_name(int m) {
+    static const char* k[] = {"wood", "stone", "copper", "horn", "leather", "embers", "metal"};
+    return m >= 0 && m < kHeldMaterials ? k[m] : "";
+}
 
 IconShape parse_icon_shape(const jsonlite::Value& v) { return parse_shape(v); }
 
@@ -341,6 +441,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 d.stack = 1;
                 if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
             }
+            if (e.has("held")) parse_held(e.at("held"), d.id, d.held);
             if (e.has("clue")) {
                 const jsonlite::Value& c = e.at("clue");
                 d.clue_kind = c.string("kind");

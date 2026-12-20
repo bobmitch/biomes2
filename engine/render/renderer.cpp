@@ -2703,6 +2703,119 @@ float Renderer::flame_draught(const float p[3], uint32_t id) const {
     return 1.0f + (k > kFlameWindMax ? kFlameWindMax : k);
 }
 
+// THE FLAMES (docs/adr-025, "The flame"): drawn as procedural FLAME CARDS,
+// never as a column of particles. One card each for the carried torch (at
+// its drawn head) and every flickering light under kFlameClusterLumens (a
+// candle); a fire over it -- a campfire -- is a CLUSTER of five over its bed,
+// a tall one in the middle and four lower round it, each its own flame, so
+// the fire has depth from every side and breaks into tongues as one. Sizes
+// follow the light's own lumens (a candle's 1.2 cm by 3.4, a torch's 17 by
+// 35, a campfire's middle 34 by 85); a big flame flickers more slowly, as
+// real ones do (about 1 / sqrt of its size). Every card leans with the
+// draught at its light, and a carried one trails behind the way it moves.
+std::vector<Particles::FlameCard> Renderer::build_flame_cards(const ViewConstants& view) {
+    std::vector<Particles::FlameCard> out;
+    const float t = std::fmod(view.time, 512.0f);
+    // The lean is the light's, so a cluster leans as one.
+    auto lean_of = [&](const LocalLight& L, const float vel[3], float lean[3]) {
+        const float dr = flame_draught(L.pos, L.id);
+        float lx = weather_now_.wind_dir[0] * (dr - 1.0f) * 0.6f - vel[0] * 0.1f;
+        float lz = weather_now_.wind_dir[1] * (dr - 1.0f) * 0.6f - vel[2] * 0.1f;
+        const float ll = std::sqrt(lx * lx + lz * lz);
+        if (ll > 1.1f) { lx *= 1.1f / ll; lz *= 1.1f / ll; }
+        lean[0] = lx; lean[1] = 0.0f; lean[2] = lz;
+    };
+    auto card = [&](float x, float y, float z, float width, float height, const float lean[3],
+                    uint32_t key, float nits, float style) {
+        if (out.size() >= Particles::kMaxFlameCards) return;
+        Particles::FlameCard c = {};
+        c.base[0] = x; c.base[1] = y; c.base[2] = z;
+        c.width = width;
+        c.height = height;
+        for (int k = 0; k < 3; ++k) c.lean[k] = lean[k];
+        uint32_t h = key * 2654435761u + 0x9E3779B9u;
+        h ^= h >> 15;
+        c.seed = float(h & 0xFFFFu) * (100.0f / 65536.0f);
+        // A flame's flicker goes as about 1 / sqrt(its size): a torch's card
+        // (17 cm) is the reference, and only bigger ones are slowed.
+        const float slow = (std::min)(1.0f, std::sqrt(0.17f / (std::max)(width, 1e-3f)));
+        c.time = t * slow;
+        c.nits = nits;
+        c.style = style;
+        out.push_back(c);
+    };
+    auto add = [&](const LocalLight& L, const float vel[3]) {
+        const float lm = (std::max)(L.lumens, 1.0f);
+        float lean[3];
+        lean_of(L, vel, lean);
+        if (lm >= kFlameClusterLumens) {
+            // A campfire (1500 lm, its light 0.5-0.62 m over the ground):
+            // the flames stand on the embers among the logs.
+            const float s = (std::min)(1.6f, (std::max)(0.6f, std::sqrt(lm / 1500.0f)));
+            const float foot = L.pos[1] - 0.55f * s;
+            uint32_t r = L.id * 747796405u + 2891336453u;
+            auto rnd = [&]() {
+                r = r * 747796405u + 2891336453u;
+                const uint32_t w = ((r >> ((r >> 28u) + 4u)) ^ r) * 277803737u;
+                return float(((w >> 22u) ^ w) & 0xFFFFu) / 65535.0f;
+            };
+            card(L.pos[0], foot, L.pos[2], 0.5f * s, 1.05f * s, lean, L.id, 2.0f, -1.0f);
+            const float a0 = 6.2831853f * rnd();
+            for (int k = 0; k < 4; ++k) {
+                const float a = a0 + 6.2831853f * (float(k) + 0.3f * (rnd() - 0.5f)) / 4.0f;
+                const float rr = (0.12f + 0.08f * rnd()) * s;
+                const float w = (0.3f + 0.1f * rnd()) * s;
+                const float hgt = (0.6f + 0.3f * rnd()) * s;
+                card(L.pos[0] + rr * std::cos(a), foot - 0.02f * s, L.pos[2] + rr * std::sin(a), w, hgt,
+                     lean, L.id * 31u + uint32_t(k) + 1u, 1.6f, -1.0f);
+            }
+            return;
+        }
+        // A candle's flame is slim, 3:1; a torch's broad, 2:1, and it rises
+        // out of its burning head rather than standing on it.
+        const bool wick = lm < 60.0f;
+        const float width = 0.012f * std::pow(lm / 13.0f, 0.85f) * (wick ? 1.0f : 1.4f);
+        const float height = (wick ? 2.8f : 2.1f) * width;
+        card(L.pos[0], L.pos[1] - (wick ? 0.4f : 0.55f) * height, L.pos[2], width, height, lean, L.id,
+             wick ? 14.0f : 7.0f, wick ? 1.0f : 0.0f);
+    };
+    if (torch_on_ && torch_anchored_) {
+        LocalLight L = make_torch();
+        L.id = 0;
+        for (int k = 0; k < 3; ++k) L.pos[k] = torch_anchor_[k];
+        float vel[3] = {0, 0, 0};
+        const float dt = view.time - torch_prev_t_;
+        if (torch_prev_ok_ && dt > 1e-4f && dt < 0.25f)
+            for (int k = 0; k < 3; ++k) vel[k] = (torch_anchor_[k] - torch_prev_[k]) / dt;
+        if (dt != 0.0f || !torch_prev_ok_) {
+            for (int k = 0; k < 3; ++k) torch_prev_[k] = torch_anchor_[k];
+            torch_prev_t_ = view.time;
+            torch_prev_ok_ = true;
+        }
+        add(L, vel);
+    } else {
+        torch_prev_ok_ = false;
+    }
+    // The rest NEAREST FIRST, within kFlameCardReach: a camp of many fires
+    // runs out of cards at the far ones, which are a few pixels anyway.
+    std::vector<std::pair<float, const LocalLight*>> fires;
+    for (const LocalLight& L : lights_) {
+        if (L.flicker <= 0.0f) continue;
+        const float dx = L.pos[0] - view.cam_pos[0], dy = L.pos[1] - view.cam_pos[1],
+                    dz = L.pos[2] - view.cam_pos[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > kFlameCardReach * kFlameCardReach) continue;
+        fires.push_back({d2, &L});
+    }
+    std::sort(fires.begin(), fires.end(),
+              [](const std::pair<float, const LocalLight*>& a, const std::pair<float, const LocalLight*>& b) {
+                  return a.first < b.first;
+              });
+    const float none[3] = {0, 0, 0};
+    for (const auto& n : fires) add(*n.second, none);
+    return out;
+}
+
 float Renderer::flame_offset(const LocalLight& L, float t, float out[3]) const {
     const float dr = L.flicker > 0.0f ? flame_draught(L.pos, L.id) : 1.0f;
     flame_wander(t, L.id * 2654435761u + 29u, L.flicker, L.lumens, dr,
@@ -4456,7 +4569,7 @@ bool Renderer::create_post_targets(std::string& error) {
                                                           clear ? &cv : nullptr, IID_PPV_ARGS(&out)));
     };
     const float zero[4] = {0, 0, 0, 1};
-    const float sky[4] = {kSkyClearR, kSkyClearG, kSkyClearB, 1.0f};
+    const float sky[4] = {0.0f, 0.0f, 0.0f, kSkyClearA};
     const float motion_clear[4] = {scene_targets::kMotionStatic, 0.0f, 0.0f, 0.0f};
     const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
@@ -6145,10 +6258,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     {
         // The mesh does not cover the screen, so the sky is cleared rather
         // than drawn -- since L2 by the post chain, from the atmosphere. The
-        // ambient target is cleared to a MARKER (lighting_units.h) that
-        // capture()'s crack test compares against exactly and the composite
-        // reads the sea's coverage from.
-        const float sky[4] = {kSkyClearR, kSkyClearG, kSkyClearB, 1.0f};
+        // ambient target is cleared to a MARKER (lighting_units.h, in its
+        // alpha) that capture()'s crack test compares against exactly; its
+        // colour is black, so what an additive particle adds there is its glow.
+        const float sky[4] = {0.0f, 0.0f, 0.0f, kSkyClearA};
         const float none[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         const float zero4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         cmd_->ClearRenderTargetView(hdr[0], none, 0, nullptr);
@@ -6362,6 +6475,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         cmd_->SetGraphicsRoot32BitConstants(0, sizeof(MeshConstants) / 4, &mc, 0);
         cmd_->SetGraphicsRootConstantBufferView(3, shadow_cb_[frame_]->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(4, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        particles_.set_flame_cards(flame_cards_on_ ? build_flame_cards(view) : std::vector<Particles::FlameCard>());
         prof_.stat_begin(cmd_.Get(), "particles add");
         particles_.record_draw_additive(cmd_.Get());
         prof_.stat_end(cmd_.Get());
@@ -7434,9 +7548,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
                     const unsigned short* dp = drow_h + x * 4;
                     const unsigned short* ap = arow_h + x * 4;
                     const bool clear = d && dp[0] == 0 && dp[1] == 0 && dp[2] == 0 &&
-                                       half(ap[0]) == kSkyClearR &&
-                                       half(ap[1]) == kSkyClearG &&
-                                       half(ap[2]) == kSkyClearB;
+                                       half(ap[3]) == kSkyClearA && ap[0] == 0 && ap[1] == 0 && ap[2] == 0;
                     cracks_.undrawn += clear;
                     if (clear && cracks_.where.size() < 200) cracks_.where.push_back(std::make_pair(int(x), int(y)));
                 }

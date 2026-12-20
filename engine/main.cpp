@@ -200,9 +200,30 @@ engine::AnimLibrary g_anim_lib;   // the Universal Animation Library, retargeted
 // ADR-025: what the player holds, drawn in the hand -- the model the renderer
 // draws through the grip socket's record (-1: none built), and a flag that
 // holds something whatever is equipped (--pose-sheet --pose-held).
-int  g_held_model = -1;
-bool g_held_force = false;
-bool held_in_hand();   // after the survival layer, below
+// One model per item with a `held` block (items.json), by item index, -1
+// for none; rebuilt with the items on F12. g_held_force_item holds an item
+// whatever is equipped (--pose-held). Both functions are defined after the
+// survival layer, below.
+std::vector<int> g_held_models;
+// ... and, per item, where a TORCH's flame is on its mesh (x, y, z in the
+// socket's frame, and 1 for a torch head, 0 for anything else).
+std::vector<float> g_held_flame;
+int  g_held_force_item = -1;
+// ADR-025 phase 3: where the drawn torch's flame is this frame (the top of
+// its glowing head, a little over it), when one is drawn in the hand. The
+// carried light sits there, and the flame and spark emitters treat it as one
+// more fire (carried_fire).
+bool  g_torch_head_ok = false;
+float g_torch_head[3] = {0, 0, 0};
+const float kTorchFlameAbove = 0.15f;   // the light over the head top, m: the flames are thrown 0.15 m under it (flame_frame), so they start AT the top
+// The light carried in the hand as a fire: the renderer's torch, at the drawn
+// head. False when nothing is carried or no torch is drawn (first person).
+bool carried_fire(engine::LocalLight& out);
+int  held_item_now();   // the item in the right hand, -1 for empty hands
+// How the arm carries the item in hand (its held.hold_anim, null for none).
+const char* held_hold_anim(float& weight);
+bool held_in_hand();
+void build_held_models();
 // On foot: a jog by default, Shift sprints, Caps Lock (toggled) walks --
 // each near the speed its clip covers (5.4, 8.3 and 1.0 m/s), so the
 // stride a clip shows is the stride physics moves.
@@ -293,6 +314,7 @@ void update_character(float dt, float t, float vx, float vz) {
     in.torch = g_renderer.carried_torch();
     in.crouch = g_crouch || raft != nullptr;
     in.held = held_in_hand();
+    in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
     g_anim.update(in);
 }
@@ -399,6 +421,16 @@ double wall_s();
 // budget is a thousand, so spending it on fires over the horizon would
 // starve the one the player is standing at -- the trample map's rule
 // about whose trail matters, in a different coat.
+bool carried_fire(engine::LocalLight& out) {
+    if (!g_renderer.carried_torch() || !g_torch_head_ok) return false;
+    out = engine::make_torch();
+    // An id of its own for the emitters' hashes; the renderer's own torch is
+    // light 0, but nothing here is the renderer's light list.
+    out.id = 0x70C4u;
+    for (int k = 0; k < 3; ++k) out.pos[k] = g_torch_head[k];
+    return true;
+}
+
 void spark_frame(float dt) {
     static float acc = 0.0f;
     static unsigned tick = 0;
@@ -408,7 +440,12 @@ void spark_frame(float dt) {
     acc = 0.0f;
     ++tick;
     const float reach2 = 45.0f * 45.0f;
-    for (const engine::LocalLight& l : g_renderer.lights()) {
+    std::vector<engine::LocalLight> burning = g_renderer.lights();
+    {
+        engine::LocalLight t;
+        if (carried_fire(t)) burning.push_back(t);
+    }
+    for (const engine::LocalLight& l : burning) {
         // A FLAME, not every light. `flicker` is already the engine's own
         // word for it (0 steady, 1 a flame), so the cave mushrooms -- which
         // are local lights too, 4 lumens of steady blue -- do not throw
@@ -443,7 +480,11 @@ void spark_frame(float dt) {
         // time rather than a lump when the clock happens to line up.
         const unsigned h = (l.id * 2654435761u) ^ (tick * 40503u);
         if (float((h >> 8) & 0xffffu) * (1.0f / 65536.0f) < want - float(bursts)) ++bursts;
-        const float at[3] = {l.pos[0], l.pos[1] + 0.22f, l.pos[2]};
+        // Off the top of the flame, which is taller as the fire is wider: a
+        // campfire's 0.22 m over its light, a torch's 8 cm (it was 0.22 for
+        // every fire, so a carried torch's sparks would have started in the
+        // air a hand's breadth over its flame).
+        const float at[3] = {l.pos[0], l.pos[1] + 0.44f * radius, l.pos[2]};
         const float up[3] = {0.0f, 1.0f, 0.0f};
         for (int b = 0; b < bursts; ++b) g_renderer.emit_particles("spark", at, up, radius);
     }
@@ -468,6 +509,11 @@ void spark_frame(float dt) {
 // flame is brightest, which is half way up it.
 void flame_frame(float dt) {
     if (dt <= 0.0f) return;
+    // Every fire's flame is FLAME CARDS now (docs/adr-025, "The flame"),
+    // drawn by the renderer: a column of buoyant blobs read as separate
+    // drops, worst of all in a wind. These particles are the A/B
+    // (--no-flame-cards) and nothing else.
+    if (g_renderer.flame_cards_on()) return;
     static unsigned tick = 0;
     ++tick;
     const float reach2 = 60.0f * 60.0f;
@@ -480,7 +526,12 @@ void flame_frame(float dt) {
     const float kWickRate = 80.0f;
     const float wick_reach2 = 30.0f * 30.0f;
     int fires = 0, wicks = 0;
-    for (const engine::LocalLight& l : g_renderer.lights()) {
+    std::vector<engine::LocalLight> burning = g_renderer.lights();
+    {
+        engine::LocalLight t;
+        if (carried_fire(t)) burning.push_back(t);   // the torch in the hand (ADR-025)
+    }
+    for (const engine::LocalLight& l : burning) {
         if (l.flicker <= 0.0f) continue;
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
@@ -781,14 +832,28 @@ void publish_character() {
     // for every item in hand.
     {
         float socket[12];
-        const bool held = show && g_held_model >= 0 && held_in_hand() &&
-                          g_anim.held_matrix(g_feet, g_char_yaw, socket);
-        g_renderer.character().set_held(held ? g_held_model : -1, held ? socket : nullptr);
+        const int item = show ? held_item_now() : -1;
+        const int model = item >= 0 && size_t(item) < g_held_models.size() ? g_held_models[size_t(item)] : -1;
+        const bool held = model >= 0 && g_anim.held_matrix(g_feet, g_char_yaw, socket);
+        g_renderer.character().set_held(held ? model : -1, held ? socket : nullptr);
+        // A TORCH's flame is at its own drawn head (phase 3), and a little
+        // over it: a light sits where a flame is brightest, half way up it.
+        g_torch_head_ok = false;
+        if (held && size_t(item) * 4 + 3 < g_held_flame.size() && g_held_flame[size_t(item) * 4 + 3] > 0.5f) {
+            const float* fp = &g_held_flame[size_t(item) * 4];
+            for (int k = 0; k < 3; ++k)
+                g_torch_head[k] = socket[k * 4 + 0] * fp[0] + socket[k * 4 + 1] * fp[1] + socket[k * 4 + 2] * fp[2] +
+                                  socket[k * 4 + 3];
+            g_torch_head[1] += kTorchFlameAbove;
+            g_torch_head_ok = true;
+        }
     }
     static int hand = -2;
     if (hand == -2) hand = g_anim.ready() ? g_renderer.character().model().find("hand_r") : -1;
     float p[3];
-    if (show && g_anim.joint_world(hand, g_feet, g_char_yaw, p)) {
+    if (g_torch_head_ok) {
+        g_renderer.set_torch_anchor(g_torch_head);
+    } else if (show && g_anim.joint_world(hand, g_feet, g_char_yaw, p)) {
         // A little ahead of and above the fist, where a flame would be.
         p[0] += 0.12f * std::sin(g_char_yaw);
         p[1] += 0.25f;
@@ -4528,7 +4593,53 @@ bool equip_item(const char* id) {
 bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUse::None; }
 
 // Something in the right hand, to be drawn there and gripped (ADR-025).
-bool held_in_hand() { return g_held_force || (g_surv_ok && g_surv.hand() != engine::player::ToolUse::None); }
+int held_item_now() {
+    if (g_held_force_item >= 0) return g_held_force_item;
+    if (!g_surv_ok || g_surv.hand() == engine::player::ToolUse::None) return -1;
+    const int slot = g_surv.equipped();
+    if (slot < 0) return -1;
+    const engine::player::Slot& sl = g_surv.inventory().at(slot);
+    return sl.empty() ? -1 : sl.item;
+}
+bool held_in_hand() { return held_item_now() >= 0; }
+const char* held_hold_anim(float& weight) {
+    const int it = held_item_now();
+    if (it < 0 || it >= g_items.size() || g_items[it].held.hold_anim.empty()) return nullptr;
+    weight = g_items[it].held.hold_weight;
+    return g_items[it].held.hold_anim.c_str();
+}
+
+// Every item's `held` block made into a mesh (ADR-025 phase 2). A model is
+// never taken away (the GPU may be drawing it), so an F12 reload adds a new
+// set; reloads are rare and a set is a few hundred kilobytes.
+void build_held_models() {
+    g_held_models.assign(g_items.size(), -1);
+    g_held_flame.assign(size_t(g_items.size()) * 4, 0.0f);
+    for (int i = 0; i < g_items.size(); ++i) {
+        const engine::player::HeldShape& h = g_items[i].held;
+        if (!h.has || h.head != engine::player::kHeadTorch) continue;
+        engine::held_flame_point(h, &g_held_flame[size_t(i) * 4]);
+        g_held_flame[size_t(i) * 4 + 3] = 1.0f;
+    }
+    if (!g_anim.grip_report().ok || !g_renderer.character().can_draw()) return;
+    int built = 0;
+    std::string errs;
+    for (size_t i = 0; i < g_items.size(); ++i) {
+        const engine::player::HeldShape& h = g_items[int(i)].held;
+        if (!h.has) continue;
+        engine::CharacterModel m;
+        engine::build_held(h, m);
+        std::string err;
+        g_held_models[i] = g_renderer.character().add_model(m, err);
+        if (g_held_models[i] >= 0) ++built;
+        else errs += " " + g_items[int(i)].id + ": " + err;
+    }
+    if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        std::fprintf(sf, "          held items -- %d meshes built from items.json%s%s\n", built,
+                     errs.empty() ? "" : "; FAILED:", errs.c_str());
+        std::fclose(sf);
+    }
+}
 
 // THE PLAYER'S SWING, at a sapling (layer 10's struck kind): any swing --
 // a punch, the axe, a club -- shakes leaves out of its crown, as a struck
@@ -8681,6 +8792,7 @@ bool reload_items(std::string& note) {
     const engine::player::ItemTable previous = g_items;
     g_items = fresh;
     g_recipes = fresh_r;
+    build_held_models();   // ADR-025: a tool's look is its row's
     if (!g_surv_ok) {
         // It was never up (a broken table at startup): a fresh game rather
         // than a remap, since there is no live state to carry.
@@ -21992,27 +22104,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
         g_anim.bind(&g_renderer.character().model(), clips ? &g_anim_lib : nullptr);
-        // ADR-025 phase 1: the grip socket from this pack's fist, and one test
-        // haft to hold in it -- its radius the hole the fist leaves.
-        {
-            const engine::GripReport& gr = g_anim.grip_report();
-            std::string herr;
-            if (gr.ok) {
-                engine::CharacterModel haft;
-                engine::build_test_haft(haft, 0.016f);
-                g_held_model = g_renderer.character().add_model(haft, herr);
-            }
-            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
-                if (gr.ok)
-                    std::fprintf(sf, "          grip socket -- the fist's hole %.1f cm round its axis (joint centres), "
-                                     "its middle %.1f cm from hand_r, axis . edge %.2f before squaring; held model %d%s%s\n",
-                                 100.0f * gr.hole_r, 100.0f * gr.palm, gr.axis_dot_edge, g_held_model,
-                                 herr.empty() ? "" : " -- ", herr.c_str());
-                else
-                    std::fprintf(sf, "          grip socket -- none (no clips, or no right hand): nothing is drawn held\n");
-                std::fclose(sf);
-            }
-        }
         // DRAWN TO FIT THE BODY IT WALKS IN: the model's own top is its hair,
         // 1.84 m on the male pack, and the capsule is 1.70 -- unscaled, a
         // head that physics lets under an eave goes through it on screen.
@@ -22277,6 +22368,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         std::string rerr;
         if (g_surv_ok) {
             g_surv.init(&g_items);
+            // ADR-025: the grip socket the animator worked out from this
+            // pack's fist (at bind), and each tool's mesh to hold in it.
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                const engine::GripReport& gr = g_anim.grip_report();
+                if (gr.ok)
+                    std::fprintf(sf, "          grip socket -- the fist's hole %.1f cm round its axis (joint centres), "
+                                     "its middle %.1f cm from hand_r, axis . edge %.2f before squaring\n",
+                                 100.0f * gr.hole_r, 100.0f * gr.palm, gr.axis_dot_edge);
+                else
+                    std::fprintf(sf, "          grip socket -- none (no clips, or no right hand): nothing is drawn held\n");
+                std::fclose(sf);
+            }
+            build_held_models();
             // The recipes before the new game: new_game marks the start
             // items held, and what they unlock is known from second one.
             g_recipes_ok = g_recipes.load("game/data/recipes.json", g_items, rerr);
@@ -22775,6 +22879,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-smoke-escape") != std::string::npos) g_smoke_escape = false;
         else if (c2.find("--no-smoke") != std::string::npos) g_smoke = false;
         if (c2.find("--no-sixway") != std::string::npos) g_renderer.set_sixway(false);
+        if (c2.find("--no-flame-cards") != std::string::npos) g_renderer.set_flame_cards(false);
         if (c2.find("--no-emit-light") != std::string::npos)
             g_renderer.set_translucent_emit_light(false);
         // The shadow one element casts on ANOTHER (phase 4), alone.
@@ -38819,12 +38924,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             {"hand_crouch", 0.0f, false, false, false, -1.0f, 0.0f, -side, -0.25f, 1.0f, 0.65f, true},
             {"hand_chop", 0.0f, false, false, false, 0.55f, 0.0f, -side + 0.6f, -0.1f, 1.4f, 1.0f},
         };
-        // --pose-held (ADR-025): every pose with the test haft in the hand, the
-        // right fingers held to the fist the grip socket came from. Checked:
-        // the socket exists, and in every pose the fingers ARE that fist (the
-        // crouch clips open the hand) -- the exit code counts what fails.
-        const bool pose_held = std::string(cmdline ? cmdline : "").find("--pose-held") != std::string::npos;
-        g_held_force = pose_held;
+        // --pose-held [item] (ADR-025): every pose with that item in the hand
+        // (the axe unless named), the right fingers held to the fist the grip
+        // socket came from; then every tool in the hand in turn, close up,
+        // build/held_<id>.bmp. Checked: the socket exists, every tool has a
+        // mesh, and in every pose the fingers ARE that fist (the crouch clips
+        // open the hand) -- the exit code counts what fails.
+        const std::string pcl = cmdline ? cmdline : "";
+        const size_t ph = pcl.find("--pose-held");
+        const bool pose_held = ph != std::string::npos;
+        std::string held_id = "axe";
+        if (pose_held) {
+            char tok[96] = {};
+            if (std::sscanf(pcl.c_str() + ph + 11, " %95s", tok) == 1 && tok[0] != '-') held_id = tok;
+        }
+        g_held_force_item = pose_held ? g_items.find(held_id) : -1;
         int held_fails = 0;
         FILE* rf = std::fopen("build/pose_sheet.txt", "w");
         if (rf) std::fprintf(rf, "%s\n%s\nfeet at (%.2f, %.2f, %.2f)\n", g_renderer.character().note().c_str(),
@@ -38835,8 +38949,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::fprintf(rf, "held: grip socket %s -- the fist's joints %.1f cm round the hole's axis, its middle "
                              "%.1f cm from hand_r, axis . edge %.2f before squaring; held model %d\n",
                          gr.ok ? "ok" : "MISSING", 100.0f * gr.hole_r, 100.0f * gr.palm, gr.axis_dot_edge,
-                         g_held_model);
-            if (!gr.ok || g_held_model < 0) ++held_fails;
+                         g_held_force_item >= 0 && size_t(g_held_force_item) < g_held_models.size()
+                             ? g_held_models[size_t(g_held_force_item)] : -1);
+            if (!gr.ok || g_held_force_item < 0) ++held_fails;
+            if (g_held_force_item < 0) std::fprintf(rf, "held: FAIL -- no item '%s'\n", held_id.c_str());
         }
         for (const Pose& p : poses) {
             engine::LocomotionInput in;
@@ -38847,6 +38963,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             in.torch = p.torch;
             in.crouch = p.crouch;
             in.held = pose_held;
+            in.hold_anim = pose_held ? held_hold_anim(in.hold_weight) : nullptr;
             for (int i = 0; i < 60; ++i) {
                 in.time = float(i) * in.dt;
                 g_anim.set_phase(p.phase);
@@ -38882,6 +38999,97 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(rf, "              held: %s, fingers %.2f deg from the fist -- %s\n",
                              drawn ? "drawn" : "NOT DRAWN", fe, ok ? "ok" : "FAIL");
             }
+        }
+        // Every tool in the hand, close up from the character's right.
+        if (pose_held) {
+            for (int it = 0; it < int(g_items.size()); ++it) {
+                if (g_items[it].kind != engine::player::ItemKind::Tool) continue;
+                const int model = size_t(it) < g_held_models.size() ? g_held_models[size_t(it)] : -1;
+                g_held_force_item = it;
+                engine::LocomotionInput in;
+                in.dt = 0.05f;
+                in.grounded = true;
+                in.held = true;
+                in.torch = g_items[it].use == engine::player::ToolUse::Torch;
+                in.hold_anim = held_hold_anim(in.hold_weight);
+                for (int i = 0; i < 40; ++i) { in.time = float(i) * in.dt; g_anim.set_phase(0.0f); g_anim.update(in); }
+                g_anim.set_action_time(-1.0f);
+                in.dt = 0.0f;
+                g_anim.update(in);
+                g_char_yaw = 0.0f;
+                publish_character();
+                engine::Camera c = g_camera;
+                c.yaw = 1.5707963f;
+                c.pitch = -0.12f;
+                float f[3], r[3], u[3];
+                c.basis(f, r, u);
+                const float dist = g_items[it].held.length_m > 1.0f ? 2.6f : 1.3f;
+                // A carried torch is held up (its hold_anim): look at its head.
+                const float pivot = g_items[it].held.hold_anim.empty() ? 1.0f : 1.35f;
+                c.x = g_feet[0] - f[0] * dist;
+                c.y = g_feet[1] + pivot - f[1] * dist;
+                c.z = g_feet[2] - f[2] * dist;
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, 0.0f, v);
+                std::string err;
+                const std::string path = "build/held_" + g_items[it].id + ".bmp";
+                // A torch is LIT (phase 3): its light at the drawn head, and
+                // its flame and sparks thrown and flown by the still's own
+                // frames, as --burn does for a campfire.
+                const bool torch = g_items[it].use == engine::player::ToolUse::Torch;
+                const bool was_torch = g_renderer.carried_torch();
+                if (torch) {
+                    g_renderer.set_carried_torch(true);
+                    publish_character();
+                    g_renderer.set_post_dt_override(1.0f / 30.0f);
+                    g_renderer.set_particle_readback(true);
+                    g_renderer.set_capture_tick([] {
+                        spark_frame(1.0f / 30.0f);
+                        flame_frame(1.0f / 30.0f);
+                    }, 30);
+                }
+                g_renderer.capture(v, path.c_str(), err);
+                // The flame moves: three more moments of it, a fraction of a
+                // second apart (its noise runs on the view's clock).
+                if (torch)
+                    for (int m = 1; m <= 3; ++m) {
+                        engine::ViewConstants vm = {};
+                        fill_view(c, g_res_w, g_res_h, 0.31f * float(m), vm);
+                        std::string merr;
+                        g_renderer.capture(vm, ("build/held_" + g_items[it].id + "_" + std::to_string(m) + ".bmp").c_str(),
+                                           merr);
+                    }
+                if (torch) {
+                    if (rf) std::fprintf(rf, "held torch: %d flame and %d spark particles live, %d flames within "
+                                             "0.5 m of the head, %d within 3 m\n",
+                                         g_renderer.particle_live_kind("flame"), g_renderer.particle_live_kind("spark"),
+                                         g_renderer.particle_live_kind("flame", g_torch_head, 0.5f),
+                                         g_renderer.particle_live_kind("flame", g_torch_head, 3.0f));
+
+                    if (rf) std::fprintf(rf, "held torch: flame at (%.2f, %.2f, %.2f), %.2f m from the hand%s\n",
+                                         g_torch_head[0], g_torch_head[1], g_torch_head[2],
+                                         [&] {
+                                             float hp[3] = {0, 0, 0};
+                                             const int hj = g_renderer.character().model().find("hand_r");
+                                             if (!g_anim.joint_world(hj, g_feet, g_char_yaw, hp)) return 0.0f;
+                                             const float dx = hp[0] - g_torch_head[0], dy = hp[1] - g_torch_head[1],
+                                                         dz = hp[2] - g_torch_head[2];
+                                             return std::sqrt(dx * dx + dy * dy + dz * dz);
+                                         }(),
+                                         g_torch_head_ok ? "" : " -- NO DRAWN HEAD");
+                    if (!g_torch_head_ok) ++held_fails;
+                    g_renderer.set_capture_tick(nullptr, 0);
+                    g_renderer.set_post_dt_override(-1.0f);
+                    g_renderer.set_carried_torch(was_torch);
+                }
+                const bool drawn = g_renderer.character().held() >= 0;
+                const bool ok = model >= 0 && drawn && err.empty();
+                if (!ok) ++held_fails;
+                if (rf) std::fprintf(rf, "held %-14s model %3d %s -- %s%s%s\n", g_items[it].id.c_str(), model,
+                                     drawn ? "drawn" : "NOT DRAWN", ok ? "ok" : "FAIL", err.empty() ? "" : ": ",
+                                     err.c_str());
+            }
+            g_held_force_item = -1;
         }
         if (rf && pose_held) std::fprintf(rf, "held: %d failures\n", held_fails);
         if (rf) std::fclose(rf);

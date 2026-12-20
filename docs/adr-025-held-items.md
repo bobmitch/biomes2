@@ -1,8 +1,9 @@
 # ADR-025: What the character holds, drawn in its hand
 
-Status: **phase 1 built** (2026-12-20): the grip socket, the fist, and a
-test haft drawn in the hand through the body's own draw. Not yet played.
-Phases 2 and 3 are not built. See "As built" at the end.
+Status: **phases 1-3 built** (2026-12-20): the grip socket, the fist,
+every tool drawn in the hand from its own items.json row, and the carried
+torch's flame on its drawn head. Phases 1 and 2 played ("looks good");
+phase 3 not yet played. See "As built" at the end.
 
 **Read before changing it**: CLAUDE.md's "The player character", "Survival"
 (tools and the hotbar), "Creatures and stealth" (the swing and the swing
@@ -232,3 +233,204 @@ Not part of phases 1-3; each is its own call when it is wanted.
   the head passes close to the thigh and can touch it in a crouch; the
   female's hand is a little small for a 1.6 cm haft. Both are phase 2's
   numbers (the grip offset and each tool's own radius).
+
+## As built: phase 2 (2026-12-20)
+
+- **The `held` block** (items.json, `player::HeldShape`, parsed in
+  `items.cpp`'s `parse_held`): `haft` (`length_m`, `butt_m`, `radius_m`,
+  `taper`, `material`, `colour`), `head` (`kind`, `at_m`, `length_m`,
+  `width_m`, `thick_m`, `curve_m`, `back_m`, `material`, `colour`) and
+  `wraps` (a list of `at_m`, `length_m`, `material`, `colour`). Every level
+  is a CLOSED set of keys and an unknown one refuses the table, as do a head
+  kind or material outside the lists and sizes out of range. All eleven tools
+  carry one.
+- **The heads** (`held_item.cpp`): `axe` (a blade lofted out along +Z, thick
+  at the eye, thin and flared at the edge, a poll of `back_m`), `pick` (a
+  point bending down by `curve_m`, a second of `back_m` behind), `knob` (the
+  handle swelling into a lumpy club head), `point` (a flat leaf-shaped spear
+  point with a socket), `blade` (a knife's, straight-backed, edge on +Z),
+  `hammer` (a square block across the handle), `torch` (a lumpy bundle).
+- **The materials** are shading classes in `character.hlsl`'s
+  `quad_surface`, which now also returns a METAL share and an EMISSION:
+  wood 6, stone 7, copper 8 (0.7 metal: fully metal read dark brown where no
+  bright sky reflects in it), leather 9 (its turns from uv.x), embers 10
+  (charred, cracks glowing through `fire_glow`), metal 11, and worked horn
+  12. **Held horn is not the goats' class 2**: that one's ridge bump was
+  sized for an animal's horns and drew a knife blade and a horn pick as black
+  and white stripes.
+- **One mesh per item**, built after the item table loads
+  (`build_held_models`, and again on an F12 reload of the items -- a model
+  is never taken away, so a reload adds a set). The equipped item's mesh is
+  drawn (`held_item_now`); an equipped item with no `held` block draws
+  nothing in the hand, but its fingers still grip. The phase 1 test haft is
+  gone.
+- **The guard**: `--pose-sheet --pose-held [item]` (the axe if none) holds
+  that item through every pose, then every TOOL in turn close up,
+  `build/held_<id>.bmp`, failing any tool with no mesh. 0 failures;
+  `--craft-test` and `--reload-test` 0 failures.
+- **Seen, not fixed**: at rest every head hangs edge-down by the thigh (the
+  library's fist is thumb forward), and longer heads can touch the leg; the
+  copper reads as a dull orange rather than bright metal; the jackhammer's
+  head is near black. **The torch's flame is still where it was** -- 0.25 m
+  over the fist -- not at the drawn torch's glowing head: that is phase 3.
+
+## As built: phase 3 (2026-12-20)
+
+- **The torch's light is at its drawn head**: the socket times the head's
+  top (`held_flame_point`, cached per item in `g_held_flame`) plus
+  `kTorchFlameAbove` (0.15 m) -- a light sits half way up its flame, and the
+  flame emitter throws from 0.15 m under a torch's light, so the flames start
+  AT the head's top. 0.10 put them 5 cm inside the bundle. First person still
+  carries it beside the eye, as before.
+- **The carried torch has flames and sparks now; it never had any.**
+  `flame_frame` and `spark_frame` walk the PLACED lights, and the carried
+  torch is not one of them, so it was a light and nothing else.
+  `carried_fire` hands them one more fire while a torch is drawn in the hand.
+  A spark now starts 0.44 x the fire's radius over its light where it was a
+  flat 0.22 m (a campfire's is unchanged; a torch's 8 cm; a candle's 2 cm).
+  No smoke: the smoke field is not given it (see gaps below).
+- **It is carried UPRIGHT**: `Idle_Torch_Loop` holds the fist at the hip
+  thumb-forward, so the torch was a horizontal stick with its flame at the
+  far end. Four clips were tried over the right arm; `Pistol_Idle_Loop` holds
+  the forearm forward with the fist thumb-up, which stands the handle up. A
+  held block's new `hold_anim` and `hold_weight` say which clip the right arm
+  carries an item on and how strongly (`LocomotionInput::hold_anim`, blended
+  over `right_arm_mask_` in the torch arm's place); the torch's is 0.8, which
+  holds it raised before the chest rather than up in front of the face.
+- **AN ADDITIVE PARTICLE OVER OPEN SKY WAS THROWN AWAY, ENGINE-WIDE**, and
+  the raised torch is what showed it: its flames rose against the sky and
+  vanished, with 15 of them alive within half a metre of the head. The
+  additive pass (flames, sparks, the pick-up glint) writes its glow into the
+  AMBIENT target, and on a sky pixel the composite read that target only as
+  the "nothing drawn here" marker -- thousands of nits in its colour -- so a
+  glow there was discarded. Every campfire's sparks rising into a night sky
+  were lost the same way. The marker is in the ALPHA now
+  (`kSkyClearA`, 2.0; lighting_units.h) with the colour cleared to black, so
+  a sky pixel's ambient colour is exactly the glow laid over it and the
+  composite adds it in front of the sky. Subtracting the old marker instead
+  would have quantised a 5-nit night flame to the half float's 2-8 nit steps
+  at 5,000. The crack test compares the new marker; 0 cracks, and
+  `--particle-burst` passes.
+- **The guard**: the held sheet lights the torch's still (its flames and
+  sparks thrown and flown over 30 captured frames) and prints how many are
+  alive and how many within 0.5 m of the head, and fails if no head was
+  drawn.
+
+## Gaps after phase 3
+
+- ~~The torch's flame reads as a column of separate drops~~ -- replaced by
+  a flame card, below.
+- **A carried torch throws no smoke** (`smoke_frame` walks the placed lights;
+  the smoke field has never been given a moving emitter).
+- **The flame's own light clears only 0.4 m round itself**
+  (`kTorchBodyClear`), and the fist is 0.6 m under it now, so the hand and
+  the top of the arm cast shadows from their own torch -- straight down,
+  which is right, but not looked at in play.
+- **The mist's glow round the torch sits a hand or two off the light** in a
+  close still: the froxel volume's resolution near the eye, not the light's
+  place (with the mist off the light is where it should be).
+
+## The flame (2026-12-20)
+
+**Played: the torch's flame read as a column of separate drops, and it was
+distracting.** It was the campfire's `flame` particle row scaled down by the
+torch's 200 lm: about 47 buoyant blobs a second, each a few centimetres,
+rising at their terminal speed and living up to 0.75 s, so they came apart
+into a stack long before they could overlap into a flame. The candle had the
+same problem in its own row (`wick_flame`) and only tuning held it together.
+
+**The fix is the method games use for one small flame**, from a short
+survey of the usual references (a stylised torch write-up, the godotshaders
+candle and torch shaders, Fuller et al.'s real-time fire paper): one CARD,
+upright and turned about its own vertical to face the eye, holding a
+procedural flame --
+
+- a **teardrop** mask (`fc_width`: a round foot, widest a quarter of the
+  way up, to a point);
+- moved by two **upward-scrolling noise** layers -- a slow sway of the whole
+  flame, more at the top, and faster turbulence rising through it;
+- **eroded** by a third noise against a threshold that rises with height,
+  which tears the top into tongues and leaves the foot whole;
+- coloured by **heat** (hottest low in the middle) through a ramp -- red,
+  orange, yellow, white-yellow -- with a faint blue foot on a candle.
+
+It is `engine/particles/shaders/flame_cards.hlsl`, drawn by `Particles`
+straight after the additive particles in the same blend (`cards_pso_`, an
+upload buffer per frame in flight, `Particles::FlameCard`), into the ambient
+target through `fire_glow` like every glow. The RENDERER builds the list
+each frame (`Renderer::build_flame_cards`): the carried torch at its anchor,
+and every placed flickering light (a campfire as a CLUSTER: below). Its size is the light's own lumens -- a candle's 1.2 by 3.4 cm, a
+torch's 17 by 35 -- and the light sits 40% of the way up a candle's flame and
+55% up a torch's, which rises out of its burning head. It leans with the
+draught at the light (`flame_draught`, the same gust field the grass bends
+in) and a carried one trails behind the way it is moving. A torch's flame is
+ROUGH (more sway, a ragged edge, most of its top torn away, a cooler core)
+and a candle's smooth and steady (`FlameCard::style`: 1 a candle, 0 a
+torch, -1 a campfire's).
+
+No fire throws flame particles any more (`flame_frame` returns while the
+cards are on); the sparks and the smoke stay particles. `--no-flame-cards`
+is the A/B (the particles come back).
+
+**Measured**: the held sheet shoots the lit torch at four moments 0.31 s
+apart (`build/held_torch.bmp`, `_1` to `_3`): one flame, its tongues
+different each time, white-hot in the core and orange at its edges at
+night, orange against the sky by day. A candle (`--shot --put candle ...
+--burn`) has a small upright flame on its wick. **Judged on stills only**:
+the motion -- how fast the tongues rise and the flame pumps -- is a first
+guess until played. Cost: one quad a small fire.
+
+### The campfire's flames (2026-12-20)
+
+**Played: the torch's card looked great, and the campfire's particle flames
+had the same fault in a wind** -- blown sideways, the blobs strung out into a
+horizontal line of separate drops a metre and a half long.
+
+A campfire (a light at or over `kFlameClusterLumens`, 1000) is now a
+CLUSTER of five cards over its bed: a middle one 0.5 by 1.05 m, and four
+0.3-0.4 by 0.6-0.9 m on a ring 0.12-0.2 m out, placed from the light's id so
+a fire keeps its layout, all scaled by sqrt(lumens / 1500). Each faces the
+eye about its own axis, so from any side the fire has depth and its flames
+cross. They share the light's lean, so the fire blows over as one sheet; the
+lean is twice what it was (0.6 of the draught over still air, at most 1.1 of
+the height), for every card -- a torch in a gale leans more too.
+
+**The torch's style was the wrong one at this size**, and it took four
+stills to see why: most of a rough card's top is eroded away and its light
+goes as heat^1.5, so at a campfire's size what survived was a narrow pale
+wisp with a flat top. The campfire's style (`style` -1, `big` in the shader)
+keeps more of the body (a fuller edge, the erosion lower and later, the noise
+less stretched vertically), lets its light fall off as heat^0.85 so the
+ORANGE body shows and not only the white core, and stops its colour short of
+white, since five cards overlap. The card is taller too (to 1.3 of the
+flame's height, was 1.15): a flame pumping past 1.15 was cut flat across
+the top. A big flame flickers more slowly, about 1 / sqrt of its size, so a
+card wider than a torch's runs its clock slower (the middle card at 0.69x).
+
+**TAA now honours the reactive mask** (post.hlsl `cs_taa`): where a glow
+wrote it, the frame keeps up to 60% of itself where it kept 10%. A flame's
+colour stays inside its own 3x3 neighbourhood as its noise rises, so the
+history clip never caught it, and nine parts of the last frame drew the
+rising noise as vertical streaks. Sparks and the pick-up glint get the same;
+`--particle-burst` passes. Cards are drawn nearest first within
+`kFlameCardReach` (150 m), at most 256 (`kMaxFlameCards`).
+
+**Measured on stills only** (a placed campfire at 23:00 calm and in 12 m/s,
+and at 14:00): one fire with tongues breaking off its top at night, a
+continuous sheet blown downwind in the gale, orange and visible by day. The
+body still reads a little pale and translucent at night against firelit
+grass. Not played; the motion, the lean and the brightness are first
+guesses.
+
+**And the flames HIDE what is behind them** (2026-12-20, from that pale
+look: "a touch more opaque"). A purely additive card can only add light, so
+over lit ground it read as a see-through wisp. The cards keep the additive
+pass's depth state but blend PREMULTIPLIED on the three colour targets
+(particles.cpp's `cards_pso_`): the glow is added and the direct light, the
+ambient and the puddle's reflection behind are kept at 1 - the card's alpha;
+the targets' own alpha (contact shadow mask, AO factor, sky marker) is the
+surface's and is kept. The opacity is the body times the heat (a dim red edge
+that hid the ground would darken it, a smoky fringe) times 0.75 for a
+campfire's, 0.55 a torch's, 0.35 a candle's. Over open SKY it hides nothing:
+the composite adds the sky after it. Stills at 23:00 and 14:00: a solid
+orange body by day, and at night the logs no longer show through the fire.

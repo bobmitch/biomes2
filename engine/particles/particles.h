@@ -135,6 +135,23 @@ public:
     // day when it was working and merely dim.
     void set_additive(bool on) { draw_additive_ = on; }
 
+    // --- FLAME CARDS (docs/adr-025, "The flame") ---------------------------
+    // One small fire -- a carried torch, a candle -- drawn as ONE upright
+    // card holding a procedural flame (shaders/flame_cards.hlsl), where a
+    // column of flame particles read as separate drops. Set each frame
+    // before record_draw_additive, which draws them after the additive
+    // particles in the same blend. At most kMaxFlameCards; past that the
+    // rest are dropped.
+    struct FlameCard {
+        float base[3]; float width;    // the flame's foot, its width (m)
+        float lean[3]; float height;   // the tip's offset as a share of the height; the height (m)
+        float seed;    float time;     // its own noise; the clock (s, wrapped)
+        float nits;    float style;    // the core's luminance; 1 a candle (a blue foot), 0 a torch, -1 one of a campfire's
+    };
+    static const UINT kMaxFlameCards = 256;
+    void set_flame_cards(const std::vector<FlameCard>& cards) { cards_ = cards; }
+    size_t flame_cards() const { return cards_.size(); }
+
     // --- the TRANSLUCENT pass (docs/adr-013, phase 1) ----------------------
     // Soft alpha, which the two passes above cannot carry: one is
     // alpha-TESTED and the other commutes. This one draws AFTER the
@@ -286,6 +303,13 @@ private:
     ComPtr<ID3D12PipelineState> spawn_pso_, integrate_pso_;
     ComPtr<ID3D12PipelineState> hit_reset_pso_, hit_spawn_pso_;
     ComPtr<ID3D12PipelineState> draw_pso_, draw_add_pso_;
+    // The flame cards: their pipeline (the additive one's state), an upload
+    // buffer per frame in flight, and which one this frame writes.
+    ComPtr<ID3D12PipelineState> cards_pso_;
+    ComPtr<ID3D12Resource> cards_up_[kFrames];
+    FlameCard* cards_cpu_[kFrames] = {};
+    UINT cards_ring_ = 0;
+    std::vector<FlameCard> cards_;
     // The translucent pass's own (above): its root signature is not the
     // terrain's, because it draws after the composite.
     ComPtr<ID3D12RootSignature> trans_root_;

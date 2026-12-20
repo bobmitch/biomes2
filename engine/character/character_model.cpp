@@ -1,6 +1,7 @@
 #include "engine/character/character_model.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -449,6 +450,7 @@ void CharacterAnimator::bind(const CharacterModel* m, const AnimLibrary* lib) {
         c_swim_idle_ = lib_->find("Swim_Idle_Loop");
         c_swim_fwd_ = lib_->find("Swim_Fwd_Loop");
         c_torch_ = lib_->find("Idle_Torch_Loop");
+
         c_action_ = lib_->find("Sword_Attack");
         c_crouch_idle_ = lib_->find("Crouch_Idle_Loop");
         c_crouch_fwd_ = lib_->find("Crouch_Fwd_Loop");
@@ -816,11 +818,23 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
         }
         pose_blend(P, A, swim_, nullptr, true);
     }
+    // How the held item's arm carries it (ADR-025: held.hold_anim), found by
+    // name once and kept; it takes the torch arm's place.
+    const char* hn = in.held ? in.hold_anim : nullptr;
+    if (hn && hn[0]) {
+        if (hold_name_ != hn) { hold_name_ = hn; hold_clip_ = L.find(hn); }
+    }
+    const bool holding = hn && hn[0] && hold_clip_ >= 0;
+    hold_ = approach(hold_, holding ? 1.0f : 0.0f, 6.0f, dt);
     // The torch in the right hand, over whatever the rest is doing.
-    torch_ = approach(torch_, in.torch ? 1.0f : 0.0f, 6.0f, dt);
+    torch_ = approach(torch_, in.torch && !holding ? 1.0f : 0.0f, 6.0f, dt);
     if (c_torch_ >= 0 && torch_ > 0.001f) {
         sample(c_torch_, idle_t_, A);
         pose_blend(P, A, torch_, &right_arm_mask_, false);
+    }
+    if (hold_clip_ >= 0 && hold_ > 0.001f) {
+        sample(hold_clip_, idle_t_, A);
+        pose_blend(P, A, hold_ * in.hold_weight, &right_arm_mask_, false);
     }
     // The axe: the upper body swings, the legs keep going. The clip is the
     // tool's (trigger_action), cut short where it holds more than one strike.

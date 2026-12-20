@@ -7,19 +7,28 @@
 // fully to CharacterRenderer::kHeldBone, so the body's own skinned draw places
 // it -- the same pipelines, shadows, light and motion vectors as the body.
 //
-// Phase 1 has one: a plain test haft with a small wedge on its +Z side near
-// the top, so a still shows both where the hand grips it and which way its
-// edge faces. Phase 2 builds every tool from its items.json `held` block.
+// A tool's mesh is MADE FROM ITS ROW (items.json `held`, player::HeldShape):
+// a handle, a head of a closed set of kinds, and bindings, each part a
+// material that picks a shading class in character.hlsl (quad_surface).
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_CHARACTER_HELD_ITEM_H
 #define ENGINE_CHARACTER_HELD_ITEM_H
 
 #include "engine/character/character_model.h"
+#include "engine/player/items.h"
 
 namespace engine {
 
-// The test haft: `radius` its radius (the hole the fist leaves).
-void build_test_haft(CharacterModel& m, float radius);
+// The shading class a held material draws with (character.hlsl's quad
+// classes: 6 wood, 7 stone, 8 copper, 9 leather, 10 embers, 11 metal, 12 worked horn).
+uint32_t held_material_class(int material);
+
+// The mesh for one item's `held` block.
+void build_held(const player::HeldShape& h, CharacterModel& m);
+
+// Where a TORCH's flame sits on its own mesh, in the socket's frame: the
+// middle of the top of its head (the top of the handle for any other head).
+void held_flame_point(const player::HeldShape& h, float out[3]);
 
 }  // namespace engine
 

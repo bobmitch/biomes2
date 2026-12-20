@@ -223,12 +223,15 @@ float3 q_bump(float3 n, QuadSample q, float strength) {
     return dot(p, p) > 1e-20f ? normalize(p) : n;
 }
 
-void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float rough, out float3 ns) {
+void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float rough, out float3 ns,
+                  out float metal, out float3 emit) {
     const uint c = i.mat & 0xFFFFFFu;
     const float3 srgb = float3((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu) / 255.0f;
     albedo = srgb_to_linear(srgb);
     ns = n;
     rough = 0.8f;
+    metal = 0.0f;
+    emit = 0.0f;
     const float k1 = saturate(0.05f / q.px - 0.5f), k2 = saturate(0.015f / q.px - 0.5f);
     if (q.cls == 0u) {
         // COAT: wool in clumps a few centimetres across, crimped finer inside
@@ -279,6 +282,40 @@ void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float 
         const float fleck = q_noise(i.rest * float3(420.0f, 30.0f, 420.0f));
         albedo *= lerp(1.0f, 0.78f + 0.3f * grain, k1) * lerp(1.0f, 0.93f + 0.1f * fleck, k2);
         rough = 0.7f;
+    } else if (q.cls == 7u) {
+        // STONE (a knapped head): blotched, with fine dark grains.
+        const float blot = q_noise(i.rest * 45.0f);
+        const float grit = q_noise(i.rest * 380.0f);
+        albedo *= lerp(1.0f, 0.78f + 0.4f * blot, k1) * lerp(1.0f, 0.86f + 0.2f * grit, k2);
+        rough = 0.72f;
+    } else if (q.cls == 8u || q.cls == 11u) {
+        // COPPER and METAL: a metal, its colour the reflectance; hammered
+        // (rougher in patches), copper going dull and darker in places.
+        const float ham = q_noise(i.rest * 70.0f);
+        // Copper is worked by hand and dulled: partly metal, so its colour
+        // still reads where there is no bright sky to reflect.
+        metal = q.cls == 8u ? 0.7f : 1.0f;
+        rough = lerp(0.3f, 0.52f, ham * k1);
+        if (q.cls == 8u) albedo *= lerp(1.0f, 0.8f + 0.3f * q_noise(i.rest * 23.0f), k1);
+    } else if (q.cls == 9u) {
+        // LEATHER (a binding): uv.x counts its turns round the handle, each
+        // a ridge with a dark line where it meets the next.
+        const float turn = frac(i.uv.x);
+        albedo *= lerp(1.0f, 0.7f + 0.3f * smoothstep(0.0f, 0.25f, turn) * smoothstep(1.0f, 0.7f, turn), q.kr);
+        rough = 0.78f;
+    } else if (q.cls == 12u) {
+        // WORKED HORN (a knife's blade, a pick's point): polished, faint
+        // streaks along its length (uv.x runs along it).
+        const float streak = q_noise(float3(i.rest.x * 220.0f, i.uv.x * 0.6f, i.rest.z * 220.0f));
+        albedo *= lerp(1.0f, 0.86f + 0.2f * streak, k1);
+        rough = 0.42f;
+    } else if (q.cls == 10u) {
+        // EMBERS (a torch's head): charred, glowing in its cracks. The glow is
+        // a fire's, scaled to the eye as a flame is (fire_glow).
+        const float crack = smoothstep(0.62f, 0.85f, q_noise(i.rest * 90.0f + float3(0.0f, frac(l_wet.w * 0.07f) * 9.0f, 0.0f)));
+        albedo *= 0.22f;
+        rough = 0.9f;
+        emit = fire_glow(float3(30.0f, 9.0f, 1.5f) * crack);
     } else {
         rough = 0.12f;                           // EYE: wet and glossy
     }
@@ -309,8 +346,10 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
                                    0.2500f, 0.7500f, 0.1250f, 0.6250f, 1.0000f, 0.5000f, 0.8750f, 0.3750f};
         if (i.fade >= kDither[fp.y * 4u + fp.x]) discard;
     }
+    float metal = 0.0f;
+    float3 emit = 0.0f;
     if ((i.mat & kQuadBit) != 0u) {
-        quad_surface(i, qs, n, albedo, rough, ns);   // its tint is its saddle's colour
+        quad_surface(i, qs, n, albedo, rough, ns, metal, emit);   // its tint is its saddle's colour
     } else {
         const float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
         const float3 T = dp2perp * du1.x + dp1perp * du2.x;
@@ -331,7 +370,8 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     wet_surface(albedo, rough, ns, n, 0.6f, wet_at(i.world, n));
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
-    const Surface s = make_surface(albedo, rough, ns, v);
+    Surface s = make_surface(albedo, rough, ns, v);
+    s.metal = metal;
     // INDOORS A BODY KEEPS WHAT THE ROOM KEEPS. The walls round it take
     // their sky and bounce through the surface cache; a body has no
     // lightmap, so it takes the same cast made at its own middle on the CPU
@@ -344,7 +384,7 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     const float lamp_lam = saturate((dot(ns, i.lamp_dir) + 0.3f) * (1.0f / 1.3f));
     const float3 from_lamps = s.albedo * (1.0f - s.metal) * i.room.yzw * (lamp_lam / kPi);
     SceneOut o = scene_out(sun_light(s, sh), ambient_light(s, i.world) * i.room.x + from_lamps +
-                           local_lights(s, i.world, i.clip) + flash_light(s, i.world),
+                           local_lights(s, i.world, i.clip) + flash_light(s, i.world) + emit,
                            i.world, cam_pos, far_plane);
     o.motion = motion_uv(i.mv_now, i.mv_prev);
     return o;

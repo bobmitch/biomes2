@@ -576,6 +576,11 @@ public:
     // reaching a fire, sheltered by what is built. --leak-test asks it
     // either side of a wall. `id` caches the shelter per light (~0u: ask).
     float flame_draught(const float p[3], uint32_t id = ~0u) const;
+    // FLAME CARDS (docs/adr-025): the small fires drawn as one procedural
+    // flame each rather than as flame particles. Off falls back to the
+    // particles (main.cpp's flame_frame asks). --no-flame-cards.
+    void set_flame_cards(bool on) { flame_cards_on_ = on; }
+    bool flame_cards_on() const { return flame_cards_on_; }
     // The share of the wind that reaches a flame at `p`: 0 with built
     // pieces within 5 m along three or more of the four horizontal axes,
     // 0.5 along two, else 1.
@@ -1589,6 +1594,12 @@ private:
     uint32_t next_light_id_ = 1;
     bool     torch_on_ = false, light_shadows_on_ = true;
     bool     torch_anchored_ = false;
+    bool     flame_cards_on_ = true;
+    // The carried torch's anchor last frame, for its flame's trail.
+    float    torch_prev_[3] = {0, 0, 0};
+    float    torch_prev_t_ = 0.0f;
+    bool     torch_prev_ok_ = false;
+    std::vector<Particles::FlameCard> build_flame_cards(const ViewConstants& view);
     float    torch_anchor_[3] = {0, 0, 0};
     ShadowSlot shadow_slots_[kMaxShadowLights];
     // A mix of every counter that says the world's DRAWN content moved --

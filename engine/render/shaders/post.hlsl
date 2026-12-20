@@ -501,9 +501,11 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
         // Nothing with depth: the sky. (The sea draws over this afterwards,
         // water.hlsl. Before it did, it blended into the scene targets, and
         // what was left of the ambient marker was how much sky showed; that
-        // is now always all of it, and the arithmetic is left as it was.)
+        // is now always all of it.) The ambient target's colour here is
+        // black but for what the ADDITIVE pass laid over the sky -- a flame,
+        // a spark -- which is added in front of everything below.
         const float3 d = normalize(world_at(uv, 1.0f) - cam_pos);
-        const float vis = saturate(amb.g / kSkyClearG);
+        const float vis = 1.0f;
         const float4 apf = aerial(uv, far_plane);
         // The clouds (ADR-005) in front of the sky, the sun's disk behind them.
         float3 sky = sky_at(d);
@@ -520,7 +522,7 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
         c = c * hf.a + hf.rgb;
         // The whole depth of the mist: it hides the horizon, as it should.
         const float4 mf = mist(uv, 1e9f);
-        u_scene[p] = float4(c * mf.a + mf.rgb, 1.0f);   // the mist's sky term is dimmed already (fill_light)
+        u_scene[p] = float4(c * mf.a + mf.rgb + amb, 1.0f);   // the mist's sky term is dimmed already (fill_light)
         return;
     }
     const float3 P = world_at(uv, z);
@@ -783,7 +785,14 @@ void cs_taa(uint3 id : SV_DispatchThreadID) {
             const float3 a = abs(cdir / ext);
             const float ma = max(a.x, max(a.y, a.z));
             if (ma > 1.0f) hy = m1 + cdir / ma;
-            outc = lerp(from_ycocg(hy), cur, 0.1f);
+            // Where a GLOW was drawn (the reactive mask: flames, sparks,
+            // the pick-up glint) the history is mostly let go. Their
+            // colour stays inside its own neighbourhood as the noise in a
+            // flame rises through it, so the clip above does not catch
+            // it, and nine parts of the last frame smeared a flame card's
+            // tongues into vertical streaks (docs/adr-025, "The flame").
+            const float keep_cur = lerp(0.1f, 0.6f, saturate(g_reactive_raw[p]));
+            outc = lerp(from_ycocg(hy), cur, keep_cur);
         }
     }
     // Alpha carries the debug mark (0) through to the final pass.

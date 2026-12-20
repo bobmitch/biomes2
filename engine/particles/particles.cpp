@@ -403,6 +403,46 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
             error = "particles: additive CreateGraphicsPipelineState failed";
             return false;
         }
+        // The FLAME CARDS: the additive pass's state exactly, their own
+        // shaders. Only the shaders change -- the desc above was built
+        // fresh, field by field, and stays so.
+        ComPtr<ID3DBlob> vs_card, ps_card;
+        if (!compile_shader("engine/particles/shaders/flame_cards.hlsl", "vs_flame_card", "vs_5_1", vs_card, error) ||
+            !compile_shader("engine/particles/shaders/flame_cards.hlsl", "ps_flame_card", "ps_5_1", ps_card, error))
+            return false;
+        ad.VS = {vs_card->GetBufferPointer(), vs_card->GetBufferSize()};
+        ad.PS = {ps_card->GetBufferPointer(), ps_card->GetBufferSize()};
+        // ...except the blend on the three colour targets: a flame is not a
+        // pure glow, it hides part of what is behind it. PREMULTIPLIED: the
+        // shader's colour is added and the target keeps (1 - its alpha), the
+        // card's OPACITY -- for the direct and ambient light behind it alike,
+        // and the puddle's reflection. The targets' own alpha (the contact
+        // shadow mask, the AO factor, the sky marker) is the surface's and is
+        // kept. Over open SKY nothing is hidden: the composite adds the sky
+        // there, after this.
+        for (UINT i = 0; i < 3; ++i) {
+            D3D12_RENDER_TARGET_BLEND_DESC& rt = ad.BlendState.RenderTarget[i];
+            rt.SrcBlend = D3D12_BLEND_ONE;
+            rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+            rt.SrcBlendAlpha = D3D12_BLEND_ZERO;
+            rt.DestBlendAlpha = D3D12_BLEND_ONE;
+        }
+        if (FAILED(device_->CreateGraphicsPipelineState(&ad, IID_PPV_ARGS(&cards_pso_)))) {
+            error = "particles: flame card CreateGraphicsPipelineState failed";
+            return false;
+        }
+        for (UINT i = 0; i < kFrames; ++i) {
+            if (!make_buffer(device_.Get(), cards_up_[i], size_t(kMaxFlameCards) * sizeof(FlameCard),
+                             D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ)) {
+                error = "particles: flame card buffer";
+                return false;
+            }
+            D3D12_RANGE nr = {0, 0};
+            if (FAILED(cards_up_[i]->Map(0, &nr, reinterpret_cast<void**>(&cards_cpu_[i])))) {
+                error = "particles: flame card Map";
+                return false;
+            }
+        }
     }
 
     ready_ = true;
@@ -699,6 +739,8 @@ void Particles::record_draw(ID3D12GraphicsCommandList* cmd) {
 // Blended last is the ordinary rule, and the only thing this layer needs
 // of the order: additive is commutative, so these still sort among
 // THEMSELVES not at all (decision 13).
+static_assert(sizeof(Particles::FlameCard) == 48, "flame_cards.hlsl's Card");
+
 void Particles::record_draw_additive(ID3D12GraphicsCommandList* cmd) {
     if (!ready_ || !draw_add_pso_ || !draw_additive_) return;
     pool_for_draw(cmd, true);
@@ -707,6 +749,18 @@ void Particles::record_draw_additive(ID3D12GraphicsCommandList* cmd) {
     cmd->SetPipelineState(draw_add_pso_.Get());
     cmd->DrawInstanced(6, pool_size_, 0, 0);
     pool_for_draw(cmd, false);
+    // The flame cards, in the same blend. Each frame writes the other of
+    // the two buffers, so the one the frame before is still reading is left
+    // alone (an upload heap the GPU reads when the frame RUNS needs one per
+    // frame in flight: CLAUDE.md).
+    if (cards_pso_ && !cards_.empty()) {
+        cards_ring_ = (cards_ring_ + 1) % kFrames;
+        const UINT n = UINT((std::min)(cards_.size(), size_t(kMaxFlameCards)));
+        std::memcpy(cards_cpu_[cards_ring_], cards_.data(), size_t(n) * sizeof(FlameCard));
+        cmd->SetGraphicsRootShaderResourceView(1, cards_up_[cards_ring_]->GetGPUVirtualAddress());
+        cmd->SetPipelineState(cards_pso_.Get());
+        cmd->DrawInstanced(6, n, 0, 0);
+    }
 }
 
 namespace {

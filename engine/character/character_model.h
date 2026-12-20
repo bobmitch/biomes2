@@ -115,6 +115,11 @@ struct LocomotionInput {
     bool  torch = false;      // carrying one: the right arm holds it up
     bool  crouch = false;     // crouched: Crouch_Idle_Loop to Crouch_Fwd_Loop by speed
     bool  held = false;       // something in the right hand: its fingers are a fist (ADR-025)
+    // ... and how its arm carries it (items.json held.hold_anim, a clip name;
+    // null or unknown: as the clips have it), blended over the right arm by
+    // hold_weight. It takes the place of the torch arm.
+    const char* hold_anim = nullptr;
+    float hold_weight = 1.0f;
 };
 
 // What the grip socket was worked out from (ADR-025 decision 1), for a report.
@@ -224,6 +229,9 @@ private:
     AnimPose fist_;
     std::vector<uint8_t> right_fingers_mask_;
     float held_ = 0.0f;
+    float hold_ = 0.0f;           // how far the arm is into hold_clip_
+    int   hold_clip_ = -1;
+    std::string hold_name_;       // the name hold_clip_ was found by
 };
 
 }  // namespace engine

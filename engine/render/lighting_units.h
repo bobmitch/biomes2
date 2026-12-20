@@ -32,13 +32,15 @@
 
 // What the ambient target is cleared to. Since L2 the sky is drawn by the
 // post chain from the atmosphere, so this is a MARKER, not a colour anyone
-// sees: the crack test reads "nothing drawn here" from it, and the composite
-// reads how much of the sky a blended sea left showing as the fraction of it
-// that survives. Exactly representable in half float, so both compare it
-// exactly: multiples of 4 below 8192, of 8 above.
-static const float kSkyClearR = 3160.0f;
-static const float kSkyClearG = 5080.0f;
-static const float kSkyClearB = 9552.0f;
+// sees, and the crack test reads "nothing drawn here" from it. It is in the
+// ALPHA, with the colour black (2026-12-20, ADR-025 phase 3): the additive
+// pass -- flames, sparks, the pick-up glint -- writes its glow into this
+// target's colour, and with a marker of thousands of nits in the colour the
+// composite could only throw a glow over open sky away (it did: a torch held
+// up against the sky had no flame). Now a sky pixel's colour IS that glow,
+// added over the sky exactly. A surface writes its AO weight (0..1) there and
+// a debug colour -1, so 2 is nobody's, and exact in half float.
+static const float kSkyClearA = 2.0f;
 
 // What the ground reflects back up, as an albedo: a mix of grass, soil and
 // shade. The no-GI ambient's lower hemisphere is this times what lands on it.
