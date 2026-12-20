@@ -99,6 +99,15 @@ bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, unsigned srv_
         error = "wake readback";
         return false;
     }
+    for (int f = 0; f < 2; ++f) {
+        if (!buffer(phys_[f], D3D12_HEAP_TYPE_READBACK, nn * 8, false, D3D12_RESOURCE_STATE_COPY_DEST)) {
+            error = "wake physics readback";
+            return false;
+        }
+        D3D12_RANGE r = {0, SIZE_T(nn * 8)};
+        phys_[f]->Map(0, &r, &phys_map_[f]);   // read-back heaps may stay mapped
+        phys_written_[f] = false;
+    }
     {
         D3D12_HEAP_PROPERTIES hp = {};
         hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -206,6 +215,7 @@ void Wakes::update(float cx, float cz, float dt, float sea_level, const std::vec
     if (std::abs(origin_[0] - prev_origin_[0]) >= int(kN) || std::abs(origin_[1] - prev_origin_[1]) >= int(kN))
         reset_ = true;
     src_.clear();
+    last_src_.clear();
     nsrc_ = 0;
     for (const Source& s : sources) {
         if (nsrc_ >= size_t(kMaxSources)) break;
@@ -219,6 +229,20 @@ void Wakes::update(float cx, float cz, float dt, float sea_level, const std::vec
         const float v[12] = {s.x, s.z, al, ac, h0, h1, s.pressure_m, s.impulse_m, s.stir, s.stir_now, 0.0f, 0.0f};
         src_.insert(src_.end(), v, v + 12);
         ++nsrc_;
+        if (s.pressure_m > 0.0f) {
+            // Widened to hold dent_peak's share at the middle with the volume
+            // kept: 1 / (wa wc) = peak, wa = sqrt(1 + 8 s2 / al^2) (the
+            // footprint's variance is al^2 / 8 along), solved for s2.
+            const float peak = dent_peak(al, ac);
+            float lo = 0.0f, hi = 16.0f;
+            for (int it = 0; it < 32; ++it) {
+                const float m = 0.5f * (lo + hi);
+                const float r = 1.0f / std::sqrt((1.0f + 8.0f * m / (al * al)) * (1.0f + 8.0f * m / (ac * ac)));
+                (r > peak ? lo : hi) = m;
+            }
+            const float wa = std::sqrt(1.0f + 8.0f * lo / (al * al)), wc = std::sqrt(1.0f + 8.0f * lo / (ac * ac));
+            last_src_.push_back(PhysSrc{s.x, s.z, al, ac, h0, h1, s.pressure_m, s.owner, wa, wc});
+        }
     }
     // Nothing pressed for long enough that what was there has died away:
     // stop solving (and start clean the next time something goes in).
@@ -322,8 +346,32 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
     cmd->SetPipelineState(inv_cols_.Get());
     cmd->Dispatch(kN, 1, 1);
     uavb(state_.Get());
-    if (want_readback_) {
+    const bool phys = physics_on_ && frame < 2u && phys_[frame];
+    const bool rb = want_readback_;
+    if (rb || phys) {
         tr(out_.Get(), ua, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
+    if (phys) {
+        // Physics' copy: the waves' slice alone, into this frame's slot.
+        D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
+        dst.pResource = phys_[frame].Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        dst.PlacedFootprint.Footprint.Width = kN;
+        dst.PlacedFootprint.Footprint.Height = kN;
+        dst.PlacedFootprint.Footprint.Depth = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = kN * 8;
+        src.pResource = out_.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        phys_written_[frame] = true;
+        phys_origin_[frame][0] = origin_[0];
+        phys_origin_[frame][1] = origin_[1];
+        phys_serial_[frame] = ++rec_serial_;
+        phys_src_[frame] = last_src_;
+    }
+    if (rb) {
         D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
         dst.pResource = readback_.Get();
         dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -339,12 +387,10 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
         dst.PlacedFootprint.Offset = UINT64(kN) * kN * 8;   // the turbulence's slice after it
         src.SubresourceIndex = 1;
         cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-        tr(out_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, ps);
         want_readback_ = false;
         readback_ready_ = true;
-    } else {
-        tr(out_.Get(), ua, ps);
     }
+    tr(out_.Get(), rb || phys ? D3D12_RESOURCE_STATE_COPY_SOURCE : ua, ps);
     out_readable_ = true;
 }
 
@@ -364,6 +410,116 @@ bool Wakes::read(std::vector<float>& out, std::vector<float>* turb) const {
     D3D12_RANGE w = {0, 0};
     readback_->Unmap(0, &w);
     return true;
+}
+
+void Wakes::latch(UINT slot) {
+    if (!physics_on_ || !live()) { cpu_valid_ = false; return; }
+    if (slot >= 2u || !phys_written_[slot] || !phys_map_[slot]) return;
+    const size_t n = size_t(kN) * kN * 4;
+    cpu_.resize(n);
+    std::memcpy(cpu_.data(), phys_map_[slot], n * sizeof(uint16_t));   // 2 MB: 0.10 ms
+    cpu_origin_[0] = phys_origin_[slot][0];
+    cpu_origin_[1] = phys_origin_[slot][1];
+    cpu_src_ = phys_src_[slot];
+    cpu_valid_ = true;
+    phys_written_[slot] = false;
+}
+
+void Wakes::latch_newest() {
+    int best = -1;
+    for (int f = 0; f < 2; ++f)
+        if (phys_written_[f] && (best < 0 || phys_serial_[f] > phys_serial_[best])) best = f;
+    if (best >= 0) latch(UINT(best));
+    for (int f = 0; f < 2; ++f) phys_written_[f] = false;
+}
+
+bool Wakes::sample(float x, float z, float& h, float& dhdx, float& dhdz) const {
+    h = dhdx = dhdz = 0.0f;
+    if (!cpu_valid_ || cpu_.empty()) return false;
+    // Texel centres at (i + 0.5) texel; the window is origin -/+ kN / 2, and
+    // its sponge band is no use to anyone, so a margin is kept.
+    const float fx = x / texel_ - 0.5f, fz = z / texel_ - 0.5f;
+    const float ix0 = std::floor(fx), iz0 = std::floor(fz);
+    const int edge = int(kN) / 2 - 4;
+    if (std::fabs(ix0 - float(cpu_origin_[0])) > float(edge) || std::fabs(iz0 - float(cpu_origin_[1])) > float(edge))
+        return false;
+    const float ax = fx - ix0, az = fz - iz0;
+    const int m = int(kN) - 1;   // kN is a power of two: the torus is a mask
+    const int i0 = int(ix0) & m, i1 = (int(ix0) + 1) & m;
+    const int j0 = int(iz0) & m, j1 = (int(iz0) + 1) & m;
+    float v[3] = {0, 0, 0};
+    const float w[4] = {(1 - ax) * (1 - az), ax * (1 - az), (1 - ax) * az, ax * az};
+    const int ii[4] = {i0, i1, i0, i1}, jj[4] = {j0, j0, j1, j1};
+    for (int k = 0; k < 4; ++k) {
+        const uint16_t* p = &cpu_[(size_t(jj[k]) * kN + size_t(ii[k])) * 4];
+        for (int c = 0; c < 3; ++c) v[c] += w[k] * half_to_float(p[c]);
+    }
+    h = v[0];
+    dhdx = v[1];
+    dhdz = v[2];
+    return true;
+}
+
+float Wakes::dent_peak(float al, float ac) const {
+    // The footprint (1 - r^2)^2 on a unit disc has the 2D transform
+    // J3(kR) / (kR)^3 (up to a constant), so what a cut at kc keeps of it at
+    // the middle is int_0^{kc R} J3(x) / x^2 dx over the whole integral. An
+    // ellipse is taken at R = 1 / sqrt((1/al^2 + 1/ac^2) / 2) -- the narrow
+    // axis rules, as the measurements say -- and the texel sampling takes a
+    // few per cent more off a small one. Against the field, --wake-test.
+    static float table[257];
+    static bool made = false;
+    if (!made) {
+        // x from 0 to 16 in 256 steps, Simpson on a finer grid.
+        auto f = [](double x) { return x < 1e-6 ? 0.0 : std::cyl_bessel_j(3.0, x) / (x * x); };
+        double total = 0.0;
+        const double big = 400.0, hstep = 0.005;
+        for (double x = 0.0; x < big; x += 2.0 * hstep)
+            total += hstep / 3.0 * (f(x) + 4.0 * f(x + hstep) + f(x + 2.0 * hstep));
+        double acc = 0.0, x = 0.0;
+        table[0] = 0.0f;
+        for (int i = 1; i <= 256; ++i) {
+            const double to = 16.0 * double(i) / 256.0;
+            for (; x < to - 1e-9; x += 2.0 * hstep)
+                acc += hstep / 3.0 * (f(x) + 4.0 * f(x + hstep) + f(x + 2.0 * hstep));
+            table[i] = float(acc / total);
+        }
+        made = true;
+    }
+    const float g = (std::min)(1.0f, 0.94f + 0.04f * std::sqrt(al * ac));   // the texels' own blur
+    if (band_lo_m_ <= 0.0f) return (std::min)(0.98f, g);
+    const float R = 1.0f / std::sqrt(0.5f * (1.0f / (al * al) + 1.0f / (ac * ac)));
+    const float xx = 6.2831853f / band_lo_m_ * R / 16.0f * 256.0f;
+    float r;
+    if (xx >= 256.0f) r = table[256];
+    else {
+        const int i = int(xx);
+        r = table[i] + (table[i + 1] - table[i]) * (xx - float(i));
+    }
+    return (std::min)(0.98f, (std::max)(0.02f, g * r));
+}
+
+float Wakes::own_dent(float x, float z, uint64_t self, bool whole_kind, float& dhdx, float& dhdz) const {
+    dhdx = dhdz = 0.0f;
+    if (!cpu_valid_) return 0.0f;
+    float h = 0.0f;
+    for (const PhysSrc& s : cpu_src_) {
+        if (!(self == ~0ull || s.owner == self || (whole_kind && (s.owner >> 32) == (self >> 32)))) continue;
+        const float wa = s.wa, wc = s.wc;
+        const float a = s.al * wa, c = s.ac * wc;
+        const float dx = x - s.x, dz = z - s.z;
+        const float u = (dx * s.hx + dz * s.hz) / a;
+        const float v = (dx * -s.hz + dz * s.hx) / c;
+        const float q = u * u + v * v;
+        if (q >= 1.0f) continue;
+        const float amp = -s.p / (wa * wc);   // the volume kept
+        h += amp * (1.0f - q) * (1.0f - q);
+        // d/dx of (1 - q)^2 = -2 (1 - q) dq/dx; dq/dx = 2u du/dx + 2v dv/dx.
+        const float g = -2.0f * (1.0f - q) * amp;
+        dhdx += g * (2.0f * u * s.hx / a + 2.0f * v * -s.hz / c);
+        dhdz += g * (2.0f * u * s.hz / a + 2.0f * v * s.hx / c);
+    }
+    return h;
 }
 
 float Wakes::height_from(const std::vector<float>& field, float x, float z) const {

@@ -173,6 +173,14 @@ tension in the dispersion, its own light damping; drawn as shading (t11,
 `--water-debug 16`) and in the caustics (t34, `l_caus_fine`), where a wake's
 focusing is held under 0.3 of a focus (a swimmer's wake had drawn a neon V).
 `--no-fine-wakes` is the A/B; 0.1 ms at 4K.
+**Phase 4 is built**: the wakes FLOAT things. The coarse window is read back
+to the CPU per frame in flight (`Wakes::latch` / `sample`, two frames old,
+0.1 ms only while something floats) and bodies, characters and rafts ride
+it through `PhysicsWorld::set_wave_fn` -- less each one's OWN dent
+(`Wakes::own_dent`: a source has an owner; the coarse window's dent is the
+footprint low-passed by the band's sharp cut, 5.7 mm worst of 10 cm). A
+body's pressure is its weight, eased over 1.5 s: by its draft, it pumped its
+own bob. `--float-test` phase 4; `--no-wake-physics` the A/B.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

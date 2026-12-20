@@ -2085,6 +2085,9 @@ std::vector<engine::PhysicsWorld::WaterEvent> g_water_events;   // this frame's,
 // first, since the solver takes Wakes::kMaxSources and the window is 128 m.
 std::vector<engine::PhysicsWorld::WaterBody> g_water_bodies;
 std::vector<engine::Wakes::Source> g_wake_sources;   // this frame's, for the reports
+std::vector<engine::Wakes::Source> g_extra_wake_sources;   // a test's own (a hull driven past)
+bool g_wake_physics = true;   // the wakes float things (phase 4); --no-wake-physics
+bool g_wake_self = true;      // false: float on the own dent too (--float-test's mutant)
 double g_wake_clock = 0.0;   // the strokes' clock: real seconds of water frames
 bool   g_stroke_now = false;  // a stroke falls this frame (water_frame)
 struct SplashTally { uint64_t bursts = 0, plops = 0, strokes = 0, bow = 0; };
@@ -2128,28 +2131,54 @@ void wake_sources_frame(float dt) {
         s.along = 0.5f * (hi[2] - lo[2]);
         s.across = 0.5f * (hi[0] - lo[0]);
         s.pressure_m = T.hull_pressure * g_rafts.def(r).vessel.draft_m;
+        s.owner = engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveRaft, r.id);
         const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
         s.stir = stir_rate(sp, s.along, 1.0f);
         g_wake_sources.push_back(s);
     }
+    // A body's pressure EASES towards its target over `kPressTau` (phase 4):
+    // physics now floats bodies on the field, and a pressure that followed the
+    // body's draft frame by frame changed its dent faster than the waves can
+    // answer -- own_dent takes back the STEADY dent at once, the field holds
+    // it only once the waves have settled -- so every bob was pumped, and a
+    // log heaved half a metre on its own in calm water. Eased, a bob is far
+    // too quick to move it.
+    static std::unordered_map<uint64_t, float> eased;
+    static std::unordered_map<uint64_t, uint32_t> eased_seen;
+    static uint32_t eased_tick = 0;
+    ++eased_tick;
+    const float ease = 1.0f - std::exp(-dt / 1.5f);
+    auto press = [&](uint64_t key, float target) {
+        float& p = eased[key];
+        p += (target - p) * ease;
+        eased_seen[key] = eased_tick;
+        return p;
+    };
     for (const engine::PhysicsWorld::WaterBody& b : g_water_bodies) {
         Src s;
         s.x = b.pos[0];
         s.z = b.pos[2];
+        s.owner = b.key;
         if (b.character) {
             // A swimmer or a wader: the body's width, pressing a fixed head
             // (a floating character is 1.3 m under; its weight is not what
             // shows -- its wake and its strokes are).
             s.along = s.across = 0.45f;
             heading(s, b.vel);
-            s.pressure_m = T.character_pressure_m * (std::min)(1.0f, b.depth / 0.5f);
+            s.pressure_m = press(b.key, T.character_pressure_m * (b.depth > 0.25f ? 1.0f : 0.0f));
             const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
             if (stroke && sp > 0.3f) s.impulse_m = T.stroke_impulse_m * (std::min)(1.0f, sp / 1.5f);
             s.stir = stir_rate(sp, s.along, 0.5f);
         } else {
             s.along = (std::max)(b.half[0], 0.15f);
             s.across = (std::max)(b.half[1], 0.15f);
-            s.pressure_m = (std::min)(T.body_pressure * b.depth, T.body_pressure_max_m);
+            // By WEIGHT, not by draft: the dent that holds a floating body's
+            // own volume of water over its footprint (the (1 - q)^2 ellipse
+            // holds pi a c / 3), times the data's share. Not by the draft,
+            // which moves with every bob.
+            const float vol = (std::max)(b.mass, 0.0f) / 1000.0f;
+            const float foot = 3.14159265f * (std::max)(s.along, 0.5f) * (std::max)(s.across, 0.5f) / 3.0f;
+            s.pressure_m = press(b.key, (std::min)(T.body_pressure * vol / foot, T.body_pressure_max_m));
             const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
             s.stir = stir_rate(sp, (std::max)(s.along, s.across), 0.5f);
         }
@@ -2173,6 +2202,11 @@ void wake_sources_frame(float dt) {
         s.stir_now = T.splash_stir * (std::min)(1.0f, vy / 6.0f);
         if (s.impulse_m > 0.005f) g_wake_sources.push_back(s);
     }
+    for (std::unordered_map<uint64_t, uint32_t>::iterator e = eased_seen.begin(); e != eased_seen.end();) {
+        if (e->second != eased_tick) { eased.erase(e->first); e = eased_seen.erase(e); }
+        else ++e;
+    }
+    g_wake_sources.insert(g_wake_sources.end(), g_extra_wake_sources.begin(), g_extra_wake_sources.end());
     const float cx = g_camera.x, cz = g_camera.z;
     std::stable_sort(g_wake_sources.begin(), g_wake_sources.end(), [&](const Src& a, const Src& b) {
         return (a.x - cx) * (a.x - cx) + (a.z - cz) * (a.z - cz) < (b.x - cx) * (b.x - cx) + (b.z - cz) * (b.z - cz);
@@ -2267,6 +2301,10 @@ void water_frame(float dt) {
     }
     g_physics.take_water_events(g_water_events);
     g_physics.water_bodies(g_water_bodies);
+    // Physics' copy of the waves (phase 4) only while something floats on
+    // them: it costs 0.1 ms of CPU a frame (2 MB). The first frames of a body
+    // in the water ride the sea alone, as the field has no copy yet.
+    g_renderer.wakes().set_physics(g_wake_physics && (!g_water_bodies.empty() || !g_rafts.list().empty()));
     for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
         if (e.enter) ++g_water_tally.enter; else ++g_water_tally.leave;
         if (e.kind == engine::PhysicsWorld::WaterEvent::Prop) ++g_water_tally.props;
@@ -2561,6 +2599,24 @@ std::unordered_map<uint32_t, uint32_t> g_raft_body;
 
 float raft_sea_level() { return g_renderer.world().params().sea_level; }
 
+// WHAT THE WAKES ADD over a point (ADR-026 phase 4): the coarse window's
+// field two frames old (Wakes::sample) less the dent `self` pressed into it
+// (Wakes::own_dent) -- nothing floats on its own dent. A `self` whose id is
+// all ones means every owner of its kind (a raft's hull points do not say
+// which raft; no two rafts' hulls overlap).
+bool wake_wave_at(float x, float z, uint64_t self, float& h, float& dx, float& dz) {
+    h = dx = dz = 0.0f;
+    if (!g_wake_physics) return false;
+    const engine::Wakes& W = g_renderer.wakes();
+    if (!W.sample(x, z, h, dx, dz)) return false;
+    if (!g_wake_self) return true;
+    float ox, oz;
+    h -= W.own_dent(x, z, self, (self & 0xFFFFFFFFull) == 0xFFFFFFFFull, ox, oz);
+    dx -= ox;
+    dz -= oz;
+    return true;
+}
+
 // The water over a point, as the swimmer floats on it -- the same sea, the
 // same clock (physics was handed both this frame by sync_sea) and the same
 // rule: the generated column's depth weights the waves, so dug water is calm.
@@ -2571,7 +2627,9 @@ float raft_water_y(float x, float z) {
     const float ground = g_renderer.world().height(x, z);
     const float depth = lvl - ground;
     const float bottom = lvl - 0.16f;
-    return lvl + ww_sea_at(x, z, sp.time, sp.sea, sp.swash, depth, ground - bottom);
+    float wh = 0.0f, wx, wz;
+    wake_wave_at(x, z, engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveRaft, 0xFFFFFFFFu), wh, wx, wz);
+    return lvl + ww_sea_at(x, z, sp.time, sp.sea, sp.swash, depth, ground - bottom) + wh;
 }
 
 void rafts_setup() {
@@ -23415,6 +23473,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     g_physics.set_column_height([](float x, float z) {
         return g_renderer.world().height(x, z);
     });
+    // The wakes under what floats (ADR-026 phase 4); --no-wake-physics A/Bs it.
+    if (cmdline && std::strstr(cmdline, "--no-wake-physics")) g_wake_physics = false;
+    g_physics.set_wave_fn(wake_wave_at);
 
     if (sea_shot) {
         // Waves are metres tall and the world is twenty kilometres wide,
@@ -39597,6 +39658,43 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     g_camera = keep;
                 }
             }
+            // PHASE 4: THE DENT A STILL SOURCE HOLDS, against own_dent's model,
+            // which physics takes back out (nothing floats on its own dent).
+            // A pressure P held still over a footprint stands the water P
+            // lower once steady; the coarse window keeps no wave under the
+            // split, so it holds a small footprint's dent low-passed.
+            {
+                engine::Camera keep = g_camera;
+                g_camera.x = wx; g_camera.y = sea + 20.0f; g_camera.z = wz;
+                const float sizes[5][2] = {{0.15f, 0.15f}, {0.3f, 0.3f}, {0.6f, 0.6f}, {1.0f, 0.18f}, {1.5f, 0.75f}};
+                float worst = 0.0f;
+                for (int si = 0; si < 5; ++si) {
+                    W.reset();
+                    engine::Wakes::Source sd;
+                    sd.x = wx; sd.z = wz;
+                    sd.along = sizes[si][0]; sd.across = sizes[si][1];
+                    sd.heading[0] = 1.0f; sd.heading[1] = 0.0f;
+                    sd.pressure_m = 0.1f;
+                    sd.owner = 0x1234ull;
+                    const double t0 = t;
+                    while (t - t0 < 25.0) frame(&sd);
+                    g_renderer.flush();   // latches the newest field, with its sources
+                    std::fprintf(f, "%s", si == 0 ? "\nphase 4: a still source's dent (P 0.10 m) in the field, against own_dent's model:\n" : "");
+                    const float offs[4] = {0.0f, 0.4f, 0.8f, 1.2f};
+                    for (int k = 0; k < 4; ++k) {
+                        const float a = (std::max)(sd.along, 0.5f);
+                        const float x = wx + offs[k] * a;
+                        float h, dx, dz, mx, mz;
+                        W.sample(x, wz, h, dx, dz);
+                        const float m = W.own_dent(x, wz, sd.owner, false, mx, mz);
+                        worst = (std::max)(worst, std::fabs(h - m));
+                        std::fprintf(f, "  %.2f x %.2f m, %.1f of its length out: field %+.4f, model %+.4f\n",
+                                     double(sd.along), double(sd.across), double(offs[k]), double(h), double(m));
+                    }
+                }
+                check(worst < 0.015f, fmt("own_dent models what the field holds of a still source's dent (worst %.4f m of 0.10)", worst));
+                g_camera = keep;
+            }
             // THE FINE WINDOW (phase 3): a swimmer-sized source -- 0.6 m across
             // at 1 m/s, Froude 0.41 on its length -- leaves a Kelvin wake whose
             // transverse waves are 2 pi U^2 / g = 0.64 m apart, under the split:
@@ -39728,12 +39826,30 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // dropped, then goes in too (well away from the rest).
             g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
             int frame = 0;
+            uint32_t log_trace = 0;
+            FILE* g_float_trace = std::getenv("BIOMES_FLOAT_TRACE") ? std::fopen("build/float_trace.txt", "w") : nullptr;
             auto step = [&](bool draw) {
                 sync_physics_terrain();
                 sync_sea(float(t));
                 g_physics.update(dt, 0.0f, 0.0f, false, 0.0f);
                 D.update(dt, game_s);
                 water_frame(dt);
+                if (g_float_trace && log_trace) {
+                    float lp[3], lr[4];
+                    bool la_ = true;
+                    g_physics.body_pose(log_trace, lp, lr, la_);
+                    float h = 0, dx, dz, ox, oz;
+                    g_renderer.wakes().sample(lp[0], lp[2], h, dx, dz);
+                    const float od = g_renderer.wakes().own_dent(lp[0], lp[2],
+                        engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveProp, log_trace), false, ox, oz);
+                    float P = 0.0f;
+                    for (const auto& s : g_wake_sources)
+                        if (s.owner == engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveProp, log_trace)) P = s.pressure_m;
+                    const float g = wg.height(lp[0], lp[2]);
+                    std::fprintf(g_float_trace, "%.3f %.4f %.4f %.4f %.4f %d %d\n", t,
+                                 lp[1] - (sea + ww_sea_at(lp[0], lp[2], float(t), g_renderer.sea(), g_renderer.swash(), sea - g, g - lp[1])),
+                                 h, od, P, int(g_wake_physics), int(g_wake_self));
+                }
                 if (draw || (frame % 8) == 0) {
                     engine::ViewConstants v = {};
                     fill_view(g_camera, g_res_w, g_res_h, float(t), v);
@@ -39764,6 +39880,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float la[3] = {-1.0f, 0.0f, 0.0f}, lb[3] = {1.0f, 0.0f, 0.0f};
             const float log_r = 0.18f;
             const uint32_t log = g_physics.add_piece(p, ident, log_r, la, lb, still, spin0, false);
+            log_trace = log;
             struct Thrown { const char* what; uint32_t id; int expect; };   // expect: 1 floats, -1 sinks to the bed, 0 sinks slowly
             std::vector<Thrown> th;
             const char* items[4] = {"wood", "wool", "raw_mutton", "stone"};
@@ -39799,9 +39916,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_physics.set_ragdoll_float_density(rag, g_items.buoyancy.carcass_kg_m3);
             check(log && rag, "a length of trunk and a carcass are in physics");
 
-            auto surface = [&](float x, float z, float y) {
+            // The sea's trains alone, and the water as a body floats on it:
+            // the trains plus the wakes (phase 4) with every body's own dent
+            // taken out. Every splash nearby sends waves past the trunk.
+            auto trains = [&](float x, float z, float y) {
                 const float g = wg.height(x, z);
                 return sea + ww_sea_at(x, z, float(t), g_renderer.sea(), g_renderer.swash(), sea - g, g - y);
+            };
+            auto surface = [&](float x, float z, float y) {
+                float h = 0.0f, dx, dz;
+                g_renderer.wakes().sample(x, z, h, dx, dz);
+                return trains(x, z, y) + h - g_renderer.wakes().own_dent(x, z, ~0ull, false, dx, dz);
             };
             auto find = [&](uint32_t id) -> const engine::Drops::Drop* {
                 for (const engine::Drops::Drop& d : D.drops()) if (d.id == id) return &d;
@@ -39936,6 +40061,84 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(pool != nullptr && thrown >= 30 && below == 0,
                       fmt("drops thrown down at the sea end at its surface (%.0f thrown, %.0f under it 0.8 s later)",
                           double(thrown), double(below)));
+            }
+
+            // PHASE 4: THE WAKES FLOAT IT. The trunk lies in calm water,
+            // pressing its own dent into the wake field (wake_sources_frame);
+            // it must sit where it sat with the wakes left out of physics --
+            // nothing floats on its own dent -- and the MUTANT that does
+            // (g_wake_self off) must sink into it. Then a raft-sized hull is
+            // driven past 5 m off at 2.5 m/s, and the trunk must rise and fall
+            // on its wake where, with the wakes left out, it lies still.
+            {
+                auto settle_mean = [&](double secs) {
+                    double sum = 0.0;
+                    int n = 0;
+                    const auto t0 = t;
+                    while (t - t0 < secs) {
+                        step(false);
+                        if (t - t0 > secs * 0.5) {
+                            float lp4[3], lr4[4];
+                            bool a4 = true;
+                            g_physics.body_pose(log, lp4, lr4, a4);
+                            sum += lp4[1] - trains(lp4[0], lp4[2], lp4[1]);
+                            ++n;
+                        }
+                    }
+                    return n ? sum / n : 0.0;
+                };
+                g_wake_physics = false;
+                const double rest_off = settle_mean(6.0);
+                g_wake_physics = true;
+                const double rest_on = settle_mean(8.0);
+                g_wake_self = false;
+                const double rest_mut = settle_mean(8.0);
+                g_wake_self = true;
+                const double rest_back = settle_mean(8.0);
+                std::fprintf(f, "\nphase 4, a trunk at rest: its axis %.3f m off the sea with the wakes out of physics, "
+                                "%.3f with them in, %.3f floating on its own dent too (the mutant), %.3f back\n",
+                             rest_off, rest_on, rest_mut, rest_back);
+                check(std::fabs(rest_on - rest_off) < 0.03,
+                      fmt("a floating trunk does not sink into its own dent (%.3f m against %.3f)", rest_on, rest_off));
+                check(rest_mut < rest_off - 0.03,
+                      fmt("... and the mutant that floats on it does (%.3f m against %.3f)", rest_mut, rest_off));
+                // The pass.
+                float lp0[3], lr0[4];
+                bool a0 = true;
+                g_physics.body_pose(log, lp0, lr0, a0);
+                auto pass = [&](bool wakes_in) {
+                    g_wake_physics = wakes_in;
+                    float lo = 1e9f, hi = -1e9f;
+                    engine::Wakes::Source hull;
+                    hull.along = 1.5f;
+                    hull.across = 0.75f;
+                    hull.heading[0] = 0.0f; hull.heading[1] = 1.0f;
+                    hull.pressure_m = 0.25f;
+                    hull.owner = 0x7FFFFFFFull;
+                    const auto t0 = t;
+                    while (t - t0 < 30.0) {
+                        hull.x = lp0[0] + 5.0f;
+                        hull.z = lp0[2] - 35.0f + 2.5f * float(t - t0);
+                        g_extra_wake_sources.assign(1, hull);
+                        step(false);
+                        float lp4[3], lr4[4];
+                        bool a4 = true;
+                        g_physics.body_pose(log, lp4, lr4, a4);
+                        const float off = lp4[1] - trains(lp4[0], lp4[2], lp4[1]);
+                        lo = (std::min)(lo, off);
+                        hi = (std::max)(hi, off);
+                    }
+                    g_extra_wake_sources.clear();
+                    settle_mean(6.0);   // the wake dies down before the next
+                    g_wake_physics = true;
+                    return hi - lo;
+                };
+                const float ride = pass(true);
+                const float still_ride = pass(false);
+                std::fprintf(f, "phase 4, a hull's wake passing 5 m off: the trunk rises and falls %.3f m against the "
+                                "sea's trains, %.3f m with the wakes out of physics\n", ride, still_ride);
+                check(ride > 0.02f && ride > 2.0f * still_ride,
+                      fmt("a floating trunk RIDES a passing wake (%.3f m of heave against %.3f without)", ride, still_ride));
             }
 
             // THE MUTANT: buoyancy off, and a fresh log must go to the bottom.

@@ -576,6 +576,47 @@ The foam half of phase 2 arrived early, as 1b's white water. What was left:
   3.4 mm. `--no-fine-wakes` puts the whole spectrum back in the coarse window.
 - **Cost**: the fine window 0.097 ms at 3840 x 2160, the coarse 0.096.
 
+## Phase 4, as built (2026-12-20): the wakes float things
+
+- **Physics reads the coarse window back** (`Wakes::latch`, `sample`): its
+  waves' slice is copied into a read-back slot per frame in flight and taken
+  by the CPU in `next_frame`, once that frame has finished -- the live
+  exposure's own path -- so physics floats on the field two frames old,
+  bilinear. 2 MB, 0.10 ms of CPU a frame, and only while something is in the
+  water to float on it (`set_physics`). The fine window is not read: under a
+  metre is too short to move anything a body notices.
+- **Three things ride it**: every floating body (`float_bodies`: the height
+  on the sea's, the slope into the surface's normal, so a log pitches on a
+  wave), every character (`water_y_`), and every raft (`raft_water_y`, at
+  its five hull points) -- through one callback, `PhysicsWorld::set_wave_fn`,
+  `wake_wave_at` in main.cpp.
+- **Nothing floats on its own dent.** A source now carries its OWNER (a body,
+  a character, a raft), and `own_dent` takes back what that owner pressed
+  into the field. A still pressure P stands the water P lower once steady,
+  but the coarse window keeps nothing under the split, so it holds a small
+  footprint's dent LOW-PASSED: its depth is what the band's sharp cut keeps
+  of the footprint's spectrum, (1 - r^2)^2 transforming as J3(kR) / (kR)^3,
+  with an ellipse taken at R = 1 / sqrt((1/a^2 + 1/c^2) / 2) (the narrow
+  axis rules); its shape the footprint widened to hold the same volume.
+  `--wake-test` holds five still sources of 0.15 to 1.5 m against it: worst
+  **5.7 mm of a 10 cm dent** (a Gaussian low-pass was 23 mm out).
+- **A body's pressure is now its WEIGHT, eased** (archetypes.json
+  `body_pressure`, now a share of the head that holds its own volume of water
+  over its footprint, eased in over 1.5 s). Following the body's draft frame
+  by frame, as phases 1-3 did, a bob changed the dent faster than the waves
+  can answer -- `own_dent` takes back the steady dent at once, the field holds
+  it only once settled -- and the mismatch pumped the bob: a log in calm
+  water heaved half a metre on its own, its pressure swinging 0.1-0.4 m
+  (`BIOMES_FLOAT_TRACE=1` writes the trunk's trace, `build/float_trace.txt`).
+  A character's is eased the same way.
+- **`--float-test`**: a trunk at rest sits **0.033 m** off the sea with the
+  wakes in physics against **0.044** with them out; the MUTANT that floats on
+  its own dent sinks to **0.146**. A raft-sized hull driven past 5 m off at
+  2.5 m/s heaves it **0.27 m** against **0.06 m** with the wakes out. Every
+  float check now measures against the sea plus the wakes with every dent
+  taken out (the water as a body floats on it). `--no-wake-physics` is the
+  A/B.
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

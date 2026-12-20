@@ -402,8 +402,18 @@ public:
         float depth = 0.0f;
         float mass = 0.0f;
         bool  character = false;
+        uint64_t key = 0;   // who it is, as the wave callback's `self` (wave_key)
     };
     void water_bodies(std::vector<WaterBody>& out) const;
+
+    // THE WAKES UNDER A BODY (ADR-026 phase 4): what the sea's wave layer
+    // adds over a point -- height and slope -- leaving out what `self` pressed
+    // into it, since nothing floats on its own dent. Unset, the sea alone.
+    // `self` is wave_key's: a kind in the top 32 bits, an id under it.
+    enum : uint32_t { kWaveProp = 1, kWaveRagdoll = 2, kWavePlayer = 3, kWaveWalker = 4, kWaveRaft = 5 };
+    static uint64_t wave_key(uint32_t kind, uint32_t id) { return (uint64_t(kind) << 32) | id; }
+    using WaveFn = std::function<bool(float x, float z, uint64_t self, float& h, float& dhdx, float& dhdz)>;
+    void set_wave_fn(WaveFn fn) { wave_fn_ = std::move(fn); }
 
     // The sea. Set every frame, because time and sea state move.
     void set_sea(const SeaParams& s) { sea_ = s; }
@@ -543,6 +553,7 @@ private:
     float     bump_transfer_ = 1.0f;
     SeaParams sea_;
     std::function<float(float, float)> column_height_;
+    WaveFn wave_fn_;
     // What floats (ADR-026 phase 0).
     void float_bodies(float dt);
     void note_water(const WaterEvent& e);

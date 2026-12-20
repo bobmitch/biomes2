@@ -2097,6 +2097,7 @@ bool Renderer::create_fog(std::string& error) {
     if (!wakes_fine_.init(device_.Get(), srv_heap_.Get(), kWakeFineSrv, kWakeFineUav, Wakes::kFineTexel, error))
         return false;
     set_wake_tuning(wakes_.tuning());
+    wakes_.set_physics(true);   // the coarse window is what floats things (phase 4)
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(),
                       rw_, rh_, error)) return false;
@@ -4519,6 +4520,7 @@ void Renderer::wait_for_gpu() {
     if (FAILED(queue_->Signal(fence_.Get(), v))) { device_lost("wait_for_gpu signal"); return; }
     wait_fence(v, "wait_for_gpu");
     ++fence_values_[frame_];
+    wakes_.latch_newest();   // every frame has finished: physics takes the newest field
 }
 
 // Signal this frame's value, move on, and only block if the frame we are about
@@ -4532,6 +4534,7 @@ void Renderer::next_frame() {
     wait_fence(fence_values_[frame_], "next_frame");
     fence_values_[frame_] = current + 1;
     read_live_exposure(frame_);   // that slot's frame has finished
+    wakes_.latch(frame_);         // ... and physics' copy of the waves (ADR-026 phase 4)
 }
 
 void Renderer::read_live_exposure(UINT slot) {

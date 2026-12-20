@@ -1268,6 +1268,7 @@ void PhysicsWorld::water_bodies(std::vector<WaterBody>& out) const {
         wb.depth = b.submerged;
         wb.mass = c->GetMass();
         wb.character = true;
+        wb.key = b.walker ? wave_key(kWaveWalker, uint32_t(b.walker)) : wave_key(kWavePlayer, 0);
         out.push_back(wb);
     };
     if (!held_ && impl_->character) character(impl_->character.GetPtr(), player_);
@@ -1311,7 +1312,7 @@ void PhysicsWorld::float_bodies(float dt) {
     const float reach = sea_.level + ww_total_amplitude(sea_.sea) + sea_.swash.runup + 0.5f;
     std::vector<JPH::BodyID> wake;
     auto float_one = [&](const JPH::BodyID& id, uint32_t key, float rho_set, WaterEvent::Kind kind,
-                         uint32_t ext) {
+                         uint32_t ext, uint64_t self) {
         const bool was = wet_.count(key) != 0;
         bool now = false, want_wake = false;
         float surf = 0.0f;
@@ -1332,6 +1333,14 @@ void PhysicsWorld::float_bodies(float dt) {
                 surf = sea_.level + ww_sea_at_n(cx, cz, sea_.time, sea_.sea, sea_.swash, depth, ground - cy, wn);
                 n = JPH::Vec3(wn.x, wn.y, wn.z);
                 if (n.GetY() < 0.2f) n = JPH::Vec3::sAxisY();
+                // The wakes on top (phase 4): their height, and their slope
+                // added to the sea's (a normal is minus the slope over one).
+                float wh, wx, wz;
+                if (wave_fn_ && wave_fn_(cx, cz, self, wh, wx, wz)) {
+                    surf += wh;
+                    const float ny = n.GetY();
+                    n = JPH::Vec3(n.GetX() / ny - wx, 1.0f, n.GetZ() / ny - wz).Normalized();
+                }
             }
             float total = 0.0f, sub = 0.0f;
             JPH::Vec3 cob = JPH::Vec3::sZero();
@@ -1371,6 +1380,7 @@ void PhysicsWorld::float_bodies(float dt) {
                 wb.half[1] = 0.5f * (box.mMax.GetZ() - box.mMin.GetZ());
                 wb.depth = surf - box.mMin.GetY();
                 wb.mass = mass;
+                wb.key = self;
                 wet_list_.push_back(wb);
             }
             if (now != was) {
@@ -1390,13 +1400,15 @@ void PhysicsWorld::float_bodies(float dt) {
     };
     for (const auto& p : props_) {
         std::unordered_map<uint32_t, float>::const_iterator d = float_density_.find(p.first);
-        float_one(p.second, p.first, d == float_density_.end() ? 0.0f : d->second, WaterEvent::Prop, p.first);
+        float_one(p.second, p.first, d == float_density_.end() ? 0.0f : d->second, WaterEvent::Prop, p.first,
+                  wave_key(kWaveProp, p.first));
     }
     for (const auto& r : impl_->ragdolls) {
         std::unordered_map<uint32_t, float>::const_iterator d = ragdoll_density_.find(r.first);
         const float rho = d == ragdoll_density_.end() ? 0.0f : d->second;
         for (const JPH::BodyID& id : r.second->GetBodyIDs())
-            float_one(id, id.GetIndexAndSequenceNumber(), rho, WaterEvent::RagdollPart, r.first);
+            float_one(id, id.GetIndexAndSequenceNumber(), rho, WaterEvent::RagdollPart, r.first,
+                      wave_key(kWaveRagdoll, id.GetIndexAndSequenceNumber()));
     }
     if (!wake.empty()) bi.ActivateBodies(wake.data(), int(wake.size()));
 }
@@ -1500,6 +1512,10 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
             const float ground = column_height_(fx, fz);
             const float depth = sea_.level - ground;
             water_y_ = sea_.level + ww_sea_at(fx, fz, sea_.time, sea_.sea, sea_.swash, depth, ground - fy);
+            float wh, wx, wz;   // the wakes on top, less the body's own (phase 4)
+            if (wave_fn_ && wave_fn_(fx, fz, b.walker ? wave_key(kWaveWalker, uint32_t(b.walker))
+                                                      : wave_key(kWavePlayer, 0), wh, wx, wz))
+                water_y_ += wh;
             // "Here" while the surface is within a body's height under the
             // feet too: a swimmer a crest throws clear is still over water,
             // and the surface's rate (below) must not restart.

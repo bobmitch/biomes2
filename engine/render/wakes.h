@@ -48,6 +48,9 @@ public:
         // second over the footprint, and at once (a splash).
         float stir = 0.0f;
         float stir_now = 0.0f;
+        // WHO pressed (phase 4), never uploaded: physics reads the field back
+        // and must not float a body on its OWN dent (WakePhysics in main.cpp).
+        uint64_t owner = 0;
     };
 
     // The numbers (archetypes.json `wakes`).
@@ -57,7 +60,7 @@ public:
         float damp_short = 0.004f;     // ... and k^2 x this more per second: short ripples die first
         float depth_m = 16.0f;         // the dispersion's depth (tanh(k D))
         float sponge_m = 8.0f;         // the absorbing band round the window's edge
-        float body_pressure = 0.30f;   // a floating body's head over its submerged depth
+        float body_pressure = 0.30f;   // a floating body's share of the head holding its own volume over its footprint
         float body_pressure_max_m = 0.25f;
         float character_pressure_m = 0.05f;   // a swimmer / wader (the fine window carries its wake)
         float stroke_impulse_m = 0.025f;      // ... and each stroke while moving through it
@@ -144,6 +147,31 @@ public:
     float channel_from(const std::vector<float>& field, float x, float z, int c) const;
     size_t sources() const { return nsrc_; }
 
+    // PHYSICS' COPY (ADR-026 phase 4): the waves' slice is copied into a
+    // read-back slot per frame in flight; `latch` takes a slot once its frame
+    // has finished (the renderer calls it from next_frame, as the live
+    // exposure is read), so the CPU holds the field two frames old. `sample`
+    // is bilinear over it: false outside the window or with no field (nothing
+    // live), and then h and the slope are 0.
+    void set_physics(bool on) { physics_on_ = on; if (!on) cpu_valid_ = false; }
+    void latch(UINT slot);
+    void latch_newest();   // after a full flush: the newest slot written
+    bool sample(float x, float z, float& h, float& dhdx, float& dhdz) const;
+    bool physics_valid() const { return cpu_valid_; }
+    // The dent a source pressed into that same field, at (x, z): every
+    // source whose owner is `self` -- or, with `whole_kind`, whose owner's
+    // top 32 bits are self's -- as the field holds it. A pressure P over the
+    // footprint stands the water P lower under it once it is steady (the
+    // linear theory's hydrostatic answer: dphi/dt = 0), but the coarse window
+    // carries no wave under the split, so what it holds of a small body's
+    // dent is LOW-PASSED. Its depth is the band's sharp cut applied to the
+    // footprint's spectrum (dent_peak); its shape is the footprint widened
+    // until it holds the same volume. Measured by --wake-test.
+    // A `self` of ~0 is every source: the waves with no dent in them.
+    float own_dent(float x, float z, uint64_t self, bool whole_kind, float& dhdx, float& dhdz) const;
+    // What share of P a still footprint al x ac holds at its middle.
+    float dent_peak(float al, float ac) const;
+
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
     bool ready_ = false, live_ = false, reset_ = true, want_readback_ = false, readback_ready_ = false;
@@ -163,6 +191,17 @@ private:
     size_t nsrc_ = 0;
     float quiet_s_ = 1e9f;   // seconds since anything pressed on the water
     std::vector<float> src_;  // 8 floats a source
+    // Physics' copy (phase 4).
+    bool physics_on_ = false, cpu_valid_ = false;
+    ComPtr<ID3D12Resource> phys_[2];
+    void* phys_map_[2] = {};
+    bool phys_written_[2] = {false, false};
+    int phys_origin_[2][2] = {{0, 0}, {0, 0}};
+    uint64_t phys_serial_[2] = {0, 0}, rec_serial_ = 0;
+    std::vector<uint16_t> cpu_;
+    int cpu_origin_[2] = {0, 0};
+    struct PhysSrc { float x, z, al, ac, hx, hz, p; uint64_t owner; float wa, wc; };
+    std::vector<PhysSrc> last_src_, phys_src_[2], cpu_src_;
 };
 
 }  // namespace engine

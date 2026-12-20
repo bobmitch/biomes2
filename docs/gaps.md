@@ -306,6 +306,12 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   it yet (the rain's screen-space rings stand in). A wake's caustics are held
   to 2x by design, so they read as bands rather than a real caustic's thin
   lines. [ADR-026]
+- **Wakes floating things (ADR-026 phase 4)** push nothing sideways: a body
+  rides a wake up and down and tilts on it, but waves carry nothing along
+  (no drift force), and nothing presses back on the wake beyond its own
+  dent. Physics floats on the field two frames old. Only the coarse window is
+  read, so a swimmer's sub-metre ripples move nothing. The first frames of a
+  body in the water ride the sea alone. Not played. [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the
