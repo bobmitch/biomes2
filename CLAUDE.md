@@ -1334,6 +1334,14 @@ last run's.
   from 271 chunks to 45.
   `PhysicsWorld::probe_up` (rays up, with and without back faces, plus the
   kind of body hit) and `chunk_shape` are the instruments.
+- **EVERY mesh handed to Jolt is wound the other way from the draw.** D3D's
+  front faces here are clockwise, Jolt's counter-clockwise. The rocks and
+  the built pieces flipped theirs; the TERRAIN's mesh chunks (where digging
+  or layer 6 makes an overhang) did not until 2026-12-20, and it hid because
+  the character collides with back faces (CharacterVirtual's default) while
+  rigid bodies and rays do not: a felled tree fell straight through dug
+  ground the player was standing on. `--overhang` phase C drops a body on a
+  dug cavity's floor; `BIOMES_PHYS_MESH_UNFLIPPED=1` is its mutant.
 - **A gradient arm must not scale with the voxel.** `field_normal` took a
   central difference at half a voxel, which is 0.25 m at LOD 0 and 32 m at
   LOD 7 — a difference between two unrelated pieces of terrain, not a

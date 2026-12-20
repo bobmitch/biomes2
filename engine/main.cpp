@@ -27282,6 +27282,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         double cav_head_peak = -1e9;
         engine::PhysicsWorld::UpProbe cav_probe;
         int cav_shape = -1;
+        uint32_t cav_drop = 0;      // phase C's falling body
+        float cav_drop_min = 1e9f;
         // How long an overhang chunk is a solid-filled heightfield: until its
         // mesh shape lands, which waits in a 2-a-frame queue.
         size_t peak_mesh_backlog = 0;
@@ -27343,7 +27345,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const engine::WorldGpu& wg = g_renderer.world();
                 const float sea = wg.params().sea_level;
                 for (int i = 0; i < 400 && !cav_site; ++i) {
-                    const float cx = 40.0f + 8.0f * float(i % 20), cz = 40.0f + 8.0f * float(i / 20);
+                    // Round the SPAWN, which is land by construction: a fixed
+                    // patch at (40, 40) was sea after v18, and phases B and C
+                    // reported NO SITE for months without anyone noticing.
+                    const float cx = g_spawn.x - 76.0f + 8.0f * float(i % 20),
+                                cz = g_spawn.z - 76.0f + 8.0f * float(i / 20);
                     const float h = wg.height(cx, cz);
                     if (h < sea + 8.0f) continue;
                     float worst = 0.0f;
@@ -27381,6 +27387,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 k.lod = 0;
                 cav_shape = g_physics.chunk_shape(k);
                 g_physics.launch_character(45.0f);
+            }
+            // Phase C: a DYNAMIC body dropped onto the cavity's floor. The
+            // character collides with a mesh shape's back faces and rigid
+            // bodies do not (Jolt's body pairs IgnoreBackFaces), so phase B
+            // could pass with every terrain mesh wound inside out -- which is
+            // what let a felled tree fall through dug ground the player
+            // stood on. 1.5 m off the middle, clear of the capsule.
+            if (total >= 19.0 && cav_launched && cav_drop == 0) {
+                const float p[3] = {cav_x + 1.5f, cav_y - 1.0f, cav_z};
+                const float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                const float z3[3] = {0.0f, 0.0f, 0.0f};
+                cav_drop = g_physics.add_debris(p, q, 0.3f, 400.0f, z3, z3);
+                cav_drop_min = 1e9f;
+            }
+            if (cav_drop != 0) {
+                float p[3], q[4];
+                bool active = false;
+                if (g_physics.body_pose(cav_drop, p, q, active) && p[1] < cav_drop_min)
+                    cav_drop_min = p[1];
             }
             if (total >= 14.0) speed = 0.0f;
             {
@@ -27467,6 +27492,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
 
         const engine::FrameStats st = g_renderer.stats();
+        bool cav_drop_failed = false;
         if (FILE* f = std::fopen("build/overhang.txt", "w")) {
             std::fprintf(f, "walking under the overhang, %.0f s\n", overhang_seconds);
             // A run where the window never got a size renders nothing and
@@ -27527,6 +27553,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::fprintf(f, "  at the launch, a ray up from the head: front faces %s, any face %s",
                              launch_probe.hit_front ? "hit" : "missed",
                              launch_probe.hit_any ? "hit" : "missed");
+                // Where the FRONT-face ray stopped too: from under a slab an
+                // inside-out mesh still "hits a front face" -- the slab's top.
+                if (launch_probe.hit_front)
+                    std::fprintf(f, " (front at %.2f m)", launch_probe.dist_front);
                 if (launch_probe.hit_any)
                     std::fprintf(f, " at %.2f m (a %s, LOD %d)", launch_probe.dist_any,
                                  launch_probe.is_mesh ? "mesh shape" : "heightfield",
@@ -27562,6 +27592,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              cav_head_peak <= apex + 0.5 ? "STOPPED by the roof -- collision holds"
                                                          : "went THROUGH the roof -- a COLLISION FAILURE");
             }
+            // Phase C: the floor holds a falling body, not just the capsule.
+            if (cav_site && cav_drop != 0) {
+                const float floor_y = cav_y - kCavR;
+                cav_drop_failed = cav_drop_min < floor_y - 0.25f;
+                std::fprintf(f, "\nphase C, a body dropped on the cavity's floor (y %.2f m):\n"
+                                "  it fell no lower than %.2f m: %s\n",
+                             floor_y, cav_drop_min,
+                             cav_drop_failed ? "FAIL -- it fell THROUGH the floor (mesh shape inside out?)"
+                                             : "held by the floor");
+            } else if (cav_site) {
+                std::fprintf(f, "\nphase C: NOT RUN (the run ended first)\n");
+            }
             std::fprintf(f, "chunks classified: %llu, needing a mesh: %llu (%.1f%%)\n",
                          st.chunks_classified, st.chunks_needing_mesh,
                          st.chunks_classified ? 100.0 * double(st.chunks_needing_mesh) /
@@ -27582,7 +27624,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         g_renderer.shutdown();
         g_physics.shutdown();
-        return 0;
+        return cav_drop_failed ? 1 : 0;
     }
 
     if (leak_mode) {

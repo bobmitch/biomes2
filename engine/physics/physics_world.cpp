@@ -291,7 +291,18 @@ void PhysicsWorld::set_chunk_mesh(const ChunkKey& key, const float* verts,
         // count meaningful.
         if (a == b || b == c || a == c) continue;
         if (a >= nverts || b >= nverts || c >= nverts) continue;
-        tl.push_back(JPH::IndexedTriangle(a, b, c, 0));
+        // Wound the other way from the draw, as the rocks' and the built
+        // pieces' copies are: the mesher's triangles are clockwise from the
+        // air for D3D, and Jolt takes clockwise as a BACK face. The
+        // character collides with back faces (CharacterVirtual's default),
+        // so it stood on every mesh chunk -- while rigid bodies ignore them
+        // (Jolt's body pairs IgnoreBackFaces) and so does every ray, so a
+        // felled tree fell straight through dug ground the player was
+        // standing on. --overhang phase C is the guard, and
+        // BIOMES_PHYS_MESH_UNFLIPPED=1 its mutant.
+        static const bool unflipped = std::getenv("BIOMES_PHYS_MESH_UNFLIPPED") != nullptr;
+        if (unflipped) tl.push_back(JPH::IndexedTriangle(a, b, c, 0));
+        else tl.push_back(JPH::IndexedTriangle(a, c, b, 0));
     }
     if (tl.empty()) return;
 
