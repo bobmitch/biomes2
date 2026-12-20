@@ -4201,9 +4201,14 @@ void publish_creatures(float dt, const float from[3]) {
     n = (std::min)(n, size_t(engine::CharacterRenderer::kMaxBodies - 1));
     static std::vector<float> bones, tints, one;
     static std::vector<int> models;
+    // One id a body, stable from frame to frame, so the renderer finds its
+    // last pose for the motion vectors: a creature's serial, a ragdoll's
+    // creature with the top bit set, the guide's own.
+    static std::vector<uint64_t> ids;
     bones.clear();
     tints.clear();
     models.clear();
+    ids.clear();
     std::unordered_map<uint32_t, bool> seen;
     size_t drawn = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -4259,6 +4264,7 @@ void publish_creatures(float dt, const float from[3]) {
         }
         bones.insert(bones.end(), one.begin(), one.end());
         models.push_back(K.quadruped() ? mi : 0);
+        ids.push_back(m.serial);
         ++drawn;
     }
     // THE BODIES of quadrupeds killed a moment ago: rolled onto their side,
@@ -4286,6 +4292,7 @@ void publish_creatures(float dt, const float from[3]) {
         bones.insert(bones.end(), one.begin(), one.end());
         tints.insert(tints.end(), k.saddle, k.saddle + 3);
         models.push_back(k.model);
+        ids.push_back((uint64_t(1) << 63) | uint64_t(k.id));
         ++drawn;
     }
     // The guide's bodies (ADR-022): posed by whoever owns them, drawn here.
@@ -4296,6 +4303,7 @@ void publish_creatures(float dt, const float from[3]) {
         bones.insert(bones.end(), one.begin(), one.end());
         tints.insert(tints.end(), g_guide_body.bar, g_guide_body.bar + 3);
         models.push_back(g_guide_model_index);
+        ids.push_back((uint64_t(1) << 62) + ids.size());
         fades.push_back(0.0f);
         ++drawn;
     }
@@ -4312,7 +4320,7 @@ void publish_creatures(float dt, const float from[3]) {
         it = seen.count(it->first) ? std::next(it) : g_mob_anim.erase(it);
     for (auto it = g_mob_quad.begin(); it != g_mob_quad.end();)
         it = seen.count(it->first) ? std::next(it) : g_mob_quad.erase(it);
-    cr.set_creatures(bones, tints, models, drawn, &fades);
+    cr.set_creatures(bones, tints, models, drawn, &fades, &ids);
 }
 
 // The eagle's body (ADR-022 phase 3), once: from guide.json's numbers, handed
@@ -7393,6 +7401,28 @@ void register_tunables() {
     // sunflecks and how close a shadow stays to its caster's foot. The
     // labels carry the atlas's memory, since that is the thing a player
     // with a small card is choosing against.
+    // The RENDER SCALE (ADR-024 phase 2): the scene is drawn at this share
+    // of the window's size and upscaled to it. Below 1 it is the frame-time
+    // lever, and until FSR arrives (phase 3) it only resamples, so it softens.
+    choice("render_scale", G, "Render scale",
+           // FSR's own ratios: performance 2.0, balanced 1.7, quality 1.5,
+           // ultra quality 1.3 (phase 3 names them by these).
+           {"50% (performance)", "59% (balanced)", "67% (quality)", "77% (ultra quality)", "100%"},
+           [&] {
+               const float k = R.render_scale();
+               return k < 0.55f ? 0.0f : k < 0.63f ? 1.0f : k < 0.72f ? 2.0f : k < 0.88f ? 3.0f : 4.0f;
+           },
+           [&](float v) {
+               static const float kScales[5] = {0.5f, 1.0f / 1.7f, 1.0f / 1.5f, 1.0f / 1.3f, 1.0f};
+               const int i = int(v + 0.5f);
+               R.set_render_scale(kScales[i < 0 ? 0 : (i > 4 ? 4 : i)]);
+           });
+    // THE UPSCALER (ADR-024 phase 3): our own TAA, or AMD's FSR (4.1 where
+    // the card has it, 3.1.6 otherwise) in its place at every render scale.
+    // FSR needs the SDK fetched (tools/fsr/fetch_fsr.py); without it the
+    // choice stays TAA, and the shot report says why.
+    choice("upscaler", G, "Upscaler", {"TAA (built in)", "AMD FSR"},
+           [&] { return float(R.upscaler()); }, [&](float v) { R.set_upscaler(v > 0.5f ? 1 : 0); });
     choice("shadow_quality", G, "Shadow resolution",
            {"Low (64 MB)", "Medium (256 MB)", "High (256 MB)", "Very high (576 MB)", "Ultra (1024 MB)"},
            [&] { return R.shadow_quality(); }, [&](float v) { R.set_shadow_quality(v); });
@@ -21975,6 +22005,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // Sun shadow resolution: 0 low, 1 medium, 2 high, 3 very high, 4 ultra.
             const size_t sq = c2.find("--shadow-quality ");
             if (sq != std::string::npos) g_renderer.set_shadow_quality(float(std::atof(c2.c_str() + sq + 17)));
+            // The RENDER SCALE (ADR-024 phase 2): the scene drawn at this
+            // share of the window's size and upscaled. 1 is the window's.
+            const size_t rs = c2.find("--render-scale ");
+            if (rs != std::string::npos) g_renderer.set_render_scale(float(std::atof(c2.c_str() + rs + 15)));
+            // AMD FSR in place of TAA (ADR-024 phase 3); --no-fsr back to TAA.
+            if (c2.find("--no-fsr-masks") != std::string::npos) g_renderer.set_fsr_masks(false);
+            if (c2.find("--no-fsr ") != std::string::npos || (c2.size() >= 8 && c2.compare(c2.size() - 8, 8, "--no-fsr") == 0))
+                g_renderer.set_upscaler(0);
+            else if (c2.find("--fsr") != std::string::npos) g_renderer.set_upscaler(1);
         }
         if (c2.find("--no-rocks") != std::string::npos) g_renderer.set_rocks(false);
         if (c2.find("--no-mushrooms") != std::string::npos) g_renderer.set_mushrooms(false);
@@ -22096,6 +22135,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         const size_t pdb = c2.find("--post-debug");
         if (pdb != std::string::npos) g_renderer.set_post_debug(float(std::atof(c2.c_str() + pdb + 12)));
+        if (c2.find("--no-motion") != std::string::npos) g_renderer.set_motion(false);
         const size_t fd = c2.find("--foliage-debug");
         if (fd != std::string::npos) g_renderer.foliage_settings().debug = float(std::atof(c2.c_str() + fd + 15));
         {
@@ -25206,6 +25246,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // covers: the near one against the sun's own penumbra
                 // (0.0093 x the caster's height) is what says whether more
                 // resolution can still buy anything.
+                // The render size (ADR-024 phase 2): what the scene was drawn
+                // at, and the window it was upscaled to.
+                std::fprintf(f, "render: %u x %u of the window's %u x %u (scale %.3f)%s; upscaler %s%s%s\n",
+                             g_renderer.render_width(), g_renderer.render_height(), g_renderer.width(),
+                             g_renderer.height(), g_renderer.render_scale(),
+                             g_renderer.upscaling() ? ", upscaled" : "", g_renderer.last_upscaler().c_str(),
+                             g_renderer.upscaler() == 1 && !g_renderer.last_frame_fsr() ? " -- FSR asked for and NOT running: " : "",
+                             g_renderer.upscaler() == 1 && !g_renderer.last_frame_fsr() ? g_renderer.upscaler_note().c_str() : "");
+                if (g_renderer.upscaler() == 1)
+                    std::fprintf(f, "  FSR versions this card is offered: %s\n", g_renderer.fsr_available().c_str());
+                if (g_renderer.upscaler() == 1 && !g_renderer.last_frame_fsr()) {
+                    bool l = false, c = false, fl = false;
+                    g_renderer.fsr_state(l, c, fl);
+                    std::fprintf(f, "  FSR: loader %s, context %s, dispatch %s\n", l ? "loaded" : "NOT loaded",
+                                 c ? "made" : "NOT made", fl ? "FAILED" : "not failed");
+                }
                 static const char* kShadowQ[5] = {"low", "medium", "high", "very high", "ultra"};
                 const int sq = int(g_renderer.shadow_quality() + 0.5f);
                 std::fprintf(f, "shadows: %s, atlas %u^2 x %u (%.0f MB); cascade res/texel",

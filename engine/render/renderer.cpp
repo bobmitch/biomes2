@@ -1,4 +1,5 @@
 #include "engine/render/renderer.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/dred.h"
 #include "engine/render/shader_heaps.h"
 #include "engine/render/shader_compile.h"
@@ -143,14 +144,28 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // t19 in the post table), [+13, +14] the same as UAVs (u7, u8,
            // a second range of the post chain's u6 table).
            kDofSrv = kFogOpenUav + 11, kDofUav = kFogOpenUav + 13,
-           kHeapSlots = kFogOpenUav + 15;
+           // [+15] the scene's MOTION target as the scene wrote it (t10 in
+           // the post table, the register L5's traced visibility had);
+           // [+16] the complete field cs_motion makes of it (t20), [+17]
+           // the same as a UAV (u9). scene_targets.h says what they hold.
+           kMotionSrv = kFogOpenUav + 15, kMotionFullSrv = kFogOpenUav + 16, kMotionUav = kFogOpenUav + 17,
+           // [+18] the UPSCALED image at the window's size (ADR-024 phase
+           // 2; t21 in the post table), [+19] the same as a UAV (u10).
+           kOutSrv = kFogOpenUav + 18, kOutUav = kFogOpenUav + 19,
+           // FSR'S MASKS (ADR-024 phase 4): [+20] the scene's reactive target
+           // as the glows wrote it (t22), [+21] the scene after the sea and
+           // before what is drawn over it (t23); [+22, +23] the masks FSR
+           // reads, as SRVs, and [+24, +25] the same as UAVs (u11, u12).
+           kReactiveSrv = kFogOpenUav + 20, kFsrBaseSrv = kFogOpenUav + 21,
+           kFsrMaskSrv = kFogOpenUav + 22, kFsrMaskUav = kFogOpenUav + 24,
+           kHeapSlots = kFogOpenUav + 26;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
 static_assert(BG_EMITS <= 32, "the emissive pass keeps one bit an emitter in a groupshared uint");
 static_assert(CharacterRenderer::kSrvA == kPuddleSrv + 1, "the character's textures follow the puddle mask");
 
-// Matches cbuffer ShadowConstants in shadow.hlsli: 912 bytes, in a 1024-byte buffer.
+// Matches cbuffer ShadowConstants in shadow.hlsli: 1056 bytes, in a 2048-byte buffer.
 struct ShadowConstants {
     float light_vp[4][16];
     float split[4];        // far edge of each cascade
@@ -195,8 +210,14 @@ struct ShadowConstants {
     // ADR-011 phase 3: the 0.5 m analytic cascade's origin (its own min
     // probe index, in half-metre units) and whether it is being filled.
     float cas[4];
+    // Motion vectors (motion.hlsli): this frame's and last frame's unjittered
+    // view-projections, each taking a point relative to THIS frame's camera;
+    // then on, the frame's step, spare.
+    float mv_now[16];
+    float mv_prev[16];
+    float mv[4];
 };
-static_assert(sizeof(ShadowConstants) == 912, "ShadowConstants must match shadow.hlsli");
+static_assert(sizeof(ShadowConstants) == 1056, "ShadowConstants must match shadow.hlsli");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -311,8 +332,10 @@ struct PostConstants {
     float haze_shade[4];   // the haze's terrain shadow (haze.hlsli): x the sky's share of the air's light; w on
     float dof_a[4];        // depth of field: on; the lens (half-res px x m); nearest, furthest focus (m)
     float dof_b[4];        // ... focus time constant (s); ignore nearer than (m); largest radius (half-res px); fixed focus (m, 0 auto)
+    UINT  out_w, out_h;    // the WINDOW's size, for what follows the upscale (ADR-024 phase 2)
+    float out_inv[2];
 };
-static_assert(sizeof(PostConstants) == 640, "PostConstants must match post.hlsl");
+static_assert(sizeof(PostConstants) == 656, "PostConstants must match post.hlsl");
 
 // Matches cbuffer FogConstants in fog.hlsl.
 struct FogConstants {
@@ -658,6 +681,7 @@ bool Renderer::create_swapchain(HWND hwnd, std::string& error) {
     height_ = static_cast<UINT>(rc.bottom - rc.top);
     if (width_ == 0) width_ = 1;
     if (height_ == 0) height_ = 1;
+    update_render_size();
 
     // Tearing has to be asked for here as well as at present time, and it is
     // the only way to measure past the refresh rate -- Present(0, 0) on a
@@ -737,8 +761,8 @@ bool Renderer::create_depth(std::string& error) {
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    rd.Width = width_;
-    rd.Height = height_;
+    rd.Width = rw_;    // the RENDER size (ADR-024 phase 2)
+    rd.Height = rh_;
     rd.DepthOrArraySize = 1;
     rd.MipLevels = 1;
     // Typeless, so the post chain can read it as R32_FLOAT.
@@ -871,8 +895,11 @@ bool Renderer::create_water_pipeline(std::string& error) {
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 1;
+    // ...and the scene's MOTION target (scene_targets.h), static over the sea.
+    pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
+    pd.NumRenderTargets = 2;
     pd.RTVFormats[0] = kSceneFormat;
+    pd.RTVFormats[1] = scene_targets::kMotion;
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
 
@@ -1173,10 +1200,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     // The scene's three targets: direct, ambient and the puddle mask
     // (scene_out.hlsli).
-    pd.NumRenderTargets = 3;
-    pd.RTVFormats[0] = kSceneFormat;
-    pd.RTVFormats[1] = kSceneFormat;
-    pd.RTVFormats[2] = kSceneFormat;
+    scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
 
@@ -1201,7 +1225,7 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
         q.PS.pShaderBytecode = ps_depth->GetBufferPointer();
         q.PS.BytecodeLength = ps_depth->GetBufferSize();
         q.NumRenderTargets = 0;
-        for (UINT k = 0; k < 3; ++k) q.RTVFormats[k] = DXGI_FORMAT_UNKNOWN;
+        for (UINT k = 0; k < 5; ++k) q.RTVFormats[k] = DXGI_FORMAT_UNKNOWN;
         hr = device_->CreateGraphicsPipelineState(&q, IID_PPV_ARGS(&prepass));
         if (FAILED(hr)) { error = hr_text("CreateGraphicsPipelineState (mesh, prepass)", hr); return false; }
     }
@@ -1226,6 +1250,8 @@ bool Renderer::create_mesh_pipeline(std::string& error) {
     pd.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
     pd.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
     pd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    pd.RTVFormats[3] = DXGI_FORMAT_UNKNOWN;
+    pd.RTVFormats[4] = DXGI_FORMAT_UNKNOWN;
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
@@ -1422,16 +1448,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
         hr = device_->CreateDescriptorHeap(&sh, IID_PPV_ARGS(&sampler_heap_));
         if (FAILED(hr)) { error = hr_text("scan sampler heap", hr); return false; }
         sampler_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-        D3D12_CPU_DESCRIPTOR_HANDLE h = sampler_heap_->GetCPUDescriptorHandleForHeapStart();
-        for (UINT k = 0; k < kScanSamplers; ++k) {
-            D3D12_SAMPLER_DESC s = {};
-            s.Filter = k == 0 ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_ANISOTROPIC;
-            s.MaxAnisotropy = 1u << k;
-            s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            s.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-            s.MaxLOD = D3D12_FLOAT32_MAX;
-            device_->CreateSampler(&s, D3D12_CPU_DESCRIPTOR_HANDLE{h.ptr + SIZE_T(k) * sampler_inc_});
-        }
+        write_scan_samplers();
     }
     shader_heaps().srv = srv_heap_.Get();
     shader_heaps().sampler = sampler_heap_.Get();
@@ -1448,7 +1465,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
         up.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 1024;   // ShadowConstants is 912 bytes since the field grew a fine level
+        bd.Width = 2048;   // ShadowConstants is 1056 bytes since the motion vectors' matrices
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -1459,7 +1476,7 @@ bool Renderer::create_shadow_resources(std::string& error) {
                                               IID_PPV_ARGS(&shadow_cb_[f]));
         if (FAILED(hr)) { error = hr_text("shadow cb", hr); return false; }
         shadow_cb_[f]->Map(0, nullptr, &shadow_cb_cpu_[f]);
-        std::memset(shadow_cb_cpu_[f], 0, 1024);
+        std::memset(shadow_cb_cpu_[f], 0, 2048);
     }
     return true;
 }
@@ -1667,6 +1684,33 @@ void Renderer::record_shadows(const ViewConstants& view) {
     // view_proj_ and cur_cam_ are still LAST frame's here: record_scene sets
     // this frame's after the shadows. Last frame's cs_ssgi used them.
     std::memcpy(sc.prev_vp, view_proj_, sizeof sc.prev_vp);
+    // MOTION VECTORS (motion.hlsli). Both matrices take a point relative to
+    // THIS frame's camera, so a static point goes through both with the same
+    // small numbers. Now: the unjittered lens at the origin. Last frame:
+    // last frame's unjittered view-projection (prev_vp_d_, world space,
+    // double) behind a translation by this frame's camera -- composed in
+    // double, so nothing kilometres long is ever rounded in float.
+    {
+        ViewConstants vr = view;
+        vr.cam_pos[0] = vr.cam_pos[1] = vr.cam_pos[2] = 0.0f;
+        double now[16];
+        build_view_proj(vr, now);
+        double prev[16];
+        if (motion_prev_valid_) {
+            double t[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+                            double(view.cam_pos[0]), double(view.cam_pos[1]), double(view.cam_pos[2]), 1};
+            mat_mul(t, prev_vp_d_, prev);
+        } else {
+            std::memcpy(prev, now, sizeof prev);   // the first frame: no motion
+        }
+        for (int i = 0; i < 16; ++i) {
+            sc.mv_now[i] = float(now[i]);
+            sc.mv_prev[i] = float(prev[i]);
+        }
+        motion_dt_ = motion_prev_valid_ ? (std::max)(float(view.time) - motion_prev_time_, 0.0f) : 0.0f;
+        sc.mv[0] = (motion_on_ && mode_ != Mode::Wireframe) ? 1.0f : 0.0f;
+        sc.mv[1] = motion_dt_;
+    }
     for (int k = 0; k < 3; ++k) sc.prev_cam[k] = cur_cam_[k];
     sc.prev_cam[3] = (ssgi_on_ && ssgi_valid_ && mode_ != Mode::Wireframe) ? 1.0f : 0.0f;
     // BIOMES_SSGI_DBG: the ambient is the screen-space bounce alone (1), and
@@ -1942,7 +1986,7 @@ bool Renderer::create_fog(std::string& error) {
     if (!ocean_.init(device_.Get(), srv_heap_.Get(), error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(),
-                      width_, height_, error)) return false;
+                      rw_, rh_, error)) return false;
     // Rain's table starts at the scene depth (heap [3]); the canopy map and
     // the heightfield GI's height (the last of its scene SRVs) are past it.
     if (!rain_.init(device_.Get(), kSceneFormat, CanopyMap::kSrvSlot - 3, HeightGi::kSrvScene + 4 - 3, error))
@@ -2268,8 +2312,8 @@ void Renderer::record_fog() {
     fc.drift[1] = weather_now_.drift[1] * weather_.settings().mist_drift;
     fc.phase_g = fs.phase_g;
     fc.albedo = fs.albedo;
-    fc.screen_w = float(width_);
-    fc.screen_h = float(height_);
+    fc.screen_w = float(rw_);
+    fc.screen_h = float(rh_);
     // Rain thickens the air near the ground (ADR-005 C3): the spray and
     // the drops past the streaks' box read as a grey veil.
     fc.density_scale = fog_density_ * (1.0f + 1.5f * rain_intensity());
@@ -3152,7 +3196,7 @@ void Renderer::record_lights(const ViewConstants& view) {
     cluster_consts_[0][0] = float(kClusterX); cluster_consts_[0][1] = float(kClusterY);
     cluster_consts_[0][2] = float(kClusterZ); cluster_consts_[0][3] = float(act.size());
     cluster_consts_[1][0] = kClusterNear;     cluster_consts_[1][1] = lscale;
-    cluster_consts_[1][2] = float(width_);    cluster_consts_[1][3] = float(height_);
+    cluster_consts_[1][2] = float(rw_);    cluster_consts_[1][3] = float(rh_);
     for (int k = 0; k < 3; ++k) cluster_consts_[2][k] = view.cam_fwd[k];
     cluster_consts_[2][3] = 0.0f;
 
@@ -4078,6 +4122,31 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         return false;
     startup_log().push_back(std::make_pair("phase: character -- " + character_.note(), startup_now_ms() - t0));
 
+    // The highest shader model the device and the D3D12 runtime offer: FSR 4
+    // needs 6.6 (its network is cs_6_6), and Windows 10's own runtime may stop
+    // short of it without the Agility SDK.
+    {
+        D3D12_FEATURE_DATA_SHADER_MODEL sm = {D3D_SHADER_MODEL_6_7};
+        while (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm)) &&
+               sm.HighestShaderModel > D3D_SHADER_MODEL_5_1)
+            sm.HighestShaderModel = D3D_SHADER_MODEL(int(sm.HighestShaderModel) - 1);
+        char b[96];
+        std::snprintf(b, sizeof b, "device: shader model %d.%d", int(sm.HighestShaderModel) >> 4,
+                      int(sm.HighestShaderModel) & 15);
+        shader_model_ = int(sm.HighestShaderModel);
+        startup_log().push_back(std::make_pair(std::string(b), 0.0));
+    }
+
+    // AMD FSR, if it was asked for before the device existed (--fsr is read
+    // first): loaded and given its context now. Failing leaves TAA, and says so.
+    if (fsr_want_) {
+        t0 = startup_now_ms();
+        if (fsr_.load(device_.Get())) fsr_.ensure(width_, height_);
+        startup_log().push_back(std::make_pair(
+            fsr_.ready() ? "phase: AMD " + fsr_.version() : "phase: AMD FSR NOT running -- " + fsr_.why(),
+            startup_now_ms() - t0));
+    }
+
     ready_ = true;
     return true;
 }
@@ -4115,7 +4184,10 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         }
     }
     settle_trees(view.time, settle);
-    if (tree_field_.version() == tree_field_seen_ && !tree_dirty_) return;
+    // A felled thing that moved at the last rebuild is rebuilt once more
+    // even if nothing new arrived, so its last-frame transform catches up
+    // with it and its motion vectors go back to zero once it lies still.
+    if (tree_field_.version() == tree_field_seen_ && !tree_dirty_ && !tree_extras_moving_) return;
     tree_field_seen_ = tree_field_.version();
     tree_dirty_ = false;
     const std::vector<worldgen::TreeInstance>& st = tree_field_.standing();
@@ -4131,6 +4203,34 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
     // only ever take far standing trees.
     tree_all_.insert(tree_all_.end(), tree_extras_.begin(), tree_extras_.end());
     tree_extras_drawn_ = tree_extras_.size();
+    // MOTION VECTORS: where each felled thing was at the last rebuild, found
+    // by what it is -- its tree, its kind (log, stump, piece, debris) and its
+    // band, which together tell the pieces of one trunk apart. New this
+    // rebuild: where it is now.
+    {
+        auto key = [](const TreeGpuInstance& g) {
+            uint32_t lo, hi;
+            std::memcpy(&lo, &g.clip_lo, 4);
+            std::memcpy(&hi, &g.clip_hi, 4);
+            uint64_t k = (uint64_t(g.id) << 32) ^ (uint64_t(g.mode & 0xFu) << 28) ^ uint64_t(lo) * 0x9E3779B1ull;
+            return k ^ (uint64_t(hi) * 0x85EBCA77C2B2AE63ull);
+        };
+        std::unordered_map<uint64_t, std::array<float, 7>> now;
+        now.reserve(tree_extras_drawn_);
+        tree_extras_moving_ = false;
+        for (size_t i = 0; i < tree_extras_drawn_; ++i) {
+            TreeGpuInstance& g = tree_all_[i];
+            const uint64_t k = key(g);
+            const auto it = tree_extra_prev_.find(k);
+            const float* was = it != tree_extra_prev_.end() ? it->second.data() : nullptr;
+            for (int c = 0; c < 3; ++c) g.prev_pos[c] = was ? was[c] : g.pos[c];
+            for (int c = 0; c < 4; ++c) g.prev_rot[c] = was ? was[3 + c] : g.rot[c];
+            for (int c = 0; c < 3; ++c) tree_extras_moving_ |= g.prev_pos[c] != g.pos[c];
+            for (int c = 0; c < 4; ++c) tree_extras_moving_ |= g.prev_rot[c] != g.rot[c];
+            now[k] = {g.pos[0], g.pos[1], g.pos[2], g.rot[0], g.rot[1], g.rot[2], g.rot[3]};
+        }
+        tree_extra_prev_.swap(now);
+    }
     // BIOMES_TREE_SPECIES=<index> draws every standing tree as that species
     // (archetypes.json's order, pine 6): an inspection aid, because a species
     // that grows as a few among taller trees cannot otherwise be looked at.
@@ -4151,6 +4251,10 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         std::unordered_map<uint32_t, float>::const_iterator h = tree_hits_.find(t.id);
         g.hit_time = h == tree_hits_.end() ? -100.0f : h->second;
         g.id = t.id;
+        // A standing tree stands where it stood (its sway's motion is the
+        // shader's): last frame's transform is this one.
+        for (int c = 0; c < 3; ++c) g.prev_pos[c] = g.pos[c];
+        for (int c = 0; c < 4; ++c) g.prev_rot[c] = g.rot[c];
         tree_all_.push_back(g);
     }
     tree_standing_count_ = st.size();
@@ -4223,10 +4327,92 @@ void Renderer::resize(UINT width, UINT height) {
 
     std::string ignored;
     create_rtvs(ignored);
+    resize_render_targets();
+}
+
+// THE RENDER SIZE (ADR-024 phase 2): the window's times the render scale,
+// never under 64 x 64. Everything the scene and the post chain up to TAA draw
+// is this size; the meter, depth of field, the tonemap and the UI are the
+// window's, after the upscale.
+void Renderer::update_render_size() {
+    const float k = render_scale_ < 0.25f ? 0.25f : (render_scale_ > 1.0f ? 1.0f : render_scale_);
+    rw_ = (std::max)(UINT(64), UINT(float(width_) * k + 0.5f));
+    rh_ = (std::max)(UINT(64), UINT(float(height_) * k + 0.5f));
+    if (rw_ > width_) rw_ = width_;
+    if (rh_ > height_) rh_ = height_;
+}
+
+void Renderer::resize_render_targets() {
+    update_render_size();
+    if (fsr_want_ && fsr_.loaded()) fsr_.ensure(width_, height_);   // the GPU is idle here
+    std::string ignored;
     create_depth(ignored);
     create_post_targets(ignored);
-    if (clouds_.ready()) clouds_.resize(width_, height_, ignored);
+    if (clouds_.ready()) clouds_.resize(rw_, rh_, ignored);
+    write_scan_samplers();
     hist_valid_ = false;
+    motion_prev_valid_ = false;
+}
+
+// The scans' samplers, one per anisotropy level. Rewritten only with the
+// GPU idle (init, and a change of the render scale, which waits): a frame in
+// flight never sees a sampler change under it. Their MIP BIAS is the render
+// scale's, log2(render / window) (ADR-024 phase 2): an image rendered
+// smaller and upscaled has to sample textures as sharply as the window's
+// own pixels would, or every surface goes soft with the scale.
+void Renderer::write_scan_samplers() {
+    if (!sampler_heap_) return;
+    const float bias = rw_ < width_ ? std::log2(float(rw_) / float(width_ ? width_ : 1)) : 0.0f;
+    D3D12_CPU_DESCRIPTOR_HANDLE h = sampler_heap_->GetCPUDescriptorHandleForHeapStart();
+    for (UINT k = 0; k < kScanSamplers; ++k) {
+        D3D12_SAMPLER_DESC sd = {};
+        sd.Filter = k == 0 ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_ANISOTROPIC;
+        sd.MaxAnisotropy = 1u << k;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        sd.MipLODBias = bias;
+        sd.MaxLOD = D3D12_FLOAT32_MAX;
+        device_->CreateSampler(&sd, D3D12_CPU_DESCRIPTOR_HANDLE{h.ptr + SIZE_T(k) * sampler_inc_});
+    }
+}
+
+// THE UPSCALER (ADR-024 phase 3): 0 our TAA (and, below a render scale of
+// 1, its resample), 1 AMD FSR. FSR is loaded the first time it is asked for;
+// if the DLLs are missing or the context will not make, the answer is TAA and
+// `upscaler_note()` says why.
+void Renderer::set_upscaler(int mode) {
+    const bool want = mode == 1;
+    if (want == fsr_want_ && (!want || fsr_.ready())) return;
+    fsr_want_ = want;
+    fsr_failed_ = false;
+    if (!ready_) return;
+    wait_for_gpu();
+    if (want) {
+        if (fsr_.load(device_.Get())) fsr_.ensure(width_, height_);
+        startup_log().push_back(std::make_pair(
+            fsr_.ready() ? "upscaler: AMD " + fsr_.version() : "upscaler: AMD FSR NOT running -- " + fsr_.why(), 0.0));
+    } else {
+        fsr_.drop();
+    }
+    hist_valid_ = false;
+}
+
+std::string Renderer::upscaler_name() const {
+    if (fsr_active()) return "AMD " + fsr_.version();
+    return upscaling() ? "TAA + Catmull-Rom resample" : "TAA";
+}
+
+void Renderer::set_render_scale(float k) {
+    k = k < 0.25f ? 0.25f : (k > 1.0f ? 1.0f : k);
+    if (k == render_scale_) return;
+    render_scale_ = k;
+    if (!ready_) { update_render_size(); return; }
+    const UINT ow = rw_, oh = rh_;
+    update_render_size();
+    if (rw_ == ow && rh_ == oh) { write_scan_samplers(); return; }
+    rw_ = ow; rh_ = oh;
+    wait_for_gpu();
+    resize_render_targets();
 }
 
 
@@ -4236,13 +4422,16 @@ bool Renderer::create_post_targets(std::string& error) {
     if (!post_rtv_heap_) {
         D3D12_DESCRIPTOR_HEAP_DESC hd = {};
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        hd.NumDescriptors = 4;   // the two scene targets, the composited scene the sea draws onto, the puddle mask
+        hd.NumDescriptors = 6;   // the two scene targets, the composited scene the sea draws onto, the puddle mask, motion, reactive
         if (FAILED(device_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&post_rtv_heap_)))) {
             error = "post rtv heap";
             return false;
         }
     }
-    const UINT w = width_ ? width_ : 1, h = height_ ? height_ : 1;
+    // The RENDER size for everything up to TAA; the window's for what
+    // follows the upscale (the upscaled image, depth of field's half size).
+    const UINT w = rw_ ? rw_ : 1, h = rh_ ? rh_ : 1;
+    const UINT dw = width_ ? width_ : 1, dh = height_ ? height_ : 1;
     auto tex = [&](ComPtr<ID3D12Resource>& out, UINT tw, UINT th, DXGI_FORMAT fmt,
                    D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, const float* clear) -> bool {
         D3D12_HEAP_PROPERTIES hp = {};
@@ -4265,6 +4454,7 @@ bool Renderer::create_post_targets(std::string& error) {
     };
     const float zero[4] = {0, 0, 0, 1};
     const float sky[4] = {kSkyClearR, kSkyClearG, kSkyClearB, 1.0f};
+    const float motion_clear[4] = {scene_targets::kMotionStatic, 0.0f, 0.0f, 0.0f};
     const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -4274,16 +4464,25 @@ bool Renderer::create_post_targets(std::string& error) {
              D3D12_RESOURCE_STATE_RENDER_TARGET, sky) ||
         !tex(puddle_, w, h, kSceneFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
              D3D12_RESOURCE_STATE_RENDER_TARGET, zero) ||
+        !tex(motion_, w, h, scene_targets::kMotion, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+             D3D12_RESOURCE_STATE_RENDER_TARGET, motion_clear) ||
+        !tex(motion_full_, w, h, scene_targets::kMotion, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
+        !tex(reactive_, w, h, scene_targets::kReactive, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+             D3D12_RESOURCE_STATE_RENDER_TARGET, zero) ||
+        !tex(fsr_base_, w, h, kSceneFormat, D3D12_RESOURCE_FLAG_NONE, read, nullptr) ||
+        !tex(fsr_react_, w, h, DXGI_FORMAT_R8_UNORM, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
+        !tex(fsr_tc_, w, h, DXGI_FORMAT_R8_UNORM, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
         !tex(scene_, w, h, kSceneFormat, uav | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
         !tex(scene_copy_, w, h, kSceneFormat, D3D12_RESOURCE_FLAG_NONE, read, nullptr) ||
         !tex(depth_copy_, w, h, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, read, nullptr) ||
         !tex(ao_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R8_UNORM, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
         !tex(ssgi_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav, read, nullptr) ||
-        !tex(dof_half_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav,
+        !tex(dof_half_, (dw + 1) / 2, (dh + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
-        !tex(dof_blur_, (w + 1) / 2, (h + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav,
+        !tex(dof_blur_, (dw + 1) / 2, (dh + 1) / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, uav,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
+        !tex(upscaled_, dw, dh, kSceneFormat, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr) ||
         !tex(history_[0], w, h, kSceneFormat, uav, read, nullptr) ||
         !tex(history_[1], w, h, kSceneFormat, uav, read, nullptr)) {
         error = "post targets";
@@ -4298,6 +4497,10 @@ bool Renderer::create_post_targets(std::string& error) {
     device_->CreateRenderTargetView(scene_.Get(), nullptr, r);
     r.ptr += rinc;
     device_->CreateRenderTargetView(puddle_.Get(), nullptr, r);
+    r.ptr += rinc;
+    device_->CreateRenderTargetView(motion_.Get(), nullptr, r);
+    r.ptr += rinc;
+    device_->CreateRenderTargetView(reactive_.Get(), nullptr, r);
 
     const UINT inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     auto slot = [&](UINT i) {
@@ -4323,6 +4526,18 @@ bool Renderer::create_post_targets(std::string& error) {
     srv(hdr_direct_.Get(), kSceneFormat, 4);
     srv(hdr_ambient_.Get(), kSceneFormat, 5);
     srv(puddle_.Get(), kSceneFormat, kPuddleSrv);
+    srv(motion_.Get(), scene_targets::kMotion, kMotionSrv);
+    srv(motion_full_.Get(), scene_targets::kMotion, kMotionFullSrv);
+    uavd(motion_full_.Get(), scene_targets::kMotion, kMotionUav);
+    srv(upscaled_.Get(), kSceneFormat, kOutSrv);
+    uavd(upscaled_.Get(), kSceneFormat, kOutUav);
+    srv(reactive_.Get(), scene_targets::kReactive, kReactiveSrv);
+    srv(fsr_base_.Get(), kSceneFormat, kFsrBaseSrv);
+    srv(fsr_react_.Get(), DXGI_FORMAT_R8_UNORM, kFsrMaskSrv);
+    srv(fsr_tc_.Get(), DXGI_FORMAT_R8_UNORM, kFsrMaskSrv + 1);
+    uavd(fsr_react_.Get(), DXGI_FORMAT_R8_UNORM, kFsrMaskUav);
+    uavd(fsr_tc_.Get(), DXGI_FORMAT_R8_UNORM, kFsrMaskUav + 1);
+    motion_prev_valid_ = false;
     srv(ao_.Get(), DXGI_FORMAT_R8_UNORM, 6);
     srv(scene_.Get(), kSceneFormat, 7);
     srv(history_[0].Get(), kSceneFormat, 8);
@@ -4353,7 +4568,33 @@ bool Renderer::create_post_pipelines(std::string& error) {
         sr.NumDescriptors = 9;
         // t9, the mist's integrated volume, sits at heap [32]: 29 past the
         // table's start at [3].
-        D3D12_DESCRIPTOR_RANGE sr2[9] = {sr, {}, {}, {}, {}, {}, {}, {}, {}};
+        D3D12_DESCRIPTOR_RANGE sr2[14] = {sr, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+        // t25..t26, the masks cs_fsr_masks made, for --post-debug 10.
+        sr2[13].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[13].NumDescriptors = 2;
+        sr2[13].BaseShaderRegister = 25;
+        sr2[13].OffsetInDescriptorsFromTableStart = kFsrMaskSrv - 3;
+        // t22..t23, FSR's masks' inputs (ADR-024 phase 4): the glows'
+        // reactive target and the scene after the sea; t24 the depth before
+        // the sea (the sea's own copy, kWaterDepthSrv).
+        sr2[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[11].NumDescriptors = 2;
+        sr2[11].BaseShaderRegister = 22;
+        sr2[11].OffsetInDescriptorsFromTableStart = kReactiveSrv - 3;
+        sr2[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[12].NumDescriptors = 1;
+        sr2[12].BaseShaderRegister = 24;
+        sr2[12].OffsetInDescriptorsFromTableStart = kWaterDepthSrv - 3;
+        // t21, the upscaled image (cs_upscale).
+        sr2[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[10].NumDescriptors = 1;
+        sr2[10].BaseShaderRegister = 21;
+        sr2[10].OffsetInDescriptorsFromTableStart = kOutSrv - 3;
+        // t20, the complete motion field (cs_motion).
+        sr2[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        sr2[9].NumDescriptors = 1;
+        sr2[9].BaseShaderRegister = 20;
+        sr2[9].OffsetInDescriptorsFromTableStart = kMotionFullSrv - 3;
         // t18..t19, the depth of field's half-res targets.
         sr2[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr2[8].NumDescriptors = 2;
@@ -4388,15 +4629,31 @@ bool Renderer::create_post_pipelines(std::string& error) {
         sr2[1].NumDescriptors = 1;
         sr2[1].BaseShaderRegister = 9;
         sr2[1].OffsetInDescriptorsFromTableStart = 29;
-        // t10, L5's traced visibility, at heap [36].
+        // t10, the scene's motion target as it was written (it was L5's
+        // traced visibility at heap [36], gone with rt-last).
         sr2[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         sr2[2].NumDescriptors = 1;
         sr2[2].BaseShaderRegister = 10;
-        sr2[2].OffsetInDescriptorsFromTableStart = 33;
+        sr2[2].OffsetInDescriptorsFromTableStart = kMotionSrv - 3;
         D3D12_DESCRIPTOR_RANGE ur = {};
         ur.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ur.NumDescriptors = 4;
-        D3D12_DESCRIPTOR_RANGE ur6[2] = {};
+        D3D12_DESCRIPTOR_RANGE ur6[5] = {};
+        // u11..u12, FSR's two masks (cs_fsr_masks), in the same table.
+        ur6[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur6[4].NumDescriptors = 2;
+        ur6[4].BaseShaderRegister = 11;
+        ur6[4].OffsetInDescriptorsFromTableStart = kFsrMaskUav - 46;
+        // u10, the upscaled image (cs_upscale), in the same table.
+        ur6[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur6[3].NumDescriptors = 1;
+        ur6[3].BaseShaderRegister = 10;
+        ur6[3].OffsetInDescriptorsFromTableStart = kOutUav - 46;
+        // u9, the complete motion field (cs_motion), in the same table.
+        ur6[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        ur6[2].NumDescriptors = 1;
+        ur6[2].BaseShaderRegister = 9;
+        ur6[2].OffsetInDescriptorsFromTableStart = kMotionUav - 46;
         ur6[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ur6[0].NumDescriptors = 1;
         ur6[0].BaseShaderRegister = 6;
@@ -4408,7 +4665,7 @@ bool Renderer::create_post_pipelines(std::string& error) {
         D3D12_ROOT_PARAMETER p[6] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[1].DescriptorTable.NumDescriptorRanges = 9;
+        p[1].DescriptorTable.NumDescriptorRanges = 14;
         p[1].DescriptorTable.pDescriptorRanges = sr2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[2].DescriptorTable.NumDescriptorRanges = 1;
@@ -4421,7 +4678,7 @@ bool Renderer::create_post_pipelines(std::string& error) {
         p[4].Descriptor.ShaderRegister = 5;
         // The screen-space bounce's output (L6), u6 at heap [46].
         p[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[5].DescriptorTable.NumDescriptorRanges = 2;
+        p[5].DescriptorTable.NumDescriptorRanges = 5;
         p[5].DescriptorTable.pDescriptorRanges = ur6;
         for (int k = 0; k < 6; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss[3] = {};
@@ -4503,12 +4760,14 @@ bool Renderer::create_post_pipelines(std::string& error) {
         }
     }
     const char* kPost = "engine/render/shaders/post.hlsl";
-    const char* cs_e[11] = {"cs_ao", "cs_composite", "cs_taa", "cs_hist_clear", "cs_histogram", "cs_exposure", "cs_ssgi",
-                            "cs_underwater", "cs_dof_focus", "cs_dof_prefilter", "cs_dof_bokeh"};
-    ComPtr<ID3D12PipelineState>* cs_o[11] = {&ao_pso_, &composite_pso_, &taa_pso_,
+    const char* cs_e[14] = {"cs_ao", "cs_composite", "cs_taa", "cs_hist_clear", "cs_histogram", "cs_exposure", "cs_ssgi",
+                            "cs_underwater", "cs_dof_focus", "cs_dof_prefilter", "cs_dof_bokeh", "cs_motion",
+                            "cs_upscale", "cs_fsr_masks"};
+    ComPtr<ID3D12PipelineState>* cs_o[14] = {&ao_pso_, &composite_pso_, &taa_pso_,
                                              &hist_clear_pso_, &hist_pso_, &expo_pso_, &ssgi_pso_, &underwater_pso_,
-                                             &dof_focus_pso_, &dof_prefilter_pso_, &dof_bokeh_pso_};
-    for (int k = 0; k < 11; ++k) {
+                                             &dof_focus_pso_, &dof_prefilter_pso_, &dof_bokeh_pso_, &motion_pso_,
+                                             &upscale_pso_, &fsr_masks_pso_};
+    for (int k = 0; k < 14; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader(kPost, cs_e[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -4582,15 +4841,18 @@ void Renderer::record_water() {
     if (fog) tr(fog_integrated_.Get(), nps, read);
 
     const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += SIZE_T(2) * rinc;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2];
+    rtvs[0] = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtvs[0].ptr += SIZE_T(2) * rinc;
+    rtvs[1] = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtvs[1].ptr += SIZE_T(4) * rinc;   // the motion target, still a render target here (record_post)
     const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
-    cmd_->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+    cmd_->OMSetRenderTargets(2, rtvs, FALSE, &dsv);
     D3D12_VIEWPORT vp = {};
-    vp.Width = float(width_);
-    vp.Height = float(height_);
+    vp.Width = float(rw_);
+    vp.Height = float(rh_);
     vp.MaxDepth = 1.0f;
-    D3D12_RECT sc = {0, 0, LONG(width_), LONG(height_)};
+    D3D12_RECT sc = {0, 0, LONG(rw_), LONG(rh_)};
     cmd_->RSSetViewports(1, &vp);
     cmd_->RSSetScissorRects(1, &sc);
     cmd_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4766,8 +5028,8 @@ void Renderer::record_translucent() {
     f.fog_near = kFogNear;
     f.fog_log_ratio = std::log(kFogFar / kFogNear);
     height_fog_constants(f.hfog, mode_ != Mode::Wireframe);
-    f.width = width_;
-    f.height = height_;
+    f.width = rw_;
+    f.height = rh_;
 
     const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -4812,8 +5074,8 @@ void Renderer::record_rain() {
     f.canopy[3] = canopy_built_ ? 1.0f : 0.0f;
     // The splashes stand on the heightfield GI's map of the top surface.
     hfgi_.constants(hfgi_on_ && hfgi_.ready(), f.hf);
-    f.width = width_;
-    f.height = height_;
+    f.width = rw_;
+    f.height = rh_;
     f.tan_half_fov = cur_tan_;
     const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -4833,7 +5095,7 @@ void Renderer::record_lightning() {
     for (int k = 0; k < 3; ++k) f.cam_pos[k] = cur_cam_[k];
     f.near_plane = kNearPlane;
     f.far_plane = kFarPlane;
-    f.pixel_angle = 2.0f * cur_tan_ / float(height_ ? height_ : 1);
+    f.pixel_angle = 2.0f * cur_tan_ / float(rh_ ? rh_ : 1);
     f.channel = strike_.channel;
     f.width = width_;
     f.height = height_;
@@ -4923,6 +5185,8 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     const float jx = cur_cam_[0] - prev_cam_[0], jy = cur_cam_[1] - prev_cam_[1], jz = cur_cam_[2] - prev_cam_[2];
     if (jx * jx + jy * jy + jz * jz > 400.0f) hist_valid_ = false;
 
+    // FSR's masks this frame (ADR-024 phase 4): only when FSR runs.
+    fsr_masks_now_ = fsr_active() && fsr_masks_;
     PostConstants pc = {};
     std::memcpy(pc.inv_view_proj, inv_rel_, sizeof pc.inv_view_proj);   // camera-relative
     std::memcpy(pc.view_proj, view_proj_, sizeof pc.view_proj);
@@ -4960,7 +5224,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         wetness(wet_now, puddle_now);
         pc.wet[0] = rain_intensity();
         pc.wet[1] = float(std::fmod(double(cur_time_), 1000.0));
-        pc.wet[2] = 2.0f * cur_tan_ / float(height_ ? height_ : 1);
+        pc.wet[2] = 2.0f * cur_tan_ / float(rh_ ? rh_ : 1);
         pc.wet[3] = puddle_now > 0.0f ? 1.0f : 0.0f;
     }
     pc.storm[0] = storm_dim();
@@ -4974,15 +5238,21 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     pc.near_plane = kNearPlane;
     pc.far_plane = kFarPlane;
     pc.sharpen = taa_on_ && !wire ? 0.5f : 0.0f;
-    pc.inv_size[0] = 1.0f / float(width_);
-    pc.inv_size[1] = 1.0f / float(height_);
+    pc.inv_size[0] = 1.0f / float(rw_);
+    pc.inv_size[1] = 1.0f / float(rh_);
+    // The window's size, for what follows the upscale (ADR-024 phase 2).
+    pc.out_w = width_;
+    pc.out_h = height_;
+    pc.out_inv[0] = 1.0f / float(width_);
+    pc.out_inv[1] = 1.0f / float(height_);
     pc.jitter_ndc[0] = jitter_[0];
     pc.jitter_ndc[1] = jitter_[1];
-    pc.width = width_;
-    pc.height = height_;
+    pc.width = rw_;
+    pc.height = rh_;
     pc.hist_cur = hist_cur_;
     pc.flags = (taa_on_ && !wire ? 1u : 0u) | (ao_on_ && !wire ? 2u : 0u) |
-               (contact_on_ && !wire ? 4u : 0u) | (hist_valid_ ? 8u : 0u);
+               (contact_on_ && !wire ? 4u : 0u) | (hist_valid_ ? 8u : 0u) | (out_upscaled() ? 64u : 0u) |
+               (water_pending_ ? 128u : 0u) | (fsr_masks_now_ ? 256u : 0u);
     pc.frame = static_cast<UINT>(post_frame_);
     pc.ao_radius = 1.2f;
     pc.contact_len = 0.5f;
@@ -5118,6 +5388,8 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     tr(hdr_direct_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
     tr(hdr_ambient_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
     tr(puddle_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
+    // The motion target stays a render target until the sea has drawn into
+    // it (record_water); cs_motion turns it into a read below.
 
     bind_shader_heaps(cmd_.Get());
     const UINT inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -5137,14 +5409,14 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
 
     // AO at half resolution.
     cmd_->SetPipelineState(ao_pso_.Get());
-    cmd_->Dispatch(((width_ + 1) / 2 + 7) / 8, ((height_ + 1) / 2 + 7) / 8, 1);
+    cmd_->Dispatch(((rw_ + 1) / 2 + 7) / 8, ((rh_ + 1) / 2 + 7) / 8, 1);
     tr(ao_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
     prof_.mark(cmd_.Get(), "AO");
     // The screen-space bounce (L6), for the NEXT frame's scene to read.
     if (ssgi_on_ && !wire) {
         tr(ssgi_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmd_->SetPipelineState(ssgi_pso_.Get());
-        cmd_->Dispatch(((width_ + 1) / 2 + 7) / 8, ((height_ + 1) / 2 + 7) / 8, 1);
+        cmd_->Dispatch(((rw_ + 1) / 2 + 7) / 8, ((rh_ + 1) / 2 + 7) / 8, 1);
         tr(ssgi_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
         ssgi_valid_ = true;
     } else {
@@ -5152,7 +5424,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     }
     // Direct x contact + ambient x AO.
     cmd_->SetPipelineState(composite_pso_.Get());
-    cmd_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+    cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
     prof_.mark(cmd_.Get(), "composite (contact shadows, haze, puddles)");
     // The sea and the rain draw onto the scene as a render target.
     // Under the sea neither the rain nor the bolt is seen: they are in the air.
@@ -5168,6 +5440,19 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         record_water();
         prof_.mark(cmd_.Get(), "sea");
     } else if (rain || bolt || trans) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    // FSR's masks (ADR-024 phase 4): the scene after the sea and before what
+    // is drawn OVER it -- smoke and dust, rain, the bolt -- so cs_fsr_masks
+    // can tell what those changed.
+    if (fsr_masks_now_) {
+        const D3D12_RESOURCE_STATES st = (water_pending_ || rain || bolt || trans)
+                                             ? D3D12_RESOURCE_STATE_RENDER_TARGET
+                                             : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        tr(scene_.Get(), st, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        tr(fsr_base_.Get(), read, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmd_->CopyResource(fsr_base_.Get(), scene_.Get());
+        tr(fsr_base_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
+        tr(scene_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, st);
+    }
     if (trans) record_translucent();
     if (rain) {
         record_rain();
@@ -5193,7 +5478,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
             tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             prof_.mark(cmd_.Get(), "scene, composite and the sea");
             cmd_->SetPipelineState(underwater_pso_.Get());
-            cmd_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+            cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
             prof_.mark(cmd_.Get(), "underwater");
             uavb(scene_.Get());
             tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
@@ -5203,14 +5488,97 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     } else {
         tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
     }
-    // TAA into this frame's history.
+    // The MOTION FIELD (scene_targets.h): what the moving surfaces wrote,
+    // and the camera's motion by depth wherever the scene said "static".
+    // After the sea, whose depth is in depth_ now. TAA reads it, and so will
+    // an upscaler.
+    tr(motion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
+    tr(reactive_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
+    cmd_->SetPipelineState(motion_pso_.Get());
+    cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
+    uavb(motion_full_.Get());
+    tr(motion_full_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+    prof_.mark(cmd_.Get(), "motion");
+    if (fsr_masks_now_) {
+        // FSR's reactive and transparency masks (ADR-024 phase 4).
+        cmd_->SetPipelineState(fsr_masks_pso_.Get());
+        cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
+        uavb(fsr_react_.Get());
+        uavb(fsr_tc_.Get());
+        tr(fsr_react_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+        tr(fsr_tc_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+        prof_.mark(cmd_.Get(), "FSR masks");
+    }
+
     ID3D12Resource* cur = history_[hist_cur_].Get();
+    last_fsr_ = fsr_active();
+    last_upscaler_ = upscaler_name();
+    if (fsr_active()) {
+        // AMD FSR (ADR-024 phase 3) IN PLACE OF TAA AND THE RESAMPLE: the
+        // composited scene, its depth and the motion field at the render
+        // size, into the upscaled image at the window's. FSR keeps its own
+        // history. Ours is still wanted -- the puddles reflect LAST frame's
+        // lit picture (cs_composite) -- so the scene is copied into it,
+        // unresolved: a reflection is soft anyway.
+        tr(scene_.Get(), read, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        tr(cur, read, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmd_->CopyResource(cur, scene_.Get());
+        tr(cur, D3D12_RESOURCE_STATE_COPY_DEST, read);
+        tr(scene_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, read);
+        Fsr::Inputs fi;
+        fi.cmd = cmd_.Get();
+        fi.colour = scene_.Get();
+        fi.depth = depth_.Get();
+        fi.motion = motion_full_.Get();
+        fi.output = upscaled_.Get();
+        fi.reactive = fsr_masks_now_ ? fsr_react_.Get() : nullptr;
+        fi.composition = fsr_masks_now_ ? fsr_tc_.Get() : nullptr;
+        fi.render_w = rw_;
+        fi.render_h = rh_;
+        fi.display_w = width_;
+        fi.display_h = height_;
+        fi.jitter_x = fsr_jitter_[0];
+        fi.jitter_y = fsr_jitter_[1];
+        fi.dt_ms = (std::max)(pc.dt, 1e-4f) * 1000.0f;
+        fi.near_m = kNearPlane;
+        fi.far_m = kFarPlane;
+        fi.fov_y = 2.0f * std::atan(cur_tan_);
+        fi.reset = !hist_valid_;
+        if (!fsr_.dispatch(fi)) fsr_failed_ = true;
+        // The FFX backend binds its own descriptor heaps and root
+        // signature: put the post chain's back.
+        bind_shader_heaps(cmd_.Get());
+        cmd_->SetComputeRootSignature(post_root_.Get());
+        cmd_->SetComputeRootConstantBufferView(0, post_cb_[frame_]->GetGPUVirtualAddress());
+        cmd_->SetComputeRootDescriptorTable(1, srvs);
+        cmd_->SetComputeRootDescriptorTable(2, uavs);
+        cmd_->SetComputeRootUnorderedAccessView(3, lumhist_->GetGPUVirtualAddress());
+        cmd_->SetComputeRootUnorderedAccessView(4, expo_->GetGPUVirtualAddress());
+        cmd_->SetComputeRootDescriptorTable(5, ssgi_uav);
+        uavb(upscaled_.Get());
+        tr(upscaled_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+        prof_.mark(cmd_.Get(), "FSR");
+    } else {
+    // TAA into this frame's history.
     tr(cur, read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     cmd_->SetPipelineState(taa_pso_.Get());
-    cmd_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+    cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
     uavb(cur);
     tr(cur, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
     prof_.mark(cmd_.Get(), "TAA");
+    }
+
+    // THE UPSCALE (ADR-024 phase 2): what TAA resolved at the render size,
+    // to the window's, for the meter, depth of field and the tonemap. At a
+    // render scale of 1 there is nothing to do and they read TAA's history
+    // as they always did. With FSR on, FSR did this (above).
+    if (upscaling() && !fsr_active()) {
+        cmd_->SetPipelineState(upscale_pso_.Get());
+        cmd_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+        uavb(upscaled_.Get());
+        tr(upscaled_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+        prof_.mark(cmd_.Get(), "upscale");
+    }
 
     // Meter what TAA produced, then choose this frame's exposure from it.
     cmd_->SetPipelineState(hist_clear_pso_.Get());
@@ -5287,6 +5655,16 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     tr(hdr_direct_.Get(), read, D3D12_RESOURCE_STATE_RENDER_TARGET);
     tr(hdr_ambient_.Get(), read, D3D12_RESOURCE_STATE_RENDER_TARGET);
     tr(puddle_.Get(), read, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    tr(motion_.Get(), read, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    tr(reactive_.Get(), read, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    tr(motion_full_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (fsr_masks_now_) {
+        tr(fsr_react_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        tr(fsr_tc_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    if (out_upscaled()) tr(upscaled_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    motion_prev_valid_ = true;
+    motion_prev_time_ = cur_time_;
 
     hist_valid_ = taa_on_ && !wire;
     hist_cur_ ^= 1u;
@@ -5360,6 +5738,17 @@ void Renderer::update_weather(double t) {
     weather_t_ = t;
     const float wv[4] = {weather_now_.wind_dir[0], weather_now_.wind_dir[1],
                          weather_now_.wind_speed, weather_now_.gust};
+    // What the wind was LAST frame, for the sway's motion vectors (trees.hlsl,
+    // foliage.hlsl): this runs once a frame, so what is in the settings now
+    // is last frame's.
+    for (int k = 0; k < 4; ++k) {
+        tree_settings_.prev_wind_v[k] = tree_settings_.wind_v[k];
+        foliage_settings_.prev_wind_v[k] = foliage_settings_.wind_v[k];
+    }
+    for (int k = 0; k < 2; ++k) {
+        tree_settings_.prev_wind_drift[k] = tree_settings_.wind_drift[k];
+        foliage_settings_.prev_wind_drift[k] = foliage_settings_.wind_drift[k];
+    }
     for (int k = 0; k < 4; ++k) {
         tree_settings_.wind_v[k] = wv[k];
         foliage_settings_.wind_v[k] = wv[k];
@@ -5440,7 +5829,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         for (int i = 0; i < 3; ++i) af.cam[i] = view.cam_pos[i];
         // Radians a pixel: what the sub-pixel rule needs to know to stop a
         // mote being drawn thinner than it can be seen.
-        af.pixel_angle = height_ > 0 ? 2.0f * view.tan_half_fov / float(height_) : 0.001f;
+        af.pixel_angle = rh_ > 0 ? 2.0f * view.tan_half_fov / float(rh_) : 0.001f;
         af.wind_dir[0] = weather_now_.wind_dir[0];
         af.wind_dir[1] = weather_now_.wind_dir[1];
         af.wind_speed = weather_now_.wind_speed;
@@ -5653,10 +6042,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     prof_.mark(cmd_.Get(), "heightfield GI at the eye");
 
     D3D12_VIEWPORT vp = {};
-    vp.Width = static_cast<float>(width_);
-    vp.Height = static_cast<float>(height_);
+    vp.Width = static_cast<float>(rw_);    // the RENDER size (ADR-024 phase 2)
+    vp.Height = static_cast<float>(rh_);
     vp.MaxDepth = 1.0f;
-    D3D12_RECT scissor = {0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+    D3D12_RECT scissor = {0, 0, static_cast<LONG>(rw_), static_cast<LONG>(rh_)};
     cmd_->RSSetViewports(1, &vp);
     cmd_->RSSetScissorRects(1, &scissor);
 
@@ -5666,14 +6055,20 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // ...and the puddle mask (ADR-005 C4), which every scene shader writes:
     // zero unless it is the terrain's standing water, so whatever is drawn
     // over a puddle takes its reflection away.
-    D3D12_CPU_DESCRIPTOR_HANDLE hdr[3];
+    // ...and the MOTION target (scene_targets.h), which a moving surface
+    // writes its own screen motion into and everything else marks static.
+    D3D12_CPU_DESCRIPTOR_HANDLE hdr[scene_targets::kCount];
     const UINT rtv_inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     hdr[0] = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     hdr[1] = hdr[0];
     hdr[1].ptr += rtv_inc;
     hdr[2] = hdr[0];
     hdr[2].ptr += SIZE_T(3) * rtv_inc;
-    cmd_->OMSetRenderTargets(3, hdr, FALSE, &dsv);
+    hdr[3] = hdr[0];
+    hdr[3].ptr += SIZE_T(4) * rtv_inc;
+    hdr[4] = hdr[0];
+    hdr[4].ptr += SIZE_T(5) * rtv_inc;   // reactive (ADR-024 phase 4)
+    cmd_->OMSetRenderTargets(scene_targets::kCount, hdr, FALSE, &dsv);
     cmd_->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     cmd_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -5685,10 +6080,21 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // the next frame reprojects with.
     std::memcpy(view_proj_nj_, mc.view_proj, sizeof view_proj_nj_);
     jitter_[0] = jitter_[1] = 0.0f;
-    if (taa_on_ && mode_ != Mode::Wireframe) {
+    if (fsr_active()) {
+        // FSR's own sequence (ADR-024 phase 3): its phase count follows the
+        // ratio, so an upscaled frame is covered the way it expects. It
+        // gives render pixels; NDC is twice that over the size, y flipped.
+        fsr_.jitter(post_frame_, rw_, width_, fsr_jitter_[0], fsr_jitter_[1]);
+        jitter_[0] = 2.0f * fsr_jitter_[0] / float(rw_);
+        jitter_[1] = -2.0f * fsr_jitter_[1] / float(rh_);
+        for (int r = 0; r < 4; ++r) {
+            mc.view_proj[r * 4 + 0] += jitter_[0] * mc.view_proj[r * 4 + 3];
+            mc.view_proj[r * 4 + 1] += jitter_[1] * mc.view_proj[r * 4 + 3];
+        }
+    } else if (taa_on_ && mode_ != Mode::Wireframe) {
         const int ji = int(post_frame_ % 8) + 1;
-        jitter_[0] = (halton(ji, 2) - 0.5f) * 2.0f / float(width_);
-        jitter_[1] = (halton(ji, 3) - 0.5f) * 2.0f / float(height_);
+        jitter_[0] = (halton(ji, 2) - 0.5f) * 2.0f / float(rw_);
+        jitter_[1] = (halton(ji, 3) - 0.5f) * 2.0f / float(rh_);
         for (int r = 0; r < 4; ++r) {
             mc.view_proj[r * 4 + 0] += jitter_[0] * mc.view_proj[r * 4 + 3];
             mc.view_proj[r * 4 + 1] += jitter_[1] * mc.view_proj[r * 4 + 3];
@@ -5745,6 +6151,9 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         cmd_->ClearRenderTargetView(hdr[0], none, 0, nullptr);
         cmd_->ClearRenderTargetView(hdr[1], sky, 0, nullptr);
         cmd_->ClearRenderTargetView(hdr[2], zero4, 0, nullptr);
+        const float still[4] = {scene_targets::kMotionStatic, 0.0f, 0.0f, 0.0f};
+        cmd_->ClearRenderTargetView(hdr[3], still, 0, nullptr);
+        cmd_->ClearRenderTargetView(hdr[4], zero4, 0, nullptr);
     }
     prof_.mark(cmd_.Get(), "scene clears");
 
@@ -5772,6 +6181,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             ti.cam_up[k] = view.cam_up[k];
         }
         ti.time = view.time;
+        ti.prev_time = motion_prev_valid_ ? motion_prev_time_ : view.time;
         ti.far_plane = kFarPlane;
         ti.shadow_cb = shadow_cb_[frame_]->GetGPUVirtualAddress();
         if (trees_first) trees_.record_prepass(cmd_.Get(), frame_, ti, tree_settings_);
@@ -5864,6 +6274,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             fi.cam_up[k] = view.cam_up[k];
         }
         fi.time = view.time;
+        fi.prev_time = motion_prev_valid_ ? motion_prev_time_ : view.time;
         fi.far_plane = kFarPlane;
         fi.shadow_cb = shadow_cb_[frame_]->GetGPUVirtualAddress();
         fi.shadow_table = srv_heap_->GetGPUDescriptorHandleForHeapStart();
@@ -5907,14 +6318,14 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         cmd_->ResourceBarrier(1, &rb);
         bind_shader_heaps(cmd_.Get());
-        cmd_->OMSetRenderTargets(3, hdr, FALSE, nullptr);
+        cmd_->OMSetRenderTargets(scene_targets::kCount, hdr, FALSE, nullptr);
         D3D12_GPU_DESCRIPTOR_HANDLE dt = srv_heap_->GetGPUDescriptorHandleForHeapStart();
         dt.ptr += UINT64(3) * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        splats_.record(cmd_.Get(), int(frame_), vp_rel_, inv_rel_, cur_cam_, int(width_), int(height_), dt);
+        splats_.record(cmd_.Get(), int(frame_), vp_rel_, inv_rel_, cur_cam_, int(rw_), int(rh_), dt);
         rb.Transition.StateBefore = dread;
         rb.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         cmd_->ResourceBarrier(1, &rb);
-        cmd_->OMSetRenderTargets(3, hdr, FALSE, &dsv);
+        cmd_->OMSetRenderTargets(scene_targets::kCount, hdr, FALSE, &dsv);
         prof_.mark(cmd_.Get(), "splats");
     }
 
@@ -6007,8 +6418,8 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             if (cam_under_) cam_under_depth_ = wc.cam_water - cy;
         }
         // What the post chain knows, for the haze and the sky (haze.hlsli).
-        wc.inv_size[0] = 1.0f / float(width_ ? width_ : 1);
-        wc.inv_size[1] = 1.0f / float(height_ ? height_ : 1);
+        wc.inv_size[0] = 1.0f / float(rw_ ? rw_ : 1);
+        wc.inv_size[1] = 1.0f / float(rh_ ? rh_ : 1);
         wc.near_plane = kNearPlane;
         wc.cam_alt_km = sky_frame_.cam_alt_km;
         for (int k = 0; k < 3; ++k) {
@@ -6988,15 +7399,15 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
         };
         if (hb0 && hb1 &&
             SUCCEEDED(depth_rb->Map(0, &drange, reinterpret_cast<void**>(const_cast<float**>(&dbase))))) {
-            for (UINT y = 0; y < height_; ++y) {
-                const float ny = 1.0f - (float(y) + 0.5f) / float(height_) * 2.0f;
+            // The scene's own targets, at the RENDER size.
+            for (UINT y = 0; y < rh_; ++y) {
+                const float ny = 1.0f - (float(y) + 0.5f) / float(rh_) * 2.0f;
                 const float* drow = reinterpret_cast<const float*>(
                     reinterpret_cast<const unsigned char*>(dbase) + size_t(y) * dfp.Footprint.RowPitch);
-                const unsigned char* crow = &bgr[static_cast<size_t>(y) * width_ * 3];
                 const unsigned short* drow_h = reinterpret_cast<const unsigned short*>(hb0 + size_t(y) * hfp.Footprint.RowPitch);
                 const unsigned short* arow_h = reinterpret_cast<const unsigned short*>(hb1 + size_t(y) * hfp.Footprint.RowPitch);
-                for (UINT x = 0; x < width_; ++x) {
-                    const float nx = (float(x) + 0.5f) / float(width_) * 2.0f - 1.0f;
+                for (UINT x = 0; x < rw_; ++x) {
+                    const float nx = (float(x) + 0.5f) / float(rw_) * 2.0f - 1.0f;
                     float dir[3];
                     for (int k = 0; k < 3; ++k) {
                         dir[k] = view.cam_fwd[k] + view.cam_right[k] * nx * view.tan_half_fov * view.aspect +
@@ -8205,6 +8616,7 @@ void Renderer::slot_report(const char* path) {
 void Renderer::shutdown() {
     if (async_dig_.joinable()) async_dig_.join();
     if (ready_) wait_for_gpu();
+    fsr_.drop();        // FSR's context, while the device is still here
     near_.shutdown();   // the flood's worker, before the world it reads
     forage_.shutdown();
     tree_field_.shutdown();

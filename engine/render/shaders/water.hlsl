@@ -441,7 +441,7 @@ float3 sky_reflection(float3 R) {
     return (sky_view_at(R) * hf.a + hf.rgb) * m.a + m.rgb;
 }
 
-float4 ps_main(VSOut i) : SV_Target0 {
+float4 water_colour(VSOut i) {
     // Where water is, is the depth test's: the sheet lies at sea level
     // everywhere and terrain over sea level hides it. What a pixel still needs
     // is the GROUND behind it (the depth copy): it makes the edge, decides
@@ -902,4 +902,19 @@ float4 ps_main(VSOut i) : SV_Target0 {
     // is seamless.
     col = lerp(g_scene_in[int2(px)].rgb, col, edge_fade);
     return float4(col, 1.0f);
+}
+
+// The sea writes its colour and, into the scene's MOTION target, "only the
+// camera moved here" (scene_targets.h): its own surface is reprojected by the
+// depth it wrote, and whatever moved under it -- a swimmer, a creature -- no
+// longer shows its motion through the water.
+struct WaterOut {
+    float4 colour : SV_Target0;
+    float2 motion : SV_Target1;
+};
+WaterOut ps_main(VSOut i) {
+    WaterOut o;
+    o.colour = water_colour(i);
+    o.motion = float2(16384.0f, 0.0f);   // scene_out.hlsli's kMotionStatic
+    return o;
 }

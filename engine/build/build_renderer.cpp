@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/build/build_renderer.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/shader_compile.h"
 
 #include <windows.h>
@@ -273,10 +274,7 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 3;
-    pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
     HRESULT hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
@@ -331,7 +329,7 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     pd.VS = {vss->GetBufferPointer(), vss->GetBufferSize()};
     pd.PS = {pss->GetBufferPointer(), pss->GetBufferSize()};
     pd.NumRenderTargets = 0;
-    pd.RTVFormats[0] = pd.RTVFormats[1] = pd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    pd.RTVFormats[0] = pd.RTVFormats[1] = pd.RTVFormats[2] = pd.RTVFormats[3] = pd.RTVFormats[4] = DXGI_FORMAT_UNKNOWN;
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
     pd.RasterizerState.DepthBiasClamp = 0.002f;
@@ -428,11 +426,14 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             // from the sun, so its direct target is zero regardless. The
             // trees and the rocks have always had a list of their own for
             // the sun. Here the partition is enough: in frustum first.
+            for (int k = 0; k < 3; ++k) g.prev_pos[k] = g.pos[k];
+            for (int k = 0; k < 4; ++k) g.prev_rot[k] = g.rot[k];
             if (in) out[n++] = g; else defer_.push_back(g);
         }
         // THE EXTRAS OF THIS TYPE (a raft): its own pose, no cache, no
         // scan row (it wears none), culled as a piece is.
-        for (const BuildExtra& x : extras_) {
+        for (size_t xi = 0; xi < extras_.size(); ++xi) {
+            const BuildExtra& x = extras_[xi];
             if (x.type != int(m)) continue;
             const float dx = x.pos[0] - cam[0], dz = x.pos[2] - cam[2];
             if (dx * dx + dz * dz > (kDrawDist + radius) * (kDrawDist + radius)) continue;
@@ -451,6 +452,11 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             g.mode = 0.0f;
             if (scans_on_ && m < scan_rows_.size() && scan_rows_[m] >= 0) g.mode = -1.0f - float(scan_rows_[m]);
             g.lm = -1.0f;
+            // Where this part was last frame: the same place in last frame's
+            // list, if it held the same type; otherwise here.
+            const bool had = xi < prev_extras_.size() && prev_extras_[xi].type == x.type;
+            for (int k = 0; k < 3; ++k) g.prev_pos[k] = had ? prev_extras_[xi].pos[k] : g.pos[k];
+            for (int k = 0; k < 4; ++k) g.prev_rot[k] = had ? prev_extras_[xi].rot[k] : g.rot[k];
             if (in) out[n++] = g; else defer_.push_back(g);
         }
         const UINT cam_n = n - first;
@@ -480,6 +486,8 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         // NO CACHE, and it has to be said: a zeroed struct means the tile
         // at the atlas's own origin, which belongs to some real piece.
         g.lm = -1.0f;
+        for (int k = 0; k < 3; ++k) g.prev_pos[k] = g.pos[k];
+        for (int k = 0; k < 4; ++k) g.prev_rot[k] = g.rot[k];
         const UINT first = n;
         out[n++] = g;
         ghost_group_[frame] = int(groups_[frame].size());
@@ -505,6 +513,8 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             g.tint[2] = r;
             g.mode = ghost->mark_chosen[e] ? 3.0f : 4.0f;
             g.lm = -1.0f;
+            for (int k = 0; k < 3; ++k) g.prev_pos[k] = g.pos[k];
+            g.prev_rot[3] = 1.0f;
             out[n++] = g;
         }
         if (n > first) {
@@ -512,6 +522,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             groups_[frame].push_back(Group{bar_model(), first, n - first, n - first});
         }
     }
+    prev_extras_ = extras_;
 }
 
 void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {

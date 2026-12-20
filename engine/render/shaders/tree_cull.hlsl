@@ -23,6 +23,9 @@ struct TreeInstance {
     float2 cap;
     float2 axis_lo;
     float2 axis_hi;
+    float3 prev_pos;   // where it stood last frame (motion vectors)
+    float  prev_pad;
+    float4 prev_rot;
 };
 
 struct ModelInfo {

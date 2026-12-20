@@ -42,6 +42,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -59,8 +60,12 @@ struct ForageGpu {
     // its bark wears, -1 none. Worked out on the CPU (Forage::prepare): the
     // forage draw has no wind constants, and a few hundred plants are cheap.
     float sway[4];
+    // MOTION VECTORS (motion.hlsli): the crown's displacement LAST frame,
+    // what the plant bent by then (Forage::prepare remembers it by id).
+    float prev_sway[2];
+    float prev_pad[2];
 };
-static_assert(sizeof(ForageGpu) == 64, "ForageInst in forage.hlsl");
+static_assert(sizeof(ForageGpu) == 80, "ForageInst in forage.hlsl");
 
 class Forage {
 public:
@@ -240,6 +245,8 @@ private:
 
     std::unordered_map<TileKey, std::vector<worldgen::ForageInstance>, TileKeyHash> tiles_;
     std::vector<worldgen::ForageInstance> plants_;
+    // Each plant's sway as last drawn, by id: its motion vectors' last frame.
+    std::unordered_map<uint64_t, std::pair<float, float>> prev_sway_;
     std::unordered_map<uint32_t, double> picked_;   // id -> game seconds picked (or stripped)
     std::unordered_map<uint32_t, int> struck_;      // id -> blows a sapling has taken, until stripped
     // A struck sapling's shake: when (the render clock) and which way.

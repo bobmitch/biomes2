@@ -1461,9 +1461,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   upper body; nothing holds an axe. [The player character]
 - **No foot IK**: the lowest heel or ball is planted on the capsule's
   ground, so on a slope the uphill foot sinks and the downhill one floats. [The player character]
-- **TAA has no motion vectors**: a character the camera follows moves
-  against the reprojection. Judged only in stills so far. [The player
-  character]
+- **TAA has motion vectors since ADR-024 phase 1** (2026-12-19): every body
+  is skinned twice and writes its own motion. Not yet seen in play, and no
+  headless mode moves a character through the field -- every mode that moves
+  one renders its stills frozen. [The player character]
 - The free kit has no clothing beyond the base body. [The player
   character]
 - **A body's light indoors is ONE POINT for the whole body**
@@ -3439,3 +3440,41 @@ What it leaves open:
 A boulder inside a built room is lit by the open air's rules, as terrain
 there is (ADR-012): neither reads the surface cache. `--build-test` 26b hides
 rocks for its measurement since v51 put one inside its hut on seed 0.
+
+## Motion vectors and the upscaler (ADR-024; phase 1 built 2026-12-19, what is left)
+
+- **FSR's masks are first guesses and not judged in motion** (ADR-024 phase
+  4): the glows' 0.9, the difference's gain and cap, the sea's 0.3. The
+  translucent difference also catches anything ELSE that changes the scene
+  after the sea (none today besides smoke, dust, rain and the bolt).
+- **FSR 4.1 and other upscalers are DEFERRED to a release** (decided
+  2026-12-19 after playing FSR 3.1.6, which looked great). FSR 4.1 needs
+  Shader Model 6.6, which this machine's Windows 10 runtime lacks: the
+  Agility SDK would bring it. DLSS and XeSS would each be a wrapper beside
+  `fsr.{h,cpp}` over the same motion field, render size and masks.
+- **FSR is given no exposure of ours** (auto exposure instead), and its own
+  sharpening is off with our CAS after it.
+- **Below a render scale of 1 the picture is only RESAMPLED** (`cs_upscale`,
+  Catmull-Rom), so it is softer than the window's own pixels; FSR is what
+  reconstructs. The option is there now for the frame time alone.
+- **The static samplers take no mip bias** (the trees' leaf masks, the
+  foliage's, the clouds', anything bound as a root signature's static
+  sampler): only the scans' sampler table does. A biased set means remaking
+  those root signatures per scale.
+- **Not looked at below scale 1**: the UI and map over an upscaled frame (they
+  draw at the window's size and should be unaffected), the build-test and
+  leak-test guards (all run at scale 1), and play.
+- **What writes no motion of its own**: the trample map's push (held between
+  the two frames; it moves slowly next to the frame), a pollen mote's sway
+  (its drift only), the sea's waves (written as static: the sea will be a
+  reactive mask), translucent smoke and dust and the rain (no depth, no
+  motion target), the build ghost (static).
+- **No test moves a character through the field.** The check in ADR-024 is
+  wind on trees and grass; the skinned path was compiled and drawn but its
+  motion has only been reasoned about.
+- **A felled log's last-frame transform is the last REBUILD's**, which is
+  every frame while felling publishes; were it ever to publish less often,
+  the motion would span several frames.
+- **`cs_motion` costs 0.15 ms at 4K** on its own; it could be folded into
+  TAA's own read once an upscaler takes TAA's place.
+

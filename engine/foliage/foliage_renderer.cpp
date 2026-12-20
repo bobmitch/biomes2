@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/foliage/foliage_renderer.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/near_field.h"   // NearField::kSrvVis
 #include "engine/field/world_gpu.h"
 #include "engine/svdag/brick_store.h"
@@ -72,8 +73,10 @@ struct FoliageFrame {
     float wind_v[4];
     float wind_drift[2]; float wind_pad[2];
     float trample_m;     float trample_pad[3];
+    float prev_wind_v[4];                       // motion vectors: the wind, its drift and the clock LAST frame
+    float prev_wind_drift[2]; float prev_time; float prev_pad;
 };
-static_assert(sizeof(FoliageFrame) == 320, "FoliageFrame must match foliage.hlsl");
+static_assert(sizeof(FoliageFrame) == 352, "FoliageFrame must match foliage.hlsl");
 
 std::string hr_text(const char* what, HRESULT hr) {
     char buf[256];
@@ -372,10 +375,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         // The renderer's three scene targets: direct, ambient and the puddle
         // mask (scene_out.hlsli), which a blade over a puddle clears.
-        pd.NumRenderTargets = 3;
-        pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        scene_targets::declare(pd, colour);   // direct, ambient, the puddle mask, motion
         pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         pd.SampleDesc.Count = 1;
         const HRESULT hr = device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out));
@@ -595,6 +595,10 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     for (int k = 0; k < 4; ++k) fr.wind_v[k] = s.wind_v[k];
     fr.wind_drift[0] = s.wind_drift[0];
     fr.wind_drift[1] = s.wind_drift[1];
+    for (int k = 0; k < 4; ++k) fr.prev_wind_v[k] = s.prev_wind_v[k];
+    fr.prev_wind_drift[0] = s.prev_wind_drift[0];
+    fr.prev_wind_drift[1] = s.prev_wind_drift[1];
+    fr.prev_time = in.prev_time;
     fr.far_plane = in.far_plane;
     fr.s_grass = s_grass_;
     fr.grass_freq = kGrassFreq;

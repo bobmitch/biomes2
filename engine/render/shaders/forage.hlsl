@@ -13,6 +13,7 @@
 
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/wet.hlsli"
@@ -31,6 +32,8 @@ struct ForageInst {
     float4 rot;               // quaternion
     float3 tint; float fade;  // the leaves' tint; the draw distance, flat metres
     float4 sway;              // crown displacement x, z (world m) at model height z; w the bark's scan row
+    float2 prev_sway;         // ... and its x, z LAST frame (motion vectors)
+    float2 prev_pad;
 };
 StructuredBuffer<ForageInst> g_forage : register(t0);
 
@@ -51,6 +54,8 @@ struct VSOut {
     float3 col   : TEXCOORD4;
     nointerpolation float fade : TEXCOORD5;
     nointerpolation float2 bk  : TEXCOORD6;   // the plant's scale, its bark's scan row
+    float4 mv_now  : TEXCOORD7;   // motion vectors (motion.hlsli)
+    float4 mv_prev : TEXCOORD8;
 };
 
 float3 qrot(float4 q, float3 v) {
@@ -70,15 +75,22 @@ VSOut vs_forage(VSIn v, uint iid : SV_InstanceID) {
     const ForageInst m = g_forage[iid];
     VSOut o;
     o.world = m.pos + qrot(m.rot, v.pos * m.scale);
+    float3 was = o.world;
     // THE BEND (Forage::plant_sway): the crown's displacement, taken by each
     // vertex as the square of its height up the model -- a stem bends from
-    // its foot -- and dropped a little so the stem keeps its length.
+    // its foot -- and dropped a little so the stem keeps its length. Last
+    // frame's bend the same way, for the motion vectors.
     if (m.sway.z > 0.0f) {
         const float f = saturate(v.pos.y / m.sway.z);
         const float2 d = m.sway.xy * (f * f);
         o.world.xz += d;
         o.world.y -= 0.5f * dot(d, d) / max(m.sway.z * m.scale, 0.1f);
+        const float2 dp = m.prev_sway * (f * f);
+        was.xz += dp;
+        was.y -= 0.5f * dot(dp, dp) / max(m.sway.z * m.scale, 0.1f);
     }
+    o.mv_now = motion_clip_now(o.world - cam_pos);
+    o.mv_prev = motion_clip_prev(was - cam_pos);
     o.nrm = qrot(m.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
     o.uv = v.uv;
@@ -196,6 +208,9 @@ SceneOut ps_forage(VSOut i) {
         direct = leaf_sun_light(albedo, ns, v, 0.35f, 0.5f, sh);
         local = local_lights_leaf(albedo, ns, v, 0.35f, 0.5f, i.world, i.clip);
     }
-    return scene_out(direct, ambient_light(s, i.world) + local + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane, kind == 2 || kind == 6 || kind == 7 ? 1.0f : 0.3f, kind == 7 ? 1.0f : 0.7f);
+    SceneOut so = scene_out(direct, ambient_light(s, i.world) + local + flash_light(s, i.world),
+                            i.world, cam_pos, far_plane, kind == 2 || kind == 6 || kind == 7 ? 1.0f : 0.3f,
+                            kind == 7 ? 1.0f : 0.7f);
+    so.motion = motion_uv(i.mv_now, i.mv_prev);
+    return so;
 }

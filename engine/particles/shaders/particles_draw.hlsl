@@ -19,6 +19,7 @@
 // ---------------------------------------------------------------------------
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/particles/shaders/particle_common.hlsli"
@@ -155,6 +156,10 @@ struct VSOut {
     // spent (0 new, 1 gone), and a per-particle seed, so its specks are
     // its own and stand still in its card while it drifts.
     nointerpolation float4 cloud : TEXCOORD5;
+    // Motion vectors (motion.hlsli): where the card is and where it was a
+    // frame ago, back along the particle's own velocity.
+    float4 mv_now  : TEXCOORD6;
+    float4 mv_prev : TEXCOORD7;
 };
 
 VSOut vs_core(uint vid, uint iid, bool want_additive) {
@@ -188,6 +193,8 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
         o.nrm = float3(0, 1, 0);
         o.fade = 0.0f;
         o.cloud = float4(0, 0, 0, 0);
+        o.mv_now = float4(0, 0, 0, 0);
+        o.mv_prev = float4(0, 0, 0, 0);
         return o;
     }
     // Two triangles from six vertex ids.
@@ -252,6 +259,8 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     if (flame) cr.y *= kFlameTall;
     o.world = p.pos + (right * cr.x + up * cr.y) * r;
     o.clip = mul(float4(o.world, 1.0f), view_proj);
+    o.mv_now = motion_clip_now(o.world - cam_pos);
+    o.mv_prev = motion_clip_prev(o.world - p.vel * l_mv.y - cam_pos);
     o.uv = c;
     o.colour = pt_unpack_rgb(p.colour);
     // Every speck a little lighter or darker than its row's colour. Dozens
@@ -381,7 +390,7 @@ SceneOut ps_particle(VSOut i) {
         // reason: a mote passes most of what reaches it. Scaling only the
         // direct term left the ambient alone holding the cloud over the
         // clip, and it stayed a flat white cut-out.
-        return scene_out(leaf_sun_light(sc.albedo, n, v, kCloudWrap, kCloudThrough, shc) *
+        SceneOut co = scene_out(leaf_sun_light(sc.albedo, n, v, kCloudWrap, kCloudThrough, shc) *
                              kCloudLit,
                          (ambient_light(sc, i.world) + local_lights(sc, i.world, i.clip) +
                           flash_light(sc, i.world)) * kCloudLit,
@@ -389,6 +398,8 @@ SceneOut ps_particle(VSOut i) {
                          // Dust is in the air, not sitting in a crease:
                          // no contact shadow and little AO.
                          0.0f, 0.3f);
+        co.motion = motion_uv(i.mv_now, i.mv_prev);
+        return co;
     }
 
     // Cut hard: an alpha TEST, never a blend, so the draw stays
@@ -419,12 +430,20 @@ SceneOut ps_particle(VSOut i) {
     const Surface s = make_surface(i.colour, 0.8f, n, v);
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;
-    return scene_out(sun_light(s, sh),
-                     ambient_light(s, i.world) + local_lights(s, i.world, i.clip) +
-                         flash_light(s, i.world),
-                     i.world, cam_pos, far_plane, 1.0f, 1.0f);
+    SceneOut so = scene_out(sun_light(s, sh),
+                            ambient_light(s, i.world) + local_lights(s, i.world, i.clip) +
+                                flash_light(s, i.world),
+                            i.world, cam_pos, far_plane, 1.0f, 1.0f);
+    so.motion = motion_uv(i.mv_now, i.mv_prev);
+    return so;
 }
 
+
+// How far an upscaler is told to distrust its history where a glow is
+// (ADR-024 phase 4): a spark, a flame or a glint has no motion of its own
+// and changes every frame, so accumulating it smears it. Its own coverage,
+// times this.
+static const float kGlowReactive = 0.9f;
 
 // The additive pass: a spark is a light leaving a speck, not a surface
 // catching one, so it is not shaded at all. It goes into the AMBIENT
@@ -460,6 +479,9 @@ SceneOut ps_particle_add(VSOut i) {
         g.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
         g.ambient = float4(fire_glow(i.colour * (nits * (core + 0.25f * cross))), 0.0f);
         g.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        g.motion = float2(kMotionStatic, 0.0f);
+        // REACTIVE (ADR-024 phase 4): the glint's own shape is its coverage.
+        g.reactive = saturate((core + 0.25f * cross) * env * i.fade) * kGlowReactive;
         return g;
     }
     if (i.cloud.x > 0.5f) {
@@ -486,6 +508,8 @@ SceneOut ps_particle_add(VSOut i) {
         f.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
         f.ambient = float4(fire_glow(tint * (nits * body)), 0.0f);
         f.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        f.motion = float2(kMotionStatic, 0.0f);
+        f.reactive = saturate(body * born * i.fade) * kGlowReactive;
         return f;
     }
     // Soft-edged: a spark is a glow, and a hard rim on one reads as a disc.
@@ -503,5 +527,7 @@ SceneOut ps_particle_add(VSOut i) {
     o.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
     o.ambient = float4(fire_glow(glow), 0.0f);
     o.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.motion = float2(kMotionStatic, 0.0f);   // masked off: the additive pass writes no motion
+    o.reactive = saturate(core * core * i.fade) * kGlowReactive;
     return o;
 }

@@ -27,6 +27,7 @@
 #include <wrl/client.h>
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine {
@@ -35,6 +36,11 @@ class CharacterRenderer {
 public:
     static const UINT kFrames = 2;
     static const UINT kMaxJoints = 255;   // the last record of a block is the body's tint
+    // A body's block is TWO poses: this frame's joints (and the tint record)
+    // in its first kMaxJoints records, LAST frame's joints in the next
+    // kMaxJoints -- what character.hlsl skins a second time for the body's
+    // motion vectors (motion.hlsli).
+    static const UINT kBlockRecords = 2 * kMaxJoints;
     static const UINT kMaxBodies = 32;    // the player and 31 creatures
     // Heap slots of the two texture arrays: t49..t50, a range of the
     // terrain's table (Renderer::create_mesh_pipeline).
@@ -70,8 +76,12 @@ public:
     // `fades`, if given, is one per body: the share of its pixels thrown
     // away (0 whole, 1 gone), the trees' dither -- a body that fades out
     // rather than bursting (ADR-018, the Gore slider at 0).
+    // `ids`, if given, is one per body, stable from frame to frame (a
+    // creature's serial): what finds a body's LAST pose for its motion
+    // vectors. A body with none, or new this frame, moves with the camera.
     void set_creatures(const std::vector<float>& bones, const std::vector<float>& tints,
-                       const std::vector<int>& models, size_t n, const std::vector<float>* fades = nullptr);
+                       const std::vector<int>& models, size_t n, const std::vector<float>* fades = nullptr,
+                       const std::vector<uint64_t>* ids = nullptr);
     size_t creatures() const { return creature_n_; }
     // Whether a creature's root joint is within r of p.
     bool creature_near(const float p[3], float r) const;
@@ -127,6 +137,11 @@ private:
     CharacterModel model_;
     std::vector<float> pose_;
     std::vector<float> creature_bones_, creature_tints_, creature_fades_;
+    // Motion vectors: each body's pose as last prepared (the player's, and
+    // the creatures' by id), and this frame's ids.
+    std::vector<float> prev_pose_;
+    std::unordered_map<uint64_t, std::vector<float>> prev_creature_;
+    std::vector<uint64_t> creature_ids_;
     size_t creature_n_ = 0;
     UINT bodies_[kFrames] = {0, 0};   // blocks written this frame (the player's is block 0)
     std::vector<float> joints_, committed_;   // joint positions, now and at the last serial

@@ -267,6 +267,7 @@ if(BIOMES2_ENGINE)
     engine/props/forage.cpp
     engine/props/drops.cpp
     engine/render/splats.cpp
+    engine/render/fsr.cpp
     engine/build/piece_table.cpp
     engine/build/build_bvh.cpp
     engine/build/structures.cpp
@@ -351,6 +352,22 @@ if(BIOMES2_ENGINE)
         break()
       endif()
     endforeach()
+  endif()
+  # AMD FSR (ADR-024 phase 3): the FFX loader and the upscaler, fetched by
+  # tools/fsr/fetch_fsr.py into third_party/ffx/bin and copied beside
+  # engine.exe, which loads the loader at run time. Missing is a NOTE: the
+  # engine then keeps its own TAA (engine/render/fsr.cpp compiles a stub).
+  set(BIOMES2_FFX_BIN "${PROJECT_SOURCE_DIR}/third_party/ffx/bin")
+  if(EXISTS "${BIOMES2_FFX_BIN}/amd_fidelityfx_loader_dx12.dll" AND
+     EXISTS "${BIOMES2_FFX_BIN}/amd_fidelityfx_upscaler_dx12.dll")
+    message(STATUS "engine: AMD FSR from ${BIOMES2_FFX_BIN}")
+    add_custom_command(TARGET engine POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${BIOMES2_FFX_BIN}/amd_fidelityfx_loader_dx12.dll"
+              "${BIOMES2_FFX_BIN}/amd_fidelityfx_upscaler_dx12.dll"
+              "$<TARGET_FILE_DIR:engine>")
+  else()
+    message(STATUS "engine: no AMD FSR (python -I tools/fsr/fetch_fsr.py); TAA only")
   endif()
   if(BIOMES2_DXC_DIR)
     message(STATUS "engine: DXC from ${BIOMES2_DXC_DIR}")

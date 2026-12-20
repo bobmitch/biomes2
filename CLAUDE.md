@@ -127,6 +127,25 @@ calm, riding the swimmer's own sea and never capsizing, damaged by ramming
 land and by a mimic's blows, sunk at zero health, saved with the world. Not
 yet played; see "The raft" below and `--raft-test`.
 
+**ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
+to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on
+this RDNA3 card, 3.1.6 the fallback). Phase 1 is built: every scene surface
+writes its motion into a fourth scene target and TAA reads it (a fifth,
+REACTIVE, feeds FSR's masks since phase 4); see "Motion
+vectors (ADR-024)" below. Phase 2 is built: the scene renders at a RENDER
+SIZE of its own (Graphics, "Render scale"; `--render-scale <k>`) and is
+upscaled to the window after TAA. Phase 3 is built: AMD FSR (Graphics,
+"Upscaler"; `--fsr`) stands in for TAA and the resample -- **3.1.6 on this
+machine**: FSR 4.1 needs Shader Model 6.6 and this device reports 6.5 on
+Windows 10's own D3D12 runtime (the Agility SDK would bring 6.6). **Played
+2026-12-19, "looks great", and 3.1.6 STAYS**: FSR 4.1 and other upscalers
+(DLSS, XeSS) wait for a release or early access.
+The SDK is fetched, never committed:
+
+```bash
+python -I tools/fsr/fetch_fsr.py
+```
+
 ## Layout
 
 | Path | What |
@@ -7681,7 +7700,7 @@ Universal Animation Library[Standard]`, 43 clips on the same joint names).
   **A snapshot taken walking now has its body in a still**: `--snapshot
   <dir> --shot` stands the character at the snapshot's feet, where before
   the window placed it 90 frames in, which a still never reaches.
-- **Not done**: see gaps.md -- foot IK, motion vectors for TAA, starts,
+- **Not done**: see gaps.md -- foot IK, starts,
   stops and turns, and the body's light indoors being one point.
 
 ### Ground cover
@@ -8181,6 +8200,87 @@ has a `depth of field:` line with the focus it chose.
 - **Not done**: no near-field blur; the gather's per-pixel turn is fixed in
   the screen (after TAA nothing would average a moving one); not yet played,
   so the focus time and strength are first guesses.
+
+### Motion vectors (ADR-024 phase 1)
+
+`engine/render/scene_targets.h`, `shaders/motion.hlsli`, post.hlsl's
+`cs_motion`; `--no-motion` A/Bs the movers, `--post-debug 9` paints the field
+(red and green the motion in pixels, 0.5 still, a full step per 8 px; blue
+where a surface wrote its own).
+
+- **A fourth scene target, MOTION** (R16G16_FLOAT): uv now minus uv last
+  frame, jitter excluded. Every scene pipeline declares the four through
+  `scene_targets::declare(pd, writes_motion)` -- a blended pass (splats, the
+  additive particles) passes false and leaves the motion under it alone. A
+  pipeline reused for a pass with fewer targets must set `RTVFormats[3]`
+  UNKNOWN too, or creation fails.
+- **A static surface writes `kMotionStatic`** (16384, scene_out's default)
+  and `cs_motion` fills in the camera's motion by depth after the sea, into
+  `motion_full_` (heap `kMotionFullSrv`, t20 in the post table; the raw
+  target is t10). TAA takes the NEAREST depth's motion in the 3x3.
+- **A mover's vertex shader projects where it is and where it was**, both
+  RELATIVE TO THIS FRAME'S CAMERA, through `l_mv_now` / `l_mv_prev`
+  (ShadowConstants, composed in double in `record_shadows`), and its pixel
+  shader writes `motion_uv(now, prev)`. One function works out each mover's
+  displacement for both frames (`tree_vertex_offset`, `blade_tip`,
+  `wind_at_t`), fed last frame's clock and wind (`prev_time`, `prev_wind_v`,
+  `prev_wind_drift`). Skinned bodies keep last frame's bones in the second
+  half of their block (`kBlockRecords`), found by a stable id
+  (`set_creatures`' `ids`); felled pieces, drops, forage and the raft's parts
+  keep last frame's transform in their instance (`prev_pos`, `prev_rot`),
+  remembered by id. Particles and motes go back along their velocity by the
+  frame's step (`l_mv.y`).
+- **The sea writes static motion over what it covers** (a second target on
+  its pipeline, so the motion target stays a render target through
+  `record_water` and is turned into a read just before `cs_motion`).
+- **The second evaluation is in a uniform branch** (`lit && depth_only < 0.5`
+  in trees.hlsl, `fol_motion()` in foliage.hlsl): never in a prepass or a
+  shadow pass, so the prepass's depths stay the colour pass's bit for bit.
+- **Checked against the next frame**: warping a raw frame by the field cuts
+  the error on moving pixels 7.14 -> 5.20 levels (9.51 the wrong way round);
+  ADR-024 says how it was measured. Cost: `cs_motion` 0.15 ms at 4K; the movers'
+  second evaluation unmeasurable (walking 6.19 / 6.23 ms against 6.18 / 6.18).
+
+### The render size (ADR-024 phase 2)
+
+- **Two sizes in the renderer**: `rw_` / `rh_` (`render_width()`) is what the
+  scene and the post chain up to TAA draw at; `width_` / `height_`
+  (`width()`) is the window's -- the swap chain, the meter, depth of field,
+  `ps_final`, the UI, a still's BMP. **A new pass sized from the screen must
+  pick one**: anything that draws into or reads the scene targets, depth or
+  the motion field is the render size, and so is anything measured in
+  "radians a pixel" or a least pixel width.
+- **`cs_upscale`** (after TAA, into `upscaled_`) resamples to the window:
+  Catmull-Rom, clamped to the four nearest texels. Not dispatched at a scale
+  of 1, where `metered()` reads TAA's history as before. The passes after it
+  read through `metered(p)` and map to the render size with `to_render(p)`;
+  PostConstants' `width` / `height` / `inv_size` are the render size and
+  `out_w` / `out_h` / `out_inv` the window's.
+- **The scans' samplers take log2(render / window) of mip bias**
+  (`write_scan_samplers`, rewritten with the GPU idle when the scale changes).
+- **Graphics, "Render scale"**: 50 / 59 / 67 / 77 / 100%, FSR's ratios; saved
+  and live. Every shot report has a `render:` line. Walking at 4K: 9.89 ms at
+  100%, 6.35 at 67%, 5.14 at 50%.
+- **AMD FSR (phase 3)**: `engine/render/fsr.{h,cpp}` loads the FFX loader at
+  run time from beside engine.exe (the build copies the DLLs when fetched; a
+  stub compiles without the SDK) and dispatches in TAA's place in
+  `record_post`, with FSR's own jitter sequence; the FFX backend binds its own
+  heaps, so the post chain's are rebound after it, and the scene is copied
+  into TAA's history for the puddles. Graphics, "Upscaler" (TAA / AMD FSR),
+  `--fsr` / `--no-fsr`; the shot report names what the last frame used and
+  the versions the card was offered. **A report is written after shutdown**,
+  so anything it prints about a live context must be kept from the last
+  frame. At 4K: FSR 11.63 ms native, 7.41 at 67%, 5.91 at 50%; the pass 1.38
+  ms. **The `--ui` runs apply the SAVED settings after the command line**, so
+  `--render-scale` in a run with `--ui` is overridden by `build/settings.lua`.
+- **FSR's masks (phase 4)**: a fifth scene target, REACTIVE (R8), 0 from every
+  surface and the glows' own coverage from the additive pass (blended MAX);
+  `cs_fsr_masks` adds what smoke, rain and the bolt changed (the scene is
+  copied right after the sea, `fsr_base_`) and marks the sea as transparency
+  and composition (its depth against the depth before it drew). Only while
+  FSR runs; `--no-fsr-masks`; `--post-debug 10` paints them. 0.18 ms at 4K.
+  **A pipeline that clears the scene formats for a pass with fewer targets
+  clears all five** (`RTVFormats[0..4]`).
 
 ### Light in physical units (ADR-004 L1)
 

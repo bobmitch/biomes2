@@ -40,6 +40,9 @@ struct FoliageSettings {
     // z; mean speed m/s; gustiness. And the metres the air has moved.
     float wind_v[4] = {0.94f, 0.33f, 4.0f, 0.4f};
     float wind_drift[2] = {0.0f, 0.0f};
+    // The same LAST frame, for the sway's motion vectors (motion.hlsli).
+    float prev_wind_v[4] = {0.94f, 0.33f, 4.0f, 0.4f};
+    float prev_wind_drift[2] = {0.0f, 0.0f};
     // The trample map's reach in metres (trample.h kMapMetres), 0 for none.
     // `cs_emit` reads the push there and packs it into each Blade, so blades,
     // clump cards and bushes all get it off the one struct and the vertex
@@ -79,6 +82,7 @@ struct FoliageFrameInputs {
     float view_proj[16];
     float cam_pos[3], cam_right[3], cam_up[3];
     float time;
+    float prev_time = 0.0f;   // last frame's clock, for the sway's motion vectors
     float far_plane;
     D3D12_GPU_VIRTUAL_ADDRESS shadow_cb = 0;
     D3D12_GPU_DESCRIPTOR_HANDLE shadow_table = {};

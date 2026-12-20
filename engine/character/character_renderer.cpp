@@ -1,4 +1,5 @@
 #include "engine/character/character_renderer.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/shader_compile.h"
 
 #include <windows.h>
@@ -210,7 +211,7 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
 
 bool CharacterRenderer::create_pipes(ID3D12Device* device, ID3D12RootSignature* mesh_root, std::string& error) {
     for (UINT f = 0; f < kFrames; ++f) {
-        bones_[f] = buffer(device, UINT64(kMaxBodies) * kMaxJoints * 48, D3D12_HEAP_TYPE_UPLOAD,
+        bones_[f] = buffer(device, UINT64(kMaxBodies) * kBlockRecords * 48, D3D12_HEAP_TYPE_UPLOAD,
                            D3D12_RESOURCE_STATE_GENERIC_READ);
         if (!bones_[f]) { error = hr_text("character bone buffer (device removed?)", device->GetDeviceRemovedReason()); return false; }
         bones_[f]->Map(0, nullptr, reinterpret_cast<void**>(&bones_cpu_[f]));
@@ -247,10 +248,7 @@ bool CharacterRenderer::create_pipes(ID3D12Device* device, ID3D12RootSignature* 
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 3;
-    pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
     hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
@@ -258,7 +256,7 @@ bool CharacterRenderer::create_pipes(ID3D12Device* device, ID3D12RootSignature* 
     pd.VS = {vss->GetBufferPointer(), vss->GetBufferSize()};
     pd.PS = {nullptr, 0};
     pd.NumRenderTargets = 0;
-    pd.RTVFormats[0] = pd.RTVFormats[1] = pd.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    pd.RTVFormats[0] = pd.RTVFormats[1] = pd.RTVFormats[2] = pd.RTVFormats[3] = pd.RTVFormats[4] = DXGI_FORMAT_UNKNOWN;
     pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
     pd.RasterizerState.DepthBiasClamp = 0.002f;
     hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&shadow_pso_));
@@ -386,7 +384,8 @@ bool CharacterRenderer::bounds(float c[3], float& r) const {
 }
 
 void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std::vector<float>& tints,
-                                      const std::vector<int>& models, size_t n, const std::vector<float>* fades) {
+                                      const std::vector<int>& models, size_t n, const std::vector<float>* fades,
+                                      const std::vector<uint64_t>* ids) {
     if (n > kMaxBodies - 1) n = kMaxBodies - 1;
     if (!pipes_ || tints.size() < n * 3 || models.size() < n) n = 0;
     // Each body's block of `bones` is its own model's joints, in order.
@@ -407,6 +406,9 @@ void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std
     creature_bones_.assign(bones.begin(), bones.begin() + std::ptrdiff_t(off));
     creature_tints_.assign(tints.begin(), tints.begin() + std::ptrdiff_t(k * 3));
     creature_fades_.assign(k, 0.0f);
+    creature_ids_.assign(k, 0);
+    if (ids)
+        for (size_t i = 0; i < k && i < ids->size(); ++i) creature_ids_[i] = (*ids)[i];
     if (fades)
         for (size_t i = 0; i < k && i < fades->size(); ++i) creature_fades_[i] = (*fades)[i];
 }
@@ -424,11 +426,24 @@ void CharacterRenderer::prepare(UINT frame) {
     drawn_[frame] = false;
     bodies_[frame] = 0;
     if (!pipes_) return;
-    const size_t block = size_t(kMaxJoints) * 12;
+    const size_t block = size_t(kBlockRecords) * 12;
     // Block 0 is the player's, drawn or not; creatures from block 1.
-    auto write = [&](UINT b, const float* bones, size_t per, const float tint[3], float fade = 0.0f) {
+    // `prev` is the same body's joints last frame (motion vectors): the
+    // second half of its block. A body new this frame, or one that jumped
+    // more than kTeleport (a respawn, a thaw), takes this frame's, and so
+    // moves only with the camera.
+    auto write = [&](UINT b, const float* bones, size_t per, const float tint[3], float fade = 0.0f,
+                     const std::vector<float>* prev = nullptr) {
         float* dst = bones_cpu_[frame] + size_t(b) * block;
         std::memcpy(dst, bones, per * sizeof(float));
+        const float* last = bones;
+        if (prev && prev->size() == per && per >= 12) {
+            const float* q = prev->data();
+            const float dx = q[3] - bones[3], dy = q[7] - bones[7], dz = q[11] - bones[11];
+            const float kTeleport = 4.0f;
+            if (dx * dx + dy * dy + dz * dz < kTeleport * kTeleport) last = q;
+        }
+        std::memcpy(dst + size_t(kMaxJoints) * 12, last, per * sizeof(float));
         float* t = dst + size_t(kMaxJoints - 1) * 12;
         t[0] = tint[0]; t[1] = tint[1]; t[2] = tint[2];
         // The open air's light until set_body_light says otherwise: all of
@@ -441,14 +456,28 @@ void CharacterRenderer::prepare(UINT frame) {
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
     if (visible_) {
-        write(0, pose_.data(), model_.joints.size() * 12, white);
+        write(0, pose_.data(), model_.joints.size() * 12, white, 0.0f, &prev_pose_);
         drawn_[frame] = true;
+        prev_pose_ = pose_;
+    } else {
+        prev_pose_.clear();
     }
+    std::unordered_map<uint64_t, std::vector<float>> seen;
     for (size_t i = 0; i < creature_n_; ++i) {
-        write(UINT(i + 1), &creature_bones_[creature_off_[i]], meshes_[size_t(creature_models_[i])].joints * 12,
-              &creature_tints_[i * 3], i < creature_fades_.size() ? creature_fades_[i] : 0.0f);
+        const size_t per = meshes_[size_t(creature_models_[i])].joints * 12;
+        const float* cur = &creature_bones_[creature_off_[i]];
+        const uint64_t id = i < creature_ids_.size() ? creature_ids_[i] : 0;
+        const std::vector<float>* prev = nullptr;
+        if (id != 0) {
+            const auto it = prev_creature_.find(id);
+            if (it != prev_creature_.end()) prev = &it->second;
+            seen[id].assign(cur, cur + per);
+        }
+        write(UINT(i + 1), cur, per, &creature_tints_[i * 3],
+              i < creature_fades_.size() ? creature_fades_[i] : 0.0f, prev);
         body_model_[frame][i + 1] = creature_models_[i];
     }
+    prev_creature_.swap(seen);
     body_model_[frame][0] = 0;
     bodies_[frame] = UINT(creature_n_ + 1);
 }
@@ -473,7 +502,7 @@ bool CharacterRenderer::body_point(UINT frame, UINT b, float out[3]) const {
 
 void CharacterRenderer::set_body_light(UINT frame, UINT b, float open, const float emit[3], const float dir[3]) {
     if (!pipes_ || b >= bodies_[frame]) return;
-    float* t = bones_cpu_[frame] + size_t(b) * size_t(kMaxJoints) * 12 + size_t(kMaxJoints - 1) * 12;
+    float* t = bones_cpu_[frame] + size_t(b) * size_t(kBlockRecords) * 12 + size_t(kMaxJoints - 1) * 12;
     t[3] = open;
     t[4] = emit[0];
     t[5] = emit[1];
@@ -491,7 +520,7 @@ void CharacterRenderer::bind(ID3D12GraphicsCommandList* cmd) {
 // creature's, root SRV t0 moved to the block.
 void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) {
     const D3D12_GPU_VIRTUAL_ADDRESS base = bones_[frame]->GetGPUVirtualAddress();
-    const UINT64 stride = UINT64(kMaxJoints) * 48;
+    const UINT64 stride = UINT64(kBlockRecords) * 48;
     int bound = -1;
     for (UINT b = drawn_[frame] ? 0u : 1u; b < bodies_[frame]; ++b) {
         const int mi = body_model_[frame][b];

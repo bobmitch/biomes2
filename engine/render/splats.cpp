@@ -1,5 +1,6 @@
 // Splats: see splats.h.
 #include "engine/render/splats.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/shader_compile.h"
 
 #include <algorithm>
@@ -89,8 +90,7 @@ bool Splats::init(ID3D12Device* device, std::string& error) {
     pd.DepthStencilState.DepthEnable = FALSE;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 3;   // direct, ambient, the puddle mask
-    for (int i = 0; i < 3; ++i) pd.RTVFormats[i] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    scene_targets::declare(pd, false);   // direct, ambient, the puddle mask, motion
     pd.SampleDesc.Count = 1;
     const HRESULT hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
     if (FAILED(hr)) {

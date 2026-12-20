@@ -9,12 +9,14 @@
 #ifndef ENGINE_RENDERER_H
 #define ENGINE_RENDERER_H
 
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <functional>
 #include <thread>
 #include <unordered_map>
 
+#include "engine/render/fsr.h"
 #include "engine/meshing/chunk_mesher.h"
 #include "engine/streaming/streamer.h"
 #include "engine/svdag/brick_store.h"
@@ -214,6 +216,35 @@ public:
     bool vsync() const { return vsync_; }
     UINT width() const { return width_; }
     UINT height() const { return height_; }
+    // THE RENDER SIZE (ADR-024 phase 2): what the scene and the post chain up
+    // to TAA draw at, the window's times the render scale; upscaled to the
+    // window after TAA. Graphics, "Render scale"; --render-scale <k>.
+    UINT render_width() const { return rw_; }
+    UINT render_height() const { return rh_; }
+    float render_scale() const { return render_scale_; }
+    void set_render_scale(float k);
+    bool upscaling() const { return rw_ != width_ || rh_ != height_; }
+    // THE UPSCALER (ADR-024 phase 3): 0 our TAA, 1 AMD FSR (Graphics,
+    // "Upscaler"; --fsr). FSR stands in for TAA at every render scale.
+    void set_upscaler(int mode);
+    int upscaler() const { return fsr_want_ ? 1 : 0; }
+    bool fsr_active() const { return fsr_want_ && fsr_.ready() && !fsr_failed_ && mode_ != Mode::Wireframe; }
+    // What the passes after TAA read: an image at the window's size.
+    bool out_upscaled() const { return upscaling() || fsr_active(); }
+    std::string upscaler_name() const;
+    // What the LAST FRAME used (record_post): the report is written after
+    // shutdown, which takes FSR's context away.
+    const std::string& last_upscaler() const { return last_upscaler_; }
+    const std::string& fsr_available() const { return fsr_.available(); }
+    bool last_frame_fsr() const { return last_fsr_; }
+    const std::string& upscaler_note() const { return fsr_.why(); }
+    // FSR's reactive and transparency masks (ADR-024 phase 4); --no-fsr-masks.
+    void set_fsr_masks(bool on) { fsr_masks_ = on; }
+    bool fsr_masks() const { return fsr_masks_; }
+    // For the report: FSR's loader loaded, its context made, a dispatch failed.
+    void fsr_state(bool& loaded, bool& context, bool& failed) const {
+        loaded = fsr_.loaded(); context = fsr_.ready(); failed = fsr_failed_;
+    }
 
     // Drawn over the finished frame, straight onto the back buffer, in
     // render() only -- capture() never calls it, so a --shot holds no UI.
@@ -748,6 +779,10 @@ public:
     void set_contact(bool on) { contact_on_ = on; }
     bool contact() const { return contact_on_; }
     void set_post_debug(float d) { post_debug_ = d; }
+    // Moving surfaces write their own motion vectors (motion.hlsli); off,
+    // everything is reprojected by depth as before them (--no-motion).
+    void set_motion(bool on) { motion_on_ = on; }
+    bool motion() const { return motion_on_; }
     // Exposure and tonemap (ADR-004 L1). Metered by default; a fixed EV100
     // (> -100) overrides the meter. Tonemap 0 is the pre-L1 display path
     // (no exposure), 1 AgX, 2 a fitted ACES.
@@ -1386,6 +1421,33 @@ private:
     bool load_water_optics(const char* archetypes_path, std::string& error);
     ComPtr<ID3D12DescriptorHeap> post_rtv_heap_;
     ComPtr<ID3D12Resource> puddle_;   // the scene's third target: the puddle mask (ADR-005 C4)
+    // The scene's fourth target, MOTION (scene_targets.h), and the complete
+    // field cs_motion makes of it: the static pixels' camera motion filled in.
+    ComPtr<ID3D12Resource> motion_, motion_full_;
+    // The render size and the scale it comes from (update_render_size), and
+    // the upscaled image at the window's size (cs_upscale).
+    UINT  rw_ = 1, rh_ = 1;
+    float render_scale_ = 1.0f;
+    ComPtr<ID3D12Resource> upscaled_;
+    ComPtr<ID3D12PipelineState> upscale_pso_;   // post.hlsl cs_upscale
+    Fsr fsr_;                       // AMD FSR (fsr.h); loaded when first asked for
+    bool fsr_want_ = false, fsr_failed_ = false, last_fsr_ = false;
+    // FSR's masks (ADR-024 phase 4): the scene's reactive target, the scene
+    // after the sea, and the two masks cs_fsr_masks makes for FSR.
+    ComPtr<ID3D12Resource> reactive_, fsr_base_, fsr_react_, fsr_tc_;
+    ComPtr<ID3D12PipelineState> fsr_masks_pso_;
+    bool fsr_masks_ = true, fsr_masks_now_ = false;
+    int shader_model_ = 0;          // D3D_SHADER_MODEL: 0x66 is 6.6 (FSR 4 needs it)
+    std::string last_upscaler_ = "TAA";
+    float fsr_jitter_[2] = {0, 0};  // this frame's, render pixels
+    void update_render_size();
+    void resize_render_targets();
+    void write_scan_samplers();
+    ComPtr<ID3D12PipelineState> motion_pso_;   // post.hlsl cs_motion
+    bool  motion_on_ = true;            // moving surfaces write their own motion (--no-motion)
+    bool  motion_prev_valid_ = false;   // last frame's matrices exist (record_post sets it)
+    float motion_dt_ = 1.0f / 60.0f;    // the frame's step, for things moved by a velocity
+    float motion_prev_time_ = 0.0f;     // last frame's clock (view.time), for the sway's motion
     ComPtr<ID3D12RootSignature> post_root_;
     ComPtr<ID3D12PipelineState> ao_pso_, composite_pso_, taa_pso_, final_pso_, ssgi_pso_;
     // ADR-006 stage 2: the water between the eye and everything, while the
@@ -1691,6 +1753,10 @@ private:
     bool foliage_on_ = true;
     std::vector<TreeGpuInstance> tree_extras_;
     std::vector<TreeGpuInstance> tree_all_;
+    // Motion vectors: each felled thing's position and rotation at the last
+    // rebuild (update_tree_list), and whether any moved then.
+    std::unordered_map<uint64_t, std::array<float, 7>> tree_extra_prev_;
+    bool tree_extras_moving_ = false;
     std::unordered_map<uint32_t, float> tree_hits_;
     unsigned long long tree_field_seen_ = 0;
     struct TreeSink {

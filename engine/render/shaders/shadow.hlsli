@@ -105,6 +105,17 @@ cbuffer ShadowConstants : register(b2) {
                  // Kept as a hole rather than closed up, because this layout is
                  // written twice (renderer.cpp's ShadowConstants) and a silent
                  // mismatch is worse than 16 unused bytes.
+    // MOTION VECTORS (motion.hlsli): this frame's and last frame's UNJITTERED
+    // view-projections, both taking a point RELATIVE TO THIS FRAME'S CAMERA
+    // -- so a static point goes through both with the same small numbers and
+    // only the camera's own motion is left, kilometres from the origin as at
+    // it. Composed in double on the CPU (Renderer::record_shadows).
+    row_major float4x4 l_mv_now;
+    row_major float4x4 l_mv_prev;
+    // x 1 when a moving surface writes its own motion (0: every surface is
+    // static and the post chain reprojects by depth); y the frame's step in
+    // seconds; zw spare.
+    float4 l_mv;
 };
 
 // WHAT A FIRE GIVES OFF, at this hour. Every flame, spark and ember is

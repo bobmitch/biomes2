@@ -38,6 +38,9 @@ struct TreeDrawSettings {
     // z; mean speed m/s; gustiness. And the metres the air has moved.
     float wind_v[4] = {0.94f, 0.33f, 4.0f, 0.4f};
     float wind_drift[2] = {0.0f, 0.0f};
+    // The same LAST frame, for the sway's motion vectors (motion.hlsli).
+    float prev_wind_v[4] = {0.94f, 0.33f, 4.0f, 0.4f};
+    float prev_wind_drift[2] = {0.0f, 0.0f};
     float debug = 0.0f;         // 1 tints by level
     // Towards the key light -- sun, or moon at night -- which an impostor's
     // shadow card faces. The renderer sets it every frame (ADR-004 L2).
@@ -56,6 +59,7 @@ struct TreeFrameInputs {
     float cam_pos[3];
     float cam_fwd[3], cam_right[3], cam_up[3];
     float time;
+    float prev_time = 0.0f;   // last frame's clock, for the sway's motion vectors
     float far_plane;
     D3D12_GPU_VIRTUAL_ADDRESS shadow_cb = 0;   // the renderer's shadow constants
 };

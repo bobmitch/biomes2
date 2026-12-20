@@ -48,7 +48,7 @@ inline uint32_t tree_mode(uint32_t kind, float fade = 1.0f) {
     return (kind & 0xFu) | (uint32_t(cut * 255.0f + 0.5f) << 8);
 }
 
-// What the GPU reads per tree. 80 bytes, StructuredBuffer-aligned.
+// What the GPU reads per tree. 112 bytes, StructuredBuffer-aligned.
 struct TreeGpuInstance {
     float    pos[3];     // trunk base, world metres
     float    scale;      // height / the species' nominal height
@@ -65,8 +65,15 @@ struct TreeGpuInstance {
     float    axis_hi[2]; //     each end: it wanders, so a disc on the model's
                          //     axis would sit off the opening by a third of a
                          //     radius at the top of a tall trunk.
+    // MOTION VECTORS (motion.hlsli): where it stood LAST frame. A standing
+    // tree's is its own (only its sway moves, and the shader works that out
+    // from the wind last frame); a felled thing's is what the renderer
+    // remembers of it (Renderer::update_tree_list).
+    float    prev_pos[3];
+    float    prev_pad;
+    float    prev_rot[4];
 };
-static_assert(sizeof(TreeGpuInstance) == 80, "read as a StructuredBuffer");
+static_assert(sizeof(TreeGpuInstance) == 112, "read as a StructuredBuffer");
 
 // Mesh variants per species. A tree's variant byte from layer 8 picks one.
 static const uint32_t kTreeVariants = 4;

@@ -14,6 +14,7 @@
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/wet.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 
@@ -30,6 +31,8 @@ struct Bone { float4 r0, r1, r2; };
 // -- the player's white, a creature's its kind's (ADR-007).
 StructuredBuffer<Bone> g_bones : register(t0);
 static const uint kTintBone = 254;   // CharacterRenderer::kMaxJoints - 1
+// Last frame's joints follow this frame's in the block (kBlockRecords).
+static const uint kPrevBones = 255;  // CharacterRenderer::kMaxJoints
 
 // Per material (layer): albedo (sRGB), and normal x, normal y DOWN the
 // texture, roughness (tools/models/pack_character.py).
@@ -62,6 +65,10 @@ struct VSOut {
     // The vertex in the model's own bind space: what a procedural body's
     // fleece and hair are noise of, so they stay on it as it moves.
     float3 rest : TEXCOORD7;
+    // Motion vectors (motion.hlsli): this frame's and last frame's clip
+    // positions, unjittered, the vertex skinned by both poses.
+    float4 mv_now  : TEXCOORD9;
+    float4 mv_prev : TEXCOORD10;
 };
 
 void skin(VSIn v, out float3 p, out float3 n) {
@@ -77,10 +84,25 @@ void skin(VSIn v, out float3 p, out float3 n) {
     n = float3(dot(r0.xyz, v.nrm), dot(r1.xyz, v.nrm), dot(r2.xyz, v.nrm));
 }
 
+// The vertex by LAST frame's pose: the block's second half (prepare()).
+float3 skin_prev(VSIn v) {
+    float4 r0 = 0.0f, r1 = 0.0f, r2 = 0.0f;
+    [unroll] for (int k = 0; k < 4; ++k) {
+        const Bone b = g_bones[kPrevBones + v.jnt[k]];
+        r0 += b.r0 * v.wgt[k];
+        r1 += b.r1 * v.wgt[k];
+        r2 += b.r2 * v.wgt[k];
+    }
+    const float4 h = float4(v.pos, 1.0f);
+    return float3(dot(r0, h), dot(r1, h), dot(r2, h));
+}
+
 VSOut vs_character(VSIn v) {
     VSOut o;
     skin(v, o.world, o.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
+    o.mv_now = motion_clip_now(o.world - cam_pos);
+    o.mv_prev = motion_clip_prev(skin_prev(v) - cam_pos);
     o.uv = v.uv;
     o.mat = v.mat;
     o.rest = v.pos;
@@ -310,7 +332,9 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     // across is not a point. No shadow: the CPU's ray was the shadow.
     const float lamp_lam = saturate((dot(ns, i.lamp_dir) + 0.3f) * (1.0f / 1.3f));
     const float3 from_lamps = s.albedo * (1.0f - s.metal) * i.room.yzw * (lamp_lam / kPi);
-    return scene_out(sun_light(s, sh), ambient_light(s, i.world) * i.room.x + from_lamps +
-                     local_lights(s, i.world, i.clip) + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane);
+    SceneOut o = scene_out(sun_light(s, sh), ambient_light(s, i.world) * i.room.x + from_lamps +
+                           local_lights(s, i.world, i.clip) + flash_light(s, i.world),
+                           i.world, cam_pos, far_plane);
+    o.motion = motion_uv(i.mv_now, i.mv_prev);
+    return o;
 }

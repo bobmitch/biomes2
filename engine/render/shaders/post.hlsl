@@ -78,6 +78,11 @@ cbuffer PostConstants : register(b0) {
     // half-res pixels; w a fixed focus distance, m (0 autofocus).
     float4 dof_a;
     float4 dof_b;
+    // THE WINDOW'S SIZE (ADR-024 phase 2). `width`, `height` and `inv_size`
+    // above are the RENDER size: the scene and everything up to TAA. What
+    // follows the upscale -- the meter, depth of field, ps_final -- is this.
+    uint   out_w;     uint out_h;
+    float2 out_inv;
 };
 
 Texture2D<float>  g_depth   : register(t0);
@@ -99,6 +104,14 @@ Texture3D<float2> g_haze_shadow : register(t17); // atmosphere.hlsl cs_aerial: t
 Texture3D<float>  g_fog_open : register(t16); // fog.hlsl: how much ground over the air darkens it, averaged along the ray
 Texture2D<float4> g_dof_half : register(t18); // depth of field: the half-res prefiltered scene (rgb), its blur radius (a)
 Texture2D<float4> g_dof_blur : register(t19); // ... the far field gathered (rgb), the blur radius (a)
+Texture2D<float2> g_motion_raw : register(t10); // scene_out.hlsli: what the moving surfaces wrote (kMotionStatic elsewhere)
+Texture2D<float2> g_motion     : register(t20); // cs_motion: the complete field, uv now minus uv then
+Texture2D<float4> g_out        : register(t21); // cs_upscale: TAA's result at the window's size (flags 64)
+Texture2D<float>  g_reactive_raw : register(t22); // scene_out.hlsli: what the glows wrote (ADR-024 phase 4)
+Texture2D<float4> g_fsr_base     : register(t23); // the scene after the sea, before smoke, rain, the bolt (flags 256)
+Texture2D<float>  g_depth_presea : register(t24); // the depth before the sea drew (flags 128)
+Texture2D<float>  g_fsr_reactive : register(t25); // cs_fsr_masks' two, for --post-debug 10
+Texture2D<float>  g_fsr_tc       : register(t26);
 
 RWTexture2D<float>  u_ao    : register(u0);
 RWTexture2D<float4> u_scene : register(u1);
@@ -107,6 +120,10 @@ RWTexture2D<float4> u_hist1 : register(u3);
 RWTexture2D<float4> u_ssgi  : register(u6);   // cs_ssgi: irradiance (rgb, lux), distance from the camera (a)
 RWTexture2D<float4> u_dof_half : register(u7);   // cs_dof_prefilter
 RWTexture2D<float4> u_dof_blur : register(u8);   // cs_dof_bokeh
+RWTexture2D<float2> u_motion   : register(u9);   // cs_motion
+RWTexture2D<float4> u_out      : register(u10);  // cs_upscale
+RWTexture2D<float>  u_fsr_reactive : register(u11);  // cs_fsr_masks
+RWTexture2D<float>  u_fsr_tc       : register(u12);
 RWStructuredBuffer<uint>   u_lumhist : register(u4);   // 256 bins
 // [0] (adapted log2 nits, exposure, EV100, this frame's target log2 nits)
 // [1] (low percentile nits, high percentile nits, pixels metered, 1 once valid)
@@ -648,6 +665,71 @@ float3 from_ycocg(float3 y) {
     return float3(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z);
 }
 
+// --- motion -------------------------------------------------------------------
+//
+// The complete MOTION FIELD (scene_targets.h): uv now minus uv last frame,
+// for every pixel. A moving surface wrote its own (motion.hlsli); everywhere
+// else the scene wrote kMotionStatic, and the camera's motion is worked out
+// here by depth -- the unjittered pixel straight from this frame's clip space
+// into last frame's, one matrix composed in double (prev_view_proj). The sky
+// takes a depth just short of the far plane, so it moves with the camera's
+// turn and not its travel. The sea writes its own depth, and this runs after it.
+
+static const float kMotionStaticHlsl = 16384.0f;   // scene_out.hlsli's kMotionStatic
+
+float2 camera_motion(int2 p) {
+    const float z = g_depth[p];
+    const float2 uv = (float2(p) + 0.5f) * inv_size;
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float4 pc = mul(float4(ndc, z >= 1.0f ? 0.99999f : z, 1.0f), prev_view_proj);
+    if (pc.w <= 0.0f) return float2(0.0f, 0.0f);
+    const float2 pndc = pc.xy / pc.w;
+    const float2 puv = float2(pndc.x * 0.5f + 0.5f, 0.5f - pndc.y * 0.5f);
+    return uv - puv;
+}
+
+[numthreads(8, 8, 1)]
+void cs_motion(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= width || id.y >= height) return;
+    const int2 p = int2(id.xy);
+    float2 m = g_motion_raw[p];
+    if (m.x > 0.5f * kMotionStaticHlsl) m = camera_motion(p);
+    u_motion[p] = m;
+}
+
+// --- FSR's masks (ADR-024 phase 4) ------------------------------------------
+//
+// What an upscaler cannot reconstruct from motion and history, it has to be
+// told about. REACTIVE: how little to trust the history here -- the glows
+// wrote their own (the additive sparks, flames and glints, which have no
+// motion and change every frame), and to that is added what smoke and dust,
+// rain and the lightning bolt changed in the picture: the scene after the sea
+// against the scene now, relative to how bright it is. TRANSPARENCY AND
+// COMPOSITION: where the SEA is in front of what was there before it -- its
+// refraction and reflections move without the surface's own motion, so the
+// history is blended rather than locked. Under the sea the whole view is
+// tinted after the copy, so the difference there says nothing and is left out.
+static const float kTransReactive = 0.8f;   // the most a translucent change asks for
+static const float kTransGain = 2.0f;       // a relative change of half the light is the most
+static const float kSeaComposition = 0.3f;
+
+[numthreads(8, 8, 1)]
+void cs_fsr_masks(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= width || id.y >= height) return;
+    const int2 p = int2(id.xy);
+    float reactive = g_reactive_raw[p];
+    if ((flags & 256u) != 0u && water_ext.w < 0.5f) {
+        const float la = dot(max(g_fsr_base[p].rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
+        const float lb = dot(max(g_scene[p].rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
+        const float d = abs(lb - la) / max(max(la, lb), 1e-4f);
+        reactive = max(reactive, saturate(d * kTransGain) * kTransReactive);
+    }
+    float tc = 0.0f;
+    if ((flags & 128u) != 0u && g_depth[p] < g_depth_presea[p]) tc = kSeaComposition;
+    u_fsr_reactive[p] = reactive;
+    u_fsr_tc[p] = tc;
+}
+
 [numthreads(8, 8, 1)]
 void cs_taa(uint3 id : SV_DispatchThreadID) {
     if (id.x >= width || id.y >= height) return;
@@ -662,13 +744,24 @@ void cs_taa(uint3 id : SV_DispatchThreadID) {
         // fetched history from uv - jitter, and every frame the accumulated
         // image moved by that frame's jitter, a shake of up to a pixel left
         // and right (--shake: 1.0 px between frames, more than the jitter).
-        const float z = g_depth[p];
+        //
+        // Since the motion vectors it is the MOTION FIELD's (cs_motion), which
+        // is that same reprojection wherever nothing moved on its own -- and
+        // it is DILATED: the motion of the NEAREST surface in the 3x3, so a
+        // moving thing's edge, half its own pixels and half the background's,
+        // follows the thing and not what is behind it.
         const float2 uv = (float2(p) + 0.5f) * inv_size;
-        const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-        const float4 pc = mul(float4(ndc, z >= 1.0f ? 0.99999f : z, 1.0f), prev_view_proj);
-        const float2 pndc = pc.xy / pc.w;
-        const float2 puv = float2(pndc.x * 0.5f + 0.5f, 0.5f - pndc.y * 0.5f);
-        if (all(puv >= 0.0f) && all(puv <= 1.0f) && pc.w > 0.0f) {
+        float zmin = 2.0f;
+        int2 best = p;
+        [unroll] for (int dj = -1; dj <= 1; ++dj) {
+            [unroll] for (int di = -1; di <= 1; ++di) {
+                const int2 q = clamp(p + int2(di, dj), int2(0, 0), int2(width - 1, height - 1));
+                const float zq = g_depth[q];
+                if (zq < zmin) { zmin = zq; best = q; }
+            }
+        }
+        const float2 puv = uv - g_motion[best];
+        if (all(puv >= 0.0f) && all(puv <= 1.0f)) {
             // This frame's 3x3 neighbourhood, as a mean and spread in YCoCg.
             float3 m1 = 0.0f, m2 = 0.0f;
             [unroll] for (int j = -1; j <= 1; ++j) {
@@ -707,10 +800,68 @@ void cs_taa(uint3 id : SV_DispatchThreadID) {
 static const float kLumLogMin = -10.0f;
 static const float kLumLogMax = 18.0f;
 
-float4 metered(int2 p) {
+// What TAA resolved, at the RENDER size.
+float4 resolved(int2 p) {
     p = clamp(p, int2(0, 0), int2(width - 1, height - 1));
     if ((flags & 1u) == 0u) return g_scene[p];
     return hist_cur == 0u ? g_hist0[p] : g_hist1[p];
+}
+
+// What is SHOWN, at the WINDOW's size: the upscaled image, or -- at a render
+// scale of 1, where the two sizes are one -- TAA's own result, exactly as
+// before the split.
+float4 metered(int2 p) {
+    if ((flags & 64u) != 0u) return g_out[clamp(p, int2(0, 0), int2(out_w - 1, out_h - 1))];
+    return resolved(p);
+}
+
+// A window pixel's render pixel: the one under its centre.
+int2 to_render(int2 p) {
+    if ((flags & 64u) == 0u) return p;
+    const float2 uv = (float2(p) + 0.5f) * out_inv;
+    return clamp(int2(uv * float2(width, height)), int2(0, 0), int2(width - 1, height - 1));
+}
+
+// --- the upscale (ADR-024 phase 2) ------------------------------------------
+//
+// TAA's result at the render size, to the window's: Catmull-Rom, as the five
+// bilinear taps of Jimenez's arrangement (the four corners of the 4 x 4 carry
+// little and are left out), CLAMPED to the four texels round the sample, so
+// the filter's negative lobes sharpen an edge without ringing it. The alpha
+// (the debug mark) is the nearest texel's. A placeholder for an upscaler that
+// reconstructs from the jitter, which this does not: it only resamples.
+float4 render_tap(float2 uv) {
+    if ((flags & 1u) == 0u) return g_scene.SampleLevel(g_linear, uv, 0);
+    if (hist_cur == 0u) return g_hist0.SampleLevel(g_linear, uv, 0);
+    return g_hist1.SampleLevel(g_linear, uv, 0);
+}
+
+[numthreads(8, 8, 1)]
+void cs_upscale(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= out_w || id.y >= out_h) return;
+    const float2 uv = (float2(id.xy) + 0.5f) * out_inv;
+    const float2 size = float2(width, height);
+    const float2 pos = uv * size;
+    const float2 c1 = floor(pos - 0.5f) + 0.5f;
+    const float2 f = pos - c1;
+    const float2 w0 = f * (-0.5f + f * (1.0f - 0.5f * f));
+    const float2 w1 = 1.0f + f * f * (-2.5f + 1.5f * f);
+    const float2 w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+    const float2 w3 = f * f * (-0.5f + 0.5f * f);
+    const float2 w12 = w1 + w2;
+    const float2 t0 = (c1 - 1.0f) / size, t3 = (c1 + 2.0f) / size;
+    const float2 t12 = (c1 + w2 / w12) / size;
+    float3 c = render_tap(float2(t12.x, t0.y)).rgb * (w12.x * w0.y) +
+               render_tap(float2(t0.x, t12.y)).rgb * (w0.x * w12.y) +
+               render_tap(t12).rgb * (w12.x * w12.y) +
+               render_tap(float2(t3.x, t12.y)).rgb * (w3.x * w12.y) +
+               render_tap(float2(t12.x, t3.y)).rgb * (w12.x * w3.y);
+    c /= w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    const int2 q = int2(floor(pos - 0.5f));
+    const float4 a = resolved(q), b = resolved(q + int2(1, 0));
+    const float4 d = resolved(q + int2(0, 1)), e = resolved(q + int2(1, 1));
+    c = clamp(c, min(min(a.rgb, b.rgb), min(d.rgb, e.rgb)), max(max(a.rgb, b.rgb), max(d.rgb, e.rgb)));
+    u_out[id.xy] = float4(c, resolved(int2(pos)).a);
 }
 
 [numthreads(256, 1, 1)]
@@ -725,7 +876,7 @@ void cs_histogram(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     gs_bins[gi] = 0u;
     GroupMemoryBarrierWithGroupSync();
     const int2 p = int2(id.xy) * 2;
-    if (p.x < int(width) && p.y < int(height)) {
+    if (p.x < int(out_w) && p.y < int(out_h)) {
         const float4 c = metered(p);
         if (c.a > 0.5f) {
             const float lum = dot(max(c.rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
@@ -920,17 +1071,17 @@ float dof_karis(float3 c) {
 
 [numthreads(8, 8, 1)]
 void cs_dof_prefilter(uint3 id : SV_DispatchThreadID) {
-    const uint hw = (width + 1u) / 2u, hh = (height + 1u) / 2u;
+    const uint hw = (out_w + 1u) / 2u, hh = (out_h + 1u) / 2u;
     if (id.x >= hw || id.y >= hh) return;
     const float focus = dof_focus();
     float3 c[4];
     float r[4];
     float rmax = 0.0f;
     [unroll] for (int k = 0; k < 4; ++k) {
-        const int2 p = min(int2(id.xy) * 2 + int2(k & 1, k >> 1), int2(width - 1, height - 1));
+        const int2 p = min(int2(id.xy) * 2 + int2(k & 1, k >> 1), int2(out_w - 1, out_h - 1));
         const float4 s = metered(p);
         c[k] = max(s.rgb, 0.0f);
-        r[k] = s.a > 0.5f ? dof_coc(g_depth[p], focus) : 0.0f;
+        r[k] = s.a > 0.5f ? dof_coc(g_depth[to_render(p)], focus) : 0.0f;
         rmax = max(rmax, r[k]);
     }
     float3 acc = 0.0f;
@@ -946,7 +1097,7 @@ void cs_dof_prefilter(uint3 id : SV_DispatchThreadID) {
 
 [numthreads(8, 8, 1)]
 void cs_dof_bokeh(uint3 id : SV_DispatchThreadID) {
-    const uint hw = (width + 1u) / 2u, hh = (height + 1u) / 2u;
+    const uint hw = (out_w + 1u) / 2u, hh = (out_h + 1u) / 2u;
     if (id.x >= hw || id.y >= hh) return;
     const float4 c0 = g_dof_half[id.xy];
     const float r0 = c0.a;
@@ -1071,6 +1222,22 @@ float3 dark_floor(float3 o, float scene_nits) {
 float4 ps_final(FsOut i) : SV_Target {
     const int2 p = int2(i.pos.xy);
     const float4 c4 = metered(p);
+    // --post-debug 9: the MOTION FIELD (cs_motion). Red and green the motion
+    // in pixels, 0.5 still and a full step per 8 px; blue where a surface
+    // wrote its own (motion.hlsli) rather than the camera's by depth.
+    if (debug == 9.0f) {
+        const int2 rp = to_render(p);
+        const float2 mpx = g_motion[rp] * float2(width, height);
+        const bool own = g_motion_raw[rp].x < 0.5f * kMotionStaticHlsl;
+        return float4(saturate(0.5f + mpx / 16.0f), own ? 1.0f : 0.0f, 1.0f);
+    }
+    // --post-debug 10: FSR's masks (ADR-024 phase 4) -- red the reactive
+    // mask, green transparency and composition, blue the glows' own share.
+    if (debug == 10.0f) {
+        if ((flags & 256u) == 0u) return float4(0.2f, 0.0f, 0.2f, 1.0f);
+        const int2 rp = to_render(p);
+        return float4(g_fsr_reactive[rp], g_fsr_tc[rp], g_reactive_raw[rp], 1.0f);
+    }
     // A debug colour: straight to the screen.
     if (c4.a < 0.5f) return float4(saturate(c4.rgb), 1.0f);
     const float3 c = c4.rgb;
@@ -1090,11 +1257,11 @@ float4 ps_final(FsOut i) : SV_Target {
         // 3 x 3 at half resolution: the rings' last grain), laid over the
         // sharp image by THIS pixel's radius, so an edge in focus stays a
         // full-resolution edge however blurred the half-res texel behind it.
-        const float r = dof_coc(g_depth[p], dof_focus());
+        const float r = dof_coc(g_depth[to_render(p)], dof_focus());
         const float blend = smoothstep(0.25f, 1.0f, r);
         if (blend > 0.0f) {
-            const float2 hs = 1.0f / float2((width + 1u) / 2u, (height + 1u) / 2u);
-            const float2 uv = (float2(p) + 0.5f) * inv_size;
+            const float2 hs = 1.0f / float2((out_w + 1u) / 2u, (out_h + 1u) / 2u);
+            const float2 uv = (float2(p) + 0.5f) * out_inv;
             const float3 b = 0.25f * (g_dof_blur.SampleLevel(g_linear, uv + float2(-0.5f, -0.5f) * hs, 0).rgb +
                                       g_dof_blur.SampleLevel(g_linear, uv + float2(0.5f, -0.5f) * hs, 0).rgb +
                                       g_dof_blur.SampleLevel(g_linear, uv + float2(-0.5f, 0.5f) * hs, 0).rgb +
@@ -1104,7 +1271,7 @@ float4 ps_final(FsOut i) : SV_Target {
         // --post-debug 8: red the blur's share, green the radius over its
         // cap, blue where the focus is (within 10% of it).
         if (debug == 8.0f) {
-            const float z = g_depth[p];
+            const float z = g_depth[to_render(p)];
             const float d = z >= 1.0f ? 1e9f : linear_depth(z);
             const float near_focus = 1.0f - smoothstep(0.0f, 0.1f, abs(d / dof_focus() - 1.0f));
             return float4(blend, r / max(dof_b.z, 1e-3f), near_focus, 1.0f);

@@ -20,6 +20,7 @@
 
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/wet.hlsli"
@@ -37,6 +38,8 @@ struct DropInst {
     float3 pos;  float scale;
     float4 rot;               // quaternion
     float3 tint; float fade;  // linear rgb, and 1 whole / 0 gone
+    float3 prev_pos; float prev_scale;   // last frame (motion vectors)
+    float4 prev_rot;
 };
 StructuredBuffer<DropInst> g_drops : register(t0);
 
@@ -61,6 +64,8 @@ struct VSOut {
     float2 uv    : TEXCOORD6;
     float3 ax    : TEXCOORD7;   // world
     nointerpolation float row : TEXCOORD8;   // the scan library's row, -1 none
+    float4 mv_now  : TEXCOORD9;   // motion vectors (motion.hlsli)
+    float4 mv_prev : TEXCOORD10;
 };
 
 float drop_hash(float3 p) {
@@ -89,6 +94,8 @@ VSOut vs_drop(VSIn v, uint iid : SV_InstanceID) {
     o.world = d.pos + qrot_drop(d.rot, v.pos * d.scale);
     o.nrm = qrot_drop(d.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
+    o.mv_now = motion_clip_now(o.world - cam_pos);
+    o.mv_prev = motion_clip_prev(d.prev_pos + qrot_drop(d.prev_rot, v.pos * d.prev_scale) - cam_pos);
     o.tint = d.tint;
     // The scan row rides in the fade's integer part (drops.cpp's prepare):
     // fade + 4 x (row + 1), so under 4 is no row at all.
@@ -218,7 +225,9 @@ SceneOut ps_drop(VSOut i) {
     const float lam = dot(ng, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, ng) * saturate(lam * 10.0f) : 0.0f;
     const float3 local = local_lights(s, i.world, i.clip);
-    return scene_out(sun_light(s, sh),
-                     ambient_light(s, i.world) + local + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane, 1.0f, 0.0f);
+    SceneOut so = scene_out(sun_light(s, sh),
+                            ambient_light(s, i.world) + local + flash_light(s, i.world),
+                            i.world, cam_pos, far_plane, 1.0f, 0.0f);
+    so.motion = motion_uv(i.mv_now, i.mv_prev);
+    return so;
 }

@@ -1,4 +1,5 @@
 #include "engine/particles/ambient.h"
+#include "engine/render/scene_targets.h"
 
 #include "engine/render/shader_compile.h"
 #include "worldgen/assign/json_lite.h"
@@ -113,10 +114,7 @@ bool AmbientField::init(ID3D12Device* device, const particles::ParticleTable& ta
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 3;
-    pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
     if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_)))) {

@@ -33,6 +33,7 @@
 // ---------------------------------------------------------------------------
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/particles/environment.h"
@@ -115,10 +116,14 @@ struct AmbOut {
     float3 nrm    : TEXCOORD3;
     float  keep   : TEXCOORD4;   // the coverage this mote earned, 0..1
     float  seed   : TEXCOORD5;
+    float4 mv_now  : TEXCOORD6;   // motion vectors (motion.hlsli): back along the drift
+    float4 mv_prev : TEXCOORD7;
 };
 
 AmbOut amb_degenerate() {
     AmbOut o;
+    o.mv_now = float4(0, 0, 0, 0);
+    o.mv_prev = float4(0, 0, 0, 0);
     o.clip = float4(0.0f, 0.0f, -1.0f, 1.0f);
     o.world = float3(0, 0, 0);
     o.uv = float2(0, 0);
@@ -239,6 +244,10 @@ AmbOut vs_ambient(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     AmbOut o;
     o.world = p + (right * c.x + up * c.y) * r;
     o.clip = mul(float4(o.world, 1.0f), view_proj);
+    // Last frame it was back along its drift (the sway's own wander is a
+    // few centimetres a second and left out).
+    o.mv_now = motion_clip_now(o.world - cam_pos);
+    o.mv_prev = motion_clip_prev(o.world - vel * l_mv.y - cam_pos);
     o.uv = c;
     o.colour = a.colour.rgb;
     // Mostly up with a little view bias, as a ballistic speck's is: facing
@@ -274,10 +283,12 @@ SceneOut ps_ambient(AmbOut i) {
     // black the moment the sun is behind it. `leaf_sun_light`'s wrap and
     // transmission, which is the same problem the dust motes have.
     const Surface s = make_surface(i.colour, 0.9f, n, v);
-    return scene_out(leaf_sun_light(i.colour, n, v, 0.6f, 0.5f, sh),
-                     ambient_light(s, i.world) * kMoteSphere +
-                         local_lights(s, i.world, i.clip) + flash_light(s, i.world),
-                     i.world, cam_pos, far_plane,
-                     // In the air, not in a crease: no contact shadow, little AO.
-                     0.0f, 0.3f);
+    SceneOut so = scene_out(leaf_sun_light(i.colour, n, v, 0.6f, 0.5f, sh),
+                            ambient_light(s, i.world) * kMoteSphere +
+                                local_lights(s, i.world, i.clip) + flash_light(s, i.world),
+                            i.world, cam_pos, far_plane,
+                            // In the air, not in a crease: no contact shadow, little AO.
+                            0.0f, 0.3f);
+    so.motion = motion_uv(i.mv_now, i.mv_prev);
+    return so;
 }

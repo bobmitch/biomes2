@@ -32,6 +32,8 @@
 
 #include "engine/player/items.h"
 
+#include <array>
+#include <unordered_map>
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -50,8 +52,14 @@ struct DropGpu {
     float rot[4];      // quaternion
     float tint[3];     // the bundle's colour, linear
     float fade;        // 1 whole, 0 gone
+    // MOTION VECTORS (motion.hlsli): where it was LAST frame -- a drop in
+    // flight, a gore chunk, a bundle popping in (Drops::prepare remembers
+    // each by id).
+    float prev_pos[3];
+    float prev_scale;
+    float prev_rot[4];
 };
-static_assert(sizeof(DropGpu) == 48, "DropInst in drops.hlsl");
+static_assert(sizeof(DropGpu) == 80, "DropInst in drops.hlsl");
 
 class Drops {
 public:
@@ -286,6 +294,8 @@ private:
     GroundFn ground_;
     player::DropTuning tune_;
     std::vector<Drop> d_;
+    // Each drop's transform as last drawn, by id: its motion vectors' last frame.
+    std::unordered_map<uint32_t, std::array<float, 8>> prev_xf_;
     std::vector<Tint> tints_;
     std::vector<ShapeOf> shapes_;
     std::vector<std::string> scanned_;

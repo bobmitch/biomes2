@@ -34,6 +34,9 @@ struct TreeInstance {
     float2 cap;     // the discs closing its ends: radial scale, 0 for none
     float2 axis_lo; // where the trunk's own axis stands (x, z) at each end
     float2 axis_hi;
+    float3 prev_pos;   // where it stood last frame (motion vectors)
+    float  prev_pad;
+    float4 prev_rot;
 };
 
 // 0 standing, 1 a felled log, 2 a stump, 3 a PIECE -- a band of the trunk
@@ -105,6 +108,12 @@ cbuffer TreeFrame : register(b0) {
     float  leaf_mask_on;                 // 1: leaf coverage from the baked masks (leaf_mask.hlsl), 0 computed
     float  needle_normals;               // how far a needle's roundness tilts the normal (0 off)
     float  tf_pad;
+    // Motion vectors (motion.hlsli): the wind, its drift and the clock LAST
+    // frame, so the sway can be worked out where it was.
+    float4 prev_wind_v;
+    float2 prev_wind_drift;
+    float  prev_time;
+    float  tf_pad2;
 };
 
 #include "engine/render/shaders/shadow.hlsli"
@@ -137,6 +146,7 @@ static const float3 kSky = float3(0.40f, 0.50f, 0.66f);
 #define LEAF_NEEDLE_SPRAYS 1
 #include "engine/render/shaders/leaf.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 
@@ -320,12 +330,58 @@ struct MeshOut {
     nointerpolation float4 bscan : TEXCOORD15;      // the bark scan: tint rgb, layer (-1 none)
     nointerpolation float2 bscan_tile : TEXCOORD16; // 1 / its tile, metres; parallax depth, metres
     float4 gi    : TEXCOORD14;   // gi_diffuse per vertex: irradiance, and its scale for specular (lighting.hlsli)
+    // Motion vectors (motion.hlsli): this frame's and last frame's clip
+    // positions, unjittered. Zero (and so static) outside the camera's pass.
+    float4 mv_now  : TEXCOORD18;
+    float4 mv_prev : TEXCOORD19;
 };
 
 MeshOut degenerate() {
     MeshOut o = (MeshOut)0;
     o.clip = float4(0.0f, 0.0f, 0.0f, 1.0f);
     return o;
+}
+
+// What the wind and a chop do to a vertex, in the model's own frame (before
+// its scale), at clock `t` with the wind `wv` and its drift `wd` -- this
+// frame's for where the vertex is, last frame's for where it was (motion
+// vectors). One function, so the two can never be worked out differently.
+float3 tree_vertex_offset(float3 p, TreeVertex v, TreeInstance inst, ModelInfo mi, SpeciesLook lk, uint kind,
+                          bool foliage, float t, float4 wv, float2 wd) {
+    if (kind == 0u) {
+        // Wind (tree_sway.h), worked out in WORLD space and turned into the
+        // model's frame at the end, so every tree bends the way the air goes
+        // whatever its yaw. The local speed is the gust field at the trunk,
+        // so a gust front crosses a wood tree by tree. The cards flutter on top, rising
+        // with the local speed and levelling off.
+        const float h = saturate(p.y / max(mi.top, 1.0f));
+        float u;
+        const float3 o = ts_crown_offset(mi.top, inst.id, inst.pos.x, inst.pos.z, t,
+                                         wv.x, wv.y, wv.z, wv.w, wd.x, wd.y,
+                                         wind, lk.bend, u);
+        float3 off = float3(o.x * h * h, o.y * h * h * h, o.z * h * h);
+        if (foliage) {
+            const float flutter = 0.05f * v.sway * wind * min(0.25f + u * 0.2f, 2.0f);
+            off += float3(sin(t * 5.3f + v.seed * 40.0f), sin(t * 4.1f + v.seed * 23.0f) * 0.5f,
+                          cos(t * 4.7f + v.seed * 31.0f)) * flutter;
+        }
+        // A chop shakes the tree for half a second.
+        const float since = t - inst.hit_time;
+        if (since >= 0.0f && since < 0.6f) {
+            off += float3(1.0f, 0.0f, 0.6f) * sin(since * 55.0f) * (1.0f - since / 0.6f) * 0.03f * mi.top * h;
+        }
+        const float4 inv = float4(-inst.rot.xyz, inst.rot.w);
+        return qrot(inv, off) / max(inst.scale, 0.05f);
+    } else if (kind == 3u) {
+        // A piece being chopped shakes too, along its own length: it is the
+        // same feedback, and a log takes several swings to break.
+        const float since = t - inst.hit_time;
+        if (since >= 0.0f && since < 0.6f) {
+            const float a = sin(since * 55.0f) * (1.0f - since / 0.6f) * 0.04f;
+            return float3(a, 0.0f, a * 0.6f) / max(inst.scale, 0.05f);
+        }
+    }
+    return float3(0.0f, 0.0f, 0.0f);
 }
 
 // `lit`: the camera's pass, which reads the canopy map; the shadow passes
@@ -367,39 +423,8 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
                        inst.axis_hi.y + p.z * inst.cap.y);
         }
     }
-    if (kind == 0u) {
-        // Wind (tree_sway.h), worked out in WORLD space and turned into the
-        // model's frame at the end, so every tree bends the way the air goes
-        // whatever its yaw. The local speed is the gust field at the trunk,
-        // so a gust front crosses a wood tree by tree. The cards flutter on top, rising
-        // with the local speed and levelling off.
-        const float h = saturate(p.y / max(mi.top, 1.0f));
-        float u;
-        const float3 o = ts_crown_offset(mi.top, inst.id, inst.pos.x, inst.pos.z, time,
-                                         wind_v.x, wind_v.y, wind_v.z, wind_v.w, wind_drift.x, wind_drift.y,
-                                         wind, lk.bend, u);
-        float3 off = float3(o.x * h * h, o.y * h * h * h, o.z * h * h);
-        if (foliage) {
-            const float flutter = 0.05f * v.sway * wind * min(0.25f + u * 0.2f, 2.0f);
-            off += float3(sin(time * 5.3f + v.seed * 40.0f), sin(time * 4.1f + v.seed * 23.0f) * 0.5f,
-                          cos(time * 4.7f + v.seed * 31.0f)) * flutter;
-        }
-        // A chop shakes the tree for half a second.
-        const float since = time - inst.hit_time;
-        if (since >= 0.0f && since < 0.6f) {
-            off += float3(1.0f, 0.0f, 0.6f) * sin(since * 55.0f) * (1.0f - since / 0.6f) * 0.03f * mi.top * h;
-        }
-        const float4 inv = float4(-inst.rot.xyz, inst.rot.w);
-        p += qrot(inv, off) / max(inst.scale, 0.05f);
-    } else if (kind == 3u) {
-        // A piece being chopped shakes too, along its own length: it is the
-        // same feedback, and a log takes several swings to break.
-        const float since = time - inst.hit_time;
-        if (since >= 0.0f && since < 0.6f) {
-            const float a = sin(since * 55.0f) * (1.0f - since / 0.6f) * 0.04f;
-            p += float3(a, 0.0f, a * 0.6f) / max(inst.scale, 0.05f);
-        }
-    }
+    const float3 p_rest = p;
+    p += tree_vertex_offset(p_rest, v, inst, mi, lk, kind, foliage, time, wind_v, wind_drift);
 
     const float3 world = inst.pos + qrot(inst.rot, p * inst.scale);
     MeshOut o;
@@ -422,10 +447,21 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
     o.bscan = float4(lk.bark_tint, lk.bark_layer);
     o.bscan_tile = float2(lk.bark_inv_tile, lk.bark_depth);
     o.gi = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    o.mv_now = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.mv_prev = float4(0.0f, 0.0f, 0.0f, 0.0f);
     // The prepass runs THIS shader too, so its depths are the colour pass's
     // bit for bit (the colour pass tests EQUAL); a uniform branch skips the
     // GI it does not need without touching the position's code.
     if (lit && depth_only < 0.5f) {
+        // Where this vertex was last frame: last frame's sway on last
+        // frame's transform (a felled thing moves; a standing tree's is its own).
+        if (motion_on()) {
+            const float3 pp = p_rest + tree_vertex_offset(p_rest, v, inst, mi, lk, kind, foliage, prev_time,
+                                                          prev_wind_v, prev_wind_drift);
+            const float3 was = inst.prev_pos + qrot(inst.prev_rot, pp * inst.scale);
+            o.mv_now = motion_clip_now(world - cam_pos);
+            o.mv_prev = motion_clip_prev(was - cam_pos);
+        }
         o.gi.rgb = gi_diffuse(world, normalize(o.nrm), normalize(cam_pos - world));
         o.gi.rgb *= gi_fill(1.3f);
         o.gi.a = g_gi_all;
@@ -596,7 +632,9 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
         return scene_flat(((i.packed >> 29) & 1u) != 0u ? float3(0.2f, 0.8f, 0.2f) : float3(0.9f, 0.2f, 0.2f));
     }
     g_gi_vertex = i.gi;
-    return shade(albedo, n, ao, i.world, foliage, shadow_factor(i.world, ng) * bark_psh, i.clip);
+    SceneOut so = shade(albedo, n, ao, i.world, foliage, shadow_factor(i.world, ng) * bark_psh, i.clip);
+    so.motion = motion_uv(i.mv_now, i.mv_prev);
+    return so;
 }
 
 SceneOut ps_mesh(MeshOut i, bool front : SV_IsFrontFace) { return mesh_pixel(i, front, false, true); }
@@ -706,6 +744,8 @@ struct ImpOut {
     nointerpolation uint   packed : TEXCOORD5;
     nointerpolation float  tint   : TEXCOORD6;
     float4 gi     : TEXCOORD7;   // gi_diffuse per corner (lighting.hlsli)
+    float4 mv_now  : TEXCOORD8;   // motion vectors (motion.hlsli)
+    float4 mv_prev : TEXCOORD9;
 };
 
 ImpOut impostor_vertex(uint vid, uint iid, bool lit) {
@@ -740,7 +780,21 @@ ImpOut impostor_vertex(uint vid, uint iid, bool lit) {
     o.packed = packed;
     o.tint = hash11(float(inst.id) * 0.013f);
     o.gi = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    o.mv_now = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.mv_prev = float4(0.0f, 0.0f, 0.0f, 0.0f);
     if (lit) {
+        // Last frame the card leaned by last frame's wind; nothing else of
+        // an impostor moves (a felled tree is never one).
+        if (motion_on()) {
+            float u_prev;
+            const float3 lean_prev = ts_crown_offset(mi.top, inst.id, inst.pos.x, inst.pos.z, prev_time,
+                                                     prev_wind_v.x, prev_wind_v.y, prev_wind_v.z, prev_wind_v.w,
+                                                     prev_wind_drift.x, prev_wind_drift.y,
+                                                     wind, g_looks[mi.species].bend, u_prev);
+            const float3 was = world + float3(lean_prev.x - lean.x, 0.0f, lean_prev.z - lean.z) * 0.45f;
+            o.mv_now = motion_clip_now(world - cam_pos);
+            o.mv_prev = motion_clip_prev(was - cam_pos);
+        }
         o.gi.rgb = gi_diffuse(o.world, float3(0.0f, 1.0f, 0.0f), normalize(cam_pos - o.world));
         o.gi.rgb *= gi_fill(1.3f);
         o.gi.a = g_gi_all;
@@ -825,7 +879,9 @@ SceneOut impostor_pixel(ImpOut i, bool od) {
     // other trees still shade it, its own crown does not.
     const float sh = shadow_factor(i.world + kSunDir * i.bound, kSunDir);
     g_gi_vertex = i.gi;
-    return shade(albedo, nw, 1.0f, i.world, true, sh, i.clip);
+    SceneOut so = shade(albedo, nw, 1.0f, i.world, true, sh, i.clip);
+    so.motion = motion_uv(i.mv_now, i.mv_prev);
+    return so;
 }
 
 SceneOut ps_impostor(ImpOut i) { return impostor_pixel(i, false); }

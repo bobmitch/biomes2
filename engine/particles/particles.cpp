@@ -1,4 +1,5 @@
 #include "engine/particles/particles.h"
+#include "engine/render/scene_targets.h"
 
 #include "engine/particles/particle_sort.h"
 #include "engine/render/dred.h"
@@ -337,10 +338,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
         pd.SampleMask = UINT_MAX;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        pd.NumRenderTargets = 3;   // direct, ambient, the puddle mask
-        pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
         pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         pd.SampleDesc.Count = 1;
         if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&draw_pso_)))) {
@@ -398,10 +396,7 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         ad.DepthStencilState.StencilEnable = FALSE;
         ad.SampleMask = UINT_MAX;
         ad.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        ad.NumRenderTargets = 3;
-        ad.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        ad.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        ad.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        scene_targets::declare(ad, false, true);   // direct, ambient, the puddle mask, motion
         ad.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         ad.SampleDesc.Count = 1;
         if (FAILED(device_->CreateGraphicsPipelineState(&ad, IID_PPV_ARGS(&draw_add_pso_)))) {

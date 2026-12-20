@@ -19,6 +19,7 @@
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/leaf.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/wind.hlsli"
@@ -40,6 +41,10 @@ cbuffer FoliageFrame : register(b0) {
     float4 wind_v;                       // weather.h: direction x, z; mean m/s; gustiness
     float2 wind_drift;  float2 wind_pad; // metres the air has moved
     float  trample_m;   float3 trample_pad;  // the trample map's reach, 0 for none
+    // Motion vectors (motion.hlsli): the wind, its drift and the clock LAST
+    // frame, so a blade's sway can be worked out where it was.
+    float4 prev_wind_v;
+    float2 prev_wind_drift; float prev_time; float prev_pad;
 };
 
 // The low byte is a blade's segment count; bit 8 says this is the DEPTH
@@ -443,7 +448,25 @@ struct FolOut {
     nointerpolation uint   flags : TEXCOORD6;
     nointerpolation uint   seed : TEXCOORD7;
     float4 gi : TEXCOORD8;   // gi_diffuse per vertex (lighting.hlsli): blades overdraw too much to read the probes a pixel
+    // Motion vectors (motion.hlsli): this frame's and last frame's clip
+    // positions; zero (static) in the depth prepass and with motion off.
+    float4 mv_now  : TEXCOORD9;
+    float4 mv_prev : TEXCOORD10;
 };
+
+// This pixel's two clip positions, set by its pixel function as g_gi_vertex
+// is, for shade_foliage to turn into its motion.
+static float4 g_fol_mv_now = 0.0f, g_fol_mv_prev = 0.0f;
+
+// Whether this draw works out where its vertices were last frame: the colour
+// pass, with motion on. A uniform branch -- the prepass never pays for it.
+bool fol_motion() { return (g_draw & 0x100u) == 0u && motion_on(); }
+
+// The two clip positions of a vertex now at `p` that was at `was`.
+void fol_set_motion(out float4 now, out float4 prev, float3 p, float3 was) {
+    now = motion_clip_now(p - cam_pos);
+    prev = motion_clip_prev(was - cam_pos);
+}
 
 FolOut with_gi(FolOut o) {
     if ((g_draw & 0x100u) != 0u) { o.gi = 0.0f; return o; }
@@ -459,13 +482,37 @@ FolOut with_gi(FolOut o) {
 // The gust cells drifting over the ground are what make a meadow ripple;
 // the quick sway on top grows with the speed. `wind` is the settings'
 // multiplier (1).
-float2 wind_at(float2 p) {
-    const float2 v = wind_velocity(p, wind_v, wind_drift, time);
+// At clock `t`, with the wind `wv` and its drift `wd`: this frame's for where
+// a blade is, last frame's for where it was (motion vectors).
+float2 wind_at_t(float2 p, float t, float4 wv, float2 wd) {
+    const float2 v = wind_velocity(p, wv, wd, t);
     const float s2 = dot(v, v);
     const float bend = 1.4f * s2 / (s2 + 40.0f);
-    const float2 dir = wind_v.xy;
-    const float sway = sin(time * 2.3f + dot(p, float2(0.7f, 0.4f))) * min(0.02f + 0.012f * wind_v.z, 0.2f);
+    const float2 dir = wv.xy;
+    const float sway = sin(t * 2.3f + dot(p, float2(0.7f, 0.4f))) * min(0.02f + 0.012f * wv.z, 0.2f);
     return (dir * (bend + sway) + float2(-dir.y, dir.x) * (0.5f * sway)) * wind;
+}
+float2 wind_at(float2 p) { return wind_at_t(p, time, wind_v, wind_drift); }
+float2 wind_was(float2 p) { return wind_at_t(p, prev_time, prev_wind_v, prev_wind_drift); }
+
+// A blade's tip displacement for a wind push `w` (a fraction of its height),
+// and the point `tt` of the way up it. One function for now and last frame,
+// so the two cannot disagree about anything but the wind.
+float3 blade_tip(float2 w, float3 f, float curl, float3 lean_dir, float lean_out, float hgt) {
+    // The stem shortens as lean^2 below, which puts the tip UNDER the root
+    // past 1 / sqrt(0.35) = 1.69 -- a blade driven into the ground. The wind
+    // alone cannot reach it (its bend caps at 1.4 by construction), but the
+    // wind with a boot on it can, so the sum is what has to be said.
+    const float wl = length(w);
+    if (wl > 1.5f) w *= 1.5f / wl;
+    // Tip displacement as a fraction of the height; the stem shortens so the
+    // blade bends rather than stretches.
+    return (f * curl + lean_dir * lean_out + float3(w.x, 0.0f, w.y)) * hgt;
+}
+float3 blade_point(float3 root, float3 D, float hgt, float h, float tt, float scale, float3 across) {
+    const float lean2 = dot(D, D) / max(hgt * hgt, 1e-4f);
+    return root + float3(0.0f, h * tt * (1.0f - 0.35f * lean2 * tt), 0.0f) + D * (tt * tt) * max(scale, 0.05f)
+         + across;
 }
 
 float blade_fade(float d) {
@@ -516,23 +563,13 @@ FolOut vs_blade(uint vid_all : SV_VertexID, uint iid : SV_InstanceID) {
     const float3 f = float3(cos(ang), 0.0f, sin(ang));
     const float3 rt = float3(-f.z, 0.0f, f.x);
     const float curl = 0.15f + 0.35f * funit(b.seed);
-    float2 w = wind_at(b.pos.xz) + unpack_push(b.pad);
-    // The stem shortens as lean^2 below, which puts the tip UNDER the root
-    // past 1 / sqrt(0.35) = 1.69 -- a blade driven into the ground. The wind
-    // alone cannot reach it (its bend caps at 1.4 by construction), but the
-    // wind with a boot on it can, so the sum is what has to be said.
-    const float wl = length(w);
-    if (wl > 1.5f) w *= 1.5f / wl;
-    // Tip displacement as a fraction of the height; the stem shortens so the
-    // blade bends rather than stretches.
-    const float3 D = (f * curl + lean_dir * lean_out + float3(w.x, 0.0f, w.y)) * hgt;
-    const float lean2 = dot(D, D) / max(hgt * hgt, 1e-4f);
+    const float2 push = unpack_push(b.pad);
+    const float3 D = blade_tip(wind_at(b.pos.xz) + push, f, curl, lean_dir, lean_out, hgt);
     const float wrnd = lerp(kWideMin, kWideMax, funit(fhash(b.seed, 41u)));
     const float width = (narrow ? 0.009f : 0.016f) * blade_width * widen * wrnd *
                         (row == S ? 0.0f : pow(1.0f - tt, 0.6f));
     const float h = hgt * max(scale, 0.05f);
-    const float3 p = b.pos + float3(0.0f, h * tt * (1.0f - 0.35f * lean2 * tt), 0.0f) + D * (tt * tt) * max(scale, 0.05f)
-                   + rt * (side * width);
+    const float3 p = blade_point(b.pos, D, hgt, h, tt, scale, rt * (side * width));
     const float3 tangent = normalize(float3(0.0f, h, 0.0f) + 2.0f * D * tt);
     float3 n = normalize(cross(rt, tangent));
     // Rounded across the blade, so a flat strip reads as a stem, and tilted
@@ -552,6 +589,14 @@ FolOut vs_blade(uint vid_all : SV_VertexID, uint iid : SV_InstanceID) {
     o.dry = float(b.color >> 24) / 255.0f;
     o.flags = b.a >> 24;
     o.seed = b.seed;
+    o.mv_now = 0.0f;
+    o.mv_prev = 0.0f;
+    if (fol_motion()) {
+        // Last frame's wind on the same blade; the trample push is held, as
+        // the map moves slowly next to the frame.
+        const float3 Dp = blade_tip(wind_was(b.pos.xz) + push, f, curl, lean_dir, lean_out, hgt);
+        fol_set_motion(o.mv_now, o.mv_prev, p, blade_point(b.pos, Dp, hgt, h, tt, scale, rt * (side * width)));
+    }
     return with_gi(o);
 }
 
@@ -606,7 +651,9 @@ SceneOut shade_foliage(float4 clip, float3 albedo_srgb, float3 n, float ao, floa
     // as occluded as the sun is, the sky's as the sky is. Taking the mean is
     // near enough for a term this small.
     wet_leaf_sheen(dir, amb, n, toward_eye, world, sh, wet * 0.5f * (ao + ao_dir));
-    return scene_out(dir, amb, world, cam_pos, far_plane, contact, ssao);
+    SceneOut so = scene_out(dir, amb, world, cam_pos, far_plane, contact, ssao);
+    so.motion = motion_uv(g_fol_mv_now, g_fol_mv_prev);
+    return so;
 }
 
 // THE DEPTH PREPASS (FoliageRenderer::record). A sward overdraws: 2.6 shaded
@@ -686,6 +733,8 @@ SceneOut blade_pixel(FolOut i, bool front) {
     // SUNLIT grass it is worth -0.1%. The occlusion that grounds a sward is
     // the pair of root terms above, which reach the sun.
     g_gi_vertex = i.gi;
+    g_fol_mv_now = i.mv_now;
+    g_fol_mv_prev = i.mv_prev;
     return shade_foliage(i.clip, albedo, n, ao, i.world, normalize(cam_pos - i.world),
                          0.3f * (1.0f - i.uv.y), lerp(1.0f, 0.15f, i.uv.y), ao_dir);
 }
@@ -703,6 +752,12 @@ FolOut vs_card(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float2 w = (wind_at(b.pos.xz) + unpack_push(b.pad)) * 0.5f;
     float3 p = b.pos + ax * ((u - 0.5f) * 2.0f * wdt) + float3(0.0f, v * hgt, 0.0f) + float3(w.x, 0.0f, w.y) * hgt * v;
     FolOut o;
+    o.mv_now = 0.0f;
+    o.mv_prev = 0.0f;
+    if (fol_motion()) {
+        const float2 wp = (wind_was(b.pos.xz) + unpack_push(b.pad)) * 0.5f;
+        fol_set_motion(o.mv_now, o.mv_prev, p, p + float3(wp.x - w.x, 0.0f, wp.y - w.y) * hgt * v);
+    }
     o.clip = mul(float4(p, 1.0f), view_proj);
     o.world = p;
     o.nrm = normalize(float3(-ax.z, 0.0f, ax.x) * 0.35f + float3(0.0f, 1.0f, 0.0f));
@@ -747,6 +802,8 @@ SceneOut card_pixel(FolOut i) {
     const float ao_dir = lerp(0.10f, 1.0f, pow(i.uv.y, 1.50f));
     if (debug > 0.5f) return scene_flat(float3(0.1f, 0.6f, 0.9f));
     g_gi_vertex = i.gi;
+    g_fol_mv_now = i.mv_now;
+    g_fol_mv_prev = i.mv_prev;
     return shade_foliage(i.clip, albedo, normalize(i.nrm), ao, i.world, normalize(cam_pos - i.world),
                          0.0f, lerp(1.0f, 0.15f, i.uv.y), ao_dir);
 }
@@ -813,6 +870,9 @@ FolOut vs_bush(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // is in it and back upright a moment after. Its lean is in metres, not a
     // fraction of a blade, so it goes with the bush's own size.
     const float2 wind = wind_at(b.pos.xz) * 0.08f + unpack_push(b.pad) * (rad * 0.4f);
+    // Last frame's lean differs from this one's by the wind alone (the push
+    // is held): what moves a stem's tip and a card's centre between frames.
+    const float2 dwind = fol_motion() ? (wind_was(b.pos.xz) - wind_at(b.pos.xz)) * 0.08f : float2(0.0f, 0.0f);
     const float3 base = b.pos + float3(0.0f, 0.05f, 0.0f);
     // The bush's own tint.
     const float tsel = funit(fhash(b.seed, 80u));
@@ -822,6 +882,8 @@ FolOut vs_bush(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
                                      : float3(1.25f, 0.72f, 0.58f);
     const bool needles = funit(fhash(b.seed, 81u)) < 0.14f;
     FolOut o;
+    o.mv_now = 0.0f;
+    o.mv_prev = 0.0f;
     if (q < kBushStems) {
         if (q >= s.stems) return collapsed_bush();
         // A stem: a ribbon from the base to its tip, turned to face the eye.
@@ -832,6 +894,8 @@ FolOut vs_bush(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         const float3 side = normalize(cross(along, cam_pos - mid));
         const float w = lerp(0.012f + 0.02f * rad, 0.004f, cv);
         const float3 p = lerp(base, t3, cv) + side * ((cu - 0.5f) * w);
+        if (fol_motion())
+            fol_set_motion(o.mv_now, o.mv_prev, p, p + float3(dwind.x, 0.0f, dwind.y) * (cv * saturate(tip.y / max(rad, 0.1f))));
         o.clip = mul(float4(p, 1.0f), view_proj);
         o.world = p;
         o.nrm = normalize(normalize(cam_pos - mid) + float3(0.0f, 0.4f, 0.0f));
@@ -860,6 +924,8 @@ FolOut vs_bush(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     const float3 v = cross(nn, u);
     const float sz = rad * s.leaf * (0.75f + 0.5f * funit(fhash(h, 5u)));
     const float3 p = ctr + u * ((cu - 0.5f) * 2.0f * sz) + v * ((cv - 0.5f) * 2.0f * sz);
+    if (fol_motion())
+        fol_set_motion(o.mv_now, o.mv_prev, p, p + float3(dwind.x, 0.0f, dwind.y) * (t * saturate(tip.y / max(rad, 0.1f))));
     o.clip = mul(float4(p, 1.0f), view_proj);
     o.world = p;
     o.nrm = normalize(dir + float3(0, 0.3f, 0));
@@ -887,6 +953,8 @@ bool bush_kept(FolOut i) {
 SceneOut bush_pixel(FolOut i) {
     if (debug > 0.5f) return scene_flat(float3(0.9f, 0.2f, 0.9f));
     g_gi_vertex = i.gi;
+    g_fol_mv_now = i.mv_now;
+    g_fol_mv_prev = i.mv_prev;
     if ((i.flags & 1u) != 0u) {
         // A stem: bark, rounded across, darker at the base where the leaves
         // shade it.

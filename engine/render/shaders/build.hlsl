@@ -20,6 +20,7 @@
 
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
+#include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/wet.hlsli"
@@ -46,6 +47,8 @@ struct BuildInst {
     // extents in `tint`): one root SRV, one struct, nowhere else to put a
     // value.
     float3 emit; float lm;
+    float3 prev_pos; float prev_pad;   // last frame (motion vectors): a placed piece's is its own
+    float4 prev_rot;
 };
 StructuredBuffer<BuildInst> g_build : register(t0);
 
@@ -104,6 +107,8 @@ struct VSOut {
     nointerpolation float2 uvoff : TEXCOORD11;
     nointerpolation float3 ltan : TEXCOORD12;    // a round stick's axis, model space
     float2 uv : TEXCOORD13;                       // the explicit texture coordinate
+    float4 mv_now  : TEXCOORD14;                  // motion vectors (motion.hlsli)
+    float4 mv_prev : TEXCOORD15;
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -120,6 +125,8 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.world = b.pos + qrot_build(b.rot, p);
     o.nrm = qrot_build(b.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
+    o.mv_now = motion_clip_now(o.world - cam_pos);
+    o.mv_prev = motion_clip_prev(b.prev_pos + qrot_build(b.prev_rot, p) - cam_pos);
     o.tint = b.tint;
     o.emit = b.emit;
     o.mode = b.mode;
@@ -882,7 +889,7 @@ float3 face_eye(float3 n, float3 v, bool two_sided) {
     return normalize(n - v * (d - 0.02f));
 }
 
-SceneOut ps_build(VSOut i) {
+SceneOut build_pixel(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     // UNCONDITIONALLY, before any branch: a derivative in non-uniform
     // control flow is undefined, and `mode` and `look` are per instance.
@@ -1207,4 +1214,12 @@ SceneOut ps_build(VSOut i) {
                      ambient_light(s, i.world) * lm * scan_ao + from_lamps + local +
                          flash_light(s, i.world) + piece_glow(i.emit, lg, i.local, dl),
                      i.world, cam_pos, far_plane, 1.0f, 1.0f);
+}
+
+// Every surface of a piece leaves with its own motion: a raft's parts move,
+// a placed piece's is the camera's alone (motion.hlsli).
+SceneOut ps_build(VSOut i) {
+    SceneOut o = build_pixel(i);
+    o.motion = motion_uv(i.mv_now, i.mv_prev);
+    return o;
 }

@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/props/forage.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/shader_compile.h"
 #include "engine/render/wind.h"
 #include "worldgen/assign/json_lite.h"
@@ -837,10 +838,7 @@ bool Forage::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSig
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 3;   // direct, ambient, the puddle mask
-    pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
     const HRESULT hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
@@ -1082,6 +1080,8 @@ void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], 
     }
     ForageGpu* out = inst_cpu_[frame];
     size_t n = 0;
+    std::unordered_map<uint64_t, std::pair<float, float>> sway_now;
+    sway_now.reserve(vis.size());
     for (uint32_t m = 0; m < uint32_t(models_.size()); ++m) {
         const int species = int(m) / (kVariants * kParts);
         const int variant = (int(m) / kParts) % kVariants;
@@ -1107,10 +1107,17 @@ void Forage::prepare(UINT frame, const float cam[3], const float view_proj[16], 
             g.tint[2] = 0.80f + 0.30f * (1.0f - t);
             g.fade = kDrawDist;
             plant_sway(f, g.sway);
+            // Where it bent last frame (motion vectors); new in view, where
+            // it bends now.
+            const auto was = prev_sway_.find(f.id);
+            g.prev_sway[0] = was != prev_sway_.end() ? was->second.first : g.sway[0];
+            g.prev_sway[1] = was != prev_sway_.end() ? was->second.second : g.sway[1];
+            sway_now[f.id] = {g.sway[0], g.sway[1]};
             out[n++] = g;
         }
         if (n > first) groups_[frame].push_back(Group{m, uint32_t(first), uint32_t(n - first)});
     }
+    prev_sway_.swap(sway_now);
     drawn_ = n;
 }
 

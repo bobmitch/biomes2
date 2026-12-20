@@ -1,4 +1,5 @@
 #include "engine/trees/tree_renderer.h"
+#include "engine/render/scene_targets.h"
 #include "engine/render/near_field.h"   // NearField::kSrvVis
 #include "engine/render/shader_compile.h"
 #include "engine/render/lighting_units.h"
@@ -57,8 +58,12 @@ struct TreeFrame {
     float leaf_mask_on; // 1: leaves from the baked masks (leaf_mask.hlsl)
     float needle_normals; // how far a needle's roundness tilts the normal (0 off)
     float tf_pad;
+    float prev_wind_v[4];      // motion vectors: the wind, its drift and the clock LAST frame
+    float prev_wind_drift[2];
+    float prev_time;
+    float tf_pad2;
 };
-static_assert(sizeof(TreeFrame) == 368, "TreeFrame must match the HLSL cbuffer");
+static_assert(sizeof(TreeFrame) == 400, "TreeFrame must match the HLSL cbuffer");
 const UINT kCbStride = 512;
 // Per frame in flight: the camera's constants, then one per shadow cascade.
 // The main pass, four sun cascades, up to twelve local-light faces, and the
@@ -416,8 +421,15 @@ bool TreeRenderer::create_pipelines(std::string& error) {
         pd.DepthStencilState.DepthFunc = zfunc;
         pd.SampleMask = UINT_MAX;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        pd.NumRenderTargets = rts;
-        for (UINT i = 0; i < rts; ++i) pd.RTVFormats[i] = fmt;
+        // Three means the scene's targets, which since the motion vectors
+        // are four (scene_targets.h); anything else is the impostor bake's
+        // own or a shadow pass's none.
+        if (rts == 3) {
+            scene_targets::declare(pd, colour);
+        } else {
+            pd.NumRenderTargets = rts;
+            for (UINT i = 0; i < rts; ++i) pd.RTVFormats[i] = fmt;
+        }
         pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
         pd.SampleDesc.Count = 1;
         if (shadow) {
@@ -1023,6 +1035,9 @@ void fill_common(TreeFrame& tf, UINT count, UINT models, UINT quad_first, UINT q
     for (int k = 0; k < 4; ++k) tf.wind_v[k] = s.wind_v[k];
     tf.wind_drift[0] = s.wind_drift[0];
     tf.wind_drift[1] = s.wind_drift[1];
+    for (int k = 0; k < 4; ++k) tf.prev_wind_v[k] = s.prev_wind_v[k];
+    tf.prev_wind_drift[0] = s.prev_wind_drift[0];
+    tf.prev_wind_drift[1] = s.prev_wind_drift[1];
     tf.cut_height = kCutHeight;
     tf.debug = s.debug;
     tf.leaf_mask_on = s.leaf_mask ? 1.0f : 0.0f;
@@ -1041,6 +1056,7 @@ void camera_frame(TreeFrame& tf, const TreeFrameInputs& in, const TreeDrawSettin
         tf.cam_fwd[k] = in.cam_fwd[k];
     }
     tf.time = in.time;
+    tf.prev_time = in.prev_time;
     tf.far_plane = in.far_plane;
     frustum_planes(in.view_proj, tf.frustum);
     fill_common(tf, count, models, quad_first, quad_base, s);

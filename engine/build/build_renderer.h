@@ -73,8 +73,14 @@ struct BuildGpu {
     // `tint`, because there is one root SRV and one struct and nowhere
     // else to put a value.
     float lm;
+    // MOTION VECTORS (motion.hlsli): where it was LAST frame. A placed
+    // piece never moves, so it is its own; a raft's parts are what the
+    // renderer remembers of them (BuildRenderer::prepare).
+    float prev_pos[3];
+    float prev_pad;
+    float prev_rot[4];
 };
-static_assert(sizeof(BuildGpu) == 64, "BuildInst in build.hlsl");
+static_assert(sizeof(BuildGpu) == 96, "BuildInst in build.hlsl");
 
 // A THING DRAWN AS A PIECE THAT IS NOT IN THE STRUCTURES: a raft (ADR-023),
 // which moves every frame and so is never placed. Drawn with its type's own
@@ -177,6 +183,9 @@ private:
     std::vector<Group> groups_[kFrames];
     std::vector<BuildGpu> defer_;
     std::vector<BuildExtra> extras_;   // this model's pieces outside the frustum, appended after the rest
+    // Each extra's pose as last drawn, by its place in the list: a raft's
+    // parts are handed over in the same order every frame.
+    std::vector<BuildExtra> prev_extras_;
     int ghost_group_[kFrames] = {-1, -1};
     int marker_group_[kFrames] = {-1, -1};
 };

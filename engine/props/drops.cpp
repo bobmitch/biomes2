@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/props/drops.h"
+#include "engine/render/scene_targets.h"
 #include "engine/physics/physics_world.h"
 #include "engine/render/shader_compile.h"
 
@@ -600,10 +601,7 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
     pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = 3;   // direct, ambient, the puddle mask
-    pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    pd.RTVFormats[2] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    scene_targets::declare(pd);   // direct, ambient, the puddle mask, motion
     pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pd.SampleDesc.Count = 1;
     const HRESULT hr = device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso_));
@@ -1167,6 +1165,7 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
     frustum_planes(view_proj, planes);
     DropGpu* out = inst_cpu_[frame];
     UINT n = 0;
+    std::unordered_map<uint32_t, std::array<float, 8>> xf_now;
     // One range per shape, one after another: a draw each.
     for (int sh = 0; sh < kShapes; ++sh) {
         const Shape want = Shape(sh);
@@ -1202,11 +1201,21 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
                 for (const std::string& s : scanned_) if (s == d.item) { sc = true; break; }
                 if (sc) g.fade += 4.0f * float(scan_row_ + 1);
             }
+            // Where it was last frame (motion vectors); new in view, here.
+            {
+                const auto was = prev_xf_.find(d.id);
+                const float* w = was != prev_xf_.end() ? was->second.data() : nullptr;
+                for (int k = 0; k < 3; ++k) g.prev_pos[k] = w ? w[k] : g.pos[k];
+                g.prev_scale = w ? w[3] : g.scale;
+                for (int k = 0; k < 4; ++k) g.prev_rot[k] = w ? w[4 + k] : g.rot[k];
+                xf_now[d.id] = {g.pos[0], g.pos[1], g.pos[2], g.scale, g.rot[0], g.rot[1], g.rot[2], g.rot[3]};
+            }
             out[n++] = g;
             ++here;
         }
         counts_[frame][sh] = here;
     }
+    prev_xf_.swap(xf_now);
     drawn_ = n;
 }
 

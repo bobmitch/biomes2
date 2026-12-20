@@ -25,7 +25,19 @@ struct SceneOut {
     // weight (a). Zero from every other surface, so one drawn over a puddle
     // takes its reflection away. The composite marches the reflected ray.
     float4 puddle  : SV_Target2;
+    // MOTION (scene_targets.h): this pixel's screen motion since last frame,
+    // in uv, now minus then, the jitter excluded -- written by a surface that
+    // moves on its own (motion.hlsli's motion_uv). Everything else writes
+    // kMotionStatic, "only the camera moved here", and the post chain works
+    // that out from depth (cs_motion).
+    float2 motion  : SV_Target3;
+    // REACTIVE (ADR-024 phase 4): how little an upscaler should trust its
+    // history here. 0 from a surface; the additive glows write their own.
+    float  reactive : SV_Target4;
 };
+
+// Matches scene_targets::kMotionStatic. Exact in half float.
+static const float kMotionStatic = 16384.0f;
 
 // No fog here since L2: the atmosphere's aerial perspective is applied to
 // every pixel by depth in the post chain's composite, so a surface writes
@@ -45,6 +57,8 @@ SceneOut scene_out(float3 direct, float3 ambient, float3 world, float3 cam, floa
     o.direct = float4(min(direct, kSceneMaxNits), contact);
     o.ambient = float4(min(ambient, kSceneMaxNits), ao);
     o.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.motion = float2(kMotionStatic, 0.0f);
+    o.reactive = 0.0f;
     return o;
 }
 
@@ -58,6 +72,8 @@ SceneOut scene_flat(float3 c) {
     o.direct = float4(0.0f, 0.0f, 0.0f, 0.0f);
     o.ambient = float4(c, -1.0f);
     o.puddle = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.motion = float2(kMotionStatic, 0.0f);
+    o.reactive = 0.0f;
     return o;
 }
 
