@@ -8158,6 +8158,30 @@ void register_tunables() {
     toggle("build_free", "Build", "Free materials (debug)",
            [] { return g_surv_ok && g_surv.free_materials(); },
            [](bool b) { if (g_surv_ok) g_surv.set_free_materials(b); });
+    // THE JACKHAMMER, for dig testing (ADR-009 decision 13: a testing item
+    // in no recipe). --give jackhammer only reaches the bag at startup, and
+    // a session that loads a character replaces the bag after it; this is
+    // live. On gives one (through give(), so it is HELD as anything picked
+    // up is); off takes every one away, put down first if it is in hand.
+    toggle("build_jackhammer", "Build", "Jackhammer in the bag (debug)",
+           [] {
+               if (!g_surv_ok) return false;
+               const int it = g_items.find("jackhammer");
+               return it >= 0 && g_surv.inventory().count_of(it) > 0;
+           },
+           [](bool b) {
+               if (!g_surv_ok) return;
+               const int it = g_items.find("jackhammer");
+               if (it < 0) return;
+               const int have = g_surv.inventory().count_of(it);
+               if (b) {
+                   if (have == 0 && g_surv.give(it, 1) > 0) g_surv.say("No room for a jackhammer");
+                   return;
+               }
+               const int eq = g_surv.equipped();
+               if (eq >= 0 && g_surv.inventory().at(eq).item == it) g_surv.use_slot(eq);
+               if (have > 0) g_surv.inventory().remove(it, have);
+           });
     const char* E = "Exposure";
     range("ev_comp", E, "Exposure compensation", -4.0f, 4.0f, 0.25f, "EV", [&] { return R.ev_comp(); },
           [&](float v) { R.set_ev_comp(v); });
