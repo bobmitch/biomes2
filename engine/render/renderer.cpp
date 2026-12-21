@@ -2019,6 +2019,9 @@ void Renderer::set_wake_tuning(const Wakes::Tuning& t) {
     f.on = t.on && t.fine;
     f.sponge_m = t.fine_sponge_m;
     f.damp_short = t.fine_damp_short;
+    // Under a metre the depth hardly matters (a 1 m wave feels 0.25 m of
+    // water at tanh 0.92): the fine window keeps one deep level.
+    f.depth_levels = 1;
     wakes_fine_.set_tuning(f);
     wakes_fine_.set_band(0.0f, t.split_m);
 }
@@ -2062,6 +2065,8 @@ bool Renderer::load_water_optics(const char* archetypes_path, std::string& error
             num("far_gain", t.far_gain);
             num("far_slick", t.far_slick);
             num("far_age_s", t.far_age_s);
+            if (k.has("depth_levels")) t.depth_levels = int(k.number("depth_levels"));
+            num("depth_min_m", t.depth_min_m);
             if (t.damp_s <= 0.0f || t.damp_short < 0.0f || t.depth_m <= 0.0f || t.sponge_m < 1.0f || t.stroke_s <= 0.1f ||
                 t.sponge_m > 0.25f * float(Wakes::kN) * Wakes::kCoarseTexel || t.split_m < 4.0f * Wakes::kFineTexel ||
                 t.split_m < 4.0f * Wakes::kCoarseTexel || t.fine_sponge_m < 0.2f ||

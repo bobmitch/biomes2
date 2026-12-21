@@ -53,15 +53,17 @@ cbuffer WakeConstants : register(b0) {
     float damp0;  float damp1;  float depth_d;  uint mode;   // mode 1: non-dispersive (omega = mutant_c k)
     float mutant_c;  uint nsrc;  float sponge;  float scale;   // sponge in texels; scale = 1 / N^2
     float4 turb_k;              // what white water and the slick keep a frame; the spread (D dt / texel^2)
-    float4 band;                // k under which, and over which, this window carries nothing; tension / rho
+    float4 band;                // k under which, and over which, this window carries nothing; tension / rho; levels
+    float4 levels;              // phase 6: the depths the waves are evolved at, shallowest first
+    float4 test;                // x: a depth everywhere instead of the world's (--wake-test; 0 none)
     float4 src_a[WK_SOURCES];   // x, z, half length along the heading, half width across
     float4 src_b[WK_SOURCES];   // heading x, z; pressure head (m); impulse (m of height, this frame)
     float4 src_c[WK_SOURCES];   // turbulence stirred in: per second, and at once (this frame)
 };
 
 RWStructuredBuffer<float2> g_state : register(u0);   // h, phi: the field between frames
-RWStructuredBuffer<float2> g_a     : register(u1);   // 2 complex fields, scratch
-RWStructuredBuffer<float2> g_b     : register(u2);   // 2 complex fields, scratch
+RWStructuredBuffer<float2> g_a     : register(u1);   // 2 complex fields a depth level, scratch
+RWStructuredBuffer<float2> g_b     : register(u2);   // 2 complex fields a depth level, scratch
 RWStructuredBuffer<float>  g_depth : register(u3);   // metres of GENERATED water under each texel
 RWTexture2DArray<float4>   g_out   : register(u4);   // [0] h, dh/dx, dh/dz, 0; [1] white water, slick, 0, 0
 RWStructuredBuffer<float2> g_turb_in  : register(u5);   // last frame's turbulence (white, slick)
@@ -106,7 +108,7 @@ void cs_prepare(uint3 id : SV_DispatchThreadID) {
         s = float2(0.0f, 0.0f);
         tb = float2(0.0f, 0.0f);
         const float r = sqrt(c.x * c.x + c.y * c.y) / w_radius;
-        dep = sea_level - real_terrain_height(c.x, c.y, r, 0.0f);
+        dep = test.x > 0.0f ? test.x : sea_level - real_terrain_height(c.x, c.y, r, 0.0f);
         g_depth[idx] = dep;
     }
     // The sources: pressure on phi (a floating thing presses the water down by
@@ -212,66 +214,110 @@ void cs_rotate(uint3 id : SV_DispatchThreadID) {
     const float2 H = 0.5f * (S + cSm);
     const float2 dd = 0.5f * (S - cSm);
     const float2 P = float2(dd.y, -dd.x);   // dd / i
-    float2 H2 = float2(0.0f, 0.0f), P2 = float2(0.0f, 0.0f);
-    // The mean and the Nyquist lines carry nothing (a mean height is sea
-    // level's business; a Nyquist mode has no Hermitian partner).
-    // THE BAND (phase 3): the coarse window carries nothing under the split
-    // wavelength and the fine one nothing over it, so the two sum to one
-    // spectrum. A hard edge, which leaves every mode inside it untouched.
-    if (k > 1e-6f && x != WK_N / 2u && y != WK_N / 2u && k >= band.x && k < band.y) {
-        // The restoring force: gravity, and at a few centimetres SURFACE
-        // TENSION as well (dphi/dt = -(g + T k^2 / rho) h), which is what
-        // makes a capillary ripple outrun a longer one.
-        const float geff = 9.81f + band.z * k * k;
-        float sigma, w;
-        if (mode == 1u) {
-            w = mutant_c * k;
-            sigma = w * w / geff;
-        } else {
-            const float kd = k * depth_d;
-            sigma = k * (kd > 9.0f ? 1.0f : tanh(kd));
-            w = sqrt(geff * sigma);
+    // THE DEPTHS (phase 6): the same spectrum evolved at each depth level --
+    // Jeschke & Wojtan's interpolation: a wave over a shelf goes as the water
+    // under it says, which no single dispersion relation can give, and
+    // cs_blend picks per texel between the two levels that bracket it.
+    const uint nlev = uint(band.w);
+    [loop] for (uint l = 0u; l < nlev; ++l) {
+        float2 H2 = float2(0.0f, 0.0f), P2 = float2(0.0f, 0.0f);
+        // The mean and the Nyquist lines carry nothing (a mean height is sea
+        // level's business; a Nyquist mode has no Hermitian partner).
+        // THE BAND (phase 3): the coarse window carries nothing under the split
+        // wavelength and the fine one nothing over it, so the two sum to one
+        // spectrum. A hard edge, which leaves every mode inside it untouched.
+        if (k > 1e-6f && x != WK_N / 2u && y != WK_N / 2u && k >= band.x && k < band.y) {
+            // The restoring force: gravity, and at a few centimetres SURFACE
+            // TENSION as well (dphi/dt = -(g + T k^2 / rho) h), which is what
+            // makes a capillary ripple outrun a longer one.
+            const float geff = 9.81f + band.z * k * k;
+            float sigma, w;
+            if (mode == 1u) {
+                w = mutant_c * k;
+                sigma = w * w / geff;
+            } else {
+                const float kd = k * levels[l];
+                sigma = k * (kd > 9.0f ? 1.0f : tanh(kd));
+                w = sqrt(geff * sigma);
+            }
+            float sw, cw;
+            sincos(w * dt, sw, cw);
+            const float decay = exp(-(damp0 + damp1 * k * k) * dt) * scale;
+            H2 = (H * cw + P * (sigma / w * sw)) * decay;
+            P2 = (P * cw - H * (geff / w * sw)) * decay;
         }
-        float sw, cw;
-        sincos(w * dt, sw, cw);
-        const float decay = exp(-(damp0 + damp1 * k * k) * dt) * scale;
-        H2 = (H * cw + P * (sigma / w * sw)) * decay;
-        P2 = (P * cw - H * (geff / w * sw)) * decay;
+        // h + i phi, and the gradient i kx h + i (i kz h).
+        g_b[at(2u * l, x, y)] = float2(H2.x - P2.y, H2.y + P2.x);
+        g_b[at(2u * l + 1u, x, y)] = float2(-kx * H2.y - kz * H2.x, kx * H2.x - kz * H2.y);
     }
-    // h + i phi, and the gradient i kx h + i (i kz h).
-    g_b[at(0u, x, y)] = float2(H2.x - P2.y, H2.y + P2.x);
-    g_b[at(1u, x, y)] = float2(-kx * H2.y - kz * H2.x, kx * H2.x - kz * H2.y);
 }
 
+// One group per row (x) and depth level (y): its two fields.
 [numthreads(256, 1, 1)]
 void cs_inv_rows(uint3 g : SV_GroupID, uint t : SV_GroupThreadID) {
-    const uint y = g.x;
+    const uint y = g.x, f0 = 2u * g.y;
     [unroll] for (uint f = 0u; f < 2u; ++f) {
-        s_f[f][bitrev9(t)] = g_b[at(f, t, y)];
-        s_f[f][bitrev9(t + 256u)] = g_b[at(f, t + 256u, y)];
+        s_f[f][bitrev9(t)] = g_b[at(f0 + f, t, y)];
+        s_f[f][bitrev9(t + 256u)] = g_b[at(f0 + f, t + 256u, y)];
     }
     fft_shared(t, 2u, 1.0f);
     [unroll] for (uint f2 = 0u; f2 < 2u; ++f2) {
-        g_a[at(f2, t, y)] = s_f[f2][t];
-        g_a[at(f2, t + 256u, y)] = s_f[f2][t + 256u];
+        g_a[at(f0 + f2, t, y)] = s_f[f2][t];
+        g_a[at(f0 + f2, t + 256u, y)] = s_f[f2][t + 256u];
     }
 }
 
+// One group per column (x) and depth level (y): each level's spatial fields
+// into g_b, for cs_blend.
 [numthreads(256, 1, 1)]
 void cs_inv_cols(uint3 g : SV_GroupID, uint t : SV_GroupThreadID) {
-    const uint x = g.x;
+    const uint x = g.x, f0 = 2u * g.y;
     [unroll] for (uint f = 0u; f < 2u; ++f) {
-        s_f[f][bitrev9(t)] = g_a[at(f, x, t)];
-        s_f[f][bitrev9(t + 256u)] = g_a[at(f, x, t + 256u)];
+        s_f[f][bitrev9(t)] = g_a[at(f0 + f, x, t)];
+        s_f[f][bitrev9(t + 256u)] = g_a[at(f0 + f, x, t + 256u)];
     }
     fft_shared(t, 2u, 1.0f);
-    [unroll] for (uint h = 0u; h < 2u; ++h) {
-        const uint y = t + h * 256u;
-        // Field 0 is h + i phi and field 1 dh/dx + i dh/dz: each complex
-        // value is two real fields, and both halves are kept.
-        const float2 s = s_f[0][y];
-        g_state[y * WK_N + x] = s;
-        g_out[uint3(x, y, 0u)] = float4(s.x, s_f[1][y].x, s_f[1][y].y, 0.0f);
-        g_out[uint3(x, y, 1u)] = float4(g_turb_out[y * WK_N + x], 0.0f, 0.0f);
+    if (uint(band.w) <= 1u) {
+        // One depth (the fine window, or --no-wake-depth): nothing to blend,
+        // so the state and the texture straight from here, as before phase 6.
+        [unroll] for (uint h = 0u; h < 2u; ++h) {
+            const uint y = t + h * 256u;
+            const float2 s = s_f[0][y];
+            g_state[y * WK_N + x] = s;
+            g_out[uint3(x, y, 0u)] = float4(s.x, s_f[1][y].x, s_f[1][y].y, 0.0f);
+            g_out[uint3(x, y, 1u)] = float4(g_turb_out[y * WK_N + x], 0.0f, 0.0f);
+        }
+        return;
     }
+    [unroll] for (uint f2 = 0u; f2 < 2u; ++f2) {
+        g_b[at(f0 + f2, x, t)] = s_f[f2][t];
+        g_b[at(f0 + f2, x, t + 256u)] = s_f[f2][t + 256u];
+    }
+}
+
+// Each texel takes the two depth levels that bracket its own water, by the
+// log of the depth (phase 6), and writes the state and the texture the sea
+// reads. Field 0 of a level is h + i phi and field 1 dh/dx + i dh/dz: each
+// complex value is two real fields, and both halves are kept.
+[numthreads(8, 8, 1)]
+void cs_blend(uint3 id : SV_DispatchThreadID) {
+    const uint x = id.x, y = id.y;
+    if (x >= WK_N || y >= WK_N) return;
+    const uint idx = y * WK_N + x;
+    const uint nlev = uint(band.w);
+    uint l0 = 0u;
+    float wt = 0.0f;
+    if (nlev > 1u) {
+        const float d = clamp(g_depth[idx], levels[0], levels[nlev - 1u]);
+        [loop] for (uint l = 0u; l + 1u < nlev; ++l)
+            if (d >= levels[l]) l0 = l;
+        l0 = min(l0, nlev - 2u);
+        wt = saturate(log2(d / levels[l0]) / log2(levels[l0 + 1u] / levels[l0]));
+    }
+    const uint l1 = nlev > 1u ? l0 + 1u : 0u;
+    const float2 s = lerp(g_b[at(2u * l0, x, y)], g_b[at(2u * l1, x, y)], wt);
+    const float2 gr = lerp(g_b[at(2u * l0 + 1u, x, y)], g_b[at(2u * l1 + 1u, x, y)], wt);
+    g_state[idx] = s;
+    g_out[uint3(x, y, 0u)] = float4(s.x, gr.x, gr.y, 0.0f);
+    g_out[uint3(x, y, 1u)] = float4(g_turb_out[idx], 0.0f, 0.0f);
 }

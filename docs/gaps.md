@@ -319,6 +319,12 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   hard turn's inside folds; the fit is to one hull's shape at two speeds; no
   depth (shallows), and physics floats nothing on it. There are no NPC
   boats to use it yet. [ADR-026]
+- **Waves and depth (ADR-026 phase 6)**: four depth levels, so between them
+  a wave's length is the interpolation's (13% long over 0.6 m); nothing
+  breaks or steepens in the shallows (linear waves only, no shoaling of
+  height beyond what the levels give); the depth is the GENERATED terrain's,
+  so dug water is as deep as the land over it says; the far wake ignores
+  depth. Judged by the test's numbers, not yet in a still or played. [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

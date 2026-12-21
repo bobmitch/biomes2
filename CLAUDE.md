@@ -191,6 +191,13 @@ pass into a 512 m texture round the camera (+0.016 ms at 4K; per pixel it was
 +2.3). For a raft it is millimetres 100 m back -- honest, and there for
 bigger hulls. `--no-far-wakes` is the A/B. `far` and `near` are Windows
 macros: not variable names.
+**Phase 6 is built**: waves feel the DEPTH. The coarse window's spectrum is
+rotated at four depths (0.25, 1, 4, 16 m: `depth_levels`, `depth_min_m`),
+each transformed back, and every texel blends the two that bracket its own
+water (Jeschke & Wojtan; `cs_blend`). Over 1 m a 2.6 m/s hull's waves are
+5.19 m apart against theory's 5.16 (deep: 4.33; the one-level mutant 4.30);
+between levels the interpolation is ~13% off. +0.12 ms at 4K;
+`--no-wake-depth` the A/B. The fine window keeps one deep level.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on

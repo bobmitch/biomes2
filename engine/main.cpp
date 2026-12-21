@@ -22970,6 +22970,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_renderer.set_wake_tuning(wt);
         }
         if (cl.find("--no-caustics") != std::string::npos) g_renderer.set_caustics(false);
+        // --no-wake-depth: the waves at one depth everywhere (phase 6's A/B).
+        if (cl.find("--no-wake-depth") != std::string::npos) g_renderer.wakes().set_depth_levels(false);
         // --no-far-wakes: no wake drawn past the window (phase 5).
         if (cl.find("--no-far-wakes") != std::string::npos) g_renderer.set_far_wakes(false);
         // --no-fine-wakes: the coarse window carries the whole spectrum again
@@ -39660,6 +39662,78 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     check(ring > 0.002f, fmt("a splash in knee-deep water makes rings (%.4f m 1.5-3 m out after 1.5 s)", ring));
                     g_camera = keep;
                 }
+            }
+            // PHASE 6: A WAKE IN SHALLOW WATER. The same hull at 2.6 m/s over
+            // 1 m of water everywhere (one of the depth levels) and over 0.6 m
+            // (between two): a transverse wave keeps pace with the hull, so
+            // its length solves U^2 = (g / k) tanh(k d) -- 5.2 m at 1 m where
+            // deep water makes 4.3 -- and the MUTANT with one deep level
+            // everywhere (--no-wake-depth) must make the deep one. Not nearer
+            // the critical speed sqrt(g d): there a transverse wave's energy
+            // runs nearly as fast as the hull, the one x behind was made
+            // x / (1 - n) back (n = cg / c), and no run in a 128 m window is
+            // long enough (at 2.8 m/s it read 5.4 m against 7.1).
+            {
+                engine::Camera keep = g_camera;
+                g_camera.x = wx; g_camera.y = sea + 60.0f; g_camera.z = wz;
+                auto theory = [](float U, float d) {
+                    float k = 9.81f / (U * U);   // deep water's, then Newton on U^2 k - g tanh(k d)
+                    for (int i = 0; i < 40; ++i) {
+                        const float th = std::tanh(k * d);
+                        const float fk = U * U * k - 9.81f * th;
+                        const float dfk = U * U - 9.81f * d * (1.0f - th * th);
+                        k -= fk / dfk;
+                    }
+                    return 6.2831853f / k;
+                };
+                auto measure = [&](float U, float d, bool levels, float back) {
+                    W.set_depth_override(d);
+                    W.set_depth_levels(levels);
+                    W.reset();
+                    for (int i = 0; i < 10; ++i) frame(nullptr);
+                    engine::Wakes::Source hs = hull;
+                    const double t0 = t;
+                    const double run = 116.0 / double(U);
+                    while (t - t0 < run) {
+                        hs.x = wx + 58.0f - U * float(t - t0);
+                        hs.z = wz;
+                        frame(&hs);
+                    }
+                    const float hx = hs.x;
+                    std::vector<float> field;
+                    read(field);
+                    W.set_depth_override(0.0f);
+                    W.set_depth_levels(true);
+                    // Zero crossings along the track 6-40 m behind.
+                    int cross = 0;
+                    double first = -1, last = -1;
+                    float prev = W.height_from(field, hx + 6.0f, wz);
+                    for (float s = 6.05f; s <= back; s += 0.05f) {
+                        const float h = W.height_from(field, hx + s, wz);
+                        if ((prev < 0.0f) != (h < 0.0f)) {
+                            if (first < 0) first = s;
+                            last = s;
+                            ++cross;
+                        }
+                        prev = h;
+                    }
+                    return cross > 2 ? 2.0 * (last - first) / double(cross - 1) : 0.0;
+                };
+                const float U6 = 2.6f;
+                const double deep = theory(U6, 100.0f), at1 = theory(U6, 1.0f), at06 = theory(U6, 0.6f);
+                const double m1 = measure(U6, 1.0f, true, 30.0f), m1_mut = measure(U6, 1.0f, false, 30.0f);
+                const double U2 = 1.9f;
+                const double at06b = theory(float(U2), 0.6f), m06 = measure(float(U2), 0.6f, true, 24.0f);
+                std::fprintf(f, "\nphase 6, a hull at %.1f m/s over 1 m of water: transverse waves %.2f m apart against "
+                                "theory's %.2f (deep water %.2f); with one deep level (the mutant) %.2f. At %.1f m/s over "
+                                "0.6 m (between two levels): %.2f m against %.2f (deep %.2f)\n",
+                             double(U6), m1, at1, deep, m1_mut, U2, m06, at06b, double(theory(float(U2), 100.0f)));
+                (void)at06;
+                check(std::fabs(m1 - at1) < 0.07 * at1,
+                      fmt("over 1 m of water a wake's waves are as long as the depth makes them: %.2f m against %.2f", m1, at1));
+                check(std::fabs(m1_mut - deep) < 0.07 * deep && std::fabs(m1_mut - at1) > 0.1 * at1,
+                      fmt("... and with one deep level they are deep water's (%.2f m against %.2f)", m1_mut, deep));
+                g_camera = keep;
             }
             // A TRACK THAT AGES OUT UNDER ITS HULL (the crash on waking from
             // a night's sleep): a hull pressing, then the clock jumping ten

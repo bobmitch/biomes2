@@ -19,12 +19,14 @@ struct WakeConstants {
     unsigned nsrc;
     float sponge, scale;
     float turb_k[4];
-    float band[4];   // k under which and over which this window carries nothing; capillary tension / rho; spare
+    float band[4];   // k under which and over which this window carries nothing; capillary tension / rho; depths
+    float levels[4]; // phase 6: the depths the waves are evolved at, shallowest first (band[3] of them)
+    float test[4];   // x: a depth everywhere instead of the world's (the test's; 0 none)
     float src_a[Wakes::kMaxSources][4];
     float src_b[Wakes::kMaxSources][4];
     float src_c[Wakes::kMaxSources][4];
 };
-static_assert(sizeof(WakeConstants) == 96 + 3 * 16 * Wakes::kMaxSources, "WakeConstants must match wakes.hlsl");
+static_assert(sizeof(WakeConstants) == 128 + 3 * 16 * Wakes::kMaxSources, "WakeConstants must match wakes.hlsl");
 const UINT kCbBytes = (sizeof(WakeConstants) + 255u) & ~255u;
 
 const char* kWakeShader = "engine/render/shaders/wakes.hlsl";
@@ -80,8 +82,8 @@ bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, unsigned srv_
     // ROOT UAVs: ALLOW_UNORDERED_ACCESS is not optional (CLAUDE.md, the M1 hang).
     const D3D12_RESOURCE_STATES ua = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     if (!buffer(state_, D3D12_HEAP_TYPE_DEFAULT, nn * 8, true, ua) ||
-        !buffer(a_, D3D12_HEAP_TYPE_DEFAULT, nn * 8 * 2, true, ua) ||
-        !buffer(b_, D3D12_HEAP_TYPE_DEFAULT, nn * 8 * 2, true, ua) ||
+        !buffer(a_, D3D12_HEAP_TYPE_DEFAULT, nn * 8 * 2 * kMaxLevels, true, ua) ||
+        !buffer(b_, D3D12_HEAP_TYPE_DEFAULT, nn * 8 * 2 * kMaxLevels, true, ua) ||
         !buffer(depth_, D3D12_HEAP_TYPE_DEFAULT, nn * 4, true, ua) ||
         !buffer(turb_[0], D3D12_HEAP_TYPE_DEFAULT, nn * 8, true, ua) ||
         !buffer(turb_[1], D3D12_HEAP_TYPE_DEFAULT, nn * 8, true, ua)) {
@@ -184,9 +186,11 @@ bool Wakes::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, unsigned srv_
             return false;
         }
     }
-    const char* entries[6] = {"cs_prepare", "cs_fwd_rows", "cs_fwd_cols", "cs_rotate", "cs_inv_rows", "cs_inv_cols"};
-    ComPtr<ID3D12PipelineState>* psos[6] = {&prepare_, &fwd_rows_, &fwd_cols_, &rotate_, &inv_rows_, &inv_cols_};
-    for (int k = 0; k < 6; ++k) {
+    const char* entries[7] = {"cs_prepare", "cs_fwd_rows", "cs_fwd_cols", "cs_rotate", "cs_inv_rows", "cs_inv_cols",
+                              "cs_blend"};
+    ComPtr<ID3D12PipelineState>* psos[7] = {&prepare_, &fwd_rows_, &fwd_cols_, &rotate_, &inv_rows_, &inv_cols_,
+                                            &blend_};
+    for (int k = 0; k < 7; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader(kWakeShader, entries[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -282,6 +286,22 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
     wc.band[0] = band_hi_m_ > 0.0f ? 6.2831853f / band_hi_m_ : 0.0f;
     wc.band[1] = band_lo_m_ > 0.0f ? 6.2831853f / band_lo_m_ : 1e9f;
     wc.band[2] = 7.28e-5f;   // water's surface tension over its density, m^3/s^2
+    wc.test[0] = depth_override_;
+    // THE DEPTHS (phase 6): the waves evolved at each, and every texel takes
+    // the two that bracket its own water (cs_blend). One level is the old
+    // single depth_m everywhere.
+    {
+        const int n = levels_on_ && tune_.depth_levels > 1 ? (std::min)(tune_.depth_levels, int(kMaxLevels)) : 1;
+        wc.band[3] = float(n);
+        if (n == 1) {
+            wc.levels[0] = tune_.depth_m;
+        } else {
+            // Log-spaced from the shallowest to depth_m.
+            const float lo = (std::max)(tune_.depth_min_m, 0.05f), hi = (std::max)(tune_.depth_m, lo * 1.01f);
+            for (int i = 0; i < n; ++i)
+                wc.levels[i] = lo * std::pow(hi / lo, float(i) / float(n - 1));
+        }
+    }
     for (size_t k = 0; k < nsrc_; ++k) {
         for (int c = 0; c < 4; ++c) {
             wc.src_a[k][c] = src_[k * 12 + c];
@@ -340,11 +360,17 @@ void Wakes::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL
     cmd->SetPipelineState(rotate_.Get());
     cmd->Dispatch(kN / 8, kN / 8, 1);
     uavb(b_.Get());
+    const UINT nlev = UINT(wc.band[3]);
     cmd->SetPipelineState(inv_rows_.Get());
-    cmd->Dispatch(kN, 1, 1);
+    cmd->Dispatch(kN, nlev, 1);
     uavb(a_.Get());
     cmd->SetPipelineState(inv_cols_.Get());
-    cmd->Dispatch(kN, 1, 1);
+    cmd->Dispatch(kN, nlev, 1);
+    if (nlev > 1u) {
+        uavb(b_.Get());
+        cmd->SetPipelineState(blend_.Get());
+        cmd->Dispatch(kN / 8, kN / 8, 1);
+    }
     uavb(state_.Get());
     const bool phys = physics_on_ && frame < 2u && phys_[frame];
     const bool rb = want_readback_;

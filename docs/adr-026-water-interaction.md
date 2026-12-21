@@ -659,6 +659,33 @@ The foam half of phase 2 arrived early, as 1b's white water. What was left:
   `far_gain` is the dial if a raft's should read further than physics says.
   `--no-far-wakes` is the A/B.
 
+## Phase 6, as built (2026-12-20): waves feel the depth
+
+- **Jeschke & Wojtan's four depths**: the coarse window's spectrum is rotated
+  at four depths (`depth_levels`, log-spaced from `depth_min_m` 0.25 m to
+  `depth_m` 16: 0.25, 1, 4, 16 m), each transformed back, and every texel
+  takes the two levels that bracket its own generated water, by the log of
+  the depth (`cs_blend`). A wave over a shelf goes as the water under it
+  says -- slower, shorter, bending towards the shore -- which no single
+  dispersion relation can give. Four rotations and four inverse transforms,
+  one forward.
+- **The fine window keeps one deep level**: under a metre the depth hardly
+  matters (a 1 m wave over 0.25 m feels tanh 0.92), and with one level the
+  inverse transform writes the field straight out, as before.
+- **`--wake-test`** sets the window's water to one depth (`set_depth_override`)
+  and drives the hull over it: at 2.6 m/s over **1 m** the transverse waves
+  are **5.19 m apart against theory's 5.16** (U^2 = (g / k) tanh(k d)), where
+  deep water makes 4.33 -- and the MUTANT with one deep level (`--no-wake-depth`)
+  makes **4.30**. Between two levels it is the interpolation's own error: over
+  0.6 m at 1.9 m/s, 2.91 m against 2.57 (deep 2.31).
+- **The test had to keep off the critical speed**: at 2.8 m/s over 1 m (0.89
+  of sqrt(g d)) it read 5.4 m against 7.1, because a transverse wave's energy
+  there runs almost as fast as the hull -- the wave x behind was made x /
+  (1 - n) back, 280 m for 40 m -- and no run in a 128 m window is that long.
+- **Cost**: the coarse window 0.224 ms at 4K against 0.106 with one level
+  (+0.12). The deep-water checks (Kelvin 4.05 m against 4.00, the far wake's
+  fit, the dent model) are unmoved.
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

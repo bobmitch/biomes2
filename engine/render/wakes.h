@@ -86,6 +86,12 @@ public:
         float split_m = 1.0f;
         float fine_sponge_m = 1.5f;
         float fine_damp_short = 0.0002f;
+        // DEPTH (phase 6): the waves are evolved at depth_levels depths,
+        // log-spaced from depth_min_m to depth_m, and each texel takes the
+        // two that bracket its own water, so a wave slows and shortens over a
+        // shelf. 1 is one depth (depth_m) everywhere, as phases 1-5 had it.
+        int   depth_levels = 4;
+        float depth_min_m = 0.25f;
         // The FAR wake (phase 5, far_wake.h): its gain against the solver's
         // wake where they meet, the slick lane's strength there, and how long
         // a track is kept.
@@ -147,6 +153,13 @@ public:
     // The test's instruments: the dispersion relation's mutant (omega = c k,
     // every wavelength at one speed), and a read-back of the field.
     void set_mutant(float c) { mutant_c_ = c; }
+    // --no-wake-depth: one depth everywhere (the A/B of phase 6).
+    void set_depth_levels(bool on) { levels_on_ = on; }
+    bool depth_levels_on() const { return levels_on_; }
+    // The test's: this depth of water everywhere under the window (0: the
+    // world's), from the next reset.
+    void set_depth_override(float d) { depth_override_ = d; }
+    static const unsigned kMaxLevels = 4;
     void request_readback() { want_readback_ = true; }
     // After the renderer has flushed: (h, dh/dx, dh/dz, 0) per texel, by index.
     bool read(std::vector<float>& out, std::vector<float>* turb = nullptr) const;
@@ -189,7 +202,9 @@ private:
     unsigned turb_flip_ = 0;
     void* cb_cpu_[2] = {};
     ComPtr<ID3D12RootSignature> root_;
-    ComPtr<ID3D12PipelineState> prepare_, fwd_rows_, fwd_cols_, rotate_, inv_rows_, inv_cols_;
+    ComPtr<ID3D12PipelineState> prepare_, fwd_rows_, fwd_cols_, rotate_, inv_rows_, inv_cols_, blend_;
+    bool levels_on_ = true;
+    float depth_override_ = 0.0f;
     ID3D12DescriptorHeap* heap_ = nullptr;
     UINT inc_ = 0;
     bool out_readable_ = false;
