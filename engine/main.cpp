@@ -39661,6 +39661,29 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     g_camera = keep;
                 }
             }
+            // A TRACK THAT AGES OUT UNDER ITS HULL (the crash on waking from
+            // a night's sleep): a hull pressing, then the clock jumping ten
+            // minutes in one frame, then pressing again -- every crumb gone
+            // while the hull is still there.
+            {
+                engine::FarWakes fw;
+                engine::Wakes::Source hs;
+                hs.x = 10.0f; hs.z = 20.0f;
+                hs.pressure_m = 0.2f;
+                hs.owner = 77;
+                hs.hull = true;
+                std::vector<engine::Wakes::Source> one(1, hs);
+                for (int i = 0; i < 30; ++i) fw.update(1.0f / 60.0f, one, 90.0f);
+                fw.update(562.0f, one, 90.0f);   // the night: every crumb older than 90 s
+                fw.update(1.0f / 60.0f, one, 90.0f);
+                one[0].x += 6.0f;
+                fw.update(1.0f / 60.0f, one, 90.0f);
+                std::vector<fw_float4> buf;
+                fw.pack(buf, engine::FarWakes::Params(), 0.0f, 0.0f);
+                check(fw.tracks() == 1 && buf.size() == size_t(FW_FLOAT4S) && buf[0].x == 1.0f,
+                      fmt("a track survives a clock jump that ages out every crumb under its hull (%.0f tracks, %.0f drawn)",
+                          double(fw.tracks()), double(buf.empty() ? 0.0f : buf[0].x)));
+            }
             // PHASE 5: THE FAR WAKE (far_wake.h) against the solver, where both
             // reach. A hull runs straight through the window; behind it the
             // solver's field and the closed-form wake must be the SAME WAVES

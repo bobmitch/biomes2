@@ -32,6 +32,14 @@ void FarWakes::update(float dt, const std::vector<Wakes::Source>& sources, float
         tr->p = s.pressure_m;
         tr->seen = true;
         tr->head = Crumb{s.x, s.z, now_, tr->U};
+        // A track whose crumbs have all aged out while its hull stayed -- a
+        // raft moored for 90 s, or a night slept, which jumps the clock ten
+        // minutes in one frame -- starts again from where the hull is. (It
+        // read the front of an EMPTY list here: the crash on waking.)
+        if (tr->laid.empty()) {
+            tr->laid.push_front(tr->head);
+            continue;
+        }
         const Crumb& last = tr->laid.front();
         const float lx = s.x - last.x, lz = s.z - last.z;
         if (lx * lx + lz * lz >= kSpacing * kSpacing) {
