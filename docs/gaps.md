@@ -325,6 +325,12 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   height beyond what the levels give); the depth is the GENERATED terrain's,
   so dug water is as deep as the land over it says; the far wake ignores
   depth. Judged by the test's numbers, not yet in a still or played. [ADR-026]
+- **The raft under weight (2026-12-20)**: only the PLAYER loads and kicks
+  it; a creature, a drop or a log on the deck weighs nothing. A heaving raft
+  radiates no waves after the landing's one ring (a pressure that followed
+  its heave would pump its own bob, as phase 4 found with a log). The hull
+  speed's numbers (hull_fr 0.45, wave_drag 25) were set on the polar, not
+  played. [ADR-023]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

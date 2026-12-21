@@ -71,6 +71,9 @@ struct Raft {
     // taut). Both eased towards what the wind asks, as a crew hauls them.
     float brace = 0.0f;
     float fill = 0.0f;
+    // WHO STANDS ON IT this frame (Rafts::load): kilograms, and where in the
+    // model's x and z. Cleared by the next step.
+    float load_kg = 0.0f, load_at[2] = {0, 0};
     int sail() const { return ladder >= 2 ? ladder - 1 : 0; }
 };
 
@@ -120,6 +123,16 @@ public:
     // A SHOVE this frame (a player walking or swimming into it), newtons,
     // world x and z. Cleared by the next step.
     void push(uint32_t id, const float force[2]);
+    // The hull's wave-making drag at v along the bow, newtons (signed).
+    static float wave_drag(const VesselDef& V, float v);
+    // SOMEONE ON THE DECK this frame, kg at world point p: the hull floats
+    // lower and leans towards them as much as the water under it says
+    // (its waterplane's area and second moments). Cleared by the next step.
+    void load(uint32_t id, const float p[3], float kg);
+    // A LANDING on the deck: an impulse straight down, N s, at world point
+    // p -- the hull heaves down and pitches and rolls about its middle, and
+    // the springs bring it back. Returns the heave it was given, m/s down.
+    float kick(uint32_t id, const float p[3], float impulse);
     // A blow (a creature's, decision 12): true if it sank it.
     bool damage(uint32_t id, float dmg);
 

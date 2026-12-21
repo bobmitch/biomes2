@@ -2086,6 +2086,7 @@ std::vector<engine::PhysicsWorld::WaterEvent> g_water_events;   // this frame's,
 std::vector<engine::PhysicsWorld::WaterBody> g_water_bodies;
 std::vector<engine::Wakes::Source> g_wake_sources;   // this frame's, for the reports
 std::vector<engine::Wakes::Source> g_extra_wake_sources;   // a test's own (a hull driven past)
+std::vector<engine::Wakes::Source> g_once_wake_sources;    // pressed this frame only (a landing on a raft)
 bool g_wake_physics = true;   // the wakes float things (phase 4); --no-wake-physics
 bool g_wake_self = true;      // false: float on the own dent too (--float-test's mutant)
 double g_wake_clock = 0.0;   // the strokes' clock: real seconds of water frames
@@ -2208,6 +2209,8 @@ void wake_sources_frame(float dt) {
         else ++e;
     }
     g_wake_sources.insert(g_wake_sources.end(), g_extra_wake_sources.begin(), g_extra_wake_sources.end());
+    g_wake_sources.insert(g_wake_sources.end(), g_once_wake_sources.begin(), g_once_wake_sources.end());
+    g_once_wake_sources.clear();
     const float cx = g_camera.x, cz = g_camera.z;
     std::stable_sort(g_wake_sources.begin(), g_wake_sources.end(), [&](const Src& a, const Src& b) {
         return (a.x - cx) * (a.x - cx) + (a.z - cz) * (a.z - cz) < (b.x - cx) * (b.x - cx) + (b.z - cz) * (b.z - cz);
@@ -2594,6 +2597,10 @@ bool     g_raft_key_w = false, g_raft_key_s = false;   // the ladder steps on th
 float    g_raft_wish[2] = {0.0f, 0.0f};    // the walk the player asks for this frame (m/s)
 uint64_t g_raft_shoves = 0;                // frames a raft was shoved (reports)
 uint64_t g_raft_carried = 0;               // frames a raft carried someone standing on it
+uint64_t g_raft_landings = 0;              // landings on a deck that kicked the raft (reports)
+float g_raft_landing_j = 0.0f;             // ... the last one's impulse, N s
+// Who stands on a deck weighs this (the bump's own 70 kg, PhysicsWorld).
+const float kDeckKg = 70.0f;
 // THE HULL'S COLLIDER: a kinematic box per raft, by raft id, moved to its
 // pose every frame -- what the player walks into, stands on and shoves.
 std::unordered_map<uint32_t, uint32_t> g_raft_body;
@@ -2884,6 +2891,9 @@ void raft_frame(float dt) {
     // stays where it stood while the deck slides away under it.
     uint32_t under = 0;
     float was_pos[3] = {0, 0, 0}, was_yaw = 0.0f;
+    // The feet's fall, frame to frame: what a landing brings down on a deck.
+    static float s_feet_y = 0.0f, s_feet_vy = 0.0f;
+    static uint32_t s_under = 0;
     if (g_walk && !g_physics.character_held()) {
         const uint32_t gb = g_physics.character_ground_body();
         for (const auto& kv : g_raft_body)
@@ -2895,6 +2905,39 @@ void raft_frame(float dt) {
             under = 0;
         }
     }
+    if (under) {
+        // STANDING ON IT, it floats lower and leans to the feet; LANDING ON
+        // IT -- the feet were falling and the deck is new under them -- the
+        // fall's momentum goes into the hull, which heaves and rocks, and the
+        // water under it is pressed down at once (a ring of ripples).
+        g_rafts.load(under, g_feet, kDeckKg);
+        if (s_under != under && s_feet_vy < -1.0f) {
+            const float J = kDeckKg * -s_feet_vy;
+            g_rafts.kick(under, g_feet, J);
+            ++g_raft_landings;
+            g_raft_landing_j = J;
+            if (const engine::build::Raft* r = g_rafts.find(under)) {
+                const engine::build::PieceDef& pd = g_rafts.def(*r);
+                // The hull pushes J / (rho A w) of water down on average over
+                // its waterplane in the first heave (w its heave frequency);
+                // the source's (1 - q)^2 footprint peaks at three times its
+                // mean.
+                const float A = pd.w * pd.h;
+                const float w = 6.2831853f * pd.vessel.heave_hz;
+                engine::Wakes::Source s;
+                s.x = r->pos[0];
+                s.z = r->pos[2];
+                s.along = 0.5f * pd.h;
+                s.across = 0.5f * pd.w;
+                s.heading[0] = std::sin(r->yaw);
+                s.heading[1] = std::cos(r->yaw);
+                s.impulse_m = (std::min)(0.2f, 3.0f * J / (1000.0f * A * w));
+                g_once_wake_sources.push_back(s);
+            }
+        }
+    }
+    // ... and the pilot at the seat trims it too (by the stern).
+    if (g_rafts.aboard() && g_physics.character_held()) g_rafts.load(g_rafts.aboard(), g_feet, kDeckKg);
     g_rafts.step(dt);
     if (const engine::build::Raft* r = under ? g_rafts.find(under) : nullptr) {
         const float dyaw = r->yaw - was_yaw;
@@ -2908,6 +2951,9 @@ void raft_frame(float dt) {
         g_char_yaw += dyaw;
         ++g_raft_carried;
     }
+    if (dt > 1e-4f) s_feet_vy = (g_feet[1] - s_feet_y) / dt;
+    s_feet_y = g_feet[1];
+    s_under = under;
     for (const engine::build::Rafts::Ram& rm : g_rafts.rams()) {
         ++g_raft_rams;
         g_raft_rammed += rm.damage;
@@ -38655,6 +38701,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               "dead ahead %.2f (%.2f) m/s", double(run6), double(lv[4]), double(beam6), double(beam),
                               double(head6), double(head));
                 check(std::fabs(run6 - lv[4]) < 0.1f && std::fabs(beam6 - beam) < 0.1f && head6 < 0.0f, buf);
+                // HULL SPEED: past it the hull climbs its own bow wave
+                // (VesselDef::wave_drag), so speed stops following the wind --
+                // a gale is not four times the pace of a breeze.
+                {
+                    const float b12 = engine::build::Rafts::steady_speed(V, 12.0f, 0.5f * kPiF, 1.0f);
+                    const float b24 = engine::build::Rafts::steady_speed(V, 24.0f, 0.5f * kPiF, 1.0f);
+                    std::snprintf(buf, sizeof buf, "full sail on the beam: %.2f m/s in a 6 m/s wind, %.2f in 12, %.2f in 24 "
+                                  "(hull speed %.2f m/s)", double(beam6), double(b12), double(b24), double(V.hull_speed));
+                    check(b24 < 6.0f && b24 > b12 && b12 > beam6 && b24 < 2.0f * beam6, buf);
+                }
             }
             // GOING ABOUT: turned through the wind's eye, the panel says so.
             const uint32_t id = trial(yaw_m);
@@ -39106,6 +39162,72 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               double(g_feet[1] - (rc->pos[1] + hi2[1])));
                 check(moved > 2.0f && miss < 0.25f && g_raft_carried - c0 > 100 && std::fabs(g_feet[1] - (rc->pos[1] + hi2[1])) < 0.25f, buf);
             }
+            // LANDED ON: the player dropped 2 m onto the deck by a corner,
+            // through the window's own frame -- the fall's momentum heaves it
+            // down and rocks it, the water under it is pressed (a ring of
+            // ripples), and standing there it floats lower and leans their way.
+            {
+                engine::build::Raft* rc = g_rafts.find(id);
+                rc->vel[0] = rc->vel[1] = 0.0f;
+                rc->yaw_rate = 0.0f;
+                g_physics.place_character(rc->pos[0] + 30.0f, rc->pos[1] + 30.0f, rc->pos[2]);   // well off it
+                for (int i = 0; i < 180; ++i) frame(false);   // still water under it
+                rc = g_rafts.find(id);
+                float lo2[3], hi2[3];
+                g_rafts.hull_box(*rc, lo2, hi2);
+                const float y0 = rc->pos[1], roll0 = rc->roll, pitch0 = rc->pitch;
+                const float on[3] = {0.7f, hi2[1] + 2.0f, 0.8f};   // over the +x rail, forward
+                float p[3];
+                g_rafts.to_world(*rc, on, p);
+                g_physics.place_character(p[0], p[1], p[2]);
+                for (int k = 0; k < 3; ++k) g_feet[k] = p[k];
+                const uint64_t l0 = g_raft_landings;
+                int guard = 0;
+                while (g_raft_landings == l0 && guard++ < 120) frame(false);
+                float dip = 0.0f, rock = 0.0f, nod = 0.0f;
+                const size_t once = g_once_wake_sources.size() + g_wake_sources.size();
+                bool rippled = false;
+                for (const engine::Wakes::Source& s : g_wake_sources) if (s.impulse_m > 0.0f && s.along > 1.0f) rippled = true;
+                for (const engine::Wakes::Source& s : g_once_wake_sources) if (s.impulse_m > 0.0f && s.along > 1.0f) rippled = true;
+                (void)once;
+                for (int i = 0; i < 150; ++i) {
+                    frame(false);
+                    rc = g_rafts.find(id);
+                    dip = (std::max)(dip, y0 - rc->pos[1]);
+                    rock = (std::max)(rock, std::fabs(rc->roll - roll0));
+                    nod = (std::max)(nod, std::fabs(rc->pitch - pitch0));
+                }
+                for (int i = 0; i < 300; ++i) frame(false);   // it settles under them
+                double sy = 0, sr = 0, sp2 = 0;
+                for (int i = 0; i < 60; ++i) {
+                    frame(false);
+                    rc = g_rafts.find(id);
+                    sy += rc->pos[1] - y0; sr += rc->roll - roll0; sp2 += rc->pitch - pitch0;
+                }
+                sy /= 60; sr /= 60; sp2 /= 60;
+                // What they weigh on it, at rest: kDeckKg over the waterplane,
+                // and its moment over the second moments (Rafts::step_one).
+                const engine::build::PieceDef& pd = g_rafts.def(*rc);
+                float lx = 0.0f, lz = 0.0f;
+                {
+                    const float sy2 = std::sin(rc->yaw), cy2 = std::cos(rc->yaw);
+                    const float dx = g_feet[0] - rc->pos[0], dz = g_feet[2] - rc->pos[2];
+                    lx = dx * cy2 - dz * sy2;
+                    lz = dx * sy2 + dz * cy2;
+                }
+                const float want_y = -kDeckKg / (1000.0f * pd.w * pd.h);
+                const float want_r = -kDeckKg * lx / (1000.0f * pd.h * pd.w * pd.w * pd.w / 12.0f);
+                std::snprintf(buf, sizeof buf, "dropped 2 m onto its deck by a corner: %llu landing of %.0f N s; it heaves %.3f m down "
+                              "and rocks %.1f deg (pitches %.1f), the water pressed under it %s; standing there it floats "
+                              "%.3f m lower (%.3f wanted) and leans %.2f deg their way (%.2f wanted)",
+                              static_cast<unsigned long long>(g_raft_landings - l0), double(g_raft_landing_j), double(dip),
+                              double(rock * 57.2958f), double(nod * 57.2958f), rippled ? "yes" : "NO", sy, double(want_y),
+                              sr * 57.2958, double(want_r * 57.2958f));
+                check(g_raft_landings - l0 == 1 && g_raft_landing_j > 300.0f && dip > 0.03f && rock > 0.05f && rippled &&
+                          std::fabs(sy - want_y) < 0.5 * std::fabs(want_y) + 0.004 &&
+                          std::fabs(sr - want_r) < 0.5 * std::fabs(want_r) + 0.003,
+                      buf);
+            }
             g_rafts.remove(id);
             // AGROUND IT RUBS: the same shove on a raft run onto a beach
             // and on one afloat.
@@ -39115,7 +39237,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const uint32_t g1 = g_rafts.add(rt, at, back);
                 g_rafts.board(g1);
                 g_rafts.find(g1)->ladder = 1;
-                sim(30.0f, nullptr);   // paddled up onto the beach, slowly
+                // Paddled up onto the beach, slowly. It rams and stops a hair
+                // short (the step that would have touched is undone), touching
+                // one hull point or none as the waves have it at that moment --
+                // so it is then eased up the beach a few centimetres at a time
+                // until it is aground, which is what is being tested.
+                sim(30.0f, nullptr);
+                for (int q = 0; q < 60 && g_rafts.find(g1)->contacts == 0; ++q) {
+                    engine::build::Raft* rq = g_rafts.find(g1);
+                    rq->pos[0] -= U[0] * 0.03f;
+                    rq->pos[2] -= U[1] * 0.03f;
+                    sim(1.0f / 60.0f, nullptr);
+                }
                 g_rafts.leave();
                 const engine::build::Raft* rg = g_rafts.find(g1);
                 const int aground = rg->contacts;

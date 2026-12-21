@@ -6975,6 +6975,25 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   Space stands up on the deck. **STARBOARD IS MODEL -X** (the view is
   right-handed). `--shot ... --put raft x z yaw --raft-board [rung] --ui
   "map.update(true)"` photographs the panel.
+- **HULL SPEED** (2026-12-20, played: "unrealistically fast" in the top
+  gale): speed had followed the wind in proportion (the sail's push and the
+  drag both go as a speed squared), 3.7 m/s across a 6 m/s wind and ~15 in
+  24. Past `hull_fr` x sqrt(g L) (2.44 m/s for the 3 m raft) a displacement
+  hull climbs its own bow wave, and `wave_drag` x (v / hull speed)^8 is
+  added (`Rafts::wave_drag`, in the step and `steady_speed` alike): on the
+  beam 3.4 m/s in 6, 4.6 in 12, 5.6 in 24. A longer, finer hull later is a
+  higher `hull_fr`.
+- **WEIGHT ON THE DECK** (2026-12-20): someone standing on it (or the pilot
+  at the seat) is a LOAD (`Rafts::load`): the hull floats lower by their
+  mass over the waterplane and leans by its moment over the waterplane's
+  second moments -- 1.2 cm and 1.4 degrees for 70 kg at the rail. LANDING
+  on it (`Rafts::kick`, from `raft_frame`: the feet falling, the deck new
+  under them) puts the fall's momentum into the hull, which heaves and
+  pitches and rolls about its middle and comes back on its springs (a 2 m
+  drop: 5 cm down, 7.7 degrees of rock), and presses a one-off impulse into
+  the wake field under the hull -- a ring of ripples. `--raft-test` asserts
+  both and the gale polar. Jolt does not move the raft: its box is
+  kinematic, and the raft's own springs are its dynamics.
 - **The sailing trials take the MEAN wind**: across the gust field's cells a
   40 s run measured the gusts (full sail read slower than half).
 - **Measured** at 6 m/s, full sail: astern 2.80, quarter 3.31, beam 3.70,
