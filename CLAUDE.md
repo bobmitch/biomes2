@@ -127,6 +127,78 @@ calm, riding the swimmer's own sea and never capsizing, damaged by ramming
 land and by a mimic's blows, sunk at zero health, saved with the world. Not
 yet played; see "The raft" below and `--raft-test`.
 
+**ADR-026 (`docs/adr-026-water-interaction.md`, 2026-12-20) is WAKES,
+RIPPLES AND SPLASHES**: proposed as a 128 m camera-centred spectral wave
+field (eWave's exponential integrator, exact deep-water dispersion) on top of
+the unchanged Gerstner sea, fed by hulls, swimmers and bodies as pressure.
+Decided: visual first, bodies float by material, NPC boats later, foam
+tunable. **Phase 0 is built**: every dynamic body (felled wood, drops, gibs,
+ragdolls) is buoyed through Jolt's exact submerged volume against the
+swimmer's own sea (`PhysicsWorld::float_bodies`, `ww_sea_at_n`) at its
+material's density (items.json `buoyancy`, `drops.float_kg_m3`), and going
+in or out is an event (`take_water_events`). Before it they fell through the
+sea. `--float-test` is the guard, `BIOMES_NO_BUOYANCY=1` the A/B.
+**Phase 1 is built**: `engine/render/wakes.{h,cpp}` + `shaders/wakes.hlsl`
+solve a 512^2 x 0.25 m toroidal window round the camera in Fourier space
+(0.08 ms a frame, only while something is in the water); the sea adds its
+height per vertex and its slopes per pixel (`wake_at`, t10;
+`--water-debug 15`). Sources (`wake_sources_frame`, main.cpp, through
+`PhysicsWorld::water_bodies`): raft hulls, floating bodies, characters and
+their strokes, entry impulses -- numbers in archetypes.json `wakes`.
+`--wake-test` measures a driven hull's wake against Kelvin (4.05 m against
+2 pi U^2 / g = 4.00, arms at 17.7 degrees) and the non-dispersive mutant
+fails it. **Phase 1b makes it SEEN** (played: "physically correct, extremely
+hard to see" -- the wake was no steeper than the wind's ripples, and a
+surface looked down on reflects 2%): stronger sources, a shading-only
+`slope_gain`, crests tinted, a TURBULENCE field beside the waves (white water
+3 s, the SLICK 45 s: the wind's ripples flattened in the lane, which is what
+shows a wake from afar), a milky lane, and CAUSTICS on a shallow bed from the
+wakes' and the ripples' curvature (`--no-caustics`, `--water-debug 16`).
+`BIOMES_WAKE_PLAIN=1` / `BIOMES_WAKE_SEA` are the test's before-and-after.
+**Phase 1c**: caustics are drawn by the GROUND now (`caustics.hlsli`'s
+`caustic_gain` on the direct sun in `mesh.hlsl` and `rocks.hlsl`, the ripple
+tiles and the wakes at t32/t33 of the terrain's table, constants in
+ShadowConstants' `l_caus` / `l_caus_wake`), so they show from under the
+water too; and the solver no longer damps the last 40 cm of water (a splash
+in knee-deep water makes rings). **Phase 2 is built**: splashes --
+`splash_frame` (main.cpp) throws particles.json's `splash` / `spray` off
+physics' water events, a swimmer's strokes and a raft's bow (silent:
+synthesised splash sounds were built and removed as artificial); and a colliding particle that
+falls through sea level ends there (`BIOMES_NO_PARTICLE_SEA=1` the A/B).
+Caustics are 1.8 strong, their focal lines up to 12x the sun.
+**Phase 3 is built**: a FINE window (4 cm texels, 20 m, round the player's
+feet: `set_wake_focus`) beside the coarse one, the same `Wakes` with a hard
+band split at 1 m (coarse above, fine below: nothing counted twice), surface
+tension in the dispersion, its own light damping; drawn as shading (t11,
+`--water-debug 16`) and in the caustics (t34, `l_caus_fine`), where a wake's
+focusing is held under 0.3 of a focus (a swimmer's wake had drawn a neon V).
+`--no-fine-wakes` is the A/B; 0.1 ms at 4K.
+**Phase 4 is built**: the wakes FLOAT things. The coarse window is read back
+to the CPU per frame in flight (`Wakes::latch` / `sample`, two frames old,
+0.1 ms only while something floats) and bodies, characters and rafts ride
+it through `PhysicsWorld::set_wave_fn` -- less each one's OWN dent
+(`Wakes::own_dent`: a source has an owner; the coarse window's dent is the
+footprint low-passed by the band's sharp cut, 5.7 mm worst of 10 cm). A
+body's pressure is its weight, eased over 1.5 s: by its draft, it pumped its
+own bob. `--float-test` phase 4; `--no-wake-physics` the A/B.
+**Phase 5 is built**: the FAR wake. A `Wakes::Source` marked `hull` (a raft;
+an NPC boat later) lays a track (`FarWakes`, a crumb every 4 m for 90 s), and
+past the window its Kelvin wake is drawn in closed form along it
+(`far_wake.h`, C++ and HLSL: stationary phase, the arms' narrowing, cusp and
+gain FITTED to the solver at two speeds, `tools/profile/far_wake_fit.py`;
+correlation 0.80 / 0.57, the slick 0.999), written per texel by a compute
+pass into a 512 m texture round the camera (+0.016 ms at 4K; per pixel it was
++2.3). For a raft it is millimetres 100 m back -- honest, and there for
+bigger hulls. `--no-far-wakes` is the A/B. `far` and `near` are Windows
+macros: not variable names.
+**Phase 6 is built**: waves feel the DEPTH. The coarse window's spectrum is
+rotated at four depths (0.25, 1, 4, 16 m: `depth_levels`, `depth_min_m`),
+each transformed back, and every texel blends the two that bracket its own
+water (Jeschke & Wojtan; `cs_blend`). Over 1 m a 2.6 m/s hull's waves are
+5.19 m apart against theory's 5.16 (deep: 4.33; the one-level mutant 4.30);
+between levels the interpolation is ~13% off. +0.12 ms at 4K;
+`--no-wake-depth` the A/B. The fine window keeps one deep level.
+
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on
 this RDNA3 card, 3.1.6 the fallback). Phase 1 is built: every scene surface
@@ -6903,6 +6975,25 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   Space stands up on the deck. **STARBOARD IS MODEL -X** (the view is
   right-handed). `--shot ... --put raft x z yaw --raft-board [rung] --ui
   "map.update(true)"` photographs the panel.
+- **HULL SPEED** (2026-12-20, played: "unrealistically fast" in the top
+  gale): speed had followed the wind in proportion (the sail's push and the
+  drag both go as a speed squared), 3.7 m/s across a 6 m/s wind and ~15 in
+  24. Past `hull_fr` x sqrt(g L) (2.44 m/s for the 3 m raft) a displacement
+  hull climbs its own bow wave, and `wave_drag` x (v / hull speed)^8 is
+  added (`Rafts::wave_drag`, in the step and `steady_speed` alike): on the
+  beam 3.4 m/s in 6, 4.6 in 12, 5.6 in 24. A longer, finer hull later is a
+  higher `hull_fr`.
+- **WEIGHT ON THE DECK** (2026-12-20): someone standing on it (or the pilot
+  at the seat) is a LOAD (`Rafts::load`): the hull floats lower by their
+  mass over the waterplane and leans by its moment over the waterplane's
+  second moments -- 1.2 cm and 1.4 degrees for 70 kg at the rail. LANDING
+  on it (`Rafts::kick`, from `raft_frame`: the feet falling, the deck new
+  under them) puts the fall's momentum into the hull, which heaves and
+  pitches and rolls about its middle and comes back on its springs (a 2 m
+  drop: 5 cm down, 7.7 degrees of rock), and presses a one-off impulse into
+  the wake field under the hull -- a ring of ripples. `--raft-test` asserts
+  both and the gale polar. Jolt does not move the raft: its box is
+  kinematic, and the raft's own springs are its dynamics.
 - **The sailing trials take the MEAN wind**: across the gust field's cells a
   40 s run measured the gusts (full sail read slower than half).
 - **Measured** at 6 m/s, full sail: astern 2.80, quarter 3.31, beam 3.70,

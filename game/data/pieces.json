@@ -601,7 +601,7 @@
         "thickness": 0.32
       },
       "vessel": {
-        "_note": "Forces in newtons, speeds in m/s. PILOTED SHE GOES WHERE SHE POINTS (the logs are a keel); the wind only says how hard. The sail is a WING: a square sail braced round to its best trim against the APPARENT wind -- no closer than brace_deg to the centreline, square across when running -- with lift rising to lift_max at stall_deg of attack and drag from drag_min to drag_flat (square to the wind). So a reach is fastest, running a little slower, and nothing drives within about 50 degrees of the true wind (a square rig points no higher than ~60-67 degrees in practice). At a 6 m/s wind, full sail: about 1.5 m/s at 60 degrees off the wind, 3.7 on the beam, 4.0 at 110, 2.8 running. sail_force is N per (m/s)^2 of apparent wind dead astern; the yard is hauled round over brace_tau seconds, and the sail fills taut at fill_wind of apparent wind. The paddles are the rudder sculled, with the sail stowed: about 1.5 m/s forward, 1.0 back. An empty raft holds its place: no wind moves it, and a shove (push_n, easing off at push_speed) glides it a few metres over moored_tau_s. Aground it rubs: ground_friction x g x the share of its hull points aground.",
+        "_note": "Forces in newtons, speeds in m/s. PILOTED SHE GOES WHERE SHE POINTS (the logs are a keel); the wind only says how hard. The sail is a WING: a square sail braced round to its best trim against the APPARENT wind -- no closer than brace_deg to the centreline, square across when running -- with lift rising to lift_max at stall_deg of attack and drag from drag_min to drag_flat (square to the wind). So a reach is fastest, running a little slower, and nothing drives within about 50 degrees of the true wind (a square rig points no higher than ~60-67 degrees in practice). At a 6 m/s wind, full sail: about 1.5 m/s at 60 degrees off the wind, 3.4 on the beam, 3.1 on the quarter, 2.7 running. HULL SPEED: past hull_fr x sqrt(g x its length) (2.44 m/s for this 3 m raft) it climbs its own bow wave and its drag rises as wave_drag x (v / hull speed)^8, so speed stops following the wind: on the beam 3.4 m/s in 6 m/s of wind, 4.6 in 12, 5.6 in a 24 m/s gale. A longer, finer hull (a higher hull_fr) goes faster in the same wind. sail_force is N per (m/s)^2 of apparent wind dead astern; the yard is hauled round over brace_tau seconds, and the sail fills taut at fill_wind of apparent wind. The paddles are the rudder sculled, with the sail stowed: about 1.5 m/s forward, 1.0 back. An empty raft holds its place: no wind moves it, and a shove (push_n, easing off at push_speed) glides it a few metres over moored_tau_s. Aground it rubs: ground_friction x g x the share of its hull points aground.",
         "mass_kg": 1000,
         "draft_m": 0.16,
         "seat": [0.0, 0.2, -0.95],
@@ -618,6 +618,8 @@
         "drag_fwd": 70,
         "drag_side": 240,
         "drag_lin": 25,
+        "hull_fr": 0.45,
+        "wave_drag": 25,
         "paddle_n": 195,
         "paddle_back_n": 95,
         "max_speed": 6.0,

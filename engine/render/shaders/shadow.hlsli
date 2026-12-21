@@ -82,10 +82,10 @@ cbuffer ShadowConstants : register(b2) {
     // 4 made the near field's own probes the reader's gate, and asking
     // them is eight structured reads -- this is what keeps a meadow a
     // hundred metres from a shed from paying for it.
-    float4 l_build;   // DEAD since docs/adr-012: the building's own lighting is gone.
-                 // Kept as a hole rather than closed up, because this layout is
-                 // written twice (renderer.cpp's ShadowConstants) and a silent
-                 // mismatch is worse than 16 unused bytes.
+    // CAUSTICS (caustics.hlsli, ADR-026), in the hole ADR-012 left (it was
+    // l_build): sea level, their strength, the wind's ripples' strength for
+    // them (0 in still air), w on.
+    float4 l_caus;
     // A local light's bounce fill (local_lights.hlsli): how much of the
     // light it is worth, and how far towards the light its visibility is
     // tested from (0, the shipped value: the direct light's own).
@@ -101,10 +101,9 @@ cbuffer ShadowConstants : register(b2) {
     float4 l_fire;
     // ADR-011 phase 3: the 0.5 m analytic cascade. xyz its origin (its own
     // min probe index, in half-metre units), w 1 when it is being filled.
-    float4 l_cas;   // DEAD since docs/adr-012: the building's own lighting is gone.
-                 // Kept as a hole rather than closed up, because this layout is
-                 // written twice (renderer.cpp's ShadowConstants) and a silent
-                 // mismatch is worse than 16 unused bytes.
+    // ... and the wakes' window for them (it was l_cas, dead since ADR-012):
+    // its middle x, z, 1 / its extent, w on.
+    float4 l_caus_wake;
     // MOTION VECTORS (motion.hlsli): this frame's and last frame's UNJITTERED
     // view-projections, both taking a point RELATIVE TO THIS FRAME'S CAMERA
     // -- so a static point goes through both with the same small numbers and
@@ -116,6 +115,9 @@ cbuffer ShadowConstants : register(b2) {
     // static and the post chain reprojects by depth); y the frame's step in
     // seconds; zw spare.
     float4 l_mv;
+    // CAUSTICS from the FINE wakes (ADR-026 phase 3, caustics.hlsli): the
+    // window's middle x, z, 1 / its extent, w on.
+    float4 l_caus_fine;
 };
 
 // WHAT A FIRE GIVES OFF, at this hour. Every flame, spark and ember is

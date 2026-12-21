@@ -31,6 +31,8 @@
 #include "engine/render/fog.h"
 #include "engine/render/weather.h"
 #include "engine/render/ocean_detail.h"
+#include "engine/render/wakes.h"
+#include "engine/render/far_wakes.h"
 #include "engine/render/clouds.h"
 #include "engine/render/rain.h"
 #include "engine/render/lightning.h"
@@ -351,6 +353,24 @@ public:
     void set_lightning(bool on) { lightning_on_ = on; }
     bool lightning_on() const { return lightning_on_; }
     void  set_wave_detail(bool on) { detail_on_ = on; }
+    // Wakes, ripples and splashes (ADR-026 phase 1): what presses on the
+    // water this frame. Taken and cleared by the next render.
+    void  set_wake_sources(const std::vector<Wakes::Source>& s) { wake_sources_ = s; }
+    // The numbers for both windows (the fine one's derived), and where the
+    // fine one is centred this frame: the player (the camera if not set).
+    void  set_wake_tuning(const Wakes::Tuning& t);
+    void  set_wake_focus(float x, float z) { wake_focus_[0] = x; wake_focus_[1] = z; wake_focus_set_ = true; }
+    Wakes& wakes_fine() { return wakes_fine_; }
+    Wakes& wakes() { return wakes_; }
+    FarWakes& far_wakes() { return far_wakes_; }
+    const FarWakes& far_wakes() const { return far_wakes_; }
+    void set_far_wakes(bool on) { far_wakes_on_ = on; }
+    // What the sea's far wake reads this frame (far_wake.h's buffer), for a
+    // test to evaluate the same function on the CPU.
+    FarWakes::Params far_wake_params() const;
+    // The sun focused on a shallow bed (ADR-026): --no-caustics is the A/B.
+    void  set_caustics(bool on) { caustics_on_ = on; }
+    const Wakes& wakes() const { return wakes_; }
     bool  wave_detail() const { return detail_on_; }
     const OceanDetail& ocean() const { return ocean_; }
     // LOD transitions: hold the outgoing chunk until its replacements are
@@ -1413,6 +1433,15 @@ private:
     bool ssr_on_ = true;
     // The ripples: two FFT tiles a frame (ocean_detail.h). F4, --no-wave-detail.
     OceanDetail ocean_;
+    Wakes wakes_;
+    Wakes wakes_fine_;      // phase 3: the sub-metre window round the player
+    FarWakes far_wakes_;    // phase 5: the hulls' tracks, drawn past the window
+    bool far_wakes_on_ = true;
+    float wake_focus_[2] = {0.0f, 0.0f};
+    bool  wake_focus_set_ = false;
+    std::vector<Wakes::Source> wake_sources_;
+    float wakes_t_ = -1.0f;
+    bool  caustics_on_ = true;
     // Volumetric clouds (ADR-005, clouds.h). F3, --no-clouds.
     Clouds clouds_;
     bool clouds_on_ = true;

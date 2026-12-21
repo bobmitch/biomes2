@@ -15,6 +15,7 @@
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
 #include "engine/render/shaders/scan.hlsli"
+#include "engine/render/shaders/caustics.hlsli"
 
 cbuffer MeshConstants : register(b0) {
     row_major float4x4 view_proj;
@@ -135,7 +136,8 @@ SceneOut ps_rock(VSOut i) {
     // unshadowed under a dark wood (fixed after the scans landed).
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * psh * saturate(lam * 10.0f) : 0.0f;
     const Surface s = make_surface(albedo, rough, ns, v);
-    return scene_out(sun_light(s, sh), ambient_light(s, i.world) * ao + local_lights(s, i.world, i.clip) +
+    // Under the water the sun comes through the waves (caustics.hlsli, ADR-026).
+    return scene_out(sun_light(s, sh * caustic_gain(i.world, l_sun_dir.xyz, length(fwidth(i.world.xz)))), ambient_light(s, i.world) * ao + local_lights(s, i.world, i.clip) +
                      flash_light(s, i.world),
                      i.world, cam_pos, far_plane);
 }

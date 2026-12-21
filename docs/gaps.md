@@ -266,6 +266,72 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 ## Weather, water and wet
 
+- **Floating (ADR-026 phase 0) is a first version.** Nothing splashes yet:
+  the water events are drained and counted, and phases 1-2 hang rings, foam,
+  particles and a sound off them. A floating body is not carried by the
+  waves' orbital motion or the wind (no fluid velocity is passed), so it bobs
+  in place. Floating drops keep their physics bodies uncapped (each kill's
+  loot is at most eight; nothing caps the sum). A body afloat in a flooded
+  TUNNEL is buoyed (water is the half-space) but the near field will not see
+  phase 1's ripples there. A player boarding the raft from the water raises
+  no exit event (the held branch zeroes the state). Drop densities are first
+  guesses; not played. [ADR-026]
+- **The wakes (ADR-026 phase 1) are a first version.** No foam and no
+  splash particles yet (phase 2); no sub-metre ripples (the 0.25 m grid's
+  honest reach is ~1 m; phase 3); physics does not feel them (decided: visual
+  first, phase 4). The depth under each texel is the GENERATED field's, asked
+  when the texel scrolls in, so a dug pit or channel gets no wakes and an
+  edit made while the window holds a texel is not seen. One dispersion depth
+  (16 m) everywhere: a wake does not slow over a shoal. All characters stroke
+  on one clock. The window does not follow a raft that outruns the camera
+  (it follows the camera). Tuned on stills, not played. [ADR-026]
+- **Phase 1b/1c's look (ADR-026)**: tuned on stills of one hull run and one
+  shallow shelf. Caustics come from the wakes and the two ripple tiles, not
+  the Gerstner trains or the swell, so a swell over a shallow bed in still
+  air casts none; they are on terrain and rocks only (not the character,
+  trees, drops or built pieces under the water), a frame late, and the dug
+  or edited bed takes them by the generated depth's sea level like any other
+  point under it. The milky lane's noise and the white water do not move
+  with the water (nothing carries them). No reflection cubemap (set aside as
+  later polish). [ADR-026]
+- **Splashes (ADR-026 phase 2)** are SILENT: synthesised sounds were built
+  and removed as artificial (commit be1adab has the generator), and the
+  Kenney packs hold no water -- recorded CC0 splashes are wanted; a wader's footsteps in the shallows throw nothing and
+  stay silent (footsteps are not posted in water at all); the particles end at
+  the MEAN sea level, not the wave they meet; an entry dimple reads dark at a low angle the frame after a heavy
+  body goes in. [ADR-026]
+- **The fine window (ADR-026 phase 3)** covers 20 m round the player only:
+  a swimmer 15 m from the player shows no sub-metre ripples, and nothing under
+  a metre exists past ~8 m from the player's feet. Raindrops do not press on
+  it yet (the rain's screen-space rings stand in). A wake's caustics are held
+  to 2x by design, so they read as bands rather than a real caustic's thin
+  lines. [ADR-026]
+- **Wakes floating things (ADR-026 phase 4)** push nothing sideways: a body
+  rides a wake up and down and tilts on it, but waves carry nothing along
+  (no drift force), and nothing presses back on the wake beyond its own
+  dent. Physics floats on the field two frames old. Only the coarse window is
+  read, so a swimmer's sub-metre ripples move nothing. The first frames of a
+  body in the water ride the sea alone. Not played. [ADR-026]
+- **The far wake (ADR-026 phase 5)** is barely visible behind a raft:
+  millimetre waves and a diluted slick 100 m back, which is the solver's own
+  physics carried on. Only four tracks are drawn and only within 256 m of
+  the camera; a track's curve is followed by the nearest-point trick, so a
+  hard turn's inside folds; the fit is to one hull's shape at two speeds; no
+  depth (shallows), and physics floats nothing on it. There are no NPC
+  boats to use it yet. [ADR-026]
+- **Waves and depth (ADR-026 phase 6)**: four depth levels, so between them
+  a wave's length is the interpolation's (13% long over 0.6 m); nothing
+  breaks or steepens in the shallows (linear waves only, no shoaling of
+  height beyond what the levels give); the depth is the GENERATED terrain's,
+  so dug water is as deep as the land over it says; the far wake ignores
+  depth. Judged by the test's numbers, not yet in a still or played. [ADR-026]
+- **The raft under weight (2026-12-20)**: only the PLAYER loads and kicks
+  it; a creature, a drop or a log on the deck weighs nothing. A heaving raft
+  radiates no waves after the landing's one ring (a pressure that followed
+  its heave would pump its own bob, as phase 4 found with a log). The hull
+  speed's numbers (hull_fr 0.45, wave_drag 25) were set on the polar, not
+  played. [ADR-023]
+
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the
   view switches whole as the eye crosses the surface, so a swimmer's eye in

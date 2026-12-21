@@ -35,6 +35,8 @@ public:
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
 
     bool ready() const { return ready_; }
+    // Written at least once and left for a pixel shader to read.
+    bool readable() const { return ready_ && out_readable_; }
     ID3D12Resource* texture() const { return out_.Get(); }
     float tile(int c) const { return od_tile[c]; }
     // The mean square slope (both components) cascade c carries, and the

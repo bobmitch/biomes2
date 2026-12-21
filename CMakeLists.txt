@@ -241,6 +241,8 @@ if(BIOMES2_ENGINE)
     engine/render/fog.cpp
     engine/render/weather.cpp
     engine/render/ocean_detail.cpp
+    engine/render/wakes.cpp
+    engine/render/far_wakes.cpp
     engine/render/clouds.cpp
     engine/render/rain.cpp
     engine/render/dred.cpp

@@ -482,14 +482,29 @@ WW_FN float ww_swash_band(float depth, float runup) {
 // DUG -- `under`, how far it lies under the generated ground, past 0.3-0.6 m
 // -- as water.hlsl suppresses it per pixel where the ground behind a pixel
 // lies well under the generated ground.
-WW_FN float ww_sea_at(float x, float z, float t, WW_IN_SEA sea, WW_IN_SWASH sw, float depth, float under) {
+// ...and the same, with the deep sea's surface NORMAL there (straight up
+// where the column is dry: inland water is flat but for the ripples, which
+// physics does not feel). ADR-026 phase 0: a floating body tilts with the
+// wave it is on, and it must be the wave the swimmer is on -- so this is the
+// one implementation, and ww_sea_at below is it with the normal dropped.
+WW_FN float ww_sea_at_n(float x, float z, float t, WW_IN_SEA sea, WW_IN_SWASH sw, float depth, float under,
+                        WW_OUT_F3 out_normal) {
     float h = 0.0f;
+    out_normal.x = 0.0f; out_normal.y = 1.0f; out_normal.z = 0.0f;
     if (depth > 0.0f) {
-        h = ww_height_at(x, z, t, sea, depth);
+        // ww_height_at, keeping the normal it throws away.
+        const WW_F2 r = ww_rest_point(x, z, t, sea, depth, 0.0f);
+        const WW_F3 p = ww_surface(r.x, r.y, t, sea, depth, 1.0f, 0.0f, out_normal);
+        h = p.y;
         if (h < 0.03f - depth) h = 0.03f - depth;   // a trough never bares the generated bed
     }
     const float dug = ww_saturate((under - 0.3f) / 0.3f);
     return h + ww_swash(x, z, t, sw) * ww_swash_reach(depth) * ww_swash_band(depth, sw.runup) * (1.0f - dug);
+}
+
+WW_FN float ww_sea_at(float x, float z, float t, WW_IN_SEA sea, WW_IN_SWASH sw, float depth, float under) {
+    WW_F3 n;
+    return ww_sea_at_n(x, z, t, sea, sw, depth, under, n);
 }
 
 #endif  // ENGINE_WATER_WAVE_H

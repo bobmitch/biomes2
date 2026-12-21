@@ -363,7 +363,9 @@ void TreeFelling::update(float x, float z, float dt) {
             if (met || p.slow_s >= kRestFor || p.age >= tune_.shed_after_s)
                 shed.push_back(p.key);
         } else if (p.slow_s >= kRestFor && active) {
-            physics_->rest_body(p.body);
+            // Not a piece AFLOAT (ADR-026 phase 0): the sea is moving it,
+            // and Jolt sleeps it by itself once the water under it is still.
+            if (!physics_->in_water(p.body)) physics_->rest_body(p.body);
             p.slow_s = 0.0f;
         }
     }

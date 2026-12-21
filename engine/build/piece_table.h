@@ -97,6 +97,15 @@ struct VesselDef {
     float drag_fwd = 70.0f;       // N per (m/s)^2, fore and aft
     float drag_side = 240.0f;     // ... and abeam: the logs resist sliding sideways
     float drag_lin = 25.0f;       // N per m/s, both ways, so it comes to a stop
+    // WAVE-MAKING: past its HULL SPEED a displacement hull climbs its own bow
+    // wave and its drag rises steeply -- wave_drag newtons at hull speed,
+    // times (v / hull speed)^8 -- so speed stops following the wind. Hull
+    // speed is hull_fr x sqrt(g x the hull's length): 0.4-0.45 for a raft
+    // or a barge, more for a long fine hull, which is how a better ship
+    // goes faster in the same wind.
+    float hull_fr = 0.45f;
+    float wave_drag = 25.0f;
+    float hull_speed = 2.44f;     // derived (not data): hull_fr sqrt(g L)
     float paddle_n = 195.0f;      // the rudder sculled forward
     float paddle_back_n = 95.0f;  // ... and backward
     float max_speed = 6.0f;

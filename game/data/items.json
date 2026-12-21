@@ -73,7 +73,26 @@
     "settle_speed": 0.15,
     "settle_s": 0.4,
     "air_max_s": 8.0,
-    "catch_grace_s": 0.2
+    "catch_grace_s": 0.2,
+    "float_kg_m3": {
+      "_note": "ADR-026 phase 0: what each drop SHAPE is made of, over its drawn hull, for the sea. Under buoyancy.water_kg_m3 floats, over it sinks. A drop's mass is nominal, so its density has to be said here. A bundle's hull holds air between the logs.",
+      "bundle": 600,
+      "branch": 550,
+      "haunch": 1060,
+      "fleece": 250,
+      "lump": 2600,
+      "gib_meat": 1060,
+      "gib_bone": 1900,
+      "gib_fleece": 250,
+      "gib_pebble": 2600
+    }
+  },
+  "buoyancy": {
+    "_note": "ADR-026 phase 0: WHAT FLOATS. Every dynamic body (felled logs and their pieces, crown clumps, thrown drops and gibs, ragdolls) is buoyed by the swimmer's own sea through Jolt's exact submerged volume. Felled wood floats by its own 650 kg/m^3; drops by drops.float_kg_m3; a carcass by carcass_kg_m3. The drags are Jolt's quadratic factors against still water.",
+    "water_kg_m3": 1000,
+    "linear_drag": 0.5,
+    "angular_drag": 0.05,
+    "carcass_kg_m3": 980
   },
   "_note_capabilities": "ADR-015 decision 0: GIFTS ARE CAPABILITIES. An item's `grants` names some of these, and HOLDING it (the held set: once held, kept through dropping and death) gives the capability. An ore's harvest block asks for one by name (`needs`), never for an item. A closed list: a `grants` or a `needs` naming anything else is refused. The engine acts on `dive` (breath under water: player.breath_s against dive_breath_s); the others are names waiting for their verbs. The text is what the journal says when one is gained.",
   "capabilities": {

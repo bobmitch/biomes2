@@ -135,6 +135,42 @@ void Rafts::push(uint32_t id, const float force[2]) {
     r->push[1] += force[1];
 }
 
+void Rafts::load(uint32_t id, const float p[3], float kg) {
+    Raft* r = find(id);
+    if (!r || r->sinking || kg <= 0.0f) return;
+    const float sy = std::sin(r->yaw), cy = std::cos(r->yaw);
+    const float dx = p[0] - r->pos[0], dz = p[2] - r->pos[2];
+    // Model +x is (cos, -sin) and +z (sin, cos): the world offset into them.
+    const float mx = dx * cy - dz * sy, mz = dx * sy + dz * cy;
+    const float tot = r->load_kg + kg;
+    r->load_at[0] = (r->load_at[0] * r->load_kg + mx * kg) / tot;
+    r->load_at[1] = (r->load_at[1] * r->load_kg + mz * kg) / tot;
+    r->load_kg = tot;
+}
+
+float Rafts::kick(uint32_t id, const float p[3], float impulse) {
+    Raft* r = find(id);
+    if (!r || r->sinking || impulse <= 0.0f) return 0.0f;
+    const PieceDef& d = def(*r);
+    const VesselDef& V = d.vessel;
+    const float sy = std::sin(r->yaw), cy = std::cos(r->yaw);
+    const float dx = p[0] - r->pos[0], dz = p[2] - r->pos[2];
+    const float mx = dx * cy - dz * sy, mz = dx * sy + dz * cy;
+    // The hull as a slab (its mass with the water it drags along): its
+    // moments about the model's x (pitch) and z (roll).
+    const float t = d.thickness;
+    const float Ip = V.mass_kg * (d.h * d.h + t * t) / 12.0f;
+    const float Ir = V.mass_kg * (d.w * d.w + t * t) / 12.0f;
+    const float dvy = impulse / V.mass_kg;
+    r->vy -= dvy;
+    // A weight forward puts the bow down, which is a POSITIVE pitch (bow up
+    // is negative, step_one); a weight on +x puts that side down, a
+    // NEGATIVE roll (roll is + with +x higher).
+    r->pitch_rate += impulse * mz / Ip;
+    r->roll_rate -= impulse * mx / Ir;
+    return dvy;
+}
+
 void Rafts::steer(float tiller) {
     Raft* r = find(aboard_);
     if (r) r->tiller = clampf(tiller, -1.0f, 1.0f);
@@ -294,7 +330,10 @@ void Rafts::step(float dt) {
     const float h = dt / float(sub);
     for (int s = 0; s < sub; ++s)
         for (size_t i = 0; i < rafts_.size(); ++i) step_one(rafts_[i], h);
-    for (Raft& r : rafts_) r.push[0] = r.push[1] = 0.0f;
+    for (Raft& r : rafts_) {
+        r.push[0] = r.push[1] = 0.0f;
+        r.load_kg = 0.0f;
+    }
     // What has gone under for good.
     for (size_t i = 0; i < rafts_.size();) {
         const Raft& r = rafts_[i];
@@ -309,6 +348,14 @@ void Rafts::step(float dt) {
             ++i;
         }
     }
+}
+
+// The wave-making drag along the bow (VesselDef::wave_drag): nothing to
+// speak of under hull speed, a wall past it.
+float Rafts::wave_drag(const VesselDef& V, float v) {
+    const float u = std::fabs(v) / (std::max)(V.hull_speed, 0.1f);
+    const float u2 = u * u, u4 = u2 * u2;
+    return (v < 0.0f ? -1.0f : 1.0f) * V.wave_drag * u4 * u4;
 }
 
 void Rafts::step_one(Raft& r, float dt) {
@@ -336,6 +383,16 @@ void Rafts::step_one(Raft& r, float dt) {
         // Bow up is a NEGATIVE angle about the model's x (y' = -z sin a).
         float pitch_t = -std::atan2(bow - stern, d.h);
         float roll_t = std::atan2(stbd - port, d.w);
+        // SOMEONE ON THE DECK (load): the hull floats lower by their mass
+        // over the waterplane, and leans by its moment over the waterplane's
+        // second moment -- metacentric, small: an 80 kg player at the rail
+        // of a 2 m raft is about 2 degrees.
+        if (r.load_kg > 0.0f) {
+            const float A = d.w * d.h;
+            heave -= r.load_kg / (1000.0f * A);
+            pitch_t += r.load_kg * r.load_at[1] / (1000.0f * d.w * d.h * d.h * d.h / 12.0f);
+            roll_t -= r.load_kg * r.load_at[0] / (1000.0f * d.h * d.w * d.w * d.w / 12.0f);
+        }
         if (r.sinking) {
             const float k = clampf(r.sink_t / V.sink_s, 0.0f, 1.0f);
             heave -= 1.8f * k * k;
@@ -430,7 +487,7 @@ void Rafts::step_one(Raft& r, float dt) {
     // Drag, quadratic and a little linear, much heavier abeam.
     {
         const float vs = r.vel[0] * right[0] + r.vel[1] * right[1];
-        const float df = V.drag_fwd * vf * std::fabs(vf) + V.drag_lin * vf;
+        const float df = V.drag_fwd * vf * std::fabs(vf) + V.drag_lin * vf + wave_drag(V, vf);
         const float ds = V.drag_side * vs * std::fabs(vs) + 4.0f * V.drag_lin * vs;
         F[0] -= fwd[0] * df + right[0] * ds;
         F[1] -= fwd[1] * df + right[1] * ds;
@@ -590,7 +647,7 @@ float Rafts::steady_speed(const VesselDef& V, float wind, float from_rad, float 
             float delta, cn;
             f += V.sail_force * share * A * A * sail_trim(V, beta, delta, cn) + V.windage * A * px;
         }
-        return f - (V.drag_fwd * v * std::fabs(v) + V.drag_lin * v);
+        return f - (V.drag_fwd * v * std::fabs(v) + V.drag_lin * v + wave_drag(V, v));
     };
     float lo = -V.max_speed, hi = V.max_speed;
     if (net(hi) >= 0.0f) return hi;

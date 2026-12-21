@@ -2166,7 +2166,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                     {"ram_cooldown_s", &V.ram_cooldown_s}, {"sink_s", &V.sink_s},
                     {"min_depth_m", &V.min_depth_m}, {"leave_m", &V.leave_m}, {"board_m", &V.board_m},
                     {"push_n", &V.push_n}, {"push_speed", &V.push_speed}, {"moored_tau_s", &V.moored_tau_s},
-                    {"ground_friction", &V.ground_friction}};
+                    {"ground_friction", &V.ground_friction}, {"hull_fr", &V.hull_fr}, {"wave_drag", &V.wave_drag}};
                 // A TYPO IS REFUSED, never ignored: a speed that silently kept
                 // its default is a tuning session spent on nothing.
                 for (const auto& kv : vs.obj) {
@@ -2199,6 +2199,9 @@ bool PieceTable::load(const char* path, std::string& error) {
                     V.moored_tau_s <= 0.0f || V.push_n < 0.0f || V.push_speed <= 0.0f || V.ground_friction < 0.0f)
                     throw std::runtime_error(d.id + ": vessel numbers out of range");
                 V.dead_deg = V.brace_deg;   // the apparent wind's dead zone, derived
+                if (V.hull_fr <= 0.05f || V.wave_drag < 0.0f)
+                    throw std::runtime_error(d.id + ": vessel hull_fr over 0.05 and wave_drag not negative");
+                V.hull_speed = V.hull_fr * std::sqrt(9.81f * d.h);   // the hull's length is its h
             } else if (d.kind == PieceKind::Raft) {
                 throw std::runtime_error(d.id + ": a raft needs a vessel block");
             }

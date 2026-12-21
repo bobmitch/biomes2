@@ -324,6 +324,22 @@ struct DropTuning {
     float settle_s = 0.4f;       // ... for this long has come to rest
     float air_max_s = 8.0f;      // ... and none flies longer
     float catch_grace_s = 0.2f;  // touch catch ignores a drop this young
+    // What each drop SHAPE is made of, for the sea (ADR-026 phase 0): kg/m^3
+    // over its drawn hull, by Drops::Shape's index (bundle, branch, haunch,
+    // fleece, gib_meat, gib_bone, gib_fleece, grave, lump, gib_pebble). A
+    // drop's mass is nominal, so its density cannot come from its body.
+    // Under the water's 1000 it floats, over it sinks.
+    float float_kg_m3[10] = {600.0f, 550.0f, 1060.0f, 250.0f, 1060.0f, 1900.0f, 250.0f, 2600.0f, 2600.0f, 2600.0f};
+};
+
+// What floats (items.json `buoyancy`, ADR-026 phase 0): the sea every
+// dynamic body is buoyed in (PhysicsWorld::Buoyancy). Felled wood floats by
+// its own 650 kg/m^3 (physics_world.cpp's kWood); drops by `drops.float_kg_m3`.
+struct BuoyancyTuning {
+    float water_kg_m3 = 1000.0f;
+    float linear_drag = 0.5f;
+    float angular_drag = 0.05f;
+    float carcass_kg_m3 = 980.0f;   // a dead creature's ragdoll: floats low
 };
 
 struct StartItem {
@@ -344,6 +360,7 @@ public:
     StealthTuning stealth;          // the `stealth` block: the player as heard and seen
     LogTuning logs;                 // the `logs` block: felled trees, and the wood in them
     DropTuning drops;               // the `drops` block: items lying on the ground
+    BuoyancyTuning buoyancy;        // the `buoyancy` block: what floats
     float day_length_s = 1800.0f;   // real seconds of play for 24 game hours
     // The hour a FRESH game starts at, and deliberately not --time's default
     // of 14, which every headless mode takes and which every measured view,
