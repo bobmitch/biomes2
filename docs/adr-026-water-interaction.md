@@ -617,6 +617,48 @@ The foam half of phase 2 arrived early, as 1b's white water. What was left:
   taken out (the water as a body floats on it). `--no-wake-physics` is the
   A/B.
 
+## Phase 5, as built (2026-12-20): the far wake
+
+- **A hull lays a TRACK** (`FarWakes`, far_wakes.h): every `Wakes::Source`
+  marked `hull` -- a raft today, an NPC boat later -- drops a crumb every 4 m
+  (where, when, how fast), kept `far_age_s` (90 s), 64 at most; the four
+  tracks nearest the camera are drawn.
+- **Its wake is CLOSED FORM** (far_wake.h, C++ and HLSL alike): a point of
+  the sea takes its nearest point on the track, x behind and y aside, and
+  the Kelvin wake there is stationary phase's -- the transverse and divergent
+  systems at k0 sec^2 psi, each weighted by the hull's footprint at its
+  wavenumber, damped by its age as the solver damps it, cut where the
+  coarse window's band cuts, and only where the hull had been far enough
+  back to make it (its energy runs at half its speed). The slick lane the
+  same, spreading and fading as the solver's.
+- **Three numbers stationary phase cannot give were FITTED TO THE SOLVER**,
+  at two speeds (`tools/profile/far_wake_fit.py` on `--wake-test`'s dumps):
+  the arms stand inside Kelvin's 19.5 degrees and closer the faster the hull
+  goes for its length (y drawn 1 + 0.3 Fr times as far aside: Rabaud &
+  Moisy's narrowing), the cusp's 1 / sqrt(|g''|) capped at 0.65, faded over
+  0.065 past it. Then ONE gain, `far_gain` 0.19, matches both speeds (0.190
+  and 0.182 fitted), and `far_slick` 1.18 the lane.
+- **Measured** 14-46 m behind a 3 m hull, the far wake against the solver's
+  own field: correlation **0.80** at 2.5 m/s and **0.57** at 3.7 m/s -- the
+  same waves, not just alike in size; the centre line alone is 0.99. The
+  slick 0.999 at both. Two sign errors in the first version (a pressure
+  presses DOWN; stationary phase's quarter turn) read as a correlation of
+  -0.15 and then a wake a quarter wave ahead, and the dump found each.
+- **Per TEXEL, not per pixel**: walking 64 crumbs per sea pixel, in the
+  vertex and pixel shaders, cost +2.3 ms at 4K. A compute pass
+  (`far_wakes.hlsl`) writes it once into a 512^2 texture of 1 m texels round
+  the camera, already faded where the solver's window draws, and the sea
+  samples that (t12): **+0.016 ms at 4K**, +0.007 at 720p, and nothing at
+  all with no track.
+- **What it shows, honestly: little, for a raft.** 100 m behind a raft its
+  waves are millimetres (Kelvin's 1 / sqrt(r), and 40 s of damping) and its
+  slick has spread to a quarter strength over a lane metres wide; from above
+  in a breeze the far wake moves ~2,400 pixels of a 720p frame. It carries
+  the wake on where it would otherwise stop at the window's edge, and it is
+  there for bigger hulls -- an NPC boat is a `hull` source and nothing more.
+  `far_gain` is the dial if a raft's should read further than physics says.
+  `--no-far-wakes` is the A/B.
+
 ## How it is measured (the guard, in this engine's style)
 
 `--wake-test`, headless, on calm water: drive a raft (or a scripted pressure

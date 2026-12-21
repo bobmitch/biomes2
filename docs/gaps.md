@@ -312,6 +312,13 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   dent. Physics floats on the field two frames old. Only the coarse window is
   read, so a swimmer's sub-metre ripples move nothing. The first frames of a
   body in the water ride the sea alone. Not played. [ADR-026]
+- **The far wake (ADR-026 phase 5)** is barely visible behind a raft:
+  millimetre waves and a diluted slick 100 m back, which is the solver's own
+  physics carried on. Only four tracks are drawn and only within 256 m of
+  the camera; a track's curve is followed by the nearest-point trick, so a
+  hard turn's inside folds; the fit is to one hull's shape at two speeds; no
+  depth (shallows), and physics floats nothing on it. There are no NPC
+  boats to use it yet. [ADR-026]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

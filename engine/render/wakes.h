@@ -51,6 +51,9 @@ public:
         // WHO pressed (phase 4), never uploaded: physics reads the field back
         // and must not float a body on its OWN dent (WakePhysics in main.cpp).
         uint64_t owner = 0;
+        // A HULL (phase 5): it lays a track, and its wake is drawn past the
+        // window along it (far_wakes.h). `owner` names the track.
+        bool hull = false;
     };
 
     // The numbers (archetypes.json `wakes`).
@@ -83,6 +86,12 @@ public:
         float split_m = 1.0f;
         float fine_sponge_m = 1.5f;
         float fine_damp_short = 0.0002f;
+        // The FAR wake (phase 5, far_wake.h): its gain against the solver's
+        // wake where they meet, the slick lane's strength there, and how long
+        // a track is kept.
+        float far_gain = 0.19f;
+        float far_slick = 1.18f;
+        float far_age_s = 90.0f;
         // THE TURBULENCE (the solver's): how long each kind lasts, how fast
         // it spreads, and how much a hull stirs in.
         float white_s = 3.0f;

@@ -81,6 +81,7 @@ cbuffer WaterConstants : register(b0) {
     float4 wake_q;        // ... how they are seen: slope gain, crest tint, slick, white water
     float4 wake_r;        // ... bubbles (the milky lane), caustics
     float4 wake_f;        // the FINE wakes (phase 3): the window's middle x, z, 1 / extent; w on
+    float4 far_w;         // the FAR wakes' texture (phase 5): corner x, z, 1 / extent; w on
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -113,7 +114,11 @@ Texture3D<float2> g_haze_shadow : register(t9);
 Texture2DArray<float4> g_wake : register(t10);   // [0] h, dh/dx, dh/dz; [1] white water, slick
 // The FINE wakes (phase 3): the same, 4 cm texels round the player (20 m),
 // every wave under a metre -- the coarse window carries none of them.
-Texture2DArray<float4> g_wake_fine : register(t11);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
+Texture2DArray<float4> g_wake_fine : register(t11);
+// The FAR wakes (phase 5, far_wakes.hlsl): every hull's Kelvin wake in
+// closed form along its track, past the window: (h, dh/dx, dh/dz, slick),
+// 1 m texels over 512 m round the camera, already faded where the window is.
+Texture2D<float4> g_far_tex : register(t12);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
 #define HAZE_TERRAIN_SHADOW
 float sea_terrain_shadow(float3 world) {
     if (haze_far.w < 0.5f) return 1.0f;
@@ -144,10 +149,22 @@ float wake_fade(float2 xz) {
     const float2 d = abs(xz - wake_p.yz);
     return saturate((0.5f / wake_p.x - 10.0f - max(d.x, d.y)) / 6.0f);
 }
+// ... and past it, the far wake along each hull's track (phase 5), taking
+// over as the window fades: the two meet where both are drawn by halves.
+float4 far_wake_at(float2 xz) {
+    if (far_w.w <= 0.0f) return float4(0, 0, 0, 0);
+    const float2 uv = (xz - far_w.xy) * far_w.z;
+    // Faded over the texture's last 4% (20 m): past it, no far wake.
+    const float2 e = min(uv, 1.0f - uv);
+    const float fade = saturate(min(e.x, e.y) * 25.0f);
+    if (fade <= 0.0f) return float4(0, 0, 0, 0);
+    return g_far_tex.SampleLevel(g_wrap, uv, 0) * fade;
+}
 float4 wake_at(float2 xz) {
+    const float4 far = float4(far_wake_at(xz).xyz, 0.0f);
     const float f = wake_fade(xz);
-    if (f <= 0.0f) return float4(0, 0, 0, 0);
-    return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 0.0f), 0) * f;
+    if (f <= 0.0f) return far;
+    return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 0.0f), 0) * f + far;
 }
 // ... and the fine window's (h, dh/dx, dh/dz), faded before its 1.5 m of
 // sponge. Shading only: the grid is ~0.3 m at the camera and cannot carry
@@ -161,9 +178,10 @@ float4 wake_fine_at(float2 xz) {
 }
 // ... and the turbulence there: white water, the slick.
 float2 wake_turb(float2 xz) {
+    const float sl = far_wake_at(xz).w;
     const float f = wake_fade(xz);
-    if (f <= 0.0f) return float2(0, 0);
-    return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 1.0f), 0).xy * f;
+    if (f <= 0.0f) return float2(0, sl);
+    return g_wake.SampleLevel(g_wrap, float3(xz * wake_p.x, 1.0f), 0).xy * f + float2(0, sl);
 }
 
 WwSea frame_sea() {

@@ -2132,6 +2132,7 @@ void wake_sources_frame(float dt) {
         s.across = 0.5f * (hi[0] - lo[0]);
         s.pressure_m = T.hull_pressure * g_rafts.def(r).vessel.draft_m;
         s.owner = engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveRaft, r.id);
+        s.hull = true;   // it lays a track: its wake goes on past the window (phase 5)
         const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
         s.stir = stir_rate(sp, s.along, 1.0f);
         g_wake_sources.push_back(s);
@@ -22969,6 +22970,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_renderer.set_wake_tuning(wt);
         }
         if (cl.find("--no-caustics") != std::string::npos) g_renderer.set_caustics(false);
+        // --no-far-wakes: no wake drawn past the window (phase 5).
+        if (cl.find("--no-far-wakes") != std::string::npos) g_renderer.set_far_wakes(false);
         // --no-fine-wakes: the coarse window carries the whole spectrum again
         // (no band split), as phases 1 and 2 had it.
         if (cl.find("--no-fine-wakes") != std::string::npos) {
@@ -39657,6 +39660,170 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     check(ring > 0.002f, fmt("a splash in knee-deep water makes rings (%.4f m 1.5-3 m out after 1.5 s)", ring));
                     g_camera = keep;
                 }
+            }
+            // PHASE 5: THE FAR WAKE (far_wake.h) against the solver, where both
+            // reach. A hull runs straight through the window; behind it the
+            // solver's field and the closed-form wake must be the SAME WAVES
+            // -- correlated, not just alike in size -- and the gain that
+            // matches them is printed (archetypes.json `far_gain`). Two speeds,
+            // so the fit is not one speed's. A slick lane the same.
+            {
+                engine::Camera keep = g_camera;
+                g_camera.x = wx; g_camera.y = sea + 60.0f; g_camera.z = wz;
+                const float speeds[2] = {2.5f, 3.7f};
+                const float runs[2] = {40.0f, 30.0f};
+                for (int sv = 0; sv < 2; ++sv) {
+                    const float Us = speeds[sv];
+                    W.reset();
+                    g_renderer.far_wakes().clear();
+                    for (int i = 0; i < 10; ++i) frame(nullptr);
+                    engine::Wakes::Source hs = hull;
+                    hs.owner = 0x5151ull;
+                    hs.hull = true;
+                    hs.stir = engine::Wakes::stir_rate(W.tuning(), Us, hs.along, 1.0f);
+                    const double t0 = t;
+                    const float x0 = wx + 0.5f * Us * runs[sv];
+                    while (t - t0 < double(runs[sv])) {
+                        hs.x = x0 - Us * float(t - t0);
+                        hs.z = wz;
+                        frame(&hs);
+                    }
+                    const float hx = hs.x;
+                    std::vector<fw_float4> buf;
+                    engine::FarWakes::Params fp = g_renderer.far_wake_params();
+                    fp.gain = 1.0f;
+                    fp.slick = 1.0f;
+                    g_renderer.far_wakes().pack(buf, fp, wx, wz);
+                    std::vector<float> field;
+                    const bool rd = read(field);
+                    check(rd, "the field read back for the far wake");
+                    if (FILE* fd = std::fopen(sv == 0 ? "build/far_dump.txt" : "build/far_dump2.txt", "w")) {
+                            for (float by = -16.0f; by <= 16.0f; by += 0.25f)
+                                for (float bx = 4.0f; bx <= 60.0f; bx += 0.25f) {
+                                    float dx, dz, sl;
+                                    const float hf = fw_far(hx + bx, wz + by, dx, dz, sl, buf.data());
+                                    std::fprintf(fd, "%.2f %.2f %.5f %.5f\n", bx, by, W.height_from(field, hx + bx, wz + by), hf);
+                                }
+                            std::fclose(fd);
+                        }
+                    double shh = 0, sff = 0, shf = 0, tss = 0, tsf = 0, tff = 0;
+                    int n = 0;
+                    for (float bx = 14.0f; bx <= 46.0f; bx += 0.25f)
+                        for (float by = -14.0f; by <= 14.0f; by += 0.25f) {
+                            const float x = hx + bx, z = wz + by;
+                            float dx, dz, sl;
+                            const float hf = fw_far(x, z, dx, dz, sl, buf.data());
+                            const float hsv = W.height_from(field, x, z);
+                            shh += double(hsv) * hsv; sff += double(hf) * hf; shf += double(hsv) * hf;
+                            const float ts = W.channel_from(turb, x, z, 1);
+                            tss += double(ts) * ts; tsf += double(ts) * sl; tff += double(sl) * sl;
+                            ++n;
+                        }
+                    const double corr = shf / std::sqrt((std::max)(shh * sff, 1e-30));
+                    const double gain = shf / (std::max)(sff, 1e-30);
+                    const double scorr = tsf / std::sqrt((std::max)(tss * tff, 1e-30));
+                    const double sgain = tsf / (std::max)(tff, 1e-30);
+                    std::fprintf(f, "%sphase 5, the far wake against the solver 14-46 m behind a hull at %.1f m/s (%d points): "
+                                    "correlation %.3f, the gain that matches %.3f (shipping %.3f). The slick: correlation "
+                                    "%.3f, gain %.3f (shipping %.3f)\n",
+                                 sv == 0 ? "\n" : "", double(Us), n, corr, gain, double(W.tuning().far_gain), scorr, sgain,
+                                 double(W.tuning().far_slick));
+                    // The cusp is where the closed form is weakest (the solver's
+                    // arms are a finite hull's): 0.80 at 2.5 m/s, 0.57 at 3.7.
+                    check(corr > 0.5, fmt("the far wake is the solver's waves at %.1f m/s (correlation %.3f)", Us, corr));
+                    check(std::fabs(gain / double(W.tuning().far_gain) - 1.0) < 0.3,
+                          fmt("... at the solver's size (the gain that matches %.3f, shipping %.3f)", gain, W.tuning().far_gain));
+                    check(scorr > 0.6 && std::fabs(sgain / double(W.tuning().far_slick) - 1.0) < 0.35,
+                          fmt("the far slick is the solver's lane (correlation %.3f, gain %.3f)", scorr, sgain));
+                }
+                // THE PICTURE: a hull at 3.7 m/s (a raft at full sail) runs 200 m
+                // down the longest stretch of open water from here, the camera
+                // following it; then it looks back along the track from 30 m up,
+                // with the far wake and without (build/wake_far.bmp,
+                // wake_far_off.bmp). The window reaches 64 m from the camera:
+                // past it, the far wake is all there is.
+                {
+                    float best_len = 0.0f, dxb = 1.0f, dzb = 0.0f;
+                    for (int a = 0; a < 16; ++a) {
+                        const float ang = 6.2831853f * float(a) / 16.0f;
+                        const float ddx = std::sin(ang), ddz = std::cos(ang);
+                        float len = 0.0f;
+                        for (float s = 0.0f; s < 400.0f; s += 4.0f) {
+                            if (sea - wg.height(wx + ddx * s, wz + ddz * s) < 3.0f) break;
+                            len = s;
+                        }
+                        if (len > best_len) { best_len = len; dxb = ddx; dzb = ddz; }
+                    }
+                    const float run = (std::min)(best_len - 20.0f, 220.0f);
+                    std::fprintf(f, "phase 5's still: %.0f m of open water along (%.2f, %.2f)\n", run, dxb, dzb);
+                    if (run > 80.0f) {
+                        W.reset();
+                        g_renderer.far_wakes().clear();
+                        engine::Wakes::Source hs = hull;
+                        hs.owner = 0x5152ull;
+                        hs.hull = true;
+                        hs.heading[0] = dxb; hs.heading[1] = dzb;
+                        const float Us = 3.7f;
+                        hs.stir = engine::Wakes::stir_rate(W.tuning(), Us, hs.along, 1.0f);
+                        const double t0 = t;
+                        while (t - t0 < double(run / Us)) {
+                            const float s = Us * float(t - t0);
+                            hs.x = wx + dxb * s;
+                            hs.z = wz + dzb * s;
+                            g_camera.x = hs.x; g_camera.z = hs.z;   // the window follows
+                            frame(&hs);
+                        }
+                        // Ahead of the hull and to one side, looking back down the track.
+                        g_camera.x = hs.x + dxb * 12.0f - dzb * 14.0f;
+                        g_camera.z = hs.z + dzb * 12.0f + dxb * 14.0f;
+                        g_camera.y = sea + 30.0f;
+                        const float ax = (hs.x - dxb * 70.0f) - g_camera.x, az = (hs.z - dzb * 70.0f) - g_camera.z;
+                        g_camera.yaw = std::atan2(ax, az);
+                        g_camera.pitch = -0.30f;
+                        engine::ViewConstants vf = {};
+                        fill_view(g_camera, g_res_w, g_res_h, float(t), vf);
+                        std::string err2;
+                        check(g_renderer.capture(vf, "build/wake_far.bmp", err2), "build/wake_far.bmp " + err2);
+                        g_renderer.set_far_wakes(false);
+                        check(g_renderer.capture(vf, "build/wake_far_off.bmp", err2), "build/wake_far_off.bmp " + err2);
+                        g_renderer.set_far_wakes(true);
+                        // ... and straight down from 140 m over the middle of the
+                        // track (build/wake_far_top.bmp, _top_off.bmp).
+                        g_camera.x = hs.x - dxb * 0.5f * run;
+                        g_camera.z = hs.z - dzb * 0.5f * run;
+                        g_camera.y = sea + 140.0f;
+                        g_camera.yaw = std::atan2(dxb, dzb);
+                        g_camera.pitch = -1.5f;
+                        fill_view(g_camera, g_res_w, g_res_h, float(t), vf);
+                        check(g_renderer.capture(vf, "build/wake_far_top.bmp", err2), "build/wake_far_top.bmp " + err2);
+                        g_renderer.set_far_wakes(false);
+                        check(g_renderer.capture(vf, "build/wake_far_top_off.bmp", err2), "build/wake_far_top_off.bmp " + err2);
+                        g_renderer.set_far_wakes(true);
+                        // What it costs: frames with the sea filling the view over
+                        // the track, the far wake drawn and not, in alternating
+                        // blocks (the GPU-bound frame's wall time, vsync off).
+                        {
+                            double ms[2] = {0, 0};
+                            int cnt[2] = {0, 0};
+                            for (int blk = 0; blk < 6; ++blk) {
+                                const int on = blk & 1;
+                                g_renderer.set_far_wakes(on != 0);
+                                for (int i = 0; i < 20; ++i) frame(nullptr);
+                                g_renderer.flush();
+                                const auto c0 = std::chrono::steady_clock::now();
+                                for (int i = 0; i < 120; ++i) frame(nullptr);
+                                g_renderer.flush();
+                                ms[on] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+                                cnt[on] += 120;
+                            }
+                            g_renderer.set_far_wakes(true);
+                            std::fprintf(f, "phase 5's cost, %dx%d over the track: %.3f ms a frame with the far wake, %.3f without\n",
+                                         int(g_renderer.width()), int(g_renderer.height()), ms[1] / cnt[1], ms[0] / cnt[0]);
+                        }
+                    }
+                }
+                g_camera = keep;
+                g_renderer.far_wakes().clear();
             }
             // PHASE 4: THE DENT A STILL SOURCE HOLDS, against own_dent's model,
             // which physics takes back out (nothing floats on its own dent).

@@ -105,8 +105,9 @@ struct WaterConstants {
     float wake_q[4];       // ... how they are seen: slope gain, crest tint, slick, white water
     float wake_r[4];       // ... bubbles, caustics
     float wake_f[4];       // the FINE wakes (phase 3): the window's middle x, z, 1 / extent; w on
+    float far_w[4];        // the FAR wakes' texture (phase 5): corner x, z, 1 / extent; w on
 };
-static_assert(sizeof(WaterConstants) == 768, "WaterConstants must match water.hlsl");
+static_assert(sizeof(WaterConstants) == 784, "WaterConstants must match water.hlsl");
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -166,7 +167,8 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [+26, +27] the FINE wakes (ADR-026 phase 3): SRV, UAV -- t11 in
            // the sea's table, t34 in the terrain's (caustics).
            kWakeFineSrv = kFogOpenUav + 26, kWakeFineUav = kFogOpenUav + 27,
-           kHeapSlots = kFogOpenUav + 28;
+           kFarWakeSrv = kFogOpenUav + 28, kFarWakeUav = kFogOpenUav + 29,   // ADR-026 phase 5
+           kHeapSlots = kFogOpenUav + 30;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -827,10 +829,12 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // t9 the haze's terrain shadow (atmosphere.hlsl's u_hs).
         // t10 the wakes (ADR-026 phase 1, Wakes): read by the vertex shader
         // too, which is why the table and the wrap sampler are visible to all.
-        D3D12_DESCRIPTOR_RANGE wr[12] = {};
-        const UINT w_heap[12] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
-                                 kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv, Wakes::kSrvSlot, kWakeFineSrv};
-        for (UINT k = 0; k < 12; ++k) {
+        // t12 the FAR wakes' texture (phase 5, FarWakes).
+        D3D12_DESCRIPTOR_RANGE wr[13] = {};
+        const UINT w_heap[13] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
+                                 kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv, Wakes::kSrvSlot, kWakeFineSrv,
+                                 kFarWakeSrv};
+        for (UINT k = 0; k < 13; ++k) {
             wr[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             wr[k].NumDescriptors = 1;
             wr[k].BaseShaderRegister = k;
@@ -838,7 +842,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         }
         params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[12].DescriptorTable.NumDescriptorRanges = 12;
+        params[12].DescriptorTable.NumDescriptorRanges = 13;
         params[12].DescriptorTable.pDescriptorRanges = wr;
         D3D12_STATIC_SAMPLER_DESC ss[4] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2055,6 +2059,9 @@ bool Renderer::load_water_optics(const char* archetypes_path, std::string& error
             num("split_m", t.split_m);
             num("fine_sponge_m", t.fine_sponge_m);
             num("fine_damp_short", t.fine_damp_short);
+            num("far_gain", t.far_gain);
+            num("far_slick", t.far_slick);
+            num("far_age_s", t.far_age_s);
             if (t.damp_s <= 0.0f || t.damp_short < 0.0f || t.depth_m <= 0.0f || t.sponge_m < 1.0f || t.stroke_s <= 0.1f ||
                 t.sponge_m > 0.25f * float(Wakes::kN) * Wakes::kCoarseTexel || t.split_m < 4.0f * Wakes::kFineTexel ||
                 t.split_m < 4.0f * Wakes::kCoarseTexel || t.fine_sponge_m < 0.2f ||
@@ -2098,6 +2105,7 @@ bool Renderer::create_fog(std::string& error) {
         return false;
     set_wake_tuning(wakes_.tuning());
     wakes_.set_physics(true);   // the coarse window is what floats things (phase 4)
+    if (!far_wakes_.init(device_.Get(), srv_heap_.Get(), kFarWakeSrv, kFarWakeUav, error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(),
                       rw_, rh_, error)) return false;
@@ -5038,6 +5046,22 @@ bool Renderer::create_post_pipelines(std::string& error) {
 // The sea, onto the composited scene (water.hlsl). Entered with scene_ in
 // UNORDERED_ACCESS (the composite just wrote it) and depth_ readable; leaves
 // scene_ a RENDER_TARGET and depth_ readable, with the sea's own depth in it.
+FarWakes::Params Renderer::far_wake_params() const {
+    const Wakes::Tuning& t = wakes_.tuning();
+    FarWakes::Params p;
+    p.gain = t.far_gain;
+    p.slick = t.far_slick;
+    p.slick_s = t.slick_s;
+    p.spread = t.spread_m2_s;
+    p.damp0 = t.damp_s > 0.0f ? 1.0f / t.damp_s : 0.0f;
+    p.damp_short = t.damp_short;
+    // The coarse window's band: under the split with the fine window on, its
+    // Nyquist without.
+    p.kmax = t.fine ? 6.2831853f / t.split_m : 3.14159265f / Wakes::kCoarseTexel;
+    p.max_age_s = t.far_age_s;
+    return p;
+}
+
 void Renderer::record_water() {
     auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
         D3D12_RESOURCE_BARRIER rb = {};
@@ -5108,6 +5132,8 @@ void Renderer::record_water() {
             wakes_fine_.record(cmd_.Get(), UINT(frame_), world_.world_cb()->GetGPUVirtualAddress(), wbw);
             prof_.mark(cmd_.Get(), "sea: fine wakes");
         }
+        far_wakes_.record(cmd_.Get(), UINT(frame_));
+        prof_.mark(cmd_.Get(), "sea: far wakes");
     }
     cmd_->SetPipelineState(water_pso_.Get());
     cmd_->SetGraphicsRootSignature(water_root_.Get());
@@ -6076,6 +6102,17 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         const float fx = wake_focus_set_ ? wake_focus_[0] : view.cam_pos[0];
         const float fz = wake_focus_set_ ? wake_focus_[1] : view.cam_pos[2];
         wakes_fine_.update(fx, fz, dt, world_.params().sea_level, wake_sources_);
+        far_wakes_.update(dt, wake_sources_, wakes_.tuning().far_age_s);
+        float cover[3] = {0.0f, 0.0f, 0.0f};
+        if (wakes_.live()) {
+            float c[2];
+            wakes_.centre(c);
+            cover[0] = c[0];
+            cover[1] = c[1];
+            cover[2] = 1.0f / wakes_.extent();
+        }
+        far_wakes_.prepare(far_wake_params(), view.cam_pos[0], view.cam_pos[2], cover,
+                           far_wakes_on_ && wakes_.tuning().on);
         wake_sources_.clear();
         wake_focus_set_ = false;
     }
@@ -6737,6 +6774,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             wc.wake_f[2] = 1.0f / wakes_fine_.extent();
             wc.wake_f[3] = 1.0f;
         }
+        far_wakes_.window(wc.far_w);   // the far wakes' texture (phase 5)
         {
             // How they are seen -- and the caustics, which the wind's ripples
             // cast in shallows with no wake at all.

@@ -181,6 +181,16 @@ it through `PhysicsWorld::set_wave_fn` -- less each one's OWN dent
 footprint low-passed by the band's sharp cut, 5.7 mm worst of 10 cm). A
 body's pressure is its weight, eased over 1.5 s: by its draft, it pumped its
 own bob. `--float-test` phase 4; `--no-wake-physics` the A/B.
+**Phase 5 is built**: the FAR wake. A `Wakes::Source` marked `hull` (a raft;
+an NPC boat later) lays a track (`FarWakes`, a crumb every 4 m for 90 s), and
+past the window its Kelvin wake is drawn in closed form along it
+(`far_wake.h`, C++ and HLSL: stationary phase, the arms' narrowing, cusp and
+gain FITTED to the solver at two speeds, `tools/profile/far_wake_fit.py`;
+correlation 0.80 / 0.57, the slick 0.999), written per texel by a compute
+pass into a 512 m texture round the camera (+0.016 ms at 4K; per pixel it was
++2.3). For a raft it is millimetres 100 m back -- honest, and there for
+bigger hulls. `--no-far-wakes` is the A/B. `far` and `near` are Windows
+macros: not variable names.
 
 **ADR-024 (`docs/adr-024-upscaling.md`, 2026-12-19) is MOTION VECTORS and,
 to come, an UPSCALER** (AMD's FSR SDK 2.4.0 through the FFX API: FSR 4.1 on
