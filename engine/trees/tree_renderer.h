@@ -31,7 +31,8 @@ using Microsoft::WRL::ComPtr;
 
 struct TreeDrawSettings {
     float max_dist = 500.0f;    // the draw-distance slider
-    float lod0_dist = 45.0f;    // full mesh inside this
+    float lod0_dist = 60.0f;    // full mesh inside this (what the eye sees; casters below)
+    float cast_lod0 = 45.0f;    // ... and the most of it the shadow passes take
     float lod1_dist = 170.0f;   // simplified mesh inside this; impostors beyond
     float wind = 1.0f;          // a multiplier on the weather's sway
     // The weather (weather.h), set by the renderer every frame: direction x,

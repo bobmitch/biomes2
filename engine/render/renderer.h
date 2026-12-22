@@ -1515,7 +1515,7 @@ private:
     bool flash_suppress_ = false;   // a still's warm-up frames, before a forced strike
     bool lightning_on_ = true;      // --no-lightning
     bool hfog_on_ = true;
-    float hfog_scale_ = 1.0f;
+    float hfog_scale_ = 0.5f;
     void height_fog_constants(float out[3][4], bool on) const;
     uint32_t last_strike_id_ = 0xFFFFFFFFu;
     unsigned strikes_seen_ = 0, ground_strikes_seen_ = 0;
@@ -1647,7 +1647,7 @@ private:
     UINT64 post_query_freq_ = 0;
     bool   post_query_pending_[kFrameCount] = {};
     bool   fog_on_ = true, fog_hist_valid_ = false, fog_uploaded_ = false;
-    float  fog_density_ = 1.0f;
+    float  fog_density_ = 0.5f;   // the mist AND, times hfog_scale_, the height fog
     GroundLook ground_look_;
     RockLook rock_look_;
     UINT   fog_cur_ = 0;
