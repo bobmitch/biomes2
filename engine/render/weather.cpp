@@ -283,6 +283,22 @@ WeatherState Weather::at(double t) {
         w.sea_dir[0] = float(std::cos(hsum / wsum));
         w.sea_dir[1] = float(std::sin(hsum / wsum));
     }
+    // Aloft the heading comes round far more slowly. The clouds lean a
+    // kilometre and more along it, so taking a 40 s shift of the surface wind
+    // swung their tops over the land at 100 m/s and more.
+    {
+        const int n = 36;
+        const double tau = 240.0;
+        double wsum = 0.0, hsum = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const double back = 3.0 * tau * (double(i) + 0.5) / n;
+            const double wt = std::exp(-back / tau);
+            hsum += wt * heading_at(t - back);
+            wsum += wt;
+        }
+        w.aloft_dir[0] = float(std::cos(hsum / wsum));
+        w.aloft_dir[1] = float(std::sin(hsum / wsum));
+    }
     // The swell: a storm's worth averaged over a much longer window, from a
     // heading of its own that wanders slowly.
     {

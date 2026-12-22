@@ -53,7 +53,7 @@ struct TreeFrame {
     float bake_up[3];    float shadow_pass;
     float wind_v[4];
     float wind_drift[2];
-    UINT  od_size[2];   // the overdraw counter's width and height; 0 off
+    UINT  od_size[2];   // the overdraw counter's width and height, 0 off; in a shadow pass the texel grid's place (TreeShadowInputs::grid)
     float depth_only;   // 1: the depth prepass's constants
     float leaf_mask_on; // 1: leaves from the baked masks (leaf_mask.hlsl)
     float needle_normals; // how far a needle's roundness tilts the normal (0 off)
@@ -1128,6 +1128,8 @@ void TreeRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame, UIN
                 quad_first_, quad_base_, s);
     // 1 + the cascade: the cull and the caster shaders both read it.
     tf.shadow_pass = 1.0f + float(cascade);
+    tf.od_size[0] = in.grid[0];
+    tf.od_size[1] = in.grid[1];
     // BIOMES_TREE_SHADOW_PATH=1|2 draws cascade 0's trees the way cascade 1
     // (LOD 1, cards at their average coverage) or 2 (impostors) does, so a
     // coarse path's shadow can be judged against the real leaves' in one view.

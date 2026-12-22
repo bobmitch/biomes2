@@ -7097,11 +7097,9 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         g_torch_in_hand = torch;
         g_renderer.set_carried_torch(torch);
     }
-    // The sky's light is integrated over the hemisphere (~0.3 ms) whenever
-    // the hour moves; at 48x that would be every frame. In steps of 6 game
-    // seconds (0.025 degrees of sun, an eighth of a real second) it is one
-    // frame in eight.
-    g_renderer.set_time_of_day(float(std::floor(double(g_surv.hour()) * 600.0) / 600.0));
+    // Every frame: the renderer moves the sun with it and integrates the
+    // sky's light only as often as that shows (update_sky).
+    g_renderer.set_time_of_day(g_surv.hour());
     g_renderer.set_game_time(g_surv.game_seconds());
 }
 
@@ -7914,7 +7912,7 @@ void sleep_now() {
     g_surv.sleep_until(sleep_wake_seconds());
     const float rate = g_surv.clock_rate();
     if (rate > 0.0f) g_clock_skip += (g_surv.game_seconds() - before) / double(rate);
-    g_renderer.set_time_of_day(float(std::floor(double(g_surv.hour()) * 600.0) / 600.0));
+    g_renderer.set_time_of_day(g_surv.hour());
     g_renderer.set_game_time(g_surv.game_seconds());
     g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Milestone,
                          "You slept until morning", std::string(), false);
@@ -8562,6 +8560,8 @@ void register_tunables() {
           },
           [&](float v) { R.set_wet(v); });
     toggle("clouds", W, "Clouds", [&] { return R.clouds(); }, [&](bool b) { R.set_clouds(b); });
+    range("cloud_shadow_soft", W, "Cloud shadow softness", 0.0f, 150.0f, 5.0f, "m",
+          [&] { return R.cloud_shadow_soft(); }, [&](float v) { R.set_cloud_shadow_soft(v); });
     toggle("rain_drawn", W, "Rain drawn", [&] { return R.rain_on(); }, [&](bool b) { R.set_rain_on(b); });
     toggle("lightning", W, "Lightning", [&] { return R.lightning_on(); }, [&](bool b) { R.set_lightning(b); });
 
@@ -26448,6 +26448,55 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
                 g_renderer.set_capture_raw(false);
                 if (sl) std::fclose(sl);
+            }
+        }
+        {
+            // --cloud-flicker <seconds> [t0] [step_s] [keep] [drift]: the clouds'
+            // shadow as the game runs it -- the frame clock at 60 Hz from
+            // `t0` and the hour at the day's own rate, moved in `step_s` game
+            // seconds (0, the default: every frame, as play does; 6 as it did) -- with the
+            // camera still. <shot>.flicker.txt: every frame, the hour and the
+            // beam's share at 49 ground points 60 m apart round the camera.
+            // `keep` also writes that many frames from the start as
+            // <shot>.f000.bmp onward. `drift` moves the camera sideways, m/s: a
+            // crawl is enough to walk the shadow maps across their texels.
+            const std::string cl = cmdline ? cmdline : "";
+            const size_t cf = cl.find("--cloud-flicker ");
+            if (ok && cf != std::string::npos) {
+                float secs = 10.0f, t0 = 0.0f, step = 0.0f;
+                float drift = 0.0f;
+                int keep = 0;
+                std::sscanf(cl.c_str() + cf + 16, "%f %f %f %d %f", &secs, &t0, &step, &keep, &drift);
+                const double rate = 86400.0 / (30.0 * 60.0);   // items.json's day of 30 minutes
+                const double h0 = double(g_renderer.time_of_day());
+                FILE* ff = std::fopen((shot_path + ".flicker.txt").c_str(), "w");
+                g_renderer.set_capture_raw(true);
+                g_renderer.set_post_dt_override(1.0f / 60.0f);
+                const int n = int(secs * 60.0f), warm = 60;
+                for (int i = -warm; i < n && ok; ++i) {
+                    const double ts = double(i) / 60.0;
+                    const double gs = h0 * 3600.0 + ts * rate;
+                    g_renderer.set_time_of_day(step <= 0.0f ? float(gs / 3600.0)
+                                                            : float(std::floor(gs / step) * step / 3600.0));
+                    g_camera.x += std::cos(g_camera.yaw) * drift / 60.0f;
+                    g_camera.z -= std::sin(g_camera.yaw) * drift / 60.0f;
+                    fill_view(g_camera, g_res_w, g_res_h, float(double(t0) + ts), v);
+                    if (i < -2) { g_renderer.step_offscreen(v); continue; }
+                    char fn[16] = ".frame.bmp";
+                    if (i >= 0 && i < keep) std::snprintf(fn, sizeof fn, ".f%03d.bmp", i);
+                    ok = g_renderer.capture(v, (shot_path + fn).c_str(), error);
+                    if (!ff || i < 0) continue;
+                    std::fprintf(ff, "%.5f %.6f", double(t0) + ts, g_renderer.time_of_day());
+                    for (int k = 0; k < 49; ++k) {
+                        float q[3] = {g_camera.x + float(k % 7 - 3) * 60.0f, 0.0f, g_camera.z + float(k / 7 - 3) * 60.0f};
+                        q[1] = (std::max)(0.0f, g_renderer.world().height(q[0], q[2]));
+                        std::fprintf(ff, " %.4f", g_renderer.cloud_beam_at(q));
+                    }
+                    std::fprintf(ff, "\n");
+                }
+                if (ff) std::fclose(ff);
+                g_renderer.set_capture_raw(false);
+                g_renderer.set_post_dt_override(-1.0f);
             }
         }
         {

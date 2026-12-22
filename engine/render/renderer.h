@@ -294,7 +294,9 @@ public:
     void  set_ssr(bool on) { ssr_on_ = on; }
     bool  ssr() const { return ssr_on_; }
     // The RT scene's trees lean with their meshes (tree_sway.h); off for A/B.
-    void  set_clouds(bool on) { clouds_on_ = on; }
+    float cloud_shadow_soft() const { return clouds_.settings().shadow_soft; }
+    void set_cloud_shadow_soft(float m) { clouds_.set_shadow_soft(m); }
+    void set_clouds(bool on) { clouds_on_ = on; }
     bool  clouds() const { return clouds_on_; }
     const Clouds& cloud_layer() const { return clouds_; }
     // Rain (ADR-005 C3): from the clouds' precipitation, or fixed with
@@ -1149,6 +1151,10 @@ public:
         float pct[5] = {0, 0, 0, 0, 0};   // the map's 10th, 25th, 50th, 75th, 90th percentiles
     };
     const CloudShadowReport& last_cloud_shadow() const { return cloud_shadow_report_; }
+    // The share of the key light's beam the clouds let through to `p`, out of
+    // the map the last capture() read back: cloud_shadow_at (cloud_shadow.hlsli)
+    // on the CPU, for --cloud-flicker. 1 with no map.
+    float cloud_beam_at(const float p[3]) const;
 
     ID3D12Device*       device() const { return device_.Get(); }
     ID3D12CommandQueue* queue() const { return queue_.Get(); }
@@ -1402,6 +1408,7 @@ private:
         float planes[6][4];
         float right[3], up[3];
         float texel, depth_range;
+        unsigned grid[2];   // the map's place in whole texels from shadow_pin_, mod 4096 (TreeShadowInputs::grid)
     };
     bool create_shadow_resources(std::string& error);
     bool create_shadow_map(std::string& error);
@@ -1409,6 +1416,7 @@ private:
     // drawn with).
     void compute_cascades(const ViewConstants& view, const bool due[]);
     bool cascade_valid_[4] = {false, false, false, false};
+    float shadow_pin_[3] = {1.0e9f, 0.0f, 0.0f};   // the world point the cascades' texel grids are pinned to
     // Which cascades are redrawn this frame: 0 every frame, 1 every second,
     // 2 and 3 every fourth, interleaved -- two a frame, not four.
     void cascades_due(bool due[]) const;
@@ -1573,6 +1581,7 @@ private:
     SkyFrame sky_frame_;
     float    time_hours_ = 14.0f;
     float    sky_hours_ = -1.0f, sky_cam_y_ = -1.0e9f;   // what sky_frame_ was evaluated for
+    float    sky_from_[5][3] = {}, sky_to_[5][3] = {};   // its ambient terms, eased between evaluations (update_sky)
     // Volumetric mist (ADR-004 L4).
     bool create_fog(std::string& error);
     bool create_fog_pipelines(std::string& error);
@@ -1747,6 +1756,7 @@ private:
     ExposureReport exposure_report_;
     SkyCheck sky_check_;
     CloudShadowReport cloud_shadow_report_;
+    std::vector<float> cloud_map_;   // the last capture's cloud-shadow map, row by row
     TreeField        tree_field_;
     RockField        rock_field_;
     RockRenderer     rocks_;

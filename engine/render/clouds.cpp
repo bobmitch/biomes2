@@ -10,7 +10,7 @@
 namespace engine {
 
 namespace {
-// Matches cbuffer CloudConstants in clouds.hlsl: 288 bytes.
+// Matches cbuffer CloudConstants in clouds.hlsl.
 struct CloudConstants {
     float inv_view_proj[16];
     float prev_view_proj[16];
@@ -26,8 +26,11 @@ struct CloudConstants {
     unsigned prev_index;  float haze_km;       float detail_amount; float pad0;
     float shadow_map[4];
     float flash[4];
+    float shadow_hist[4];
+    float shadow_axis[4];
+    float shadow_blur_w[4];
 };
-static_assert(sizeof(CloudConstants) == 320, "CloudConstants must match clouds.hlsl");
+static_assert(sizeof(CloudConstants) == 368, "CloudConstants must match clouds.hlsl");
 
 const char* kCloudShader = "engine/render/shaders/clouds.hlsl";
 const UINT kWeatherSize = 512;
@@ -57,6 +60,7 @@ bool Clouds::load(const char* archetypes_path, std::string& error) {
         if (c.has("haze_km")) s.haze_km = float(c.number("haze_km"));
         if (c.has("detail_amount")) s.detail_amount = float(c.number("detail_amount"));
         if (c.has("drift_factor")) s.drift_factor = float(c.number("drift_factor"));
+        if (c.has("shadow_soft")) s.shadow_soft = float(c.number("shadow_soft"));
     } catch (const std::exception& e) {
         error = std::string("archetypes.json clouds: ") + e.what();
         return false;
@@ -122,17 +126,24 @@ void view3d(ID3D12Device* dev, ID3D12Resource* r, DXGI_FORMAT fmt, UINT depth, D
 }  // namespace
 
 bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resource* transmittance,
-                  ID3D12Resource* sky_view, UINT width, UINT height, std::string& error) {
+                  ID3D12Resource* sky_view, UINT work_slot, UINT width, UINT height, std::string& error) {
     ready_ = false;
     dev_ = device;
     heap_ = heap;
+    work_ = work_slot;
     inc_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     const DXGI_FORMAT rgba8 = DXGI_FORMAT_R8G8B8A8_UNORM, f16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
     if (!make_tex(device, base_, D3D12_RESOURCE_DIMENSION_TEXTURE3D, 128, 128, 128, rgba8, kUav) ||
         !make_tex(device, detail_, D3D12_RESOURCE_DIMENSION_TEXTURE3D, 32, 32, 32, rgba8, kUav) ||
         !make_tex(device, weather_, D3D12_RESOURCE_DIMENSION_TEXTURE2D, kWeatherSize, kWeatherSize, 1, f16, kUav) ||
         !make_tex(device, shadow_, D3D12_RESOURCE_DIMENSION_TEXTURE2D, kShadowSize, kShadowSize, 1,
-                  DXGI_FORMAT_R16_FLOAT, kUav)) {
+                  DXGI_FORMAT_R16_FLOAT, kUav) ||
+        !make_tex(device, tau_[0], D3D12_RESOURCE_DIMENSION_TEXTURE2D, kShadowSize, kShadowSize, 1,
+                  DXGI_FORMAT_R16_FLOAT, kNps) ||
+        !make_tex(device, tau_[1], D3D12_RESOURCE_DIMENSION_TEXTURE2D, kShadowSize, kShadowSize, 1,
+                  DXGI_FORMAT_R16_FLOAT, kNps) ||
+        !make_tex(device, shadow_tmp_, D3D12_RESOURCE_DIMENSION_TEXTURE2D, kShadowSize, kShadowSize, 1,
+                  DXGI_FORMAT_R16_FLOAT, kNps)) {
         error = "cloud volumes";
         return false;
     }
@@ -141,6 +152,11 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
     view3d(device, detail_.Get(), rgba8, 32, cpu(kSrvBase + 1), cpu(kUavBase + 1));
     view2d(device, weather_.Get(), f16, cpu(kSrvBase + 2), cpu(kUavBase + 2));
     view2d(device, shadow_.Get(), DXGI_FORMAT_R16_FLOAT, cpu(kShadowSrv), cpu(kShadowUav));
+    {
+        ID3D12Resource* r[3] = {tau_[0].Get(), tau_[1].Get(), shadow_tmp_.Get()};
+        for (UINT k = 0; k < 3; ++k) view2d(device, r[k], DXGI_FORMAT_R16_FLOAT, cpu(work_ + k), cpu(work_ + 3 + k));
+    }
+    shadow_n_ = 0;
     shadow_readable_ = false;
     device->CreateShaderResourceView(transmittance, nullptr, cpu(kSrvBase + 3));
     device->CreateShaderResourceView(sky_view, nullptr, cpu(kSrvBase + 4));
@@ -163,12 +179,18 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
         cb_[f]->Map(0, nullptr, &cb_cpu_[f]);
     }
     {
-        D3D12_DESCRIPTOR_RANGE rs = {}, ru = {};
+        D3D12_DESCRIPTOR_RANGE rs = {}, ru = {}, ws = {}, wu = {};
         rs.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         rs.NumDescriptors = 11;
         ru.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ru.NumDescriptors = 12;   // u0..u10, then u11 the shadow map (kShadowUav)
-        D3D12_ROOT_PARAMETER p[3] = {};
+        ws.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;   // the shadow map's working textures
+        ws.NumDescriptors = 3;
+        ws.BaseShaderRegister = 11;
+        wu.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        wu.NumDescriptors = 3;
+        wu.BaseShaderRegister = 12;
+        D3D12_ROOT_PARAMETER p[5] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -176,7 +198,13 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[2].DescriptorTable.NumDescriptorRanges = 1;
         p[2].DescriptorTable.pDescriptorRanges = &ru;
-        for (int k = 0; k < 3; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[3].DescriptorTable.NumDescriptorRanges = 1;
+        p[3].DescriptorTable.pDescriptorRanges = &ws;
+        p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[4].DescriptorTable.NumDescriptorRanges = 1;
+        p[4].DescriptorTable.pDescriptorRanges = &wu;
+        for (int k = 0; k < 5; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss[3] = {};
         for (int k = 0; k < 3; ++k) {
             ss[k].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -188,7 +216,7 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
         }
         ss[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;   // the sky-view table wraps in azimuth
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 3;
+        rsd.NumParameters = 5;
         rsd.pParameters = p;
         rsd.NumStaticSamplers = 3;
         rsd.pStaticSamplers = ss;
@@ -199,10 +227,11 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
             return false;
         }
     }
-    const char* entries[6] = {"cs_noise_base", "cs_noise_detail", "cs_weather", "cs_march", "cs_temporal", "cs_shadow"};
-    ComPtr<ID3D12PipelineState>* psos[6] = {&base_pso_, &detail_pso_, &weather_pso_, &march_pso_, &temporal_pso_,
-                                            &shadow_pso_};
-    for (int k = 0; k < 6; ++k) {
+    const char* entries[8] = {"cs_noise_base", "cs_noise_detail", "cs_weather", "cs_march", "cs_temporal", "cs_shadow",
+                              "cs_shadow_along", "cs_shadow_across"};
+    ComPtr<ID3D12PipelineState>* psos[8] = {&base_pso_, &detail_pso_, &weather_pso_, &march_pso_, &temporal_pso_,
+                                            &shadow_pso_, &along_pso_, &across_pso_};
+    for (int k = 0; k < 8; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader(kCloudShader, entries[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -247,6 +276,7 @@ bool Clouds::make_targets(std::string& error) {
     view2d(dev_, out_dist_.Get(), r16, cpu(kOutSrv + 1), cpu(kUavBase + 10));
     out_readable_ = false;
     frames_ = 0;
+    shadow_n_ = 0;
     prev_ = 0;
     return true;
 }
@@ -310,19 +340,54 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
     for (int k = 0; k < 4; ++k) c.flash[k] = f.flash[k];
     c.pad0 = std::getenv("BIOMES_CLOUDS_DBG") ? float(std::atoi(std::getenv("BIOMES_CLOUDS_DBG"))) : 0.0f;
     // The shadow map follows the camera's point in the cloud-base plane, in
-    // whole texels so the shadows do not crawl as it moves.
+    // whole texels of the CLOUDS' frame: the grid drifts with them, so an edge
+    // stays on its texels and last frame's map is this one shifted by a whole
+    // number (clouds.hlsl cs_shadow).
     {
-        const float ly = f.key_dir[1] > 0.03f ? f.key_dir[1] : 0.03f;
+        const float ly = f.key_dir[1] > kMinLightY ? f.key_dir[1] : kMinLightY;
         const float lift = settings_.base_alt - f.cam_pos[1];
-        const float tex = 2.0f * kShadowExtent / float(kShadowSize);
+        const double tex = 2.0 * double(kShadowExtent) / double(kShadowSize);
+        long long shift[2];
         for (int k = 0; k < 2; ++k) {
-            const float q = f.cam_pos[k * 2] + f.key_dir[k * 2] / ly * lift;
-            shadow_c_[k] = std::floor(q / tex) * tex;
+            const double q = double(f.cam_pos[k * 2]) + double(f.key_dir[k * 2] / ly * lift);
+            const long long i = (long long)std::floor((q - double(c.drift[k])) / tex);
+            shift[k] = i - shadow_k_[k];
+            shadow_k_[k] = i;
+            shadow_c_[k] = float(double(c.drift[k]) + double(i) * tex);
         }
         c.shadow_map[0] = shadow_c_[0];
         c.shadow_map[1] = shadow_c_[1];
         c.shadow_map[2] = kShadowExtent;
         c.shadow_map[3] = float(kShadowSize);
+        // The history starts over where it would tell of another sky: the
+        // light turned by a degree in a frame or passed from sun to moon, the
+        // weather set to something else. A plain mean until it holds ten.
+        const float turn = f.key_dir[0] * shadow_key_[0] + f.key_dir[1] * shadow_key_[1] + f.key_dir[2] * shadow_key_[2];
+        const bool peak = c.pad0 > 3.5f && c.pad0 < 4.5f;
+        if (turn < 0.99985f || std::fabs(s - shadow_storm_) > 0.02f || peak) shadow_n_ = 0;
+        for (int k = 0; k < 3; ++k) shadow_key_[k] = f.key_dir[k];
+        shadow_storm_ = s;
+        const long long lim = kShadowSize;
+        for (int k = 0; k < 2; ++k) {
+            if (shift[k] > lim || shift[k] < -lim) { shadow_n_ = 0; shift[k] = 0; }
+            c.shadow_hist[k] = float(shift[k]);
+        }
+        const float share = 1.0f / float(shadow_n_ + 1u);
+        c.shadow_hist[2] = share > 0.1f ? share : 0.1f;
+        c.shadow_hist[3] = float(frames_ % 1024u);
+        ++shadow_n_;
+        // The sun's disc (0.53 degrees; its standard deviation a quarter of
+        // that) from the middle of the layer down to the ground.
+        const float hl = std::sqrt(f.key_dir[0] * f.key_dir[0] + f.key_dir[2] * f.key_dir[2]);
+        c.shadow_axis[0] = hl > 1e-4f ? f.key_dir[0] / hl : 1.0f;
+        c.shadow_axis[1] = hl > 1e-4f ? f.key_dir[2] / hl : 0.0f;
+        const float top = type_ < 0.5f ? 400.0f + 2800.0f * type_ : 1800.0f + 12400.0f * (type_ - 0.5f);
+        const float disc = 0.00233f * (settings_.base_alt + 0.3f * top) / ly;
+        const float along = disc / ly < 300.0f ? disc / ly : 300.0f;
+        const float soft2 = settings_.shadow_soft * settings_.shadow_soft;
+        c.shadow_blur_w[0] = peak ? 0.0f : std::sqrt(soft2 + along * along);
+        c.shadow_blur_w[1] = peak ? 0.0f : std::sqrt(soft2 + disc * disc);
+        c.shadow_blur_w[2] = (frames_ & 1u) ? 0.0f : 1.0f;
     }
     std::memcpy(cb_cpu_[frame & 1u], &c, sizeof c);
 
@@ -330,6 +395,8 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
     cmd->SetComputeRootConstantBufferView(0, cb_[frame & 1u]->GetGPUVirtualAddress());
     cmd->SetComputeRootDescriptorTable(1, gpu(kSrvBase));
     cmd->SetComputeRootDescriptorTable(2, gpu(kUavBase));
+    cmd->SetComputeRootDescriptorTable(3, gpu(work_));
+    cmd->SetComputeRootDescriptorTable(4, gpu(work_ + 3));
 
     if (!noise_done_) {
         cmd->SetPipelineState(base_pso_.Get());
@@ -346,8 +413,17 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
     cmd->Dispatch(kWeatherSize / 8, kWeatherSize / 8, 1);
     tr(weather_.Get(), kUav, kNps);
     // The cloud-shadow map, for the composite to darken the sun by.
-    if (shadow_readable_) tr(shadow_.Get(), kRead, kUav);
+    ID3D12Resource* tau = tau_[(frames_ & 1u) ? 1 : 0].Get();
+    tr(tau, kNps, kUav);
     cmd->SetPipelineState(shadow_pso_.Get());
+    cmd->Dispatch(kShadowSize / 8, kShadowSize / 8, 1);
+    tr(tau, kUav, kNps);
+    tr(shadow_tmp_.Get(), kNps, kUav);
+    cmd->SetPipelineState(along_pso_.Get());
+    cmd->Dispatch(kShadowSize / 8, kShadowSize / 8, 1);
+    tr(shadow_tmp_.Get(), kUav, kNps);
+    if (shadow_readable_) tr(shadow_.Get(), kRead, kUav);
+    cmd->SetPipelineState(across_pso_.Get());
     cmd->Dispatch(kShadowSize / 8, kShadowSize / 8, 1);
     tr(shadow_.Get(), kUav, kRead);
     shadow_readable_ = true;

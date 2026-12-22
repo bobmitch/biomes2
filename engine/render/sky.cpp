@@ -134,15 +134,11 @@ void Sky::sky_texel_dir(int x, int y, float alt_km, float out[3]) {
     put(out, atm_sky_dir((float(x) + 0.5f) / kAtmSkyW, (float(y) + 0.5f) / kAtmSkyH, kAtmGround + alt_km));
 }
 
-SkyFrame Sky::evaluate(float hours, float cam_y) const {
-    SkyFrame f;
+bool Sky::turn(SkyFrame& f, float hours) const {
     f.hours = hours;
     light_dirs(hours, f.sun_dir, f.moon_dir);
-    std::memcpy(f.sun_lux_top, kSunTop, sizeof kSunTop);
-    std::memcpy(f.moon_lux_top, kMoonTop, sizeof kMoonTop);
     f.sun_elevation_deg = std::asin(atm_clamp(f.sun_dir[1], -1.0f, 1.0f)) / kDeg;
-    f.cam_alt_km = atm_max(cam_y, 0.0f) / 1000.0f + 0.002f;
-    if (!built()) return f;
+    if (!built()) return true;
     const float r = kAtmGround + f.cam_alt_km;
 
     // Each light at the ground, through the atmosphere and past the limb.
@@ -154,6 +150,7 @@ SkyFrame Sky::evaluate(float hours, float cam_y) const {
         at_ground[k] = atm_sample_transmittance(r, mu) * atm_planet_visibility(r, mu) *
                        ATM3(tops[k][0], tops[k][1], tops[k][2]);
     }
+    const bool was = f.key_is_moon;
     f.key_is_moon = luminance(at_ground[1]) > luminance(at_ground[0]);
     const int key = f.key_is_moon ? 1 : 0;
     std::memcpy(f.key_dir, dirs[key], sizeof f.key_dir);
@@ -162,6 +159,23 @@ SkyFrame Sky::evaluate(float hours, float cam_y) const {
     const float moon_omega = 2.0f * kAtmPi * (1.0f - std::cos(kMoonRadius));
     put(f.sun_disk, at_ground[0] / sun_omega);
     put(f.moon_disk, at_ground[1] / moon_omega);
+    return was == f.key_is_moon;
+}
+
+SkyFrame Sky::evaluate(float hours, float cam_y) const {
+    SkyFrame f;
+    std::memcpy(f.sun_lux_top, kSunTop, sizeof kSunTop);
+    std::memcpy(f.moon_lux_top, kMoonTop, sizeof kMoonTop);
+    f.cam_alt_km = atm_max(cam_y, 0.0f) / 1000.0f + 0.002f;
+    turn(f, hours);
+    if (!built()) return f;
+    const float r = kAtmGround + f.cam_alt_km;
+    const atm_f3 at_ground[2] = {
+        atm_sample_transmittance(r, f.sun_dir[1]) * atm_planet_visibility(r, f.sun_dir[1]) *
+            ATM3(kSunTop[0], kSunTop[1], kSunTop[2]),
+        atm_sample_transmittance(r, f.moon_dir[1]) * atm_planet_visibility(r, f.moon_dir[1]) *
+            ATM3(kMoonTop[0], kMoonTop[1], kMoonTop[2])};
+    const float* dirs[2] = {f.sun_dir, f.moon_dir};
 
     // The sky's irradiance on level ground: the upper hemisphere, integrated
     // against the cosine in 6 x 12 cells, each a 16-step march.

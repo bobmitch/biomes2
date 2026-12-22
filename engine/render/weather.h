@@ -107,6 +107,7 @@ struct WeatherState {
     float sea_dir[2] = {1, 0};   // unit, the heading it runs on
     float swell_dir[2] = {1, 0};
     float swell_hs = 0.0f;       // significant height, m
+    float aloft_dir[2] = {1, 0}; // unit, the heading over the last ten minutes or so: what leans the clouds
     float drift[2] = {0, 0};     // metres the air has moved since t = 0
     float rain = 0.0f;           // 0..1, now
     float wet = 0.0f;            // 0..1, the surfaces (C4)

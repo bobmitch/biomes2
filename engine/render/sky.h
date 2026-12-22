@@ -41,6 +41,12 @@ public:
     const std::vector<float>& transmittance() const { return trans_; }
     const std::vector<float>& multiple_scattering() const { return ms_; }
 
+    // Moves a frame's sun, moon and key light to `hours` and leaves its sky as
+    // it was: cheap enough for every frame, where evaluate() integrates the
+    // hemisphere. False if the key light passed from one to the other (the
+    // frame is then half moved: evaluate it).
+    bool turn(SkyFrame& f, float hours) const;
+
     // Sun and moon at this hour (latitude 40 N, declination +15: a late
     // spring day), and everything the scene lights with, from a camera at
     // world height cam_y metres.

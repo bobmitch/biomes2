@@ -419,6 +419,11 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - The swash has only been judged in stills, no sandy beach checked, and
   wet sand has no drying time. [The shoreline]
 - No rain, cloud or fetch shelter behind islands. [Weather]
+- Clouds LOOK coarse: a quarter-resolution march drawn as it is shows 4 x 4
+  stair-steps along every edge, and the 32^3 detail volume leaves near ones as smooth blobs. Their shadows no longer
+  flicker (CLAUDE.md, --cloud-flicker). [Volumetric clouds]
+- The cascades' texel grids are pinned to a point that moves every 48 m of
+  travel, and that one frame still redraws every leaf's shadow. [Shadows]
 - Clouds: no 1/16-pixel-a-frame rendering (the cheap path), and the base
   can read as a flat ceiling from the ground. [Volumetric clouds]
 - One unexplained init failure, "ocean detail pso cs_cols", once, not
