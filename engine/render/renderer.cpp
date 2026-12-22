@@ -80,7 +80,7 @@ struct WaterConstants {
     float debug_mode;
     float cam_water;   // world y of the sea surface directly at the camera
     float foam_mean;   // the foam pattern's mean (FoamPattern::mean)
-    float pad0;
+    float shore_foam;  // the shore's and the objects' foam (FoamPattern::shore_gain)
     float light[7][4]; // the frame's light (ADR-004 L2): Renderer::fill_light
     float wave_amp[WW_WAVES];   // the weather's sea (water_wave.h)
     float wave_steep;
@@ -240,6 +240,10 @@ struct ShadowConstants {
     float caus_fine[4];    // CAUSTICS from the FINE wakes (ADR-026 phase 3): centre x, z, 1 / extent, on
 };
 static_assert(sizeof(ShadowConstants) == 1072, "ShadowConstants must match shadow.hlsli");
+// water.hlsl reads five fields of it at fixed registers (its packoffsets).
+static_assert(offsetof(ShadowConstants, split) == 16 * 16 && offsetof(ShadowConstants, cam) == 19 * 16 &&
+              offsetof(ShadowConstants, scale) == 38 * 16 && offsetof(ShadowConstants, shadow2) == 54 * 16,
+              "water.hlsl's ShadowPart must match ShadowConstants");
 
 // Matches cbuffer ClusterConstants in lights.hlsl.
 struct ClusterConstants {
@@ -823,7 +827,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // initialise, and because that path ends in a modal message box the
         // headless run simply hung. A descriptor costs 2 DWORDs however big
         // the struct behind it is.
-        D3D12_ROOT_PARAMETER params[13] = {};
+        D3D12_ROOT_PARAMETER params[14] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         params[0].Descriptor.ShaderRegister = 0;
@@ -835,6 +839,11 @@ bool Renderer::create_water_pipeline(std::string& error) {
             params[2 + i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             params[2 + i].Descriptor.ShaderRegister = 11 + i;
         }
+        // b2: the sun's cascades, so the trees' shade falls on the water and
+        // its foam (water.hlsl sun_shade).
+        params[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[13].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        params[13].Descriptor.ShaderRegister = 2;
         // Since the sea draws after the composite: t0 the lit scene's copy,
         // t1 depth's copy, t2 the sky-view table, t3 the aerial perspective,
         // t4 the mist -- one table from heap [3], the post chain's base.
@@ -845,26 +854,34 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // t10 the wakes (ADR-026 phase 1, Wakes): read by the vertex shader
         // too, which is why the table and the wrap sampler are visible to all.
         // t12 the FAR wakes' texture (phase 5, FarWakes).
-        D3D12_DESCRIPTOR_RANGE wr[15] = {};
-        const UINT w_heap[15] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
+        // t15 the cascades, at heap [0], so the table starts there.
+        D3D12_DESCRIPTOR_RANGE wr[16] = {};
+        const UINT w_heap[16] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
                                  kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv, Wakes::kSrvSlot, kWakeFineSrv,
-                                 kFarWakeSrv, kWhiteSrv, Clouds::env_srv(kCloudWork)};
-        for (UINT k = 0; k < 15; ++k) {
+                                 kFarWakeSrv, kWhiteSrv, Clouds::env_srv(kCloudWork), 0};
+        for (UINT k = 0; k < 16; ++k) {
             wr[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             wr[k].NumDescriptors = 1;
             wr[k].BaseShaderRegister = k;
-            wr[k].OffsetInDescriptorsFromTableStart = w_heap[k] - 3;
+            wr[k].OffsetInDescriptorsFromTableStart = w_heap[k];
         }
         params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[12].DescriptorTable.NumDescriptorRanges = 15;
+        params[12].DescriptorTable.NumDescriptorRanges = 16;
         params[12].DescriptorTable.pDescriptorRanges = wr;
-        D3D12_STATIC_SAMPLER_DESC ss[4] = {};
+        D3D12_STATIC_SAMPLER_DESC ss[6] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         ss[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
         ss[2].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         ss[3].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-        for (int k = 0; k < 4; ++k) {
+        // s4 the cascades' comparison; s5 the foam's: ANISOTROPIC, since foam is
+        // looked at along the water -- trilinear took the long axis' mip and
+        // smeared the shore's into a flat pale sheet.
+        ss[4].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        ss[4].ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        ss[5].Filter = D3D12_FILTER_ANISOTROPIC;
+        ss[5].MaxAnisotropy = 4;
+        for (int k = 0; k < 6; ++k) {
             ss[k].AddressU = ss[k].AddressV = ss[k].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
             ss[k].MaxLOD = D3D12_FLOAT32_MAX;
             ss[k].ShaderRegister = k;
@@ -872,12 +889,13 @@ bool Renderer::create_water_pipeline(std::string& error) {
         }
         ss[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;   // the sky table wraps in azimuth
         ss[3].AddressU = ss[3].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;   // the ripples' tiles repeat
+        ss[5].AddressU = ss[5].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         ss[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;   // ... and the wakes' window wraps, read per vertex
 
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
-        rsd.NumParameters = 13;
+        rsd.NumParameters = 14;
         rsd.pParameters = params;
-        rsd.NumStaticSamplers = 4;
+        rsd.NumStaticSamplers = 6;
         rsd.pStaticSamplers = ss;
         rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
@@ -5297,10 +5315,8 @@ void Renderer::record_water() {
     for (UINT i = 0; i < 10; ++i) {
         cmd_->SetGraphicsRootUnorderedAccessView(2 + i, wb[i]->GetGPUVirtualAddress());
     }
-    const UINT inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    D3D12_GPU_DESCRIPTOR_HANDLE table = srv_heap_->GetGPUDescriptorHandleForHeapStart();
-    table.ptr += UINT64(3) * inc;
-    cmd_->SetGraphicsRootDescriptorTable(12, table);
+    cmd_->SetGraphicsRootDescriptorTable(12, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+    cmd_->SetGraphicsRootConstantBufferView(13, shadow_cb_[frame_]->GetGPUVirtualAddress());
     cmd_->IASetIndexBuffer(&water_ibv_);
     cmd_->DrawIndexedInstanced(water_index_count_, 1, 0, 0, 0);
 
@@ -6889,6 +6905,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             wc.cam_water = wc.sea_level + ww_sea_at(cx, cz, view.time, sea_, swash_, wc.sea_level - ground, ground - cy);
             cam_under_ = cy < wc.cam_water;
             wc.foam_mean = foam_.mean();
+            wc.shore_foam = FoamPattern::shore_gain;
             if (cam_under_) cam_under_depth_ = wc.cam_water - cy;
         }
         // What the post chain knows, for the haze and the sky (haze.hlsli).

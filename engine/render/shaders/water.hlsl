@@ -39,7 +39,7 @@ cbuffer WaterConstants : register(b0) {
     float3 cam_right;  float tan_half_fov;
     float3 cam_up;     float pad1;
     float  sea_level;  float sea_state;  float grid_cells;  float extent;
-    float  debug_mode; float cam_water; float foam_mean; float pad0;   // foam_mean: the foam pattern's (foam_pattern.h)
+    float  debug_mode; float cam_water; float foam_mean; float shore_foam;   // the foam pattern's mean (foam_pattern.h); how much of the shore's is drawn
     // The frame's light (ADR-004 L2), the same values the shadow constants
     // carry for everything else; lighting.hlsli reads them by these names.
     float4 l_sun_dir;
@@ -105,13 +105,29 @@ SamplerState g_wrap_u : register(s2);
 Texture2DArray<float4> g_detail : register(t5);
 SamplerState g_wrap : register(s3);
 Texture2D<float> g_cloud_shadow : register(t6);   // clouds.hlsl cs_shadow
-// Foam's bubbles (foam_pattern.h): R b (0 a hole's centre, 1 the film), GB
-// its gradient / 2.5 biased to 0.5, A b / 2; 16 cells a tile, mip-mapped.
+// Foam's net (foam_pattern.h): R its height, equalised; GB the gradient per
+// tile / 48, biased to 0.5; A its smallest bubbles. Read by foam_net.
 Texture2D<float4> g_foam : register(t7);
+SamplerState g_aniso : register(s5);
+// THE SUN'S CASCADES (shadow.hlsli's constants, the five fields read here at
+// their own registers: renderer.cpp asserts them). The sea read only the far
+// terrain shadow, so a tree's shade stopped at the waterline and the foam
+// under a wood at dusk was lit as an open beach's.
+cbuffer ShadowPart : register(b2) {
+    row_major float4x4 light_vp[4] : packoffset(c0);
+    float4 shadow_split       : packoffset(c16);
+    float4 shadow_texel       : packoffset(c17);
+    float4 shadow_depth_range : packoffset(c18);
+    float3 shadow_cam         : packoffset(c19);
+    float  shadow_res         : packoffset(c19.w);
+    float4 shadow_scale       : packoffset(c38);
+    float4 l_shadow2          : packoffset(c54);
+};
+Texture2DArray<float> g_shadow : register(t15);
+SamplerComparisonState g_shadow_cmp : register(s4);
 // The far terrain shadow (far_shadow.hlsl): the key light's visibility over
-// the terrain, 1024^2 over 8 km round the camera, 8 m texels. The sea does
-// not read the cascades -- a wave is metres and the sea's shadows are a
-// cliff's or a headland's -- so this is all of its terrain shadow.
+// the terrain, 1024^2 over 8 km round the camera, 8 m texels: a cliff's or a
+// headland's, past the cascades and through them.
 Texture2D<float> g_far_vis : register(t8);
 Texture3D<float2> g_haze_shadow : register(t9);
 // The wakes (ADR-026 phase 1, wakes.hlsl): (h, dh/dx, dh/dz, 0), a 128 m
@@ -583,6 +599,113 @@ bool in_hull(float3 w, float margin) {
     return false;
 }
 
+// THE SWASH NOW AND WHAT IT WAS: ww_swash (water_wave.h) at this moment and
+// 1, 2.4 and 4 seconds ago, for the foam it left on the sand. The trains'
+// phases move at fixed speeds, so all four come of one sine and cosine a
+// train -- the price of the one the water's edge needs anyway. KEEP IN STEP
+// with ww_swash.
+float4 swash_history(float2 xz) {
+    const float4 ago = float4(0.0f, 1.0f, 2.4f, 4.0f);
+    float4 e = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float var = 0.0f;
+    [unroll] for (int i = 0; i < WW_SWASH_TRAINS; ++i) {
+        const float a = wave_amp[i >> 2][i & 3];
+        const WW_F2 d = ww_direction(i);
+        const float k = 6.2831853f / ww_wavelength(i);
+        const float w = ww_angular_speed(k);
+        float s, c;
+        sincos(k * (d.x * xz.x + d.y * xz.y) - w * time, s, c);
+        e += a * (s * cos(w * ago) + c * sin(w * ago));
+        var += 0.5f * a * a;
+    }
+    e *= var > 1e-12f ? rsqrt(var) : 0.0f;
+    const float lobe = 0.75f + 0.5f * wind_vnoise2(xz.x * (1.0f / 7.0f), xz.y * (1.0f / 7.0f));
+    return swash_runup * lobe * saturate(0.5f + 0.35f * e);
+}
+
+// The key light's share at a point of the water by the cascades: two taps
+// turned per pixel and frame, 12 cm or two texels out. Soft enough for
+// water, which moves; none past the third cascade, where it is the far map's.
+float sun_shade(float3 p, float2 px) {
+    if (shadow_res < 0.0f) return 1.0f;
+    const float d = length(p - shadow_cam);
+    if (d >= shadow_split.z) return 1.0f;
+    const uint c = d < shadow_split.x ? 0u : (d < shadow_split.y ? 1u : 2u);
+    const float4 lp = mul(float4(p, 1.0f), light_vp[c]);
+    const float2 uv = float2(lp.x * 0.5f + 0.5f, 0.5f - lp.y * 0.5f) * shadow_scale[c];
+    const float z = lp.z - (l_shadow2.y + 0.08f * shadow_texel[c]) / shadow_depth_range[c];
+    const float a = 6.2831853f * ign(px + frame * 5.588238f);
+    const float2 r = float2(cos(a), sin(a)) * (max(0.12f, 2.0f * shadow_texel[c]) / (shadow_texel[c] * shadow_res));
+    const float s = g_shadow.SampleCmpLevelZero(g_shadow_cmp, float3(uv + r, float(c)), z) +
+                    g_shadow.SampleCmpLevelZero(g_shadow_cmp, float3(uv - r * 0.6f, float(c)), z);
+    return lerp(s * 0.5f, 1.0f, smoothstep(0.85f, 1.0f, d / shadow_split.z));
+}
+
+// WHAT STANDS IN THE WATER near this point of it, 0..1: 24 taps of the
+// depth copy over half a metre of the surface round it, each asking whether
+// the thing drawn there reaches the surface -- a trunk, a rock, a post, a
+// swimmer, a dug wall. The water's thickness behind a pixel (thick) knows only
+// what lies along the VIEW ray, so by it a trunk wore froth on the side facing
+// the eye and none on its flanks.
+float standing_near(float3 P, float vz) {
+    const float R = 0.55f;
+    const float rpx = R / (vz * 2.0f * tan_half_fov * inv_size.y);
+    if (rpx < 4.0f) return 0.0f;
+    // Fixed taps, not turned per pixel: the net thresholds this, and turned
+    // it came out as a hatching round every post.
+    // A step in the plane is a step in clip space, so no matrix a tap. Eight
+    // spread over the whole disc first, and the other sixteen only if one of
+    // them met something: most water has nothing standing in it.
+    const float4 c0 = mul(float4(P.x, P.y + 0.03f, P.z, 1.0f), view_proj);
+    const float4 cx = view_proj[0] * R, cz = view_proj[2] * R;
+    float hit = 0.0f;
+    [loop] for (int k = 0; k < 24; ++k) {
+        if (k == 8 && hit <= 0.0f) break;
+        const float n = k < 8 ? float(k) * 3.0f + 2.0f : float(k - 8) + floor(float(k - 8) * 0.5f);   // 2, 5, .. 23, then the rest
+        const float q = sqrt((n + 0.5f) / 24.0f);
+        const float a = 2.39996f * n;
+        const float2 o = float2(cos(a), sin(a)) * q;
+        const float4 c = c0 + cx * o.x + cz * o.y;
+        const float2 suv = uv_of(c);
+        if (c.w <= near_plane || any(suv != saturate(suv))) continue;
+        const float z = g_depth_in.SampleLevel(g_point, suv, 0);
+        if (z >= 1.0f) continue;
+        const float3 h = cam_pos + (float3(P.x + o.x * R, P.y + 0.03f, P.z + o.y * R) - cam_pos) * (linear_depth(z) / c.w);
+        const float2 e = h.xz - P.xz;
+        if (h.y > P.y - 0.10f && h.y < P.y + 1.5f && dot(e, e) < 1.4f * R * R) hit += 1.15f - q;
+    }
+    const float all_w = 24.0f * 0.483f;   // the weights' sum: 1.15 less the mean of sqrt
+    return saturate(2.2f * hit / all_w) * saturate(rpx / 4.0f - 1.0f);
+}
+
+// THE FOAM NET over a point (foam_pattern.h) at a density: how much of the
+// pixel is foam, how thick it is there, its relief. The net is an equalised
+// height, so what stands over 1 - density covers exactly `density` of the
+// water: big cells open first as it thins, down to threads. Two scales of it,
+// 3.4 m and 0.8 m tiles turned apart. `fp` is what a pixel resolves through an
+// 4x anisotropic fetch; past what holds the net the cover IS the density.
+struct FoamNet { float cover; float thick; float fine; float2 slope; float h; float near_w; };
+FoamNet foam_net(float2 xz, float dens, float fp, float2 dx, float2 dy) {
+    const float tA = 3.4f, tB = 0.80f;
+    const float2x2 rB = float2x2(-0.5048f, -0.8632f, 0.8632f, -0.5048f);
+    FoamNet o;
+    o.near_w = saturate(0.16f / fp - 0.6f);
+    const float wB = saturate(0.035f / fp - 0.6f);
+    const float4 a = g_foam.SampleGrad(g_aniso, xz / tA, dx / tA, dy / tA);
+    float4 b = float4(0.5f, 0.5f, 0.5f, 0.5f);
+    [branch] if (wB > 0.0f) b = g_foam.SampleGrad(g_aniso, mul(rB, xz) / tB, mul(rB, dx) / tB, mul(rB, dy) / tB);
+    o.h = 0.5f + (a.r - 0.5f) * lerp(1.0f, 0.74f, wB) + (b.r - 0.5f) * 0.34f * wB;
+    const float x = o.h - (1.0f - dens);
+    // As sharp as the pixel allows, and thin foam's edges softer: a film.
+    const float soft = clamp(fp * 1.6f, 0.05f, 0.35f);
+    o.cover = lerp(dens, smoothstep(-0.25f * soft, soft, x) * saturate(dens * 12.0f), o.near_w);
+    o.fine = lerp(a.a, b.r, wB);
+    o.thick = saturate(lerp(dens, x / 0.45f, o.near_w));
+    // Metres of rise a metre: the net stands ~2.5 cm proud, its bubbles 4 mm.
+    o.slope = ((a.gb * 2.0f - 1.0f) * (48.0f * 0.020f / tA) + mul((b.gb * 2.0f - 1.0f) * wB, rB) * (48.0f * 0.004f / tB)) * o.near_w;
+    return o;
+}
+
 float4 water_colour(VSOut i) {
     // Where water is, is the depth test's: the sheet lies at sea level
     // everywhere and terrain over sea level hides it. What a pixel still needs
@@ -634,12 +757,25 @@ float4 water_colour(VSOut i) {
     // in its first 10-30 cm.
     const float gdepth = sea_level - gp.y;
     float thick = 1e4f;
+    float3 was = float3(-1.0f, -1.0f, -1.0f);   // ... and what it was 1, 2.4 and 4 s ago
     if (zb0 < 1.0f) {
         thick = gdepth;
-        if (gdepth < 1.6f)
-            thick += ww_swash(gp.x, gp.z, time, frame_swash()) * ww_swash_reach(gdepth) *
-                     ww_swash_band(i.gen, swash_runup) * (1.0f - dug);
+        [branch] if (gdepth < 1.6f) {
+            const float4 sw = swash_history(gp.xz) * (ww_swash_reach(gdepth) * ww_swash_band(i.gen, swash_runup) * (1.0f - dug));
+            thick += sw.x;
+            was = gdepth + sw.yzw;
+        }
     }
+
+    // DRY GROUND under the sheet: it is drawn 12 cm over a beach and a good way
+    // past the water's edge, so the edge can be made per pixel, and all of that
+    // is the sand it covers -- unless a wave has just left foam there. Out
+    // before the trains and the reflection: on a wide beach most of the sea's
+    // pixels were this, shaded in full and faded to nothing.
+    const float2 dpx = ddx(P.xz), dpy = ddy(P.xz);   // before any branch
+    [branch] if (thick <= 0.0f && cam_pos.y >= cam_water && debug_mode < 0.5f &&
+                 (thick < -0.26f || max(was.x, max(was.y, was.z)) <= 0.0f))
+        return float4(g_scene_in[int2(px)].rgb, 1.0f);
 
     // The normal is recomputed HERE rather than interpolated from the
     // vertices. A grid cell in the mid-ground is tens of metres across, so an
@@ -717,8 +853,9 @@ float4 water_colour(VSOut i) {
     // the sea went on sparkling.
     // And under the TERRAIN's: a sea under a cliff at sunset had no shadow at
     // all, and sparkled with the sun's glint in the wall's shade.
-    const float cls = (clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, l, P) : 1.0f) *
-                      sea_terrain_shadow(P);
+    float cls = (clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, l, P) : 1.0f) *
+                sea_terrain_shadow(P);
+    [branch] if (cls > 0.01f && dist < 400.0f) cls *= sun_shade(P, px);
     const float diffuse = 0.25f + 0.75f * saturate(dot(n, l));
     const float3 light_in = (kSunLux * (max(kSunDir.y, 0.0f) * diffuse * cls) + kPi * kSkyMean) / kPi;
     // What deep water sends back: the light scattered up out of the body.
@@ -880,28 +1017,54 @@ float4 water_colour(VSOut i) {
                    saturate(dot(n, l))) * f_schlick(float3(0.02f, 0.02f, 0.02f), saturate(dot(v, h))) *
         ((1.0f - hit.a) * cls);
 
-    // Contact foam, one rule for every shore: where the water over the ground
-    // behind the pixel is THIN, VERTICALLY (thick: 10-30 cm), broken up by a
-    // drifting lace -- at a beach's edge, round a rock or a trunk standing in
-    // the water, at the foot of a dug wall. Faint scum on calm water, surf
-    // where the natural sea reaches (sea_w: the generated column is sea or
-    // its beach, and not dug) as the weather roughens. Faded where the ray
-    // under water is long, which is an occluder (an overhang's underside)
-    // rather than a shallow. It replaced a shore foam keyed to the vertices'
-    // generated depth, which could not see a dug edge.
-    const float lace = 0.6f * wnoise(P.xz * 0.45f + float2(time * 0.13f, time * 0.07f)) +
-                       0.4f * wnoise(P.xz * 1.7f - float2(time * 0.21f, -time * 0.11f));
-    // At most 0.7 of the lace's threshold, so even the thinnest water keeps
-    // holes in it: whole, the swash's thin sheet on a gentle beach drew a
-    // solid white ribbon metres wide at a grazing view.
-    // Where the natural sea reaches, the band widens with the weather too, to
-    // ~0.8 m of water in a gale: surf breaks over a wider strip than calm
-    // water's scum.
+    // --- the shore's foam: a DENSITY, which the net below draws -------------
+    // Four things make it, and they are the four a beach shows:
+    //  - the FRONT: the froth the running sheet pushes ahead of it, in its first
+    //    centimetres of water (thick);
+    //  - the SURF: broken waves coming in as lines along the shore. Each rides a
+    //    contour of the generated depth, by sqrt(depth) -- waves slow as sqrt(h),
+    //    so the lines close up as they come in -- white at its leading edge and
+    //    torn to lace behind;
+    //  - what is LEFT on the sand where the sheet has just drained from: the
+    //    swash is a function of time, so how high it stood 1, 2.4 and 4 seconds
+    //    ago is known here with nothing stored;
+    //  - a RING round whatever stands in the water (standing_near).
+    // Surf only where the natural sea reaches (sea_w: the generated column is
+    // sea or its beach, and not dug), and more of it as the weather roughens.
     const float sea_w = saturate(i.gen + 1.0f) * (1.0f - dug);
     const float rough_w = sea_w * saturate(2.0f * sea_state);
-    const float contact = 0.7f * (1.0f - smoothstep(0.1f, 0.3f + 0.5f * rough_w, thick)) *
-                          (1.0f - smoothstep(2.0f, 6.0f, under0)) * (in_hull(gp, 0.2f) ? 0.0f : 1.0f);
-    const float surf = lerp(0.15f, 1.0f, sea_w * saturate(0.35f + 2.0f * sea_state));
+    float dens_shore = 0.0f, dens_ring = 0.0f, dens_left = 0.0f;
+    const bool hull_near = in_hull(gp, 0.2f);
+    [branch] if (shore_foam > 0.0f && !below && !hull_near) {
+        const float open_w = 1.0f - smoothstep(2.0f, 6.0f, under0);   // a long ray under water: an overhang, not a shallow
+        const float front = smoothstep(-0.01f, 0.012f, thick) * (1.0f - smoothstep(0.02f, 0.10f + 0.22f * rough_w, thick)) * open_w;
+        dens_shore = front * lerp(0.42f, 0.85f, saturate(0.35f * sea_w + rough_w));
+        const float zone_d = 0.35f + 1.5f * rough_w;
+        [branch] if (sea_w > 0.0f && i.depth < zone_d && i.depth > -0.4f) {
+            const float s = sqrt(max(i.depth, 0.0f));
+            const float along = wnoise(P.xz * 0.05f) * 1.3f + 0.22f * wnoise(P.xz * 0.31f + 7.0f) + 0.07f * wnoise(P.xz * 1.3f);
+            const float ph = s * 2.3f + time * (1.0f / 6.5f) + along;   // rising seaward: the lines come in
+            const float f = frac(ph);
+            // Each line whole in places and missing in others.
+            const float whole = smoothstep(0.30f, 0.62f, wnoise(P.xz * 0.06f + floor(ph) * float2(17.3f, 9.1f)));
+            const float line_w = smoothstep(0.0f, 0.05f, f) * (0.55f * exp(-7.0f * f) + 0.5f * exp(-2.4f * f));
+            dens_shore = max(dens_shore, line_w * whole * sea_w * (1.0f - smoothstep(0.35f * zone_d, zone_d, i.depth)) *
+                                         lerp(0.55f, 1.0f, rough_w));
+        }
+        [branch] if (thick < 0.02f && thick > -0.45f && sea_w > 0.0f && gdepth > -1.6f) {
+            const float3 left = smoothstep(0.0f, 0.03f, was) * float3(0.405f, 0.272f, 0.12f);
+            dens_left = max(left.x, max(left.y, left.z));
+            // Only the strip it has just left: higher up it has soaked away.
+            dens_left *= smoothstep(0.02f, -0.01f, thick) * smoothstep(-0.26f, -0.08f, thick) * open_w * lerp(0.7f, 1.0f, rough_w);
+        }
+        [branch] if (thick > 0.0f) dens_ring = standing_near(P, vz) * smoothstep(0.0f, 0.03f, thick);
+        if (dens_ring > 0.0f) {
+            // The water laps at it: the ring swells and thins, never at once
+            // all round, and spreads as the sea gets up.
+            const float lap = 0.72f + 0.28f * sin(time * 1.9f + 6.0f * wnoise(P.xz * 0.8f));
+            dens_ring = smoothstep(0.0f, 0.85f, dens_ring) * lap * lerp(0.42f, 0.85f, saturate(0.3f * sea_w + rough_w));
+        }
+    }
     // Whitecaps where the surface FOLDS: the Jacobian of the trains' throw
     // (ww_surface_with) and the ripples' (ocean_fft.hlsl) together, 1 on
     // still water and 0 where a crest comes to a point and breaks. The wind
@@ -950,80 +1113,64 @@ float4 water_colour(VSOut i) {
     crest_raw = saturate(crest_raw + wake_q.w * (0.75f * smoothstep(0.35f, 1.1f, wt.x) +
                                                   0.45f * saturate((length(wkc.yz) * wake_q.x - 0.35f) / 0.25f)));
 
-    // --- foam's fine structure, by the pixel's footprint ----------------------
-    // Up close sea foam is a froth of holes of many sizes in a white film, and
-    // the lace above has nothing under half a metre, so near the camera it read
-    // as a smooth smear. Three octaves of BUBBLES (foam_pattern.h: a baked,
-    // tileable texture of holes of varied radius), 0.5 m, 12 cm and 3 cm cells,
-    // each turned its own way (no tile lines up with another) and drifting a
-    // little faster than the one above, so the froth shears as it moves. Each
-    // is whole while its cell spans 8 pixels of water (fp, stretched at a
-    // grazing view) and gone at 4, where it is replaced by the pattern's MEAN
-    // -- the mip chain filters towards the same mean -- so the foam's coverage,
-    // and the far look, do not move: from a distance the foam is exactly the
-    // lace, and walking up to it the holes open octave by octave with no switch
-    // to see. The threshold's softness follows the same footprint: the lace's
-    // 0.25 far off, down to what keeps the finest visible octave antialiased
-    // (its change across a pixel) up close, so edges sharpen as they resolve.
-    // A texture, not the pattern evaluated here: the procedural version
-    // searched nine points an octave and cost +0.4 ms of the sea pass at 1440p
-    // where foam filled the view.
-    float detail = 0.0f, near_w = 0.0f, aa = 0.0f;
-    float2 relief = float2(0.0f, 0.0f);
-    // Only where foam can come of it: crests, or a lace that the detail's most
-    // (0.4 over its mean) could lift over the shore's threshold. The gradients
-    // are taken outside the branch; the reads take them explicitly.
-    const float2 dpx = ddx(P.xz), dpy = ddy(P.xz);
-    if (crest_raw > 0.002f || (contact > 0.002f && lace + 0.4f > 1.0f - contact)) {
-        [unroll] for (int k = 0; k < 3; ++k) {
-            const float cs = k == 0 ? 0.5f : (k == 1 ? 0.12f : 0.03f);
-            const float amp = k == 0 ? 0.35f : (k == 1 ? 0.25f : 0.15f);
-            const float ang_k = k == 0 ? 0.5f : (k == 1 ? 2.1f : 4.0f);
-            const float ca = cos(ang_k), sa = sin(ang_k);
-            const float2x2 rot = float2x2(ca, -sa, sa, ca);
-            const float2 drift = float2(0.29f, 0.16f) * (time * (1.0f + 0.2f * float(k)));
-            const float sc = 1.0f / (cs * 16.0f);   // 16 cells a tile
-            const float2 uv = mul(rot, (P.xz - drift) * sc) + float2(0.13f, 0.71f) * float(k);
-            const float4 t = g_foam.SampleGrad(g_wrap, uv, mul(rot, dpx * sc), mul(rot, dpy * sc));
-            const float w = saturate(cs / max(fp, 1e-5f) * 0.25f - 1.0f);
-            if (k == 0) near_w = w;
-            detail += amp * w * (t.r - foam_mean);
-            // The relief: a hole is a dimple to its rim; the film between holes
-            // rises to the ridges where cells meet -- dense foam's honeycomb --
-            // for the finest octave only (the coarser ridges shaded as
-            // metre-wide facets). Turned back into the world's frame.
-            const float hole = smoothstep(0.55f, 0.45f, t.a);
-            relief += amp * w * lerp(k == 2 ? 0.35f : 0.0f, 1.0f, hole) * mul((t.gb * 2.0f - 1.0f) * 2.5f, rot);
-            aa += amp * w * fp / (0.7f * cs);
+    // --- the net, and its light -------------------------------------------------
+    // The crests' foam goes through the same net: its far cover (crest_raw^2 x
+    // 0.8, which measures as Monahan's whitecap share) is what it has at every
+    // distance now, since the net covers what its density says.
+    const float dens_crest = crest_raw * (0.30f + 0.55f * crest_raw) * smoothstep(0.0f, 0.03f, thick);
+    float lace = 0.5f;
+    [branch] if (max(dens_shore, max(dens_ring, dens_left)) > 0.004f)
+        lace = 0.6f * wnoise(P.xz * 0.45f + float2(time * 0.13f, time * 0.07f)) +
+               0.4f * wnoise(P.xz * 1.7f - float2(time * 0.21f, -time * 0.11f));
+    const float ragged = 0.45f + 1.1f * lace;
+    const float dens_s = saturate(shore_foam * max(dens_shore * ragged, max(dens_ring * (0.6f + 0.8f * lace), dens_left * ragged)));
+    const float shore_foam_d = dens_s * i.fade;   // debug 10
+    const float dens = saturate(max(dens_s * i.fade, dens_crest));
+    float foam = 0.0f;
+    float3 foam_rgb = float3(0.0f, 0.0f, 0.0f);
+    float bed_shade = 1.0f;
+    [branch] if (dens > 0.015f) {
+        const float fpa = max(lateral, lateral / max(abs(v.y), 0.02f) / 4.0f);
+        // Afloat it drifts; what is left on the sand lies where it was left.
+        const bool ashore = thick < 0.0f;
+        float2 fxz = ashore ? gp.xz : P.xz - float2(0.10f, 0.06f) * time;
+        // PARALLAX: the net stands a couple of centimetres proud of the water,
+        // so the eye sees its near side and not the hole behind it.
+        const float up_close = saturate(0.05f / fpa - 0.6f);
+        [branch] if (up_close > 0.0f) {
+            const float hp = g_foam.SampleGrad(g_wrap, fxz / 3.4f, dpx / 3.4f, dpy / 3.4f).r;
+            fxz -= v.xz / max(v.y, 0.25f) * (0.030f * (hp - 0.5f) * up_close);
+        }
+        const FoamNet fn = foam_net(fxz, dens, fpa, dpx, dpy);
+        foam = saturate(fn.cover * lerp(1.0f, lerp(0.50f, 1.0f, sqrt(fn.thick)), fn.near_w)) * lerp(1.0f, edge_fade, dug);
+        // LIT AS A FROTH: white bubbles scatter light through themselves, so the
+        // diffuse wraps past the terminator; its relief turns the water's own
+        // normal; the net shades itself (where it climbs
+        // towards the sun) and its hollows see less sky; and wet
+        // bubbles glint.
+        const float3 nf = normalize(n - 1.5f * float3(fn.slope.x, 0.0f, fn.slope.y));
+        float self = 1.0f;
+        self = 1.0f - 0.55f * saturate(1.1f * dot(fn.slope, l.xz) / max(l.y, 0.25f));
+        const float ndl = saturate((dot(nf, l) + 0.25f) / 1.25f) * saturate(8.0f * l.y);
+        // The hollows of the net see less sky; and what lights froth from
+        // above is all round it -- cloud, haze, wet sand -- so it is whiter
+        // than the zenith's blue: by the sky's mean alone it was lavender.
+        const float sky_open = lerp(1.0f, lerp(0.52f, 1.08f, fn.thick) * (0.80f + 0.40f * fn.fine), fn.near_w);
+        const float3 sky_white = lerp(kSkyMean, dot(kSkyMean, float3(0.2126f, 0.7152f, 0.0722f)).xxx, 0.65f);
+        const float3 alb = lerp(float3(0.52f, 0.55f, 0.54f), float3(0.90f, 0.91f, 0.90f), lerp(1.0f, sqrt(fn.thick), fn.near_w));
+        foam_rgb = alb / kPi * (kSunLux * (ndl * self * cls) + kPi * sky_white * (sky_open * (0.45f + 0.55f * nf.y)));
+        foam_rgb += kSunLux * (0.04f * 2.4f * pow(saturate(dot(nf, h)), 52.0f) * ndl * self * cls * fn.near_w);
+        // ITS SHADOW ON THE BED, through the clear water beside it: the net again,
+        // where the sun's ray to the bed crossed the surface.
+        [branch] if (!ashore && thick < 1.0f && fn.near_w > 0.0f) {
+            const float2 q = fxz + l.xz / max(l.y, 0.3f) * (0.75f * max(gdepth, 0.0f));
+            const float hb = g_foam.SampleGrad(g_wrap, q / 3.4f, dpx / 3.4f, dpy / 3.4f).r;
+            const float sun_k = dot(kSunLux, 0.333f) * max(l.y, 0.0f) * cls;
+            bed_shade = 1.0f - 0.55f * fn.near_w * smoothstep(-0.05f, 0.15f, hb - (1.0f - dens)) *
+                               sun_k / max(sun_k + kPi * dot(kSkyMean, 0.333f), 1e-6f) * (1.0f - smoothstep(0.5f, 1.0f, thick));
         }
     }
-    const float soft = lerp(0.25f, clamp(1.5f * aa, 0.03f, 0.25f), near_w);
-    // DENSITY: how far over its threshold the foam is. Up close thin foam is
-    // a translucent film -- the water shows through it, greyer -- and dense
-    // foam an opaque white: a flat white sheet with holes punched in it read
-    // as snow. Nothing where the detail has faded, so far foam is as before.
-    const float shore_f = lace + detail - (1.0f - contact);
-    const float shore_dens = saturate(shore_f / 0.3f);
-    const float shore_foam = smoothstep(0.0f, soft, shore_f) * lerp(1.0f, lerp(0.55f, 1.0f, shore_dens), near_w) *
-                             contact * surf * i.fade;
-    // The crests' foam is an amount, not a threshold of the lace: up close it
-    // is eroded by the same bubbles (the more foam, the smaller the holes),
-    // cross-faded in by the coarse octave's weight.
-    // And at every distance by the lace, so an old patch opens into a net and
-    // goes rather than fading as a flat white shape; past where a pixel holds
-    // the lace, by its mean.
-    const float crest_f = crest_raw - lerp(0.10f, 0.80f, lace) + 0.9f * detail;
-    const float crest_dens = saturate(crest_f / 0.45f);
-    const float crest_foam = lerp(smoothstep(0.0f, max(soft, 0.12f), crest_f) * lerp(0.45f, 1.0f, crest_dens),
-                                  crest_raw * crest_raw * 0.8f, smoothstep(0.35f, 1.4f, fp));
-    const float foam = saturate(max(shore_foam, crest_foam));
-    // How the foam is lit: its bubbles' relief tilts the water's normal (at a
-    // slope the same at every scale), and thin foam is darker, lit through
-    // itself.
-    const float3 nfoam = normalize(n - 0.6f * float3(relief.x, 0.0f, relief.y));
-    const float foam_shade = lerp(1.0f, lerp(0.78f, 1.0f, max(shore_dens, crest_dens)), near_w);
-    const float3 foam_light = (kSunLux * (max(kSunDir.y, 0.0f) * (0.25f + 0.75f * saturate(dot(nfoam, l))) * cls) +
-                               kPi * kSkyMean) / kPi * foam_shade;
+    const float shore_foam_v = shore_foam_d;
 
     // 7: the folding measure, white at 1 (still), black at 0 (folding).
     // 9: red dug, green the natural sea's reach (sea_w), blue the land side.
@@ -1033,7 +1180,7 @@ float4 water_colour(VSOut i) {
     // 14: the sun's share on the water -- red the clouds' shadow, green the terrain's (far_shadow.h), blue the map's on flag
     if (debug_mode > 13.5f && debug_mode < 14.5f) return float4(clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, l, P) : 1.0f, sea_terrain_shadow(P), haze_far.w, 0.0f);
     if (debug_mode > 12.5f && debug_mode < 13.5f) return float4(edge_fade, saturate(under_len / 2.0f), dug, 0.0f);
-    if (debug_mode > 9.5f && debug_mode < 10.5f) return float4(saturate(thick / 0.3f), shore_foam, saturate(under0 / 6.0f), 0.0f);
+    if (debug_mode > 9.5f && debug_mode < 10.5f) return float4(saturate(thick / 0.3f), shore_foam_v, saturate(under0 / 6.0f), 0.0f);
     if (debug_mode > 8.5f && debug_mode < 9.5f) return float4(dug, sea_w, i.gen < 0.0f ? 1.0f : 0.0f, 0.0f);
     if (debug_mode > 7.5f && debug_mode < 13.5f) return float4(saturate(gs * 0.5f).xxx, 0.0f);   // 8: the gusts' ripple strength, grey = mean
     if (debug_mode > 6.5f && debug_mode < 13.5f) return float4(saturate(jac).xxx, 0.0f);
@@ -1092,24 +1239,31 @@ float4 water_colour(VSOut i) {
         return float4(min(wcol, kSceneMaxNits), 1.0f);
     }
 
-    float3 col = lerp(under, refl, fres) + spec;
-    col = lerp(col, srgb_to_linear(float3(0.86f, 0.90f, 0.93f)) * foam_light, foam);
+    float3 col = lerp(under * bed_shade, refl, fres) + spec;
     col = min(col, kSceneMaxNits);
+    foam_rgb = min(foam_rgb, kSceneMaxNits);
 
     // The air between the eye and the water, as the composite does for every
     // other surface (haze.hlsli). The seabed behind already carries its own,
     // which is a little too much haze through deep clear water, and the
     // reflection carries the haze to what it hit.
     const float4 ap = aerial(uv, dist);
-    col = col * ap.a + ap.rgb * lerp(cam_sky, 1.0f, saturate((dist - 64.0f) / 192.0f));
+    const float3 ap_in = ap.rgb * lerp(cam_sky, 1.0f, saturate((dist - 64.0f) / 192.0f));
+    col = col * ap.a + ap_in;
+    foam_rgb = foam_rgb * ap.a + ap_in;
     {
         const float4 hf = height_fog_shadowed(cam_pos, -v, dist, lerp(hfog_c.w, 1.0f, saturate((dist - 64.0f) / 192.0f)), i.clip.xy * inv_size);
         col = col * hf.a + hf.rgb;
+        foam_rgb = foam_rgb * hf.a + hf.rgb;
     }
     col = col * mf.a + mf.rgb;
+    foam_rgb = foam_rgb * mf.a + mf.rgb;
     // The scene behind, as the composite left it: haze and all, so the fade
     // is seamless.
     col = lerp(g_scene_in[int2(px)].rgb, col, edge_fade);
+    // The foam over both: it is the water's very edge, and past it lies on the
+    // sand, so the edge's fade does not take it.
+    col = lerp(col, foam_rgb, foam);
     return float4(col, 1.0f);
 }
 
