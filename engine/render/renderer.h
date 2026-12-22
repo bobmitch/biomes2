@@ -988,7 +988,7 @@ public:
         bool  on = true;
         float strength = 0.5f;
         float min_focus = 50.0f;     // m: Valheim's own default
-        float max_focus = 3000.0f;   // m
+        float max_focus = 6000.0f;   // m
         float focus_time = 0.3f;     // s, the focus's time constant
         float max_blur = 0.025f;     // of the screen's height
         float fixed_focus = 0.0f;    // m; 0 autofocus

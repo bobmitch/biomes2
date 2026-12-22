@@ -8662,7 +8662,7 @@ shadow, before its removal, 0.76-0.95). Walking cost within noise.
 
 `post.hlsl`'s DoF section; ON by default, strength 0.5 (chosen in play).
 Graphics options: "Depth of field", "Depth of field strength", "Nearest
-focus" (Valheim's own default, 50 m), "Furthest focus" (3000 m, up to the
+focus" (Valheim's own default, 50 m), "Furthest focus" (6000 m, up to the
 far plane's 16 km), all
 saved. **Every headless mode has it OFF** (they measure other things, and
 an autofocus and a blurred sky only add drift to their pixel comparisons);
