@@ -707,7 +707,11 @@ SceneOut ps_main(VSOut i) {
             const float wander = 0.6f * value_noise(i.world.xz * 0.21f) + 0.4f * value_noise(i.world.xz * 0.9f);
             const float grain = sr.ok ? sr.height : 0.5f;   // the hollows between grains stay wet longest
             const float line_y = runup * (0.45f + 0.75f * wander) + 0.12f - 0.12f * grain;
-            const float damp = smoothstep(0.5f, 0.0f, above - line_y + 0.25f) * shore;
+            // Eased out UNDER the sea too, to nothing where this block's own
+            // test ends (1.5 m down): whole to there, the sand went from
+            // darkened to not in one step, a long curved line along that
+            // depth's contour, offshore of every beach.
+            const float damp = smoothstep(0.5f, 0.0f, above - line_y + 0.25f) * smoothstep(-1.5f, 0.0f, above) * shore;
             const float skin = above > now ? saturate(1.0f - (above - now) / (0.05f + 0.13f * wander)) : 1.0f;
             // Not UNDER the water: there is no skin of it on sand it covers, and
             // glossy ripples there glared white through the shallows.

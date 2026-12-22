@@ -11111,7 +11111,9 @@ and the swimmer (`ww_sea_at`, physics_world.cpp).
   run-up, drying over half a metre of height -- albedo x 0.58, roughness only to
   0.62 -- and a skin of water in the 5-18 cm a wave has just left (roughness
   0.22), squared so it soaks away; none under the water, where glossy ripples glared. Glossier, and ending at one height, it was
-  the "line between land and sea".
+  the "line between land and sea". **And a second line, offshore**: the damp was
+  whole under the sea down to 1.5 m and stopped there in one step, a long curve
+  along that depth. It eases to nothing by then now.
 - **Physics**: water is present where the running sheet covers the ground
   (`ww_sea_at`, without the swash where the feet are dug);
   `--swim 40 --wind 20` PASS, eye under 2.3%, fewer frames wading (the sheet
