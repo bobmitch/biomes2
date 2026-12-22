@@ -72,8 +72,12 @@ bool Weather::load(const char* archetypes_path, std::string& error) {
         if (w.has("period_s")) s.period_s = float(w.number("period_s"));
         if (w.has("wind_min")) s.wind_min = float(w.number("wind_min"));
         if (w.has("wind_max")) s.wind_max = float(w.number("wind_max"));
-        if (w.has("veer_period_s")) s.veer_period_s = float(w.number("veer_period_s"));
-        if (w.has("veer")) s.veer = float(w.number("veer"));
+        for (int k = 0; k < 2; ++k) {
+            if (w.has("veer_every_s")) s.veer_every_s[k] = float(w.array("veer_every_s").at(k).num);
+            if (w.has("veer_by_deg")) s.veer_by_deg[k] = float(w.array("veer_by_deg").at(k).num);
+        }
+        if (w.has("veer_turn_s")) s.veer_turn_s = float(w.number("veer_turn_s"));
+        if (w.has("swell_veer_period_s")) s.swell_veer_period_s = float(w.number("swell_veer_period_s"));
         if (w.has("sea_lag_s")) s.sea_lag_s = float(w.number("sea_lag_s"));
         if (w.has("fetch_km")) s.fetch_m = float(w.number("fetch_km")) * 1000.0f;
         if (w.has("peak_shift")) s.peak_shift = float(w.number("peak_shift"));
@@ -101,11 +105,25 @@ bool Weather::load(const char* archetypes_path, std::string& error) {
             if (c.has("rain")) s.rain = float(c.number("rain"));
             if (c.has("thunder")) s.thunder = float(c.number("thunder"));
         }
+        if (!(s.veer_turn_s > 0.0f && s.veer_turn_s <= s.veer_every_s[0] && s.veer_every_s[0] <= s.veer_every_s[1]))
+            throw std::runtime_error("needs 0 < veer_turn_s <= veer_every_s[0] <= veer_every_s[1]");
         // The knots must rise in both share and dial, or the curve folds.
         if (!(s.clear >= 0.0f && s.thunder >= 0.0f && s.rain >= s.thunder && s.clear + s.rain <= 1.0f))
             throw std::runtime_error("climate needs 0 <= thunder <= rain and clear + rain <= 1");
         if (!(kClearStorm < s.rain_storm[0] && s.rain_storm[0] < s.thunder_storm && s.thunder_storm < 1.0f))
             throw std::runtime_error("needs 0.3 < rain_storm[0] < lightning.storm[0] < 1");
+        // The biomes' own odds, off their rows as `ambient` and `fog` are.
+        biome_climate_.clear();
+        for (const jsonlite::Value& b : root.array("biomes")) {
+            Climate c{s.clear, s.rain, s.thunder};
+            if (b.has("climate")) {
+                const jsonlite::Value& v = b.at("climate");
+                c = {float(v.number("clear")), float(v.number("rain")), float(v.number("thunder"))};
+                if (!(c.clear >= 0.0f && c.thunder >= 0.0f && c.rain >= c.thunder && c.clear + c.rain <= 1.0f))
+                    throw std::runtime_error("a biome's climate needs 0 <= thunder <= rain and clear + rain <= 1");
+            }
+            biome_climate_.push_back(c);
+        }
     } catch (const std::exception& e) {
         error = std::string("archetypes.json weather: ") + e.what();
         return false;
@@ -126,12 +144,54 @@ float Weather::noise(uint32_t stream, double x) const {
     return a + (b - a) * e;
 }
 
+Weather::Sky Weather::sky_of(float storm) const {
+    if (storm > settings_.thunder_storm) return kThunder;
+    if (storm > settings_.rain_storm[0]) return kRain;
+    return storm < kClearStorm ? kClear : kCloudy;
+}
+
+const char* Weather::sky_name(Sky s) {
+    return s == kClear ? "clear" : s == kCloudy ? "cloudy" : s == kRain ? "rain" : "thunder";
+}
+
+Climate Weather::climate_of(const int* biome, const float* weight, int n) const {
+    Climate c;
+    float left = 1.0f;
+    auto add = [&](const Climate& b, float w) {
+        c.clear += b.clear * w;
+        c.rain += b.rain * w;
+        c.thunder += b.thunder * w;
+        left -= w;
+    };
+    for (int i = 0; i < n; ++i)
+        if (biome[i] >= 0 && biome[i] < int(biome_climate_.size())) add(biome_climate_[biome[i]], weight[i]);
+    if (left > 0.0f) add({settings_.clear, settings_.rain, settings_.thunder}, left);
+    return c;
+}
+
+// The sky first, from the odds; then random moments of a day of this seed's
+// weather until one has that sky. So how the sky then develops is the
+// ordinary weather, and only which moment is chosen is the biome's.
+Weather::Sky Weather::draw_start(const Climate& c, double now, uint64_t random) {
+    auto u01 = [&](uint64_t i) { return double(worldgen::hash64(random + i) >> 11) / 9007199254740992.0; };
+    const double u = u01(0);
+    const Sky want = u < c.thunder ? kThunder : u < c.rain ? kRain : u < double(c.rain) + c.clear ? kClear : kCloudy;
+    // The rarest sky is one moment in 25; 4000 tries do not miss it. A fixed
+    // dial (--sea-state) has one sky, and any moment does.
+    for (uint64_t i = 1; i <= 4000; ++i) {
+        start_ = u01(i) * 86400.0 - now;
+        if (sky_of(storm_at(now)) == want) break;
+    }
+    return sky_of(storm_at(now));
+}
+
 float Weather::storm_at(double t) const {
     if (storm_fixed_ >= 0.0f) return storm_fixed_ > 1.0f ? 1.0f : storm_fixed_;
     if (wind_fixed_ >= 0.0f) {
         const float r = (wind_fixed_ - settings_.wind_min) / (settings_.wind_max - settings_.wind_min);
         return std::sqrt(r < 0.0f ? 0.0f : (r > 1.0f ? 1.0f : r));
     }
+    t += start_;
     const double p = settings_.period_s;
     // Two octaves, the second a third of the weight, made uniform by their
     // own distribution and then shaped by the climate, so the shares in the
@@ -166,9 +226,26 @@ float Weather::speed_for(float storm) const {
 
 float Weather::heading_at(double t) const {
     if (heading_set_) return heading_fixed_;
+    t += start_;
     const float base = float(worldgen::hash64(uint64_t(seed_) ^ 0x57494E44ull) >> 40) / 16777216.0f * float(kTwoPi);
-    const float n = noise(3, t / settings_.veer_period_s) - 0.5f;
-    return base + 2.0f * settings_.veer * n;
+    // Shift k starts at k P + jitter, the jitter within a quarter of the
+    // range either way: two in a row are then P +- half the range apart,
+    // which is exactly [least, most], with nothing stored between calls.
+    const double lo = settings_.veer_every_s[0], hi = settings_.veer_every_s[1];
+    const double period = 0.5 * (lo + hi), jitter = 0.25 * (hi - lo);
+    const uint64_t key = (uint64_t(seed_) << 32) ^ (3ull * 0x9E3779B97F4A7C15ull);
+    double turned = 0.0;  // degrees; every shift so far, a few dozen an hour
+    for (int64_t k = 1; double(k) * period - jitter < t; ++k) {
+        const uint64_t h = worldgen::hash64(key ^ uint64_t(k));
+        const double start = double(k) * period + jitter * (2.0 * double(h & 0xFFFFF) / 1048576.0 - 1.0);
+        if (t <= start) break;
+        const double by = settings_.veer_by_deg[0] + (settings_.veer_by_deg[1] - settings_.veer_by_deg[0]) *
+                                                         (double((h >> 20) & 0xFFFFF) / 1048576.0);
+        double f = (t - start) / settings_.veer_turn_s;
+        f = f > 1.0 ? 1.0 : f;
+        turned += ((h >> 40) & 1 ? by : -by) * (f * f * (3.0 - 2.0 * f));
+    }
+    return base + float(turned * (kTwoPi / 360.0));
 }
 
 void Weather::wind_vector(double t, float& x, float& z) const {
@@ -188,19 +265,23 @@ WeatherState Weather::at(double t) {
     w.gust = 0.3f + 0.35f * w.storm;
 
     // The sea answers the wind over the last few sea_lag: an exponential
-    // average of the speed, sampled back three time constants. A pure
+    // average of the speed and of the heading (an unwrapped angle, so it
+    // averages through a turn the way the wind went), sampled back three time constants. A pure
     // function of t, so a still and a long run agree about the waves.
     {
         const int n = 16;
         const double tau = settings_.sea_lag_s;
-        double sum = 0.0, wsum = 0.0;
+        double sum = 0.0, wsum = 0.0, hsum = 0.0;
         for (int i = 0; i < n; ++i) {
             const double back = 3.0 * tau * (double(i) + 0.5) / n;
             const double wt = std::exp(-back / tau);
             sum += wt * speed_for(storm_at(t - back));
+            hsum += wt * heading_at(t - back);
             wsum += wt;
         }
         w.sea_wind = float(sum / wsum);
+        w.sea_dir[0] = float(std::cos(hsum / wsum));
+        w.sea_dir[1] = float(std::sin(hsum / wsum));
     }
     // The swell: a storm's worth averaged over a much longer window, from a
     // heading of its own that wanders slowly.
@@ -224,7 +305,7 @@ WeatherState Weather::at(double t) {
             w.swell_hs = settings_.swell_min + (settings_.swell_max - settings_.swell_min) * s;
         }
         const float base = float(worldgen::hash64(uint64_t(seed_) ^ 0x5357454Cull) >> 40) / 16777216.0f * float(kTwoPi);
-        const float hs = base + 1.2f * (noise(4, t / (settings_.veer_period_s * 2.7)) - 0.5f);
+        const float hs = base + 1.2f * (noise(4, (t + start_) / (settings_.swell_veer_period_s)) - 0.5f);
         w.swell_dir[0] = std::cos(hs);
         w.swell_dir[1] = std::sin(hs);
     }
@@ -315,7 +396,7 @@ WwSea Weather::sea(const WeatherState& w) const {
         // S(w) dw with dw proportional to w on a log-spaced set.
         const float r = wp / om;
         const float spec = std::pow(om, -5.0f) * std::exp(-1.25f * r * r * r * r) * om;
-        const float cw = d.x * w.wind_dir[0] + d.y * w.wind_dir[1];
+        const float cw = d.x * w.sea_dir[0] + d.y * w.sea_dir[1];
         const float dw = (cw > 0.0f ? cw * cw : 0.0f) + 0.03f;
         e_wind[i] = spec * dw;
         sum_w += e_wind[i];

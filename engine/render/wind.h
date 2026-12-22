@@ -56,9 +56,13 @@ WD_FN float wind_vnoise2(float x, float y) {
 // (sx, sz) the drift. Gust cells are ~90 x 45 m, stretched along the wind as
 // real gusts are, with a smaller, faster turbulence on top that also evolves
 // in place (the t term) so a still day does not freeze into one pattern.
-WD_FN float wind_gust_at(float px, float pz, float dx, float dz, float gust,
-                         float sx, float sz, float t) {
-    const float qx = px - sx, qz = pz - sz;
+//
+// THE CELLS LIE ALONG ONE OF EIGHT FIXED HEADINGS, cross-faded between the
+// nearest two, never along the wind itself. The noise's axes pivot about the
+// drift, which is kilometres off, so axes that turned with the wind swept the
+// whole pattern sideways at (turn rate x that distance) -- over 100 m/s in a
+// 40 s shift. Between fades one heading answers alone, so it costs one field.
+WD_FN float wind_gust_axis(float qx, float qz, float dx, float dz, float gust, float t) {
     // Coordinates along and across the wind.
     const float ax = qx * dx + qz * dz;
     const float az = -qx * dz + qz * dx;
@@ -67,6 +71,23 @@ WD_FN float wind_gust_at(float px, float pz, float dx, float dz, float gust,
     const float n = wd_saturate(big * 0.75f + fine * 0.25f);
     // n^2 averages ~1/3 for value noise, so 3 n^2 averages ~1.
     return (1.0f - gust) + gust * 3.0f * n * n;
+}
+
+WD_FN float wind_gust_at(float px, float pz, float dx, float dz, float gust,
+                         float sx, float sz, float t) {
+    const float qx = px - sx, qz = pz - sz;
+    const float sgx = dx < 0.0f ? -1.0f : 1.0f, sgz = dz < 0.0f ? -1.0f : 1.0f;
+    const float mx = dx * sgx, mz = dz * sgz;
+    const float hi = mx > mz ? mx : mz, lo = mx > mz ? mz : mx;
+    // The tangent of the angle off the nearer axis: halfway to the diagonal
+    // is 0.414, and the fade runs over the ~10 degrees round it.
+    const float w = wd_saturate((lo / (hi > 1e-6f ? hi : 1e-6f) - 0.314f) * 5.0f);
+    float g = 0.0f;
+    if (w < 1.0f)
+        g += (1.0f - w) * wind_gust_axis(qx, qz, mx > mz ? sgx : 0.0f, mx > mz ? 0.0f : sgz, gust, t);
+    if (w > 0.0f)
+        g += w * wind_gust_axis(qx, qz, sgx * 0.70710678f, sgz * 0.70710678f, gust, t);
+    return g;
 }
 
 #endif  // ENGINE_WIND_H

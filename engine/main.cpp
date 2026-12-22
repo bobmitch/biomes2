@@ -7945,6 +7945,32 @@ void sleep_frame(float wall_dt) {
     }
 }
 
+// The session's opening weather: drawn from the climate of the biome the
+// player loads in at (Weather::draw_start), so launches differ. startup.txt
+// says what it drew.
+engine::Weather::Sky g_start_sky = engine::Weather::kClear;
+void draw_start_weather(float x, float z) {
+    const engine::WorldGpu& wg = g_renderer.world();
+    int bio[4];
+    float bw[4];
+    const int n = worldgen::biome_mix(wg.world(), wg.params(), x, z, bio, bw);
+    engine::Weather& w = g_renderer.weather();
+    const engine::Climate c = w.climate_of(bio, bw, n);
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    const uint64_t r = worldgen::hash64(uint64_t(q.QuadPart)) ^
+                       uint64_t(std::chrono::system_clock::now().time_since_epoch().count());
+    const double now = g_renderer.weather_time();
+    g_start_sky = w.draw_start(c, now, r);
+    if (FILE* f = std::fopen("build/startup.txt", "a")) {
+        std::fprintf(f, "           opening weather: %s (storm %.2f), from odds of clear %.0f%%, rain %.0f%%, thunder %.0f%%"
+                        " at (%.0f, %.0f)\n",
+                     engine::Weather::sky_name(g_start_sky), w.storm_at(now), 100.0f * c.clear, 100.0f * c.rain,
+                     100.0f * c.thunder, x, z);
+        std::fclose(f);
+    }
+}
+
 enum class Enter { Entered, Relaunch, Refused };
 
 // Enters `world` with `character` in THIS process if it can: the world must
@@ -8007,6 +8033,7 @@ Enter enter_session(const std::string& world_in, const std::string& char_in, boo
     g_camera.y = g_snap_feet[1] + 1.7f;
     g_camera.z = g_snap_feet[2];
     g_camera.pitch = -0.15f;
+    draw_start_weather(g_snap_feet[0], g_snap_feet[2]);
     g_snap_cam_dist = -1.0f;
     g_snap_walk_frames = 90;
     g_session.front_end = false;
@@ -16207,6 +16234,21 @@ int run_session_test(HWND hwnd) {
               "the regenerated world is entered: '" + said + "'");
         check(std::fabs(g_surv.game_seconds() - double(g_items.start_hour) * 3600.0) < 1.0,
               "at the fresh world's hour (the start hour)");
+        {
+            engine::Weather& wx = g_renderer.weather();
+            const double now = g_renderer.weather_time();
+            const float drawn = wx.storm_at(now);
+            check(wx.sky_of(drawn) == g_start_sky,
+                  std::string("its weather was drawn for where they stand: ") + engine::Weather::sky_name(g_start_sky));
+            // Drawn again and again it differs: a launch is not a replay.
+            float lo = drawn, hi = drawn;
+            for (int k = 0; k < 12; ++k) {
+                draw_start_weather(g_snap_feet[0], g_snap_feet[2]);
+                lo = (std::min)(lo, wx.storm_at(now));
+                hi = (std::max)(hi, wx.storm_at(now));
+            }
+            check(hi - lo > 0.05f, "twelve more draws open on different weather");
+        }
         check(g_snap_walk_frames == 90 && std::fabs(g_snap_feet[0] - g_spawn.x) < 0.01f &&
                   std::fabs(g_snap_feet[2] - g_spawn.z) < 0.01f,
               "a new character in it starts at the spawn");
@@ -22239,6 +22281,46 @@ static int run_sea_report(const char* path) {
     for (int b = 0; b < 6; ++b) std::fprintf(f, "  %-13s %5.1f%%\n", names[b], 100.0 * bins[b] / samples);
     std::fprintf(f, "  biggest swell %.2f m\n", worst_swell);
 
+    // 4a. The wind's shifts: start to start, timed off the heading itself.
+    {
+        const engine::WeatherSettings& ws = weather.settings();
+        double gap_lo = 1e9, gap_hi = 0.0, gap_sum = 0.0, by_lo = 1e9, by_hi = 0.0;
+        int gaps = 0;
+        for (uint32_t sd = 1; sd <= 16; ++sd) {
+            weather.set_seed(sd);
+            double last = -1.0, from = 0.0;
+            float prev = weather.heading_at(0.0);
+            bool moving = false;
+            for (int k = 1; k <= 6 * 3600 * 2; ++k) {
+                const double t = 0.5 * k;
+                const float h = weather.heading_at(t);
+                const bool m = std::fabs(h - prev) > 1e-5f;
+                if (m && !moving) {
+                    if (last >= 0.0) {
+                        const double g = t - last;
+                        gap_lo = (std::min)(gap_lo, g);
+                        gap_hi = (std::max)(gap_hi, g);
+                        gap_sum += g;
+                        ++gaps;
+                    }
+                    last = t;
+                    from = prev;
+                } else if (!m && moving) {
+                    const double by = std::fabs(h - from) * 57.29578;
+                    by_lo = (std::min)(by_lo, by);
+                    by_hi = (std::max)(by_hi, by);
+                }
+                moving = m;
+                prev = h;
+            }
+        }
+        const bool in = gaps > 0 && gap_lo >= ws.veer_every_s[0] - 1.0 && gap_hi <= ws.veer_every_s[1] + 1.0;
+        std::fprintf(f, "\n4a. the wind's shifts, seeds 1-16, six hours each: %d gaps, %.0f to %.0f s (mean %.0f), "
+                        "each turning %.0f to %.0f degrees: %s\n",
+                     gaps, gap_lo, gap_hi, gaps ? gap_sum / gaps : 0.0, by_lo, by_hi, in ? "PASS" : "FAIL");
+        if (!in) ok = false;
+    }
+
     // 4b. The climate: the share of time the sky is clear, rains and
     // thunders, against archetypes.json's weather.climate. The dial alone
     // (no lags), 32 seeds of a day each, so the sample is ~5,000 periods of
@@ -22278,6 +22360,29 @@ static int run_sea_report(const char* path) {
         std::fprintf(f, "  a shower lasts %.1f min on average, the dry spell between %.1f min\n",
                      rain_spells ? rain_spell / rain_spells / 60.0 : 0.0, dry_spells ? dry_spell / dry_spells / 60.0 : 0.0);
         if (!(c_ok && r_ok && t_ok)) ok = false;
+        weather.set_seed(1);
+    }
+
+    // 4c. The opening weather, drawn from each biome's own odds.
+    {
+        std::fprintf(f, "\n4c. a session's opening sky by biome row, 4000 draws each over 16 seeds (data in brackets):\n");
+        for (int b = 0; b < weather.biome_climates(); ++b) {
+            const float one = 1.0f;
+            const engine::Climate c = weather.climate_of(&b, &one, 1);
+            const int draws = 4000;
+            int got[4] = {0, 0, 0, 0};
+            for (int k = 0; k < draws; ++k) {
+                if (k % 250 == 0) weather.set_seed(uint32_t(200 + k / 250));
+                ++got[weather.draw_start(c, 37.0, worldgen::hash64(uint64_t(b) * 1000003ull + uint64_t(k)))];
+            }
+            const double d = draws, cl = got[0] / d, th = got[3] / d, ra = got[2] / d + th;
+            const bool in = std::fabs(cl - c.clear) < 0.035 && std::fabs(ra - c.rain) < 0.035 &&
+                            std::fabs(th - c.thunder) < 0.03;
+            std::fprintf(f, "  biome %d: clear %4.1f%% (%2.0f), rain %4.1f%% (%2.0f), thunder %4.1f%% (%2.0f) %s\n", b,
+                         100.0 * cl, 100.0 * c.clear, 100.0 * ra, 100.0 * c.rain, 100.0 * th, 100.0 * c.thunder,
+                         in ? "PASS" : "FAIL");
+            if (!in) ok = false;
+        }
         weather.set_seed(1);
     }
 
@@ -42486,6 +42591,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.set_game_time(g_surv.game_seconds());
         if (!have_cam && g_snapshot_dir.empty() && g_snap_walk_frames < 0 && !g_session.front_end &&
             !g_session.want_enter) {
+            draw_start_weather(g_spawn.x, g_spawn.z);
             g_snap_feet[0] = g_spawn.x;
             g_snap_feet[1] = g_spawn.ground + 0.5f;
             g_snap_feet[2] = g_spawn.z;
