@@ -990,7 +990,7 @@ measured in this file is seed 0), `--character male|female` (which pack; male by
 `--time <hours>` (ADR-004 L2: 14 by default, which is the
 pre-L2 sun), the weather's `--sea-state <0..1>`, `--wind <m/s>`,
 `--wind-dir <deg>` and `--swell <m>` (automatic weather otherwise), `--torch` (carry one), `--give <item> [count]` (repeatable: put something in the bag as if it had been picked up, so it teaches its recipes and raises its toast -- what a still of the crafting panel needs), `--no-light-shadows`, `--no-fog` and
-`--fog-density <k>` (a multiplier on the authored mist, 1 by default), `--no-far-shadow`, `--no-pom`,
+`--fog-density <k>` (a multiplier on the authored mist, 0.5 by default since 2026-12-22; it scales the height fog too), `--no-far-shadow`, `--no-pom`,
 `--aniso <1|2|4|8|16>` (the scans' filtering), `--no-terrain-prepass`, `--no-rocks`, `--no-drops`, `--no-build`, `--no-build-gi` (a building's
 own half of the lighting, leaving it drawn), `--no-build-lightmap` (the
 SURFACE CACHE, leaving the pieces drawn), `--no-build-trace` (its phase 1
@@ -2499,6 +2499,14 @@ hemi-octahedral views, premultiplied, mip-chained on the CPU (~180 ms).
 Trees use the terrain's sun, sky term and fog. The draw-distance slider is
 `-`/`=` (100-2000 m, default 500); terrain is unaffected. Cost, uncapped:
 ~0.4 ms a frame at spawn, ~0.6 ms over the densest forest.
+
+**The first level's reach is a player's option** (Graphics, "Tree detail
+distance", 30-150 m, 60 by default (was 45), saved; `--tree-lod0 <m>`), against the
+coarser crown's long stray cards on a skyline and its pop. It is the CAMERA'S
+alone: the shadow passes stop at `cast_lod0` (45 m, `--tree-cast-lod0`), and
+LOD 1 always keeps a band past it (1.3x). Frame at 4K in the densest wood of
+seed 0, 45 / 70 / 100 / 150 m: 10.9 / 11.4 / 11.8 / 12.5 ms with FSR at 67%,
+13.6 / 13.9 / 14.5 native to 100 m; a meadow 7.9 / 8.1 / 8.4 / 8.6.
 
 **The instance list is edited in place, and only what moved is sent**
 (2026-12-22). At a 2 km draw distance it is 15 MB, and it was rebuilt, copied
@@ -8590,6 +8598,11 @@ coloured blade tips that stood for flowers.
   pass itself 0.06-0.20 ms, its shadows 0.02.
 - **The old bushes had never drawn 10 of their 18 leaf cards**: the index
   buffer's VIEW was still sized for the fourteen-card bush before them.
+- **"Bush detail distance"** (Graphics, 15-120 m, saved; `--plant-detail <m>`,
+  `UndergrowthLook::detail_m`): where the full mesh hands over; a bush's
+  coarsest starts 2.8x further, and its casters' levels move with it. **60 m
+  since 2026-12-22, was 15**: at 4K the pass goes 0.12 -> 0.24 ms (FSR 67%);
+  native, 0.24 at 15, 0.27 at 40, 0.35 at 80 and 0.37 at 120, the frame within noise.
 - Graphics options "Bushes, ferns and flowers" and "Plant density" (bushes are
   exempt from it: they are gameplay); the tuning panel's Plants group;
   `--no-undergrowth`; `--plant <kind> <ahead> <side> [variant] [scale]` and
@@ -8598,11 +8611,6 @@ coloured blade tips that stood for flowers.
 Dug ground grows nothing: see Digging, below.
 
 ### Digging (right mouse)
-- **"Bush detail distance"** (Graphics, 15-120 m, saved; `--plant-detail <m>`,
-  `UndergrowthLook::detail_m`): where the full mesh hands over; a bush's
-  coarsest starts 2.8x further, and its casters' levels move with it. **60 m
-  since 2026-12-22, was 15**: at 4K the pass goes 0.12 -> 0.24 ms (FSR 67%);
-  native, 0.24 at 15, 0.27 at 40, 0.35 at 80 and 0.37 at 120, the frame within noise.
 
 Right click digs where the screen centre (the HUD's crosshair) meets the
 ground, held it digs every 0.2 s; `,` `.` step the radius 0.5 m (ONE edit
@@ -9622,7 +9630,10 @@ the ground far off, while peaks and high things stay visible enough to want
 to go to. `haze.hlsli`'s `height_fog`, applied in `cs_composite` to every
 surface and to the sky (to infinity), and by the sea over itself and its sky
 reflection. archetypes.json `fog.layers`; `--no-height-fog`,
-`--height-fog <k>`.
+`--height-fog <k>`. **Since 2026-12-22 both the mist's and this fog's density
+default to 0.5** (`fog_density_`, `hfog_scale_`), and this one is multiplied by
+both, so it stands at a QUARTER of the authored layers; the sight distances
+measured below were taken at 1 and 1.
 
 **On by default.** It was off for a day (2026-11-26) while it blew out at
 dawn and dusk -- a glaring orange column over the scene at `--time 18.5`
