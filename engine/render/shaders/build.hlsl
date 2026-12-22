@@ -228,7 +228,9 @@ void ps_build_shadow(ShadowOut i) {
     if (fringe_cut(i.mat, i.local, dl)) discard;
     // A spit's meat casts nothing: an empty slot would cast a lump that is
     // not there, and the shadow pass has no instance state to ask.
-    if (i.mat > 7.5f) discard;
+    // BOTH ENDS OF THE RANGE: open-ended, this threw away every material
+    // added above it, and the holkas (11 to 17) cast only her timbers.
+    if (i.mat > 7.5f && i.mat < 10.5f) discard;
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,10 +1022,10 @@ SceneOut build_pixel(VSOut i) {
                 }
             }
         } else if (i.mat > 7.5f) {
-            // A SPIT'S MEAT (ADR-017 decision 6): slot mat - 8, its state
+            // A SPIT'S MEAT (ADR-017 decision 6): slot (mat - 8) / 0.75, its state
             // a byte of the instance's emit (build_renderer.cpp): 0 empty,
             // 1..201 raw to done, 201..255 done to burnt.
-            const uint slot = uint(i.mat - 7.5f);
+            const uint slot = uint((i.mat - 8.0f) / 0.75f + 0.5f);
             const uint word = uint((slot < 2u ? i.emit.x : i.emit.y) + 0.5f);
             const uint code = (word >> ((slot & 1u) * 8u)) & 0xFFu;
             if (code == 0u) discard;

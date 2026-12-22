@@ -10697,6 +10697,31 @@ the terrain and the trees and received by both through one function,
   far cascade is ever wanted; its light bleeding where terrain and trees
   overlap, and 2-4x the memory, are why it was not the first choice.
 
+**SOMETHING DRAWS BUT CASTS NO SHADOW (or half of one): check these, in
+order.** Written after the holkas cast only her timbers (2026-12-22):
+
+1. **The caster pixel shader's `discard`s.** `ps_build_shadow` (build.hlsl)
+   dropped a spit's meat by `mat > 7.5` with no upper end, and the ship's
+   materials (11-17), added later, fell in it: planks, decks, sail and cargo
+   gone, rails and ropes left. A test on a material, kind or mode number is
+   bounded at BOTH ends, and a new number is checked against the shadow pass
+   as well as the colour pass. A PART of a thing missing, split by material,
+   is this one. (The same numbers clashed in the colour pass: the spit's
+   fourth slot was `mat` 11, drawn as hull planking even when empty. Meat is
+   8 to 10.25 now.) The local lights' faces use the same shader.
+2. **Is it in the caster list at all?** Pieces culled against the CAMERA's
+   frustum cast nothing (a sealed hut's roof); `kMaxDrawn` cuts the list's
+   end; `kDrawDist` is 160 m. The shot report's `build draw:` line counts them.
+3. **Is it a caster by design?** Drops, forage and glowing mushrooms cast
+   none, nor does the sea.
+4. **Past a cascade or a light**: trees cast by a coarser path in each
+   cascade, terrain alone past 1.6 km, and only 72 local lights hold shadows.
+5. **The receiver**: a bias near the caster's thickness, or a surface that
+   never reads the cascades.
+
+`--shot ... --put <piece> x z yaw` over open ground or shallow water with a
+high sun shows the whole silhouette in one still.
+
 The terrain casts with the depth-only draw of every resident chunk (~0.2
 ms). Trees re-run their GPU cull per cascade, levelled by the CAMERA's
 distance so a shadow matches its tree, with a floor per cascade: the first
