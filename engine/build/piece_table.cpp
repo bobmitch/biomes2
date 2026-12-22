@@ -421,7 +421,7 @@ void build_campfire(PieceDef& d) {
 
 // --- A SPIT, DRAWN (ADR-017 decision 6) --------------------------------------
 // Two forked posts at the ends of its box, a bar resting in the forks, and
-// four lumps of meat skewered on it -- `mat` 8 + slot, so the pixel shader
+// four lumps of meat skewered on it -- `mat` 8 + 0.75 x slot (8 to 10.25: a ship's materials start at 11), so the pixel shader
 // can draw each slot from the instance's own state (empty, raw, cooked,
 // burnt) and drop an empty one. The sticks are the rafters' round timber.
 void build_spit(PieceDef& d) {
@@ -451,7 +451,7 @@ void build_spit(PieceDef& d) {
         const float u = slots > 1 ? float(k) / float(slots - 1) : 0.5f;
         const float c[3] = {(-0.3f + 0.6f * u) * 0.5f * d.w, bar_y - 0.01f, 0.0f};
         const float r[3] = {rng.in(0.045f, 0.055f), rng.in(0.055f, 0.07f), rng.in(0.045f, 0.055f)};
-        add_stone(v, idx, rng, c, r, rng.in(0.0f, 3.0f), 8.0f + float(k));
+        add_stone(v, idx, rng, c, r, rng.in(0.0f, 3.0f), 8.0f + 0.75f * float(k));
     }
 }
 
