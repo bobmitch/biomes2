@@ -105,6 +105,34 @@ float gi_luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
 // after gi_diffuse.
 float gi_fill(float stand_in) { return lerp(stand_in, 1.0f, g_gi_cover); }
 
+// The sky's mean radiance as a surface facing `n` meets it. Level ground gets
+// kSkyMean; a wall gets the side of the sky it faces -- at dusk the burning
+// horizon on one side of a trunk and the blue of the far one on the other,
+// where one colour from everywhere left whatever the sun did not touch flat.
+// The three samples fill_light carries, as a linear field: the difference
+// between the horizons is its slope, held to a few times the mean because the
+// sample under the sun is in its glare. Flattened as cloud closes
+// (l_sun_lux.w, the share of the sky's sun that gets through).
+float3 sky_facing(float3 n) {
+    const float k = l_sky_mean.w * (0.25f + 0.75f * l_sun_lux.w);
+    if (k <= 0.0f) return kSkyMean;
+    const float2 hs = l_sun_dir.xz / max(length(l_sun_dir.xz), 1e-4f);
+    const float3 cap = 3.0f * kSkyMean + 1e-6f;
+    const float3 toward = min(l_sky_horizon_sun.rgb, cap), away = min(l_sky_horizon_away.rgb, cap);
+    const float side = 1.0f - abs(n.y);
+    const float3 g = 0.34f * (toward - away) * dot(n.xz, hs);
+    const float3 h = 0.30f * (0.5f * (toward + away) - kSkyMean) * side;
+    return max(kSkyMean + k * (g + h), 0.35f * kSkyMean);
+}
+
+// What a crown takes from the sky it does not keep: leaves pass on and send
+// down a little of what falls on them, and only the green of it. As the
+// radiance of the blocked part of the hemisphere.
+float3 leaf_glow() {
+    return l_ground.w * float3(0.030f, 0.058f, 0.012f) *
+           (kSkyMean + kSunLux * (max(kSunDir.y, 0.0f) * l_sun_lux.w / kPi));
+}
+
 // Irradiance (lux) arriving at a surface with this normal, from everything
 // but the sun's direct beam: two uniform hemispheres -- sky above (what the
 // canopy leaves) and ground below, integrated against the cosine lobe, which
@@ -120,7 +148,10 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
     const float up = 0.5f + 0.5f * n.y;
     g_gi_cover = 0.0f;
     const float sv = gi_canopy(world);
-    float3 fb = kPi * (kSkyMean * (up * sv) + kGroundRadiance * (1.0f - up));
+    // From above, what the canopy leaves of the sky and what its leaves send
+    // down in place of the rest.
+    const float3 over = sky_facing(n) * sv + leaf_glow() * (1.0f - sv);
+    float3 fb = kPi * (over * up + kGroundRadiance * (1.0f - up));
     const float3 fb_hemis = fb;   // the two hemispheres, before the heightfield
 #ifdef ENGINE_HFGI_HLSLI
     // The heightfield GI: the sky the terrain round it leaves (through the
@@ -130,7 +161,7 @@ float3 gi_diffuse(float3 world, float3 n, float3 view) {
         float vis_e, hcov;
         float3 hb;
         hfgi_sample(world, n, vis_e, hb, hcov);
-        if (hcov > 0.0f) fb = lerp(fb, kSkyMean * (vis_e * sv) + hb, hcov);
+        if (hcov > 0.0f) fb = lerp(fb, over * vis_e + hb, hcov);
         // NOTHING HERE KNOWS ABOUT A BUILDING ANY MORE. It was a scalar
         // enclosure read off a volume (ADR-009 phase 3), then the probes'
         // own answer with a floor on it (ADR-010/011), and all of it is

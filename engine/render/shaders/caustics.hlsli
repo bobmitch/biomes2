@@ -100,7 +100,10 @@ float caustic_gain(float3 p, float3 l, float foot) {
         hzz += (gzp.y - gzm.y) / (2.0f * e);
         hxz += 0.25f * ((gxp.y - gxm.y) + (gzp.x - gzm.x)) / e;
     }
-    const float k1 = k0 * saturate(2.0f - foot / 0.06f);
+    // At under half its slope: the focusing here is one lens straight over the
+    // point, where light really arrives through metres of rippled water, and at
+    // the tile's whole curvature (ocean_spectrum.h) the web was a hard net.
+    const float k1 = 0.42f * k0 * saturate(2.0f - foot / 0.06f);
     if (k1 > 0.0f) {
         const float e1 = 0.08f;
         const float2 hxp = caus_ripple_slope(s + float2(e1, 0), 1), hxm = caus_ripple_slope(s - float2(e1, 0), 1);

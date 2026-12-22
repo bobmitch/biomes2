@@ -53,7 +53,7 @@ cbuffer WaterConstants : register(b0) {
     // amplitude, and the crests' target steepness. sea_state above is now
     // the weather's roughness, the wind over 20 m/s.
     float4 wave_amp[WW_WAVES / 4];
-    float  wave_steep; float3 pad2;
+    float  wave_steep; float sky_env; float2 pad2;   // sky_env: the sky panorama (g_env) is there
     // Since the sea draws AFTER the composite, onto the lit scene: what it
     // needs of the post chain (haze.hlsli reads these by name), and its optics.
     float2 inv_size;      float near_plane;    float cam_alt_km;
@@ -87,6 +87,7 @@ cbuffer WaterConstants : register(b0) {
     float4 hull_p[4];     // its position; w 1 if the slot holds a hull
     float4 hull_l[4];     // half beam, draft, freeboard
     float4 hull_z[4];     // z of the stern and of the bow
+    float4 white_w;       // the whitecaps' foam (whitecaps.h): the window's middle x, z, 1 / extent; w on
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -123,7 +124,12 @@ Texture2DArray<float4> g_wake_fine : register(t11);
 // The FAR wakes (phase 5, far_wakes.hlsl): every hull's Kelvin wake in
 // closed form along its track, past the window: (h, dh/dx, dh/dz, slick),
 // 1 m texels over 512 m round the camera, already faded where the window is.
-Texture2D<float4> g_far_tex : register(t12);   // atmosphere.hlsl cs_aerial: the fog's light in the terrain's shadow
+Texture2D<float4> g_far_tex : register(t12);
+// The foam breaking crests left behind them (whitecaps.hlsl), stored
+// toroidally as the wakes are.
+Texture2D<float> g_white : register(t13);
+// The whole sky overhead, clouds and all (clouds.hlsl cs_env): a paraboloid.
+Texture2D<float4> g_env : register(t14);
 #define HAZE_TERRAIN_SHADOW
 float sea_terrain_shadow(float3 world) {
     if (haze_far.w < 0.5f) return 1.0f;
@@ -139,6 +145,7 @@ float sea_terrain_shadow(float3 world) {
 #include "engine/render/shaders/haze.hlsli"
 #include "engine/render/shaders/wind.hlsli"
 #include "engine/render/shaders/cloud_shadow.hlsli"
+#include "engine/render/shaders/whitecap.hlsli"
 
 WwSwash frame_swash() {
     WwSwash s;
@@ -437,19 +444,22 @@ float2 uv_of(float4 c) {
 // the lit scene where it first passes behind a surface by less than that
 // surface could be thick. (rgb, confidence); confidence 0 is "the sky".
 //
-// World space, with steps growing 1.35x from a third of a metre: a calm sea
+// World space, with steps growing 1.45x from a third of a metre: a calm sea
 // reflects a beach ten metres off and a mountain four kilometres off, and a
-// fixed step in screen space spends its budget on neither. 28 steps reach
-// ~3.8 km (40 at 1.2x reached as far and cost 0.5 ms at 1440p). The start is jittered per pixel and frame, so TAA integrates the
+// fixed step in screen space spends its budget on neither. 24 steps reach
+// ~3.4 km (28 at 1.35x drew the same picture for 0.3 ms more at 4K). The start is jittered per pixel and frame, so TAA integrates the
 // steps' gaps; a binary search then pins the crossing.
 float4 ssr(float3 P, float3 R, float2 px) {
     if (ssr_on < 0.5f) return float4(0, 0, 0, 0);
     const float j = ign(px + frame * 5.588238f);
+    // A straight line in the world is one in clip space: one multiply a step,
+    // not a matrix.
+    const float4 c0 = mul(float4(P, 1.0f), view_proj), cr = mul(float4(R, 0.0f), view_proj);
     float step = 0.3f;
     float t = step * (0.5f + j);
     float prev_t = 0.0f;
-    [loop] for (int s = 0; s < 28; ++s) {
-        const float4 c = mul(float4(P + R * t, 1.0f), view_proj);
+    [loop] for (int s = 0; s < 24; ++s) {
+        const float4 c = c0 + cr * t;
         if (c.w <= near_plane) break;
         const float2 uv = uv_of(c);
         if (any(uv < 0.0f) || any(uv > 1.0f)) break;
@@ -463,11 +473,11 @@ float4 ssr(float3 P, float3 R, float2 px) {
                 float lo = prev_t, hi = t;
                 [unroll] for (int b = 0; b < 6; ++b) {
                     const float mid = 0.5f * (lo + hi);
-                    const float4 cm = mul(float4(P + R * mid, 1.0f), view_proj);
+                    const float4 cm = c0 + cr * mid;
                     const float zm = g_depth_in.SampleLevel(g_point, uv_of(cm), 0);
                     if (zm < 1.0f && cm.w > linear_depth(zm)) hi = mid; else lo = mid;
                 }
-                const float4 ch = mul(float4(P + R * hi, 1.0f), view_proj);
+                const float4 ch = c0 + cr * hi;
                 const float2 huv = uv_of(ch);
                 // Where the ray crosses into "behind", it must be AT the
                 // surface. A ray that cleared a hilltop from the water but
@@ -478,7 +488,7 @@ float4 ssr(float3 P, float3 R, float2 px) {
                 const float zh = g_depth_in.SampleLevel(g_point, huv, 0);
                 if (zh >= 1.0f || ch.w - linear_depth(zh) > 2.0f + 0.05f * ch.w) {
                     prev_t = t;
-                    step *= 1.35f;
+                    step *= 1.45f;
                     t += step;
                     continue;
                 }
@@ -490,7 +500,7 @@ float4 ssr(float3 P, float3 R, float2 px) {
             }
         }
         prev_t = t;
-        step *= 1.35f;
+        step *= 1.45f;
         t += step;
     }
     return float4(0, 0, 0, 0);
@@ -507,10 +517,33 @@ float3 sky_reflection(float3 R) {
     const float2 raw = c.w > 0.0f ? uv_of(c) : float2(0.5f, 0.0f);
     const float2 ruv = clamp(raw, inv_size * 0.5f, 1.0f - inv_size * 0.5f);
     const bool on = c.w > 0.0f && all(raw == ruv);
-    if (on && g_depth_in.SampleLevel(g_point, ruv, 0) >= 1.0f) return g_scene_in.SampleLevel(g_linear, ruv, 0).rgb;
+    float w = 0.0f;
+    float3 seen = float3(0, 0, 0);
+    if (on && g_depth_in.SampleLevel(g_point, ruv, 0) >= 1.0f) {
+        seen = g_scene_in.SampleLevel(g_linear, ruv, 0).rgb;
+        // Handed over to the panorama across the screen's last tenth, so the
+        // edge of what is on screen is not an edge in the water.
+        const float2 e = min(ruv, 1.0f - ruv);
+        w = sky_env > 0.5f ? saturate(min(e.x, e.y) * 10.0f) : 1.0f;
+        if (w >= 1.0f) return seen;
+    }
     const float4 m = mist(ruv, 1e9f);
     const float4 hf = height_fog(cam_pos, R, 1e6f);
-    return (sky_view_at(R) * hf.a + hf.rgb) * m.a + m.rgb;
+    float3 sky;
+    [branch] if (sky_env <= 0.5f) {
+        sky = sky_view_at(R);
+    } else {
+        const float3 u = normalize(float3(R.x, max(R.y, 0.0f), R.z));
+        // Four reads round the ray, ~5 degrees across: the ripples too small
+        // for a pixel blur what the water reflects, and a cloud's edge taken
+        // sharp cut the near sea into flat grey shapes like camouflage.
+        // Dimmed under a storm's deck, as the composite's sky is.
+        const float2 q = u.xz / (1.0f + u.y) * 0.5f + 0.5f;
+        const float2 e0 = float2(0.0095f, 0.0040f), e1 = float2(-0.0040f, 0.0095f);
+        sky = (g_env.SampleLevel(g_linear, q + e0, 0).rgb + g_env.SampleLevel(g_linear, q - e0, 0).rgb +
+               g_env.SampleLevel(g_linear, q + e1, 0).rgb + g_env.SampleLevel(g_linear, q - e1, 0).rgb) * (0.25f * hfog_c.y);
+    }
+    return lerp((sky * hf.a + hf.rgb) * m.a + m.rgb, seen, w);
 }
 
 // IS THIS POINT OF THE SEA INSIDE A SHIP? Its hull's lines -- the plan at
@@ -695,6 +728,23 @@ float4 water_colour(VSOut i) {
     // darker in the other -- the one cue that shows a wake looking straight
     // down, where the surface reflects 2% and its slope hardly matters.
     deep_in *= 1.0f + wake_q.y * clamp(wk.x / 0.1f, -0.6f, 1.5f);
+    // LIGHT THROUGH A CREST. A wave standing between the eye and a low sun is
+    // a metre or two of water lit from behind, and it glows green-blue near
+    // its top: the sun's light bent into the crest and scattered out of its
+    // near face. By the crest's height, how far its face leans to the eye and
+    // away from the sun, and how nearly the eye looks into the sun; and a
+    // little of the same looking straight into any raised face. Without it
+    // every wave was the same navy from foot to crest.
+    [branch] if (!below && i.hs > 0.05f && P.y > sea_level - 0.15f * i.hs) {
+        const float crest_h = saturate((P.y - sea_level + 0.15f * i.hs) / (0.6f * i.hs + 0.35f)) * saturate(i.hs / 0.5f);
+        const float2 vh = normalize(-v.xz + 1e-5f), lh = normalize(l.xz + 1e-5f);
+        const float into = pow(saturate(0.5f + 0.5f * dot(vh, lh)), 4.0f) * saturate(1.25f - l.y);
+        const float face = pow(saturate(0.5f - 0.5f * dot(l, base) + 0.25f * (1.0f - base.y)), 1.5f);
+        const float facing = saturate(dot(base, v));
+        const float thru = crest_h * (2.2f * into * face + 0.35f * facing * facing);
+        deep_in += float3(0.006f, 0.060f, 0.052f) * thru *
+                   (kSunLux * (cls * saturate(8.0f * kSunDir.y)) + 0.6f * kPi * kSkyMean) / kPi;
+    }
     // ... and churned water is milky: bubbles scatter light back up, paler
     // and greener than the clear body -- in clouds, not a flat band (a smooth
     // lane of it read as a beam of light), and mostly where it is fresh: the
@@ -872,14 +922,26 @@ float4 water_colour(VSOut i) {
     // Half the local wind's say: a gust over a developed sea breaks more of it.
     const float U = min(lerp(sea_state * 20.0f, u_here, 0.5f), 22.0f);
     const float jac = jac_g + 0.35f * (d0.z * f0 + d1.z * f1);
-    const float jt = 0.527f + 0.0279f * U - 0.000623f * U * U;
-    const float breaking = saturate((jt - jac) / 0.06f) * saturate((U - 3.0f) / 3.0f) * i.fade;
+    // The lot is two noises: only where the luckiest crest could break.
+    float breaking = 0.0f;
+    if (U > 3.0f && jac < 0.66f + 0.0279f * U - 0.000623f * U * U)
+        breaking = whitecap_break(jac, U, whitecap_lot(P.xz, wind_drift)) * i.fade;
+    // ... and what the crests that broke over the last seconds left here.
+    float left_foam = 0.0f;
+    if (white_w.w > 0.5f) {
+        const float2 wd = abs(P.xz - white_w.xy);
+        const float wf = saturate((0.5f / white_w.z - 4.0f - max(wd.x, wd.y)) / 40.0f);
+        if (wf > 0.0f) left_foam = g_white.SampleLevel(g_wrap, P.xz * white_w.z, 0) * wf * i.fade;
+        // Its last tenth is under the lace's threshold and would draw nothing.
+        left_foam = left_foam < 0.12f ? 0.0f : left_foam;
+    }
     const float trail = d0.w * f0 * saturate((U - 10.0f) / 10.0f);
     // The deep sea's layer only: weighted by the generated depth's first metre
     // and never in dug water. The ripples' folding and the wind's streaks are
     // in the base layer everywhere, and unweighted they laid gale whitecaps on
     // a pit dug into a beach.
-    float crest_raw = saturate(breaking * (0.55f + 0.9f * d0.w) + 0.25f * trail) * saturate(i.gen) * (1.0f - dug);
+    float crest_raw = saturate(max(breaking * (0.7f + 0.6f * d0.w), 0.85f * left_foam) + 0.25f * trail) *
+                      saturate(i.gen * 0.5f) * (1.0f - dug);
     // WHITE WATER (ADR-026): the stern's froth and a splash's, and the
     // steepest of a wake's own crests breaking -- in any water the wakes
     // reach, dug or not.
@@ -947,9 +1009,13 @@ float4 water_colour(VSOut i) {
     // The crests' foam is an amount, not a threshold of the lace: up close it
     // is eroded by the same bubbles (the more foam, the smaller the holes),
     // cross-faded in by the coarse octave's weight.
-    const float crest_f = 0.5f + detail - (1.0f - crest_raw);
-    const float crest_dens = saturate(crest_f / 0.3f);
-    const float crest_foam = lerp(crest_raw, smoothstep(0.0f, soft, crest_f) * lerp(0.55f, 1.0f, crest_dens), near_w);
+    // And at every distance by the lace, so an old patch opens into a net and
+    // goes rather than fading as a flat white shape; past where a pixel holds
+    // the lace, by its mean.
+    const float crest_f = crest_raw - lerp(0.10f, 0.80f, lace) + 0.9f * detail;
+    const float crest_dens = saturate(crest_f / 0.45f);
+    const float crest_foam = lerp(smoothstep(0.0f, max(soft, 0.12f), crest_f) * lerp(0.45f, 1.0f, crest_dens),
+                                  crest_raw * crest_raw * 0.8f, smoothstep(0.35f, 1.4f, fp));
     const float foam = saturate(max(shore_foam, crest_foam));
     // How the foam is lit: its bubbles' relief tilts the water's normal (at a
     // slope the same at every scale), and thin foam is darker, lit through

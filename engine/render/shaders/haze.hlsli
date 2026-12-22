@@ -23,7 +23,7 @@ float3 sky_view_at(float3 d) {
 
 // The sky along a direction: the sky-view table, then the sun's disk, limb
 // darkened, and the moon's.
-float3 sky_at(float3 d) {
+float3 sky_at(float3 d, bool night) {   // night: a literal; by day the moon is under the ground
     float3 c = sky_view_at(d);
     const float r_sun = 0.2667f * 0.0174533f, r_moon = 0.259f * 0.0174533f;
     // The angle to each centre, from the chord: acos is too coarse this
@@ -34,7 +34,32 @@ float3 sky_at(float3 d) {
         const float t = a_sun / r_sun;
         c += sun_disk * (1.0f - 0.6f * (1.0f - sqrt(max(0.0f, 1.0f - t * t))));
     }
-    if (a_moon < r_moon) c += moon_disk;
+    // The moon: twice its real width, which is how large it LOOKS, and with
+    // its seas on it. Its true radiance is some 3,000 nits against a night
+    // sky of a hundredth, a clipped white dot at any exposure the night is
+    // seen at; it is held a few stops over the eye's grey instead, and rises
+    // with a brighter sky behind it so a dusk moon still shows.
+    if (night && a_moon < 2.0f * r_moon) {
+        const float3 up = abs(sky_moon_dir.y) > 0.99f ? float3(1, 0, 0) : float3(0, 1, 0);
+        const float3 mx = normalize(cross(up, sky_moon_dir)), my = cross(sky_moon_dir, mx);
+        const float2 q = float2(dot(d, mx), dot(d, my)) / (2.0f * r_moon);
+        const float r2 = dot(q, q);
+        float seas = 0.0f;
+        {
+            // A few soft dark plains, placed by hand: the face everyone knows.
+            const float4 m[7] = {float4(-0.38f, 0.42f, 0.30f, 1.0f), float4(0.08f, 0.44f, 0.19f, 0.9f), float4(0.32f, 0.22f, 0.21f, 1.0f),
+                                 float4(0.52f, 0.02f, 0.17f, 0.8f), float4(-0.52f, 0.02f, 0.30f, 0.8f), float4(-0.22f, -0.32f, 0.20f, 0.7f),
+                                 float4(0.62f, 0.36f, 0.10f, 0.9f)};
+            [unroll] for (int k = 0; k < 7; ++k) {
+                const float2 e = q - m[k].xy;
+                seas = max(seas, m[k].w * (1.0f - smoothstep(0.55f, 1.25f, length(e) / m[k].z)));
+            }
+        }
+        const float face = (1.0f - 0.45f * seas) * (0.82f + 0.18f * sqrt(saturate(1.0f - r2)));
+        const float lum = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+        const float3 tint = moon_disk / max(max(moon_disk.r, max(moon_disk.g, moon_disk.b)), 1e-6f);
+        c += tint * min(moon_disk, (1.6f + 3.0f * lum).xxx) * (face * (1.0f - smoothstep(0.93f, 1.0f, sqrt(r2))));
+    }
     return min(c, kSceneMaxNits);
 }
 

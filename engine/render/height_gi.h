@@ -47,7 +47,9 @@ public:
     ID3D12Resource* depth() const { return depth_.Get(); }
     // Lights and gathers the map. The SH and height end readable by pixel
     // and compute shaders; `shadow_cb` is the frame's shadow constants.
-    void record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL_ADDRESS shadow_cb);
+    // `cloud`: the clouds' shadow map as Clouds::shadow_params gives it; its
+    // half extent 0 for none.
+    void record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL_ADDRESS shadow_cb, const float cloud[4]);
     // Every frame: the camera's share of an open sky from the map (read back
     // two frames late; `slot` the frame in flight).
     void record_camera(ID3D12GraphicsCommandList* cmd, UINT slot, D3D12_GPU_VIRTUAL_ADDRESS shadow_cb);

@@ -62,6 +62,13 @@ OD_FN float od_phillips(int c, float kx, float kz, float U, float dx, float dz) 
     float p = od_exp(-1.0f / (k2 * Lw * Lw + 1e-12f)) / (k2 * k2) * kd * kd;
     if (kd < 0.0f) p = p * 0.07f;
     p = p * od_exp(-k2 * 1e-4f);
+    // Each texel stands for its own AREA of the spectrum, (2 pi / tile)^2.
+    // Left out, the 7.7 m tile -- whose texels are four times as far apart in
+    // k -- carried a sixteenth of its share: 0.0010 of slope against the 31 m
+    // tile's 0.0157, and the water within reach had no ripples under half a
+    // metre, only smooth, oily swells of them. Relative to the first tile's:
+    // the whole is normalised anyway.
+    p = p * (od_tile[0] / od_tile[c]) * (od_tile[0] / od_tile[c]);
     float band;
     if (c == 0) band = od_smoothstep(OD_K_LOW * 0.8f, OD_K_LOW, k) * (1.0f - od_smoothstep(OD_K_SPLIT * 0.85f, OD_K_SPLIT, k));
     else        band = od_smoothstep(OD_K_SPLIT * 0.85f, OD_K_SPLIT, k);

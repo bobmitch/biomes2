@@ -246,6 +246,37 @@ glow -- flames, sparks, the glint -- laid over open sky. `--pose-sheet --pose-he
 failures), with `pose_hand_*` close-ups and every tool in hand as
 `build/held_<id>.bmp`; judge them with `--no-foliage --no-trees`.
 
+**A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
+Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
+views, +0.75 with the sea filling the frame.
+- **Ripples**: `od_phillips` left out each texel's area of the spectrum, so
+  the 7.7 m tile carried 1/16 of its share (0.0010 against 0.0157; now 0.0087
+  and 0.0088). Caustics take that tile at 0.42 of its slope for it.
+- **Whitecaps leave foam** (`engine/render/whitecaps.{h,cpp}`,
+  `whitecaps.hlsl`, `whitecap.hlsli`): a 1024^2 x 0.5 m toroidal window (t13),
+  a quarter a frame; new texels are integrated backward from the waves, so a
+  still has trails. A slow noise decides which crests break.
+- **The sky panorama** (`clouds.hlsl` `cs_env`, 128^2 paraboloid, a sixteenth a
+  frame, t14 of the sea): what a reflected ray off screen sees. It was the bare
+  sky table, with no clouds in it. Read blurred ~5 degrees.
+- Light through crests; SSR 24 steps in clip space; natural ground under
+  the sea is seabed whatever its cells (`surface_nets.hlsl` `under`).
+- **Clouds**: six scattering octaves losing a quarter each (four losing half
+  returned 0.08 of the sun where a cloud returns ~0.2: grey at noon); sky light
+  occluded from above, bases lit by thickness (`g_heavy`). Below full quality
+  the march looks at a different quarter of its pixel each frame and
+  `cs_temporal` resolves at TWICE its size. **Cirrus** (`clouds.cirrus`,
+  `--cirrus <k>`): push noise across its fibres by less than their width or it
+  marbles.
+- **Stars, a Milky Way, a moon with seas** (`post.hlsl` `stars`, `--stars
+  <k>`), in `cs_composite_night` alone: in the one shader they cost every
+  daylit pixel 0.1 ms in registers.
+- **Bounce light** (`lighting.hlsli`): `sky_facing` lights a surface by the side
+  of the sky it faces (`--sky-facing <k>`), `leaf_glow` is the green light
+  through crowns (`--leaf-bounce <k>`), and clouds now shade the bounce
+  (`cs_hf_light`, and the ground's in `fill_light`). `l_sun_lux.w`,
+  `l_sky_mean.w` and `l_ground.w` carry them.
+
 ## Layout
 
 | Path | What |

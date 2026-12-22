@@ -3713,3 +3713,19 @@ rocks for its measurement since v51 put one inside its hut on seed 0.
 - **`cs_motion` costs 0.15 ms at 4K** on its own; it could be folded into
   TAA's own read once an upscaler takes TAA's place.
 
+## The look pass on water, sky and bounce light (2026-12-22)
+
+- **Not played.** Judged on stills and on raw frames from a still camera: foam
+  trails, the clouds' reconstruction under a turning camera and stars under
+  FSR have not been seen in motion.
+- **The sea costs more where it fills the frame**, spread over every addition
+  (register pressure under the SSR march) and not in any one: switching them
+  off one at a time was worth ~0.1 ms each at 4K.
+- **A storm's sky is still nearly flat from the ground**: the deck has folds
+  now, but the rain's mist and the exploration fog lie over most of it.
+- **The sky panorama has no terrain and no stars**: off screen, a mountain is
+  not reflected.
+- **The moon is always full**, opposite the sun.
+- **`--build-test` 26c fails now and then on a handful of pixels** (3 and 6 of
+  2.7 million, before this pass and after it); the cause was not looked for.
+- **No guard covers the whitecaps' map, the panorama, the cirrus or the stars.**

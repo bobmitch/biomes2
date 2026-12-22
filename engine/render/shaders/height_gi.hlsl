@@ -17,14 +17,18 @@
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/lighting.hlsli"
 
+#include "engine/render/shaders/cloud_shadow.hlsli"
+
 cbuffer HfConstants : register(b0) {
     float2 origin_xz;  float y_top;   float y_range;   // the map's min corner; the top-down view's depth range
     uint   first;      float3 pad0;                    // first: no previous rebuild to bounce from
+    float4 hf_cloud;                                   // the clouds' shadow map (cloud_shadow.hlsli); z 0 none
 };
 
 Texture2D<float4> g_top_albedo : register(t0);
 Texture2D<float>  g_top_depth  : register(t1);
 Texture2D<float4> g_hf_rad     : register(t2);
+Texture2D<float>  g_cloud_shadow : register(t60);   // clouds.hlsl cs_shadow, last frame's
 SamplerState      g_clamp      : register(s0);
 
 RWTexture2D<float2> u_height : register(u0);   // the top height, and its curvature over 6 m
@@ -95,6 +99,10 @@ void cs_hf_light(uint3 id : SV_DispatchThreadID) {
             }
         }
         vis *= canopy_visibility_raw(P + float3(0.0f, 0.5f, 0.0f));
+        // ... and the clouds: a hillside in a cloud's shade sends back no
+        // sunlight. Without it every slope under an overcast went on bouncing
+        // a noon sun at whatever faced it.
+        vis *= cloud_shadow_at(g_cloud_shadow, g_clamp, hf_cloud, l, P);
         E += kSunLux * (nl * vis);
     }
     // The sky and the bounce the last rebuild found here.

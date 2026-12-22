@@ -281,7 +281,7 @@ uint pack_material(float4 m) {
     return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
-uint2 terrain_material(float x, float y, float z, out uint3 wts) {
+uint2 terrain_material(float x, float y, float z, bool dug, out uint3 wts) {
     const float wx = x + w_warp_amp * fbm(x * w_warp_freq, z * w_warp_freq, 2, 2.0f, 0.5f, w_s_wx);
     const float wz = z + w_warp_amp * fbm(x * w_warp_freq, z * w_warp_freq, 2, 2.0f, 0.5f, w_s_wz);
     int4 idx; float4 dist; float d5;
@@ -321,7 +321,11 @@ uint2 terrain_material(float x, float y, float z, out uint3 wts) {
     const float4 sea_h = g_arch[w_biome_count * kArchRows + 5];
     const float beach = 1.0f - wg_smoothstep(sea_h.x, max(sea_h.y, sea_h.x + 0.01f),
                                              y - w_sea_level);
-    const float ocean = (wall > 0.0f ? saturate(1.0f - wl / wall) : 1.0f) * beach;
+    // Natural ground UNDER the sea is seabed whatever cells lie round it: a
+    // bay between land cells kept its meadow's soil two metres down, and its
+    // shallows were a neon green. Not where it was dug: a pit's own soil.
+    const float under = dug ? 0.0f : 0.94f * (1.0f - wg_smoothstep(-1.4f, -0.2f, y - w_sea_level));
+    const float ocean = max((wall > 0.0f ? saturate(1.0f - wl / wall) : 1.0f) * beach, under);
     if (wl > 0.0f) { ground /= wl; rock /= wl; } else { ground = sea_g; rock = sea_r; }
     const float land = wl > 0.0f ? (1.0f - ocean) / wl : 0.0f;
 
@@ -533,7 +537,7 @@ void cs_vertices(uint3 id : SV_DispatchThreadID) {
     v.nrm = nrm;
     g_vertices[vbase + local_slot] = v;
     uint3 wts;
-    uint2 mat = terrain_material(world.x, world.y, world.z, wts);
+    uint2 mat = terrain_material(world.x, world.y, world.z, dug, wts);
     // The flag rides in the rock roughness byte's lowest bit (mesh.hlsl
     // vs_main masks it off): 1/127 of roughness is not a visible step.
     mat.y = (mat.y & ~(1u << 24)) | (dug ? (1u << 24) : 0u);
