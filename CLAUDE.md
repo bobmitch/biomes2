@@ -9002,6 +9002,19 @@ archetypes.json `clouds` block. F3 / `--no-clouds`.
 - **The march spans the layer the WEATHER makes** (`layer` in `cs_march`), not
   a cumulonimbus's 8 km: a fair day's clouds had steps of up to 300 m and were
   drawn as stacks of flat slabs towards the horizon.
+- **CLOUD RESOLUTION and FINE DETAIL** (2026-12-21). Graphics, "Cloud
+  resolution" (`--cloud-quality 0|1|2`, saved, live): the march at a quarter
+  (ships: half looks better but not for its cost), half or all of the RENDER size each way. **On its own it buys
+  almost nothing**: the finest noise is ~25 m a texel, dozens of 4K pixels, so
+  quarter and full differ on under 1% of pixels by more than 4 levels -- the
+  steps along a low sun's lit edges, which half already cures. What makes a
+  cloud crisp is `clouds.crisp` (archetypes.json; `--cloud-crisp <k>`, the
+  Weather group's "Cloud fine detail"; 1 ships, 0 is the A/B): the
+  detail volume twice more, moving the SURFACE. The coarse test takes a margin
+  for it (`kDensGate`), which the light march must not see, or every lit face
+  goes dark; the shadow map leaves it out (`kDensShadow`), or the ground
+  wobbles. "clouds" pass at 4K, quarter / half / full: 0.32 / 0.71 / 2.40 ms,
+  with crisp 1 0.39 / 0.90 / 3.08; targets 20 / 79 / 316 MB.
 - The sea's reflections read the composited sky, so clouds reflect.
 - **Cost** at 2560 x 1440: walking +0.1 ms, a flight at 300 m +0.1-0.25 ms
   (median). One gale flight showed a 99th-percentile frame of 22 ms that a

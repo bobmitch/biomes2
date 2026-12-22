@@ -60,6 +60,7 @@ bool Clouds::load(const char* archetypes_path, std::string& error) {
         if (c.has("haze_km")) s.haze_km = float(c.number("haze_km"));
         if (c.has("detail_amount")) s.detail_amount = float(c.number("detail_amount"));
         if (c.has("drift_factor")) s.drift_factor = float(c.number("drift_factor"));
+        if (c.has("crisp")) s.crisp = float(c.number("crisp"));
         if (c.has("shadow_soft")) s.shadow_soft = float(c.number("shadow_soft"));
     } catch (const std::exception& e) {
         error = std::string("archetypes.json clouds: ") + e.what();
@@ -249,11 +250,21 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
 }
 
 bool Clouds::resize(UINT width, UINT height, std::string& error) {
-    w_ = (width + 3) / 4;
-    h_ = (height + 3) / 4;
-    if (w_ == 0) w_ = 1;
-    if (h_ == 0) h_ = 1;
-    return make_targets(error);
+    auto at = [&](int q) {
+        const UINT div = 4u >> q;
+        w_ = (width + div - 1) / div;
+        h_ = (height + div - 1) / div;
+        if (w_ == 0) w_ = 1;
+        if (h_ == 0) h_ = 1;
+        return make_targets(error);
+    };
+    if (at(quality_)) return true;
+    if (quality_ > 0) {
+        quality_ = 0;
+        if (at(0)) return true;
+    }
+    ready_ = false;   // half-made targets are never recorded
+    return false;
 }
 
 bool Clouds::make_targets(std::string& error) {
@@ -388,6 +399,7 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
         c.shadow_blur_w[0] = peak ? 0.0f : std::sqrt(soft2 + along * along);
         c.shadow_blur_w[1] = peak ? 0.0f : std::sqrt(soft2 + disc * disc);
         c.shadow_blur_w[2] = (frames_ & 1u) ? 0.0f : 1.0f;
+        c.shadow_blur_w[3] = settings_.crisp;   // the word was spare
     }
     std::memcpy(cb_cpu_[frame & 1u], &c, sizeof c);
 

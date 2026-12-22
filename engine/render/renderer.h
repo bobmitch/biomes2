@@ -296,7 +296,13 @@ public:
     // The RT scene's trees lean with their meshes (tree_sway.h); off for A/B.
     float cloud_shadow_soft() const { return clouds_.settings().shadow_soft; }
     void set_cloud_shadow_soft(float m) { clouds_.set_shadow_soft(m); }
+    float cloud_crisp() const { return clouds_.settings().crisp; }
+    void set_cloud_crisp(float k) { crisp_set_ = k; clouds_.set_crisp(k); }
     void set_clouds(bool on) { clouds_on_ = on; }
+    // The clouds' march: 0 a quarter of the render size each way, 1 half, 2
+    // full (Graphics, "Cloud resolution"; --cloud-quality).
+    void set_cloud_quality(float q);
+    float cloud_quality() const { return float(clouds_.quality()); }
     bool  clouds() const { return clouds_on_; }
     const Clouds& cloud_layer() const { return clouds_; }
     // Rain (ADR-005 C3): from the clouds' precipitation, or fixed with
@@ -1471,6 +1477,7 @@ private:
     bool  caustics_on_ = true;
     // Volumetric clouds (ADR-005, clouds.h). F3, --no-clouds.
     Clouds clouds_;
+    float crisp_set_ = -1.0f;   // --cloud-crisp, kept over the table's when it is read; negative: the table's
     bool clouds_on_ = true;
     Rain rain_;
     Lightning lightning_;

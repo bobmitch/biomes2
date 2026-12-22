@@ -419,9 +419,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - The swash has only been judged in stills, no sandy beach checked, and
   wet sand has no drying time. [The shoreline]
 - No rain, cloud or fetch shelter behind islands. [Weather]
-- Clouds LOOK coarse: a quarter-resolution march drawn as it is shows 4 x 4
-  stair-steps along every edge, and the 32^3 detail volume leaves near ones as smooth blobs. Their shadows no longer
-  flicker (CLAUDE.md, --cloud-flicker). [Volumetric clouds]
+- Clouds at the shipped quarter resolution show 4 x 4 stair-steps along a low
+  sun's lit edges; "Cloud resolution" at half cures them (CLAUDE.md). Their
+  fine detail has only been judged in stills. The march also runs in full behind trees and hills (it never reads the
+  depth), which is most of a wood's 2.3 ms at full resolution. [Volumetric clouds]
 - The cascades' texel grids are pinned to a point that moves every 48 m of
   travel, and that one frame still redraws every leaf's shadow. [Shadows]
 - Clouds: no 1/16-pixel-a-frame rendering (the cheap path), and the base
