@@ -15,6 +15,7 @@
 #include <functional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "engine/render/fsr.h"
 #include "engine/meshing/chunk_mesher.h"
@@ -25,6 +26,7 @@
 #include "engine/trees/tree_field.h"
 #include "engine/trees/tree_renderer.h"
 #include "engine/foliage/foliage_renderer.h"
+#include "engine/foliage/undergrowth.h"
 #include "engine/foliage/trample.h"
 #include "engine/render/sky.h"
 #include "engine/render/local_lights.h"
@@ -818,13 +820,21 @@ public:
     // default; --no-terrain-prepass and the Terrain tunable for A/B.
     void set_terrain_prepass(bool on) { terrain_prepass_ = on; }
     bool terrain_prepass() const { return terrain_prepass_; }
-    // Ground cover: grass, flowers, bushes. --no-foliage and G for A/B.
+    // Ground cover: the grass, and the undergrowth with it. --no-foliage and G for A/B.
     void set_foliage(bool on) { foliage_on_ = on; }
     bool foliage_on() const { return foliage_on_; }
     FoliageSettings& foliage_settings() { return foliage_settings_; }
     // Where something has stood in the ground cover (trample.h). Add this
     // frame's capsules to it; the renderer records and fades it.
     TrampleMap& trample() { return trample_; }
+    // Bushes, ferns and flowers (engine/foliage/undergrowth.h). They go with
+    // the ground cover's switch; --no-undergrowth takes them out alone.
+    Undergrowth& undergrowth() { return undergrowth_; }
+    void set_undergrowth(bool on) { undergrowth_on_ = on; }
+    bool undergrowth_on() const { return undergrowth_on_; }
+    // A blow at a bush: what Undergrowth::strike says, and once it is broken
+    // the grass comes back under it and the lights' shadows lose it.
+    Undergrowth::Blow strike_bush(uint64_t id, float damage, float push_x, float push_z);
     const FoliageRenderer& foliage() const { return foliage_; }
     // THE SWARD UNDER SOMEONE STANDING at (x, feet_y, z), for stealth:
     // FoliageRenderer::grass_at's expectation, then zero where nothing grows
@@ -833,7 +843,7 @@ public:
     // a piece standing on the ground there. Whatever the render toggle says:
     // the grass is part of the world, not of the picture.
     void grass_at(float x, float z, float feet_y, float& height_m, float& density) const;
-    bool foliage_counts(uint32_t out[5], std::string& error) {
+    bool foliage_counts(uint32_t out[4], std::string& error) {
         wait_for_gpu();
         return foliage_.read_counts(queue_.Get(), out, error);
     }
@@ -1617,7 +1627,7 @@ private:
     bool capture_overlay_ = false;
     CanopyMap canopy_;
     bool canopy_on_ = true, canopy_built_ = false;
-    unsigned long long tree_list_version_ = 0;   // bumped whenever tree_all_ is rebuilt
+    unsigned long long tree_list_version_ = 0;   // bumped whenever the standing trees change
     size_t tree_standing_count_ = 0, tree_extras_drawn_ = 0;   // the last list's two parts (shot report)
 public:
     // The tree list as last handed to the tree renderer: standing trees,
@@ -1872,10 +1882,14 @@ private:
     TreeDrawSettings tree_settings_;
     FoliageRenderer  foliage_;
     TrampleMap       trample_;
+    Undergrowth      undergrowth_;
+    bool             undergrowth_on_ = true;
+    bool undergrowth_blocked(float x, float y, float z) const;
+    bool undergrowth_drawn() const;
     FoliageSettings  foliage_settings_;
     bool foliage_on_ = true;
     std::vector<TreeGpuInstance> tree_extras_;
-    std::vector<TreeGpuInstance> tree_all_;
+    size_t tree_extra_room_ = 0;   // the list's front block, for what felling owns
     // Motion vectors: each felled thing's position and rotation at the last
     // rebuild (update_tree_list), and whether any moved then.
     std::unordered_map<uint64_t, std::array<float, 7>> tree_extra_prev_;
@@ -1886,6 +1900,7 @@ private:
         float orig = 0.0f;     // the generated base
         float target = 0.0f;   // the ground under the trunk now
         float y = 0.0f, v = 0.0f;
+        float x = 0.0f, z = 0.0f;
         uint64_t gen = 0;      // the edit generation `target` was found for
     };
     std::unordered_map<uint32_t, TreeSink> tree_sink_;
@@ -1898,6 +1913,7 @@ private:
         uint64_t gen = 0;
     };
     std::unordered_map<uint64_t, RockSink> rock_sink_;
+    std::unordered_set<uint64_t> rock_still_;   // asked at rock_gen_seen_, and standing
     uint64_t rock_gen_seen_ = ~0ull;
     unsigned long long rock_field_seen_ = ~0ull;
     bool tree_dirty_ = true;

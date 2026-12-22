@@ -183,7 +183,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            kCloudWork = kFogOpenUav + 31,
            // the whitecaps' foam (Whitecaps): SRV, UAV -- t13 in the sea's table.
            kWhiteSrv = kCloudWork + Clouds::kWorkSlots, kWhiteUav = kWhiteSrv + 1,
-           kHeapSlots = kWhiteUav + 1;
+           // the undergrowth's cards (Undergrowth): two arrays, t1 and t2 in its
+           // own table.
+           kPlantCardsSrv = kWhiteUav + 1,
+           kHeapSlots = kPlantCardsSrv + 2;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -1968,6 +1971,13 @@ void Renderer::record_shadows(const ViewConstants& view) {
             for (int k = 0; k < 2; ++k) si.grid[k] = cascades_[c].grid[k];
             trees_.record_shadow(cmd_.Get(), frame_, c, si, tree_settings_);
         }
+        // The bushes and the plants by the camera, last: they bring a root
+        // signature of their own.
+        if (c < 2 && undergrowth_drawn()) {
+            undergrowth_.record_shadow(cmd_.Get(), UINT(frame_), c == 0 ? Undergrowth::Cast::Near : Undergrowth::Cast::Mid,
+                                       cascades_[c].vp);
+            prof_.mark(cmd_.Get(), c == 0 ? "shadow c0 undergrowth" : "shadow c1 undergrowth");
+        }
     }
 
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
@@ -3637,6 +3647,8 @@ void Renderer::record_lights(const ViewConstants& view) {
             // The tree pass sets its own targets' state; put ours back.
             cmd_->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
         }
+        if (undergrowth_drawn())
+            undergrowth_.record_shadow(cmd_.Get(), UINT(frame_), Undergrowth::Cast::Light, d.vp);
         ++light_stats_.faces_drawn;
     }
     tr(light_atlas_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -4513,9 +4525,17 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     // No grass grows up through a forage plant: the bake bares its foot.
     foliage_.set_bare_fn([this](int sx0, int sz0, float* tops) {
         if (forage_on_) forage_.clear_tops(sx0, sz0, tops);
+        if (undergrowth_on_) undergrowth_.clear_tops(sx0, sz0, tops);
         build_clear_tops(sx0, sz0, tops);
     });
     startup_log().push_back(std::make_pair(std::string("phase: foliage pipelines"), startup_now_ms() - t0));
+    t0 = startup_now_ms();
+    if (!undergrowth_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kPlantCardsSrv, kTrampleSrv,
+                           "worldgen/data/archetypes.json", error))
+        return false;
+    undergrowth_.set_blocked_fn([this](float x, float y, float z) { return undergrowth_blocked(x, y, z); });
+    undergrowth_.set_world(&world_.world(), &world_.params(), &world_.table());
+    startup_log().push_back(std::make_pair("phase: " + undergrowth_.note(), startup_now_ms() - t0));
     t0 = startup_now_ms();
     if (!create_fog(error)) return false;
     startup_log().push_back(std::make_pair(std::string("phase: mist map + volumes"), startup_now_ms() - t0));
@@ -4567,7 +4587,9 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
             rock_field_.update(view.cam_pos[0], view.cam_pos[2], rock_radius);
         }
     }
+    cpu_profile().lap("streaming: rocks");
     tree_field_.update(view.cam_pos[0], view.cam_pos[2], radius);
+    cpu_profile().lap("streaming: tree tiles");
     // The caves the camera has come near grow their mushrooms: one cave a
     // frame in play (a few ms of field evaluations each), all of them for a still.
     if (mushrooms_on_)
@@ -4578,6 +4600,11 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
     if (forage_on_)
         forage_.update(view.cam_pos[0], view.cam_pos[2], settle,
                        [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
+    cpu_profile().lap("streaming: mushrooms, forage");
+    if (undergrowth_on_)
+        undergrowth_.update(view.cam_pos[0], view.cam_pos[2], foliage_settings_.range(), settle,
+                            [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
+    cpu_profile().lap("streaming: bushes, ferns, flowers");
     if (settle) {
         // A still waits for every tile, the way it waits for every chunk.
         for (int i = 0; i < 4000 && !tree_field_.settled(); ++i) {
@@ -4586,25 +4613,37 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         }
     }
     settle_trees(view.time, settle);
+    cpu_profile().lap("streaming: trees on dug ground");
     // A felled thing that moved at the last rebuild is rebuilt once more
     // even if nothing new arrived, so its last-frame transform catches up
     // with it and its motion vectors go back to zero once it lies still.
-    if (tree_field_.version() == tree_field_seen_ && !tree_dirty_ && !tree_extras_moving_) return;
+    const bool standing_moved = tree_field_.version() != tree_field_seen_;
+    if (!standing_moved && !tree_dirty_ && !tree_extras_moving_) return;
     tree_field_seen_ = tree_field_.version();
     tree_dirty_ = false;
     const std::vector<worldgen::TreeInstance>& st = tree_field_.standing();
-    tree_all_.clear();
-    tree_all_.reserve(st.size() + tree_extras_.size());
+    std::vector<TreeGpuInstance>& list = trees_.edit_instances();
     // What felling owns FIRST -- stumps, logs, pieces, a tree on its way
-    // down, the crown's clumps. The tree renderer caps the list at
-    // kMaxInstances (131,072) by cutting its END, and these used to be
-    // appended after every standing tree: in a dense enough wood (6a/6b's
-    // meadows, birch and apple) the standing trees filled the cap and every
-    // felled thing was cut -- a tree vanished the moment it was chopped,
-    // while its body, its dust and its trample went on. First, the cut can
-    // only ever take far standing trees.
-    tree_all_.insert(tree_all_.end(), tree_extras_.begin(), tree_extras_.end());
+    // down, the crown's clumps -- in a BLOCK of its own with room to spare, so
+    // a log rolling rewrites the block and not the hundred thousand standing
+    // trees after it, which it did every frame it moved. First, because a list
+    // over the cap is cut at its END: a tree once vanished the moment it was
+    // chopped. The block's empty places hold a tree nobody can be near.
     tree_extras_drawn_ = tree_extras_.size();
+    const size_t cap = TreeRenderer::kInstanceCap;
+    const bool whole = standing_moved || tree_extras_.size() > tree_extra_room_ || list.size() < tree_extra_room_;
+    if (whole) {
+        tree_extra_room_ = (tree_extras_.size() + 64 + 255) / 256 * 256;
+        list.resize(tree_extra_room_);
+    }
+    {
+        TreeGpuInstance none = {};
+        none.pos[0] = none.pos[2] = none.prev_pos[0] = none.prev_pos[2] = 1.0e7f;
+        none.rot[3] = none.prev_rot[3] = 1.0f;
+        none.mode = kTreeDebris;
+        std::copy(tree_extras_.begin(), tree_extras_.end(), list.begin());
+        std::fill(list.begin() + tree_extras_.size(), list.begin() + tree_extra_room_, none);
+    }
     // MOTION VECTORS: where each felled thing was at the last rebuild, found
     // by what it is -- its tree, its kind (log, stump, piece, debris) and its
     // band, which together tell the pieces of one trunk apart. New this
@@ -4621,7 +4660,7 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         now.reserve(tree_extras_drawn_);
         tree_extras_moving_ = false;
         for (size_t i = 0; i < tree_extras_drawn_; ++i) {
-            TreeGpuInstance& g = tree_all_[i];
+            TreeGpuInstance& g = list[i];
             const uint64_t k = key(g);
             const auto it = tree_extra_prev_.find(k);
             const float* was = it != tree_extra_prev_.end() ? it->second.data() : nullptr;
@@ -4633,6 +4672,19 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         }
         tree_extra_prev_.swap(now);
     }
+    // Chops: the shake lasts 0.6 s, so an old one need not be looked for.
+    for (auto h = tree_hits_.begin(); h != tree_hits_.end();)
+        h = std::fabs(view.time - h->second) > 2.0f ? tree_hits_.erase(h) : std::next(h);
+    if (!whole) {
+        trees_.instances_changed(0, tree_extra_room_);
+        for (size_t i = tree_extra_room_; !tree_hits_.empty() && i < list.size(); ++i) {
+            const auto h = tree_hits_.find(list[i].id);
+            if (h == tree_hits_.end() || list[i].hit_time == h->second) continue;
+            list[i].hit_time = h->second;
+            trees_.instances_changed(i, 1);
+        }
+        return;
+    }
     // BIOMES_TREE_SPECIES=<index> draws every standing tree as that species
     // (archetypes.json's order, pine 6): an inspection aid, because a species
     // that grows as a few among taller trees cannot otherwise be looked at.
@@ -4642,45 +4694,49 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         return e ? std::atoi(e) : -1;
     }();
     const std::vector<float>& slope = tree_field_.standing_slope();
+    const std::vector<float>& rot = tree_field_.standing_rot();
+    const bool bend = !no_flare_bend();
+    list.resize(tree_extra_room_ + st.size());
     for (size_t i = 0; i < st.size(); ++i) {
         const worldgen::TreeInstance& t = st[i];
-        TreeGpuInstance g = {};
+        TreeGpuInstance& g = list[tree_extra_room_ + i];
+        g = TreeGpuInstance();
         g.pos[0] = t.x; g.pos[1] = t.y; g.pos[2] = t.z;
         // The ground's slope round its base: the root flare is bent onto it.
-        if (!no_flare_bend()) { g.axis_hi[0] = slope[2 * i]; g.axis_hi[1] = slope[2 * i + 1]; }
+        if (bend) { g.axis_hi[0] = slope[2 * i]; g.axis_hi[1] = slope[2 * i + 1]; }
         const uint32_t sp = draw_as >= 0 && draw_as < trees_.species_count() ? uint32_t(draw_as) : t.species;
         g.scale = t.height / trees_.look(sp).nominal_height;
-        tree_standing_rotation(t, g.rot);
+        std::memcpy(g.rot, &rot[4 * i], sizeof g.rot);
         g.model = sp * kTreeVariants + (t.variant % kTreeVariants);
         g.mode = 0;
-        std::unordered_map<uint32_t, float>::const_iterator h = tree_hits_.find(t.id);
-        g.hit_time = h == tree_hits_.end() ? -100.0f : h->second;
+        g.hit_time = -100.0f;
+        if (!tree_hits_.empty()) {
+            const auto h = tree_hits_.find(t.id);
+            if (h != tree_hits_.end()) g.hit_time = h->second;
+        }
         g.id = t.id;
         // A standing tree stands where it stood (its sway's motion is the
         // shader's): last frame's transform is this one.
-        for (int c = 0; c < 3; ++c) g.prev_pos[c] = g.pos[c];
-        for (int c = 0; c < 4; ++c) g.prev_rot[c] = g.rot[c];
-        tree_all_.push_back(g);
+        std::memcpy(g.prev_pos, g.pos, sizeof g.pos);
+        std::memcpy(g.prev_rot, g.rot, sizeof g.rot);
     }
     tree_standing_count_ = st.size();
     // Still over the cap: keep the NEAREST standing trees, so what is lost is
     // the far edge of the draw distance and never a hole somewhere in the
     // middle (the field's own order is by tile, not by distance). Only on a
     // list that is over, so the ordinary rebuild pays nothing for it.
-    const size_t cap = TreeRenderer::kInstanceCap;
-    if (tree_all_.size() > cap) {
-        const size_t first = tree_extras_drawn_;
+    if (list.size() > cap) {
         const float cx = view.cam_pos[0], cz = view.cam_pos[2];
-        std::nth_element(tree_all_.begin() + first, tree_all_.begin() + cap, tree_all_.end(),
+        std::nth_element(list.begin() + tree_extra_room_, list.begin() + cap, list.end(),
                          [cx, cz](const TreeGpuInstance& a, const TreeGpuInstance& b) {
                              const float ax = a.pos[0] - cx, az = a.pos[2] - cz;
                              const float bx = b.pos[0] - cx, bz = b.pos[2] - cz;
                              return ax * ax + az * az < bx * bx + bz * bz;
                          });
-        tree_all_.resize(cap);
+        list.resize(cap);
     }
-    trees_.set_instances(tree_all_);
-    ++tree_list_version_;
+    trees_.instances_changed(0, list.size());
+    ++tree_list_version_;   // the canopy map's: it holds standing trees alone
 }
 
 void Renderer::tree_list_counts(size_t& standing, size_t& felled, size_t& cap) const {
@@ -6398,6 +6454,28 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         }
         forage_.prepare(UINT(frame_), view.cam_pos, fvp, game_time_);
     }
+    if (undergrowth_drawn()) {
+        UndergrowthFrameInputs ui = {};
+        build_view_proj(view, ui.view_proj);
+        for (int k = 0; k < 3; ++k) ui.cam_pos[k] = view.cam_pos[k];
+        ui.time = view.time;
+        ui.prev_time = motion_prev_valid_ ? motion_prev_time_ : view.time;
+        for (int k = 0; k < 4; ++k) {
+            ui.wind_v[k] = foliage_settings_.wind_v[k];
+            ui.prev_wind_v[k] = foliage_settings_.prev_wind_v[k];
+        }
+        for (int k = 0; k < 2; ++k) {
+            ui.wind_drift[k] = foliage_settings_.wind_drift[k];
+            ui.prev_wind_drift[k] = foliage_settings_.prev_wind_drift[k];
+        }
+        ui.trample_m = foliage_settings_.trample_m;
+        ui.far_plane = kFarPlane;
+        ui.range = foliage_settings_.range();
+        ui.shadow_near = cascade_split0_;
+        ui.shadow_cb = shadow_cb_[frame_]->GetGPUVirtualAddress();
+        ui.heap = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        undergrowth_.prepare(UINT(frame_), ui);
+    }
     if (drops_on_ && drops_.ready() && mode_ != Mode::Wireframe) {
         float dvp[16];
         build_view_proj(view, dvp);
@@ -6792,6 +6870,13 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         foliage_.record(cmd_.Get(), frame_, fi, foliage_settings_);
         prof_.stat_end(cmd_.Get());
         prof_.mark(cmd_.Get(), "foliage");
+    }
+    if (undergrowth_drawn()) {
+        bind_shader_heaps(cmd_.Get());
+        prof_.stat_begin(cmd_.Get(), "undergrowth");
+        undergrowth_.record(cmd_.Get(), UINT(frame_));
+        prof_.stat_end(cmd_.Get());
+        prof_.mark(cmd_.Get(), "undergrowth");
     }
 
     // SPLATS (docs/adr-018 phase 4): blood laid on the finished opaque
@@ -7305,7 +7390,7 @@ void Renderer::render(const ViewConstants& view) {
     patches_added_.clear();
     patches_removed_.clear();
     update_trees(view, false);
-    cpu.lap("render: trees, rocks, props streaming");
+    cpu.lap("streaming: the trees' draw list");
     // Only when it will draw this frame: a tile handed a slot is baked by the
     // same frame's record, and a frame that skipped it would leave the slot
     // marked valid over cells nobody wrote.
@@ -8468,6 +8553,7 @@ bool Renderer::load_edits(const char* path, std::string& error, bool& field_mism
     const float hi[3] = {1.0e9f, 1.0e9f, 1.0e9f};
     streamer_.invalidate_box(lo, hi);
     foliage_.invalidate_all();
+    undergrowth_.invalidate_all();
     near_.invalidate_all();
     return true;
 }
@@ -8519,6 +8605,7 @@ void Renderer::dig_done(const float lo[3], const float hi[3]) {
     for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
     ++dig_serial_;
     streamer_.invalidate_box(lo, hi);
+    undergrowth_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
     near_.invalidate_box(lo, hi);
     shadows_changed(lo, hi);
@@ -8622,6 +8709,37 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
     }
 }
 
+bool Renderer::undergrowth_drawn() const {
+    return undergrowth_on_ && foliage_on_ && undergrowth_.ready() && mode_ != Mode::Wireframe;
+}
+
+// Whether a plant rooted at (x, y, z) has lost its ground: an edit reaching
+// within a metre of it, or something built standing on it. grass_at's rules.
+bool Renderer::undergrowth_blocked(float x, float y, float z) const {
+    float top = 0.0f;
+    if (edits_.brick_count() > 0 &&
+        edits_.column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= y - 1.0f)
+        return true;
+    if (!structures_) return false;
+    const float lo[3] = {x - 0.25f, -1.0e5f, z - 0.25f}, hi[3] = {x + 0.25f, 1.0e5f, z + 0.25f};
+    if (!structures_->any_in_box(lo, hi)) return false;
+    float blo = 0.0f, bhi = 0.0f;
+    structures_->column_span(x - 0.25f, z - 0.25f, 0.5f, 1, &blo, &bhi);
+    return blo < 1.0e29f && blo <= y + 1.0f;
+}
+
+Undergrowth::Blow Renderer::strike_bush(uint64_t id, float damage, float push_x, float push_z) {
+    const Undergrowth::Blow b = undergrowth_.strike(id, damage, push_x, push_z);
+    if (b.gone) {
+        const float r = b.radius + 0.5f;
+        const float lo[3] = {b.foot[0] - r, b.foot[1] - 0.5f, b.foot[2] - r};
+        const float hi[3] = {b.foot[0] + r, b.foot[1] + b.height + 0.5f, b.foot[2] + r};
+        shadows_changed(lo, hi);
+        foliage_.invalidate_box(lo, hi);
+    }
+    return b;
+}
+
 void Renderer::grass_at(float x, float z, float feet_y, float& height_m, float& density) const {
     height_m = 0.0f;
     density = 0.0f;
@@ -8693,6 +8811,7 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // makes the schedule a queue rather than an accumulator, and what makes
     // this call load-bearing rather than an optimisation.
     if (build_lm_.ready() && structures_) build_lm_.invalidate_box(*structures_, lo, hi);
+    undergrowth_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
 }
 
@@ -8862,7 +8981,7 @@ float Renderer::ground_below(float x, float z, float from_y, bool with_edits) co
 void Renderer::settle_trees(float time, bool settle) {
     const float dt = (sink_time_ < 0.0f || settle) ? 0.0f : (std::min)(0.1f, (std::max)(0.0f, time - sink_time_));
     sink_time_ = time;
-    if (edits_.brick_count() == 0 && tree_sink_.empty() && rock_sink_.empty()) return;
+    if (edits_.brick_count() == 0 && tree_sink_.empty() && rock_sink_.empty()) { tree_field_.clear_fresh(); return; }
 
     // Which trees stand on dug ground, and where that ground is now: on an
     // edit, and when tiles arrive (a tree streamed in over an old hole).
@@ -8870,10 +8989,30 @@ void Renderer::settle_trees(float time, bool settle) {
     // base is marched, and only once per edit generation.
     const uint64_t gen = edits_.generation();
     if (gen != sink_gen_seen_ || tree_field_.version() != sink_field_seen_) {
+        // Every tree after an edit; after a tile has landed, that tile's: the
+        // rest were asked at this generation already. And of those, only in the
+        // 64 m squares with an edit or a settled tree in them.
+        const bool all = gen != sink_gen_seen_;
         sink_gen_seen_ = gen;
-        const std::vector<worldgen::TreeInstance>& st = tree_field_.standing();
+        const std::vector<worldgen::TreeInstance>& st = all ? tree_field_.standing() : tree_field_.fresh();
+        std::unordered_set<uint64_t> sunk;
+        auto square = [](float x, float z, int& a, int& b) { a = int(std::floor(x / 64.0f)); b = int(std::floor(z / 64.0f)); };
+        for (const auto& k : tree_sink_) {
+            int a, b;
+            square(k.second.x, k.second.z, a, b);
+            sunk.insert((uint64_t(uint32_t(a)) << 32) | uint32_t(b));
+        }
+        int la = INT32_MIN, lb = INT32_MIN;
+        bool look = false;
         for (size_t i = 0; i < st.size(); ++i) {
             const worldgen::TreeInstance& t = st[i];
+            int a, b;
+            square(t.x, t.z, a, b);
+            if (a != la || b != lb) {
+                la = a; lb = b;
+                look = edits_.edited_near(t.x, t.z) || sunk.count((uint64_t(uint32_t(a)) << 32) | uint32_t(b)) != 0;
+            }
+            if (!look) continue;
             std::unordered_map<uint32_t, TreeSink>::iterator e = tree_sink_.find(t.id);
             if (e != tree_sink_.end() && e->second.gen == gen) continue;
             const float orig = e != tree_sink_.end() ? e->second.orig : t.y;
@@ -8888,6 +9027,7 @@ void Renderer::settle_trees(float time, bool settle) {
                 if (target >= orig) continue;
                 TreeSink k;
                 k.orig = orig; k.y = orig;
+                k.x = t.x; k.z = t.z;
                 e = tree_sink_.insert(std::make_pair(t.id, k)).first;
             }
             e->second.target = target;
@@ -8916,6 +9056,7 @@ void Renderer::settle_trees(float time, bool settle) {
             ++it;
         }
     }
+    tree_field_.clear_fresh();
     tree_field_.commit_bases();
     sink_field_seen_ = tree_field_.version();
     if (rocks_on_) settle_rocks(dt, settle);
@@ -8925,6 +9066,7 @@ void Renderer::settle_rocks(float dt, bool settle) {
     if (edits_.brick_count() == 0 && rock_sink_.empty()) return;
     const uint64_t gen = edits_.generation();
     if (gen != rock_gen_seen_ || rock_field_.version() != rock_field_seen_) {
+        if (gen != rock_gen_seen_) rock_still_.clear();
         rock_gen_seen_ = gen;
         for (const worldgen::RockInstance& r : rock_field_.rocks()) {
             std::unordered_map<uint64_t, RockSink>::iterator e = rock_sink_.find(r.id);
@@ -8934,6 +9076,15 @@ void Renderer::settle_rocks(float dt, bool settle) {
             // Its footprint: the middle and eight points on a ring at a third
             // of its size. Touched if an edit reaches any of them near the ground.
             const float ring = 0.33f * r.size;
+            if (e == rock_sink_.end()) {
+                // No edit in the squares its footprint reaches, or asked at this
+                // generation and found to stand: 18 marches of the field not made
+                // again for every tile that lands anywhere.
+                if (!edits_.edited_near(r.x - ring, r.z - ring) && !edits_.edited_near(r.x + ring, r.z - ring) &&
+                    !edits_.edited_near(r.x - ring, r.z + ring) && !edits_.edited_near(r.x + ring, r.z + ring))
+                    continue;
+                if (rock_still_.count(r.id)) continue;
+            }
             float px[9], pz[9];
             px[0] = r.x; pz[0] = r.z;
             for (int k = 0; k < 8; ++k) {
@@ -8947,7 +9098,7 @@ void Renderer::settle_rocks(float dt, bool settle) {
                 touched = edits_.column_top(int(std::floor(px[k] / kEditVoxel)), int(std::floor(pz[k] / kEditVoxel)), top) &&
                           top >= g0 - 1.5f - r.size;
             }
-            if (!touched && e == rock_sink_.end()) continue;
+            if (!touched && e == rock_sink_.end()) { rock_still_.insert(r.id); continue; }
             float target = 0.0f;
             if (touched) {
                 target = 1e30f;
@@ -8960,7 +9111,7 @@ void Renderer::settle_rocks(float dt, bool settle) {
                 if (target < 0.1f) target = 0.0f;
             }
             if (e == rock_sink_.end()) {
-                if (target <= 0.0f) continue;
+                if (target <= 0.0f) { rock_still_.insert(r.id); continue; }
                 e = rock_sink_.insert(std::make_pair(r.id, RockSink())).first;
             }
             e->second.target = target;
@@ -9265,6 +9416,7 @@ void Renderer::shutdown() {
     fsr_.drop();        // FSR's context, while the device is still here
     near_.shutdown();   // the flood's worker, before the world it reads
     forage_.shutdown();
+    undergrowth_.shutdown();
     tree_field_.shutdown();
     trees_.shutdown();
     ready_ = false;

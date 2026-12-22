@@ -443,8 +443,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   motion, not on stills. [Trees, Crown cores]
 - **Leaf masks: what is left** (2026-12-13; the trees' depth prepass was
   the procedural leaf pattern's arithmetic, and is now a baked mask --
-  -2.1 ms of tree work on bob1's hut view). Willows not looked at; the
-  bushes (foliage.hlsl's bush_kept) still compute the pattern; 16 variants
+  -2.1 ms of tree work on bob1's hut view). Willows not looked at; 16 variants
   a category may show as repeats on a large flat crown. [Trees]
 - **`--build-test` 31c is flaky**: two identical captures differ on ~108k
   pixels, and one run read 67k changed pixels at -7.1% of the frame where
@@ -1397,9 +1396,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   same grass-soil scan as the meadow over it (with no blades). An
   edit-aware material (bare soil where the edits are) would sell a hole.
   [Digging]
-- **Bushes are still leaf cards at arm's length**: better arranged, but a
-  real mesh (as the trees have) would be the next step; the sparse kind
-  can read as a lone sprig. [Ground cover]
 - **A dense wood still costs ~5.5 ms of a 4K frame** after the depth
   prepass (12.3 ms against 6.8 without trees; 24.1 before). Good enough for
   now. If it has to come down again, the candidates, measured with
@@ -3726,3 +3722,41 @@ rocks for its measurement since v51 put one inside its hut on seed 0.
 - **`--build-test` 26c fails now and then on a handful of pixels** (3 and 6 of
   2.7 million, before this pass and after it); the cause was not looked for.
 - **No guard covers the whitecaps' map, the panorama, the cirrus or the stars.**
+
+## The undergrowth (2026-12-22) [The undergrowth]
+
+- **Not played**: the wind on bushes, the burst and the levels' cross-fades
+  have been judged in stills only.
+- **A bush has no collider**: the player, creatures and logs walk through it,
+  the navmesh does not know it, and it neither hides the player
+  (`grass_at` is the sward alone) nor blocks a creature's sight.
+- **A broken bush is gone for good**, as a sapling is. `strike` keeps no time,
+  so regrowth would need one beside each id in `bushes.bin`.
+- **A bush in flood or fire** does nothing; a falling tree does not break one.
+- **Fern, flower and heather cards are drawn, not photographed**: ambientCG has
+  single leaves and no fronds or blooms.
+- **Ashlands grows none** (it has no `ground` block either), and wetland and
+  highland have only been checked by their placement, not looked at.
+
+## `--build-test` 26c is intermittent (2026-12-22)
+
+Two captures of one camera now and then differ on one pixel (3-6 channels,
+worst 206 levels). Seen on main at 6735c2b as well (one run in two) and with
+`--no-undergrowth`, so it is neither the undergrowth nor the surface cache's
+own numbers; which pass flips that pixel is not known.
+
+## `--fell-chain` can miss its tree under load (2026-12-22)
+
+One run in seven failed, with two other engines running beside it: the faller
+hung up on a neighbour before it reached the tree it was aimed at. Six of six
+passed alone. Which frame the neighbours' colliders stream in is the likely
+difference; not run down.
+
+## `--fell` phase 8 fails about half the time (2026-12-22)
+
+"Walked into at a sprint": the player steps over the half without a contact
+(4.4 m of trunk is only ~25 cm thick, under Jolt's 0.4 m step-up), so no knock
+lands and the piece reads as 0 kg. 3 of 6 runs on main at 6735c2b, 3 of 6 on
+the branch after it. Nothing stands on the run-up (probed). It wants a
+thicker subject, or the approach counted as a clamber. Phase 11's rolling log
+threw nothing in 1 run of those 12.

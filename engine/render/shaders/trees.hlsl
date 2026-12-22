@@ -733,7 +733,9 @@ void ps_mesh_shadow(MeshOut i) {
             // than one card's coverage and the second cascade's tree
             // shadows were the faintest of the four.
             const float rim = 1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f);
-            const float card = hash11(i.seed * 977.0f + float(i.packed & 0xFFFFFu));
+            // By the TREE, never its place in the list: that moves whenever a
+            // tile lands, and every shadow in the wood was rolled afresh.
+            const float card = frac(hash11(i.seed * 977.0f) + i.tint);
             if (rim * kCardShadowCover < frac(dither(shadow_px(i.clip.xy)) + card)) discard;
             return;
         }
@@ -961,7 +963,7 @@ void ps_impostor_shadow(ImpOut i) {
     // A crown lets light through: a solid silhouette drew the far cascades'
     // tree shadows darker than the real leaves'. Opacity per tree, dithered
     // with an offset per tree so overlapping crowns stack.
-    const float tree = hash11(float(i.packed & 0xFFFFFu) * 0.731f + 0.37f);
+    const float tree = i.tint;   // the tree's own hash, not its place in the list
     if (kImpostorShadowOpacity < frac(dither(shadow_px(i.clip.xy)) + tree)) discard;
 }
 

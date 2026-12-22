@@ -5229,6 +5229,49 @@ bool strike_sapling(uint32_t id, int species, const float dir[3]) {
     return true;
 }
 
+// THE PLAYER'S SWING, at a bush (engine/foliage/undergrowth.h). Any swing
+// does it, a punch included: the first ones shake leaves out of it, and the
+// one that has done its `health` of damage in all takes it apart -- leaves
+// flung out of the whole crown, twigs with them -- and leaves its wood on the
+// ground, as one loose branch. It is gone from that world for good. True if a
+// bush took the blow.
+int g_bush_leaves = 0;     // particles thrown by blows at bushes, for the tests
+int g_bushes_broken = 0;
+bool strike_bush(uint64_t id, const float point[3], const float dir[3], float damage) {
+    const engine::Undergrowth::Blow b = g_renderer.strike_bush(id, damage > 0.0f ? damage : 6.0f, dir[0], dir[2]);
+    if (!b.hit) return false;
+    const engine::Undergrowth::Kind& K = g_renderer.undergrowth().kind(b.kind);
+    const float back[3] = {-0.5f * dir[0], 1.0f, -0.5f * dir[2]};
+    g_bush_leaves += g_renderer.emit_particles(K.burst.c_str(), point, back, 0.22f, 1.0f, b.gone ? 24 : 16);
+    sound("bush_rustle", point);
+    if (!b.gone) return true;
+    ++g_bushes_broken;
+    sound("bush_break", b.mid);
+    // Out of every part of the crown at once: five bursts round it and one
+    // from the top, each thrown outward and a little the way of the blow.
+    for (int k = 0; k < 6; ++k) {
+        const float a = 6.2831853f * float(k) / 5.0f + float(id & 255u);
+        const float out = k < 5 ? 0.45f * b.radius : 0.0f;
+        const float at[3] = {b.mid[0] + std::cos(a) * out, b.mid[1] + (k < 5 ? 0.0f : 0.30f * b.height), b.mid[2] + std::sin(a) * out};
+        const float to[3] = {(k < 5 ? std::cos(a) : 0.0f) + 0.6f * dir[0], k < 5 ? 0.7f : 1.2f, (k < 5 ? std::sin(a) : 0.0f) + 0.6f * dir[2]};
+        g_bush_leaves += g_renderer.emit_particles(K.burst.c_str(), at, to, 0.45f * b.radius, 1.0f, 34);
+        g_bush_leaves += g_renderer.emit_particles("bush_twig", at, to, 0.30f * b.radius, 1.0f, 5);
+    }
+    // Its wood, on the side it was struck from: loose branches, never a pile.
+    float side[2] = {-dir[0], -dir[2]};
+    const float l = std::sqrt(side[0] * side[0] + side[1] * side[1]);
+    if (l > 1e-4f) { side[0] /= l; side[1] /= l; }
+    const int item = g_items.find(K.item);
+    for (int k = 0; k < b.gives; ++k) {
+        const float at[3] = {b.foot[0] + side[0] * (0.25f + 0.3f * float(k)), b.foot[1], b.foot[2] + side[1] * (0.25f + 0.3f * float(k))};
+        if (g_renderer.drops().ready())
+            g_renderer.drops().add(K.item, 1, at, g_surv_ok ? g_surv.game_seconds() : 0.0, engine::Drops::Shape::Branch);
+        else if (item >= 0 && g_surv_ok)
+            g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
+    }
+    return true;
+}
+
 // ADR-017 decision 2: a kind's drops name items.json ids, and a typo would
 // be a kind that silently drops nothing. "" when every one is known.
 std::string creature_drops_unknown(const engine::mobs::CreatureTable& t, const engine::player::ItemTable& items) {
@@ -6078,9 +6121,10 @@ bool strike_piece(uint32_t id, const float at[3], const float dir[3],
 // hit pause and a hit sound will go.
 // ---------------------------------------------------------------------------
 struct SwingTarget {
-    enum Kind { kCreature = 0, kSapling = 1, kWood = 2, kPiece = 3, kOre = 4 };
+    enum Kind { kCreature = 0, kSapling = 1, kWood = 2, kPiece = 3, kOre = 4, kBush = 5 };
     Kind kind = kCreature;
     uint32_t id = 0;                         // creature, sapling or piece
+    uint64_t bush = 0;                       // kBush
     int species = -1;                        // a sapling's
     engine::TreeFelling::WoodShape wood;     // kWood
     worldgen::RockInstance rock = {};        // kOre: the node as it is drawn now
@@ -6141,6 +6185,20 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
             const float mid[3] = {f.foot[0], f.foot[1] + 0.45f * f.height, f.foot[2]};
             capsule(f.foot, top, f.stem_r, false);
             capsule(mid, top, f.crown_r, false);
+        }
+    }
+    // Bushes: a swing carries THROUGH one, as through a sapling. Leaves stop
+    // no axe, and whatever is standing in a bush is hit with it.
+    if (g_renderer.undergrowth_on() && g_renderer.undergrowth().ready()) {
+        std::vector<engine::Undergrowth::Shape> us;
+        g_renderer.undergrowth().strike_shapes(origin, gather, us);
+        for (const engine::Undergrowth::Shape& u : us) {
+            SwingTarget tg;
+            tg.kind = SwingTarget::kBush;
+            tg.bush = u.id;
+            tg.species = u.kind;
+            owners.push_back(tg);
+            capsule(u.a, u.b, u.r, false);
         }
     }
     {
@@ -6691,6 +6749,8 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     bool other = false;
     for (const SwingTarget& tg : targets)
         if (tg.kind == SwingTarget::kSapling) other = strike_sapling(tg.id, tg.species, fwd) || other;
+    for (const SwingTarget& tg : targets)
+        if (tg.kind == SwingTarget::kBush) other = strike_bush(tg.bush, tg.point, fwd, tool0.damage) || other;
     int hits = 0;
     for (const SwingTarget& tg : targets)
         if (tg.kind == SwingTarget::kCreature && strike_creature(tg.id, tg.point, fwd, tool)) {
@@ -7448,6 +7508,7 @@ bool save_world(const std::string& dir, std::string& err) {
            g_renderer.save_edits((dir + "/edits.bin").c_str(), err) &&
            g_felling.save((dir + "/trees.bin").c_str(), fid, err) &&
            g_renderer.forage().save((dir + "/forage.bin").c_str(), fid, err) &&
+           g_renderer.undergrowth().save((dir + "/bushes.bin").c_str(), fid, err) &&
            g_renderer.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
            (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
            (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
@@ -7505,6 +7566,12 @@ WorldLoad load_world(const std::string& dir) {
     r.mismatch = r.mismatch || mis;
     if (ok2) g_felling.publish();   // drawn now, not on the first update a still never runs
     const bool ok3 = g_renderer.forage().load((dir + "/forage.bin").c_str(), fid, err);
+    // The bushes broken. A world with no bushes.bin is one where none has been
+    // (Undergrowth::load clears and says true).
+    {
+        std::string berr;
+        if (!g_renderer.undergrowth().load((dir + "/bushes.bin").c_str(), fid, berr) && r.err.empty()) r.err = berr;
+    }
     mis = false;
     const bool ok4 = g_renderer.drops().load((dir + "/drops.bin").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
@@ -8425,7 +8492,16 @@ void register_tunables() {
           [&] { return R.pom_depth(); }, [&](float v) { R.set_pom_depth(v); });
     toggle("hfgi", G, "Terrain bounce light", [&] { return R.hfgi(); }, [&](bool b) { R.set_hfgi(b); });
     toggle("canopy", G, "Canopy shade", [&] { return R.canopy(); }, [&](bool b) { R.set_canopy(b); });
-    toggle("foliage", G, "Grass and flowers", [&] { return R.foliage_on(); }, [&](bool b) { R.set_foliage(b); });
+    toggle("foliage", G, "Ground cover", [&] { return R.foliage_on(); }, [&](bool b) { R.set_foliage(b); });
+    toggle("undergrowth", G, "Bushes, ferns and flowers", [&] { return R.undergrowth_on(); }, [&](bool b) { R.set_undergrowth(b); });
+    range("plant_density", G, "Plant density", 0.0f, 1.0f, 0.05f, "x",
+          [&] { return R.undergrowth().look.density; }, [&](float v) { R.undergrowth().look.density = v; });
+    range("plant_scatter", "Plants", "Light through a bush", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.undergrowth().look.scatter; }, [&](float v) { R.undergrowth().look.scatter = v; });
+    range("plant_through", "Plants", "Light through a leaf", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.undergrowth().look.through; }, [&](float v) { R.undergrowth().look.through = v; });
+    range("plant_gloss", "Plants", "Leaf gloss", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.undergrowth().look.gloss; }, [&](float v) { R.undergrowth().look.gloss = v; });
     // The sward, live: what cs_emit places per square metre inside
     // near_radius, how wide vs_blade draws a blade, and how many blades one
     // placement fans into. Density is the cost: the near list is per blade
@@ -20656,6 +20732,255 @@ int run_map_test(HWND hwnd) {
     return fails;
 }
 
+// --bush-test: THE UNDERGROWTH (engine/foliage/undergrowth.h), into
+// build/bush_test.txt, exit code = failures. A, where it grows: the same on
+// every visit, on the real ground, clear of trunks, off dug and built ground.
+// B, breaking a bush through the window's own swing (land_swing): the fist's
+// count of blows, the leaves, exactly one loose branch worth one wood, E on
+// it, an axe's one blow. C, that it is gone for good: after its tile has been
+// dropped and placed again, and through a save. Stills: build/bush_before.bmp,
+// bush_break.bmp (the leaves in the air), bush_after.bmp.
+int run_bush_test() {
+    // The share of two stills' middle halves that differ by over 24 levels.
+    auto bmp_diff = [](const char* a, const char* b) -> float {
+        auto rd = [](const char* p) {
+            std::vector<uint8_t> v;
+            if (FILE* q = std::fopen(p, "rb")) {
+                std::fseek(q, 0, SEEK_END);
+                v.resize(size_t(std::ftell(q)));
+                std::fseek(q, 0, SEEK_SET);
+                if (std::fread(v.data(), 1, v.size(), q) != v.size()) v.clear();
+                std::fclose(q);
+            }
+            return v;
+        };
+        const std::vector<uint8_t> A = rd(a), B = rd(b);
+        if (A.size() != B.size() || A.size() < 54) return 0.0f;
+        int32_t w = 0, h = 0;
+        uint32_t off = 0;
+        uint16_t bpp = 0;
+        std::memcpy(&off, A.data() + 10, 4);
+        std::memcpy(&w, A.data() + 18, 4);
+        std::memcpy(&h, A.data() + 22, 4);
+        std::memcpy(&bpp, A.data() + 28, 2);
+        h = std::abs(h);
+        const size_t px = bpp / 8, row = (size_t(w) * px + 3) / 4 * 4;
+        if (A.size() < off + row * size_t(h)) return 0.0f;
+        size_t n = 0;
+        for (int y = h / 4; y < 3 * h / 4; ++y)
+            for (int x = w / 4; x < 3 * w / 4; ++x) {
+                const size_t o = off + size_t(y) * row + size_t(x) * px;
+                int m = 0;
+                for (int c = 0; c < 3; ++c) m = (std::max)(m, std::abs(int(A[o + c]) - int(B[o + c])));
+                n += m > 24;
+            }
+        return float(n) / float(size_t(w) * size_t(h));
+    };
+    using engine::Undergrowth;
+    FILE* f = std::fopen("build/bush_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto num = [](const char* t, double a, double b = 0.0, double c = 0.0) {
+        char buf[320];
+        std::snprintf(buf, sizeof buf, t, a, b, c);
+        return std::string(buf);
+    };
+    Undergrowth& U = g_renderer.undergrowth();
+    const engine::WorldGpu& wg = g_renderer.world();
+    const float range = g_renderer.foliage_settings().range();
+    const float at[3] = {g_spawn.x, wg.height(g_spawn.x, g_spawn.z), g_spawn.z};
+
+    std::fprintf(f, "A. where it grows (seed %llu)\n", static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+    check(U.ready() && U.kind_count() > 0, num("%.0f kinds", U.kind_count()));
+    check(U.has_cards(), "the baked cards are there (tools/textures/build_foliage.py)");
+    const auto t0 = std::chrono::steady_clock::now();
+    U.update(at[0], at[2], range, true);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::vector<Undergrowth::Inst> first;
+    U.each([&](const Undergrowth::Inst& i) { first.push_back(i); });
+    std::fprintf(f, "      %zu plants in %zu tiles, placed in %.0f ms on two workers\n", first.size(), U.tiles(), ms);
+    {
+        std::vector<int> per(size_t(U.kind_count()), 0);
+        for (const auto& i : first) ++per[i.kind];
+        for (int k = 0; k < U.kind_count(); ++k)
+            if (per[size_t(k)]) std::fprintf(f, "      %-12s %d%s\n", U.kind(k).name.c_str(), per[size_t(k)], U.kind(k).bush() ? "  (a bush)" : "");
+    }
+    {
+        // The real surface is air above the foot and rock below it.
+        int off = 0, wet = 0, close = 0, bushes = 0;
+        const float tc = wg.table().trees.cell;
+        for (const auto& i : first) {
+            if (wg.density(i.x, i.y + 0.12f, i.z, 0.0f) > 0.0f || wg.density(i.x, i.y - 0.12f, i.z, 0.0f) <= 0.0f) ++off;
+            if (i.y < wg.params().sea_level + U.kind(i.kind).sea_m[0] - 0.15f) ++wet;
+            if (!U.kind(i.kind).bush()) continue;
+            ++bushes;
+            std::vector<worldgen::TreeInstance> ts;
+            worldgen::trees_in_cells(wg.world(), wg.params(), wg.table(), int(std::floor((i.x - 1.0f) / tc)), int(std::floor((i.z - 1.0f) / tc)),
+                                     int(std::floor((i.x + 1.0f) / tc)) + 1, int(std::floor((i.z + 1.0f) / tc)) + 1, ts);
+            for (const auto& t : ts) if (std::hypot(t.x - i.x, t.z - i.z) < 0.75f) { ++close; break; }
+        }
+        check(bushes > 0, num("%.0f bushes within reach of the spawn", bushes));
+        check(off == 0, num("every plant stands on the real surface (%.0f do not)", off));
+        check(wet == 0, num("none grows below the height its kind keeps over the sea (%.0f do)", wet));
+        check(close == 0, num("no bush grows through a trunk (%.0f do)", close));
+    }
+    auto same = [&](const std::vector<Undergrowth::Inst>& a) {
+        std::unordered_map<uint64_t, Undergrowth::Inst> m;
+        U.each([&](const Undergrowth::Inst& i) { m[i.id] = i; });
+        if (m.size() != a.size()) return false;
+        for (const auto& i : a) {
+            const auto q = m.find(i.id);
+            if (q == m.end() || q->second.x != i.x || q->second.y != i.y || q->second.z != i.z || q->second.variant != i.variant) return false;
+        }
+        return true;
+    };
+    U.update(at[0] + 900.0f, at[2], range, true);
+    U.update(at[0], at[2], range, true);
+    check(same(first), "leaving and coming back finds every plant where it stood");
+
+    std::fprintf(f, "\nB. breaking one\n");
+    // A bush with no other near it, so what falls is its own.
+    Undergrowth::Inst bush = {}, second = {};
+    bool have = false, have2 = false;
+    float bd = 1e30f, bd2 = 1e30f;
+    for (const auto& i : first) {
+        if (!U.kind(i.kind).bush()) continue;
+        bool lone = true;
+        for (const auto& o : first) if (o.id != i.id && U.kind(o.kind).bush() && std::hypot(o.x - i.x, o.z - i.z) < 6.0f) lone = false;
+        if (!lone) continue;
+        const float d = std::hypot(i.x - at[0], i.z - at[2]);
+        if (d < bd) { bd2 = bd; second = bush; have2 = have; bd = d; bush = i; have = true; }
+        else if (d < bd2) { bd2 = d; second = i; have2 = true; }
+    }
+    check(have && have2, "two bushes standing alone");
+    const int wood = g_surv_ok ? g_items.find("wood") : -1;
+    check(g_surv_ok && wood >= 0, "items.json, and wood in it");
+    if (have && have2 && wood >= 0) {
+        const bool was_run = g_surv_run;
+        g_surv_run = true;
+        g_surv.new_game(14.0f);
+        auto look_at = [&](float px, float py, float pz, float back, float up_m) {
+            // From the uphill side, so no rise of the ground is in the way.
+            float gx = wg.height(px + 1.0f, pz) - wg.height(px - 1.0f, pz), gz = wg.height(px, pz + 1.0f) - wg.height(px, pz - 1.0f);
+            const float l = std::sqrt(gx * gx + gz * gz);
+            if (l < 1e-3f) { gx = 1.0f; gz = 0.0f; } else { gx /= l; gz /= l; }
+            g_camera.x = px + gx * back;
+            g_camera.z = pz + gz * back;
+            g_camera.y = wg.height(g_camera.x, g_camera.z) + up_m;
+            const float dx = px - g_camera.x, dy = py - g_camera.y, dz = pz - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+        };
+        auto still = [&](const Undergrowth::Inst& b, const char* path, float t) {
+            // t: a broken bush collapses on the frame's own clock.
+            look_at(b.x, b.y + 0.45f * U.height_of(b), b.z, 3.4f, 1.6f);
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, t, v);
+            std::string err;
+            check(g_renderer.capture(v, path, err), std::string(path) + " " + err);
+        };
+        auto swing = [&](const engine::player::ToolStats& tool) {
+            g_swing.clear();
+            g_swing.begin(tool);
+            for (int fr = 0; fr < 90; ++fr) if (g_swing.update(1.0f / 60.0f)) { land_swing(0.0f); break; }
+            g_swing.clear();
+        };
+        const Undergrowth::Kind& K = U.kind(bush.kind);
+        std::fprintf(f, "      %s, %.2f m tall, at (%.2f, %.2f, %.2f), %.0f m from the spawn\n", K.name.c_str(), U.height_of(bush), bush.x, bush.y, bush.z, bd);
+        still(bush, "build/bush_before.bmp", 0.0f);
+        const float reach = g_surv.tuning().fist.reach_m;
+        look_at(bush.x, bush.y + 0.5f * U.height_of(bush), bush.z, 0.7f * reach + 0.4f, 1.6f);
+        const int need = int(std::ceil(K.health / g_surv.tuning().fist.damage - 1e-4f));
+        g_bush_leaves = g_bushes_broken = 0;
+        const uint32_t rustle0 = sound_posts("bush_rustle"), break0 = sound_posts("bush_break");
+        check(bare_handed(), "empty hands");
+        for (int k = 0; k + 1 < need; ++k) swing(hand_tool());
+        check(!U.broken(bush.id) && (need == 1 || g_bush_leaves > 0),
+              num("after %.0f of %.0f punches it stands, %.0f leaves shaken out of it", need - 1, need, g_bush_leaves));
+        const int shaken = g_bush_leaves;
+        swing(hand_tool());
+        check(U.broken(bush.id) && g_bushes_broken == 1, num("punch %.0f breaks it", need));
+        check(g_bush_leaves - shaken >= 120, num("it bursts: %.0f leaves and twigs thrown", g_bush_leaves - shaken));
+        check(sound_posts("bush_rustle") > rustle0 && sound_posts("bush_break") > break0, "and is heard doing it");
+        // The burst as it is seen, a third of a second in: sixteen frames of the still's own.
+        g_renderer.set_post_dt_override(0.02f);
+        still(bush, "build/bush_break.bmp", 0.3f);
+        g_renderer.set_post_dt_override(-1.0f);
+        auto sticks = [&](const Undergrowth::Inst& b) {
+            std::vector<engine::Drops::Drop> v;
+            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                if (std::hypot(d.pos[0] - b.x, d.pos[2] - b.z) < 1.5f) v.push_back(d);
+            return v;
+        };
+        const auto got = sticks(bush);
+        check(got.size() == 1 && got[0].item == "wood" && got[0].count == 1 && got[0].shape == engine::Drops::Shape::Branch,
+              num("it leaves one loose branch, worth one wood (%.0f on the ground)", double(got.size())));
+        const int leaves = g_bush_leaves;
+        look_at(bush.x, bush.y + 0.5f * U.height_of(bush), bush.z, 0.7f * reach + 0.4f, 1.6f);
+        swing(hand_tool());
+        check(g_bush_leaves == leaves && sticks(bush).size() == 1, "a swing where it stood finds nothing, and gives nothing more");
+        if (!got.empty()) {
+            look_at(got[0].pos[0], got[0].pos[1], got[0].pos[2], 1.2f, 1.3f);
+            pick_up();
+            check(g_surv.inventory().count_of(wood) == 1, num("E picks it up: %.0f wood", g_surv.inventory().count_of(wood)));
+        }
+        const int axe = g_items.find("axe");
+        check(axe >= 0, "the wooden axe is in items.json");
+        if (axe >= 0) {
+            g_bushes_broken = 0;
+            look_at(second.x, second.y + 0.5f * U.height_of(second), second.z, 1.6f, 1.6f);
+            swing(g_items[axe].tool);
+            check(U.broken(second.id) && g_bushes_broken == 1 && sticks(second).size() == 1,
+                  num("a wooden axe (%.0f damage) takes one down in a swing, for the same one wood", g_items[axe].tool.damage));
+        }
+        // Only a bush can be struck.
+        std::vector<Undergrowth::Shape> ss;
+        U.strike_shapes(at, 60.0f, ss);
+        bool only = !ss.empty();
+        for (const auto& q : ss) only = only && U.kind(q.kind).bush() && !U.broken(q.id);
+        check(only, num("a swing sees standing bushes and nothing else of it (%.0f about)", double(ss.size())));
+        still(bush, "build/bush_after.bmp", 30.0f);
+        {
+            // Out of the picture, not only out of the list: the pixels where it stood.
+            const float gone = bmp_diff("build/bush_before.bmp", "build/bush_after.bmp");
+            check(gone > 0.01f, num("and it has left the picture (%.1f%% of the frame changed)", 100.0 * gone));
+        }
+        g_surv_run = was_run;
+
+        std::fprintf(f, "\nC. gone for good\n");
+        U.update(at[0] + 900.0f, at[2], range, true);
+        U.update(at[0], at[2], range, true);
+        Undergrowth::Inst n = {};
+        const float bp[3] = {bush.x, bush.y, bush.z};
+        check(U.broken(bush.id) && U.nearest(bp, -1, n) && n.id != bush.id, "its tile placed again, it does not stand");
+        const uint64_t fid = wg.field_id();
+        std::string err;
+        const size_t was = U.broken_count();
+        check(U.save("build/bush_test.bin", fid, err), "saved " + err);
+        U.forget();
+        check(!U.broken(bush.id), "forgotten, it stands again");
+        check(U.load("build/bush_test.bin", fid, err) && U.broken(bush.id) && U.broken_count() == was, num("and is broken again from the save (%.0f of them) ", double(was)) + err);
+        check(!U.load("build/bush_test.bin", fid ^ 1ull, err) && U.broken_count() == was, "another world's save is refused, and changes nothing");
+        std::remove("build/bush_test_none.bin");
+        check(U.load("build/bush_test_none.bin", fid, err) && U.broken_count() == 0, "a world with no save of them is one where none is broken");
+
+        std::fprintf(f, "\nD. dug ground\n");
+        auto stands = [&](uint64_t id) { bool s = false; U.each([&](const Undergrowth::Inst& i) { s = s || (i.id == id && !i.hidden); }); return s; };
+        const bool stood = stands(second.id);
+        g_renderer.dig(second.x, second.y, second.z, 1.5f, 1.0f, 0);
+        check(stood && !stands(second.id), "a hole dug under a bush takes it with it");
+        check(stands(bush.id), "and leaves the others");
+    }
+    std::fprintf(f, "\n%d failures\n", fails);
+    std::fclose(f);
+    return fails;
+}
+
 int run_survival_test(HWND hwnd) {
     using namespace engine::player;
     std::remove("build/survival_test.txt");
@@ -22758,6 +23083,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool leak_mode = hl.find("--leak-test") != std::string::npos;
     const bool pit_mode = hl.find("--dig-water") != std::string::npos;
     const bool survival_mode = hl.find("--survival-test") != std::string::npos;
+    // --bush-test: the undergrowth's placement, and a bush broken through the swing.
+    const bool bush_mode = hl.find("--bush-test") != std::string::npos;
     // --dive-test (ADR-015 phase 7): the tin bed nearest the spawn, dived to
     // with and without the Gift, through the real physics.
     const bool dive_mode = hl.find("--dive-test") != std::string::npos;
@@ -22823,7 +23150,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -23723,6 +24050,20 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-rocks") != std::string::npos) g_renderer.set_rocks(false);
         if (c2.find("--no-mushrooms") != std::string::npos) g_renderer.set_mushrooms(false);
         if (c2.find("--no-forage") != std::string::npos) g_renderer.set_forage(false);
+        // The bushes, ferns and flowers alone, leaving the grass; and their light, a
+        // term at a time: --plant-scatter <k> through a crown, --plant-through
+        // <k> through a leaf, --plant-gloss <k>; --plant-debug 1 those two
+        // terms alone, 2 how deep in its crown a leaf is, up the light.
+        if (c2.find("--no-undergrowth") != std::string::npos) g_renderer.set_undergrowth(false);
+        {
+            engine::UndergrowthLook& L = g_renderer.undergrowth().look;
+            const struct { const char* f; float* v; } dial[] = {{"--plant-scatter ", &L.scatter}, {"--plant-through ", &L.through},
+                                                                {"--plant-gloss ", &L.gloss}, {"--plant-debug ", &L.debug}};
+            for (const auto& d : dial) {
+                const size_t at = c2.find(d.f);
+                if (at != std::string::npos) *d.v = float(std::atof(c2.c_str() + at + std::strlen(d.f)));
+            }
+        }
         // The ILLUMINATION a lighting particle kind casts (ADR-008
         // decision 7), without taking the particles themselves away: the
         // two are different things and a pixel count cannot tell them
@@ -23988,6 +24329,47 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (st != std::string::npos) still_t = float(std::atof(cl.c_str() + st + 10));
         }
         fill_view(g_camera, g_res_w, g_res_h, still_t, v);
+
+        // --plant <kind> <ahead m> <side m> [variant] [scale] (repeatable): one
+        // of the undergrowth stood in front of the camera; --plant-sheet: one of
+        // every kind in two rows, small ones before. How a model is judged.
+        {
+            const std::string cm(cmdline ? cmdline : "");
+            engine::Undergrowth& U = g_renderer.undergrowth();
+            std::vector<engine::Undergrowth::Inst> ex;
+            float fwd[3], right[3], up[3];
+            g_camera.basis(fwd, right, up);
+            const float fl = (std::max)(std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]), 1e-4f);
+            auto stand = [&](int kind, float ahead, float side, int variant, float scale) {
+                engine::Undergrowth::Inst p = {};
+                p.x = g_camera.x + fwd[0] / fl * ahead + right[0] * side;
+                p.z = g_camera.z + fwd[2] / fl * ahead + right[2] * side;
+                p.y = g_renderer.ground_below(p.x, p.z, g_camera.y + 3.0f);
+                p.scale = scale;
+                p.yaw = 1.7f * float(ex.size());
+                p.r0 = p.r1 = 0.5f;
+                p.kind = uint16_t(kind);
+                p.variant = uint8_t(variant % engine::Undergrowth::kVariants);
+                p.id = ~uint64_t(0) - ex.size();
+                ex.push_back(p);
+            };
+            for (size_t at = cm.find("--plant "); at != std::string::npos; at = cm.find("--plant ", at + 8)) {
+                char name[40] = {};
+                float a = 3.0f, s = 0.0f, k = 1.0f;
+                int v2 = 0;
+                if (std::sscanf(cm.c_str() + at + 8, "%39s %f %f %d %f", name, &a, &s, &v2, &k) < 1) continue;
+                for (int q = 0; q < U.kind_count(); ++q) if (U.kind(q).name == name) stand(q, a, s, v2, k);
+            }
+            if (cm.find("--plant-sheet") != std::string::npos) {
+                int nb = 0, ns = 0, b = 0, s = 0;
+                for (int q = 0; q < U.kind_count(); ++q) ++(U.kind(q).bush() ? nb : ns);
+                for (int q = 0; q < U.kind_count(); ++q) {
+                    if (U.kind(q).bush()) stand(q, 6.4f, (float(b++) - 0.5f * float(nb - 1)) * 2.1f, 0, 1.0f);
+                    else stand(q, 3.3f, (float(s++) - 0.5f * float(ns - 1)) * 0.62f, 0, 1.0f);
+                }
+            }
+            if (!ex.empty()) U.set_extras(ex);
+        }
 
         // --splats <n> (docs/adr-018 phase 4): n splats of blood laid on the
         // edited ground in a 6 m patch 6 m ahead -- what --gpu-profile needs
@@ -27293,12 +27675,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             {
                 // What the ground cover drew in this still.
-                uint32_t fc[5] = {0, 0, 0, 0, 0};
+                uint32_t fc[4] = {0, 0, 0, 0};
                 std::string ferr;
                 if (g_renderer.foliage_counts(fc, ferr)) {
-                    std::fprintf(f, "foliage: %u near blades, %u far blades, %u clump cards, %u bushes, "
+                    std::fprintf(f, "foliage: %u near blades, %u far blades, %u clump cards, "
                                     "%u overflowed; %zu tiles resident\n",
-                                 fc[0], fc[1], fc[2], fc[3], fc[4], g_renderer.foliage().tiles_resident());
+                                 fc[0], fc[1], fc[2], fc[3], g_renderer.foliage().tiles_resident());
+                }
+                // ... and the undergrowth, with where to stand to look at each kind.
+                engine::Undergrowth& ug = g_renderer.undergrowth();
+                std::fprintf(f, "undergrowth: %zu plants resident in %zu tiles, %zu drawn, %zu triangles, %zu broken, %.2f ms of CPU%s\n",
+                             ug.resident(), ug.tiles(), ug.drawn(), ug.triangles(), ug.broken_count(), ug.cpu_ms(),
+                             ug.has_cards() ? "" : "; NO CARDS (tools/textures/build_foliage.py)");
+                const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+                for (int k = 0; k < ug.kind_count(); ++k) {
+                    engine::Undergrowth::Inst pi;
+                    if (ug.nearest(eye, k, pi))
+                        std::fprintf(f, "  nearest %s: (%.1f, %.1f, %.1f) %.2f m tall, %.0f m away\n", ug.kind(k).name.c_str(),
+                                     pi.x, pi.y, pi.z, ug.height_of(pi),
+                                     std::sqrt((pi.x - eye[0]) * (pi.x - eye[0]) + (pi.z - eye[2]) * (pi.z - eye[2])));
                 }
             }
             std::fprintf(f, "field residual at %u vertices of slot 0: max %.4f m, mean %.4f m\n",
@@ -30008,6 +30403,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     if (map_mode) {
         const int r = run_map_test(hwnd);
         g_map_draw.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+
+    if (bush_mode) {
+        const int r = run_bush_test();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -33033,6 +33435,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float fhi[3] = {ox + 4.0f, oy + 7.0f, oz + 4.0f};
                     check(g_structures.any_in_box(flo, fhi), "any_in_box finds the hut");
                     check(!g_structures.any_in_box(nlo, nhi), "any_in_box says no 400 m away");
+                    // Asked of a COLUMN, 200 km tall, as the grass and the
+                    // undergrowth ask it -- once a plant: the same answers, and
+                    // cheap. It walked every 8 m of the height, and a tile of
+                    // plants landing near a hut held a frame for half a second.
+                    {
+                        const float clo[3] = {flo[0], -1.0e5f, flo[2]}, chi[3] = {fhi[0], 1.0e5f, fhi[2]};
+                        const float dlo[3] = {nlo[0], -1.0e5f, nlo[2]}, dhi[3] = {nhi[0], 1.0e5f, nhi[2]};
+                        check(g_structures.any_in_box(clo, chi) && !g_structures.any_in_box(dlo, dhi),
+                              "any_in_box of a whole column says the same");
+                        const auto c0 = std::chrono::steady_clock::now();
+                        int hits = 0;
+                        for (int q = 0; q < 2000; ++q) hits += g_structures.any_in_box(dlo, dhi) ? 1 : 0;
+                        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - c0).count() / 2000.0;
+                        char cb[160];
+                        std::snprintf(cb, sizeof cb, "a column costs %.2f us to ask about (under 20)", us);
+                        check(hits == 0 && us < 20.0, cb);
+                    }
                     const int v0[3] = {int(ox) + 400, int(oy), int(oz) + 400};
                     const int n[3] = {8, 8, 8};
                     std::vector<uint8_t> mask(512, 1);
@@ -33086,7 +33505,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 engine::ViewConstants v = {};
                 fill_view(gc, w, h, 0.0f, v);
                 for (int i = 0; i < 40; ++i) g_renderer.render(v);
-                uint32_t fc[5] = {0, 0, 0, 0, 0};
+                uint32_t fc[4] = {0, 0, 0, 0};
                 std::string ferr;
                 return g_renderer.foliage_counts(fc, ferr) ? fc[0] : 0u;
             };
@@ -37181,6 +37600,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float axe = g_felling.tuning().chop_damage;
             engine::TreeFelling::Blow b;
             float eye[3], dir[3];
+            // The axe's wedge takes any bush beside the trunk with it, and each
+            // leaves a loose branch: off the ground before the firewood, which
+            // is what the phases from here count.
+            {
+                std::vector<uint32_t> loose;
+                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    if (d.shape == engine::Drops::Shape::Branch) loose.push_back(d.id);
+                for (uint32_t id : loose) g_renderer.drops().take(id, 1000);
+                if (!loose.empty()) std::fprintf(f, "   (%zu bushes went with it; their branches cleared)\n", loose.size());
+            }
             // 5. The whole log, chopped through.
             for (int i = 0; i < 40 && !split_ok; ++i) {
                 if (!look_at(0, eye, dir)) break;
@@ -42427,11 +42856,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_camera.pitch = -0.22f;
         g_camera.speed = 60.0f;
         const std::string fcl = cmdline ? cmdline : "";
-        float flight_speed = 60.0f;
+        float flight_speed = 60.0f, flight_yaw = -10.0f;
         {
             const size_t fs = fcl.find("--flight-speed");
             if (fs != std::string::npos) flight_speed = float(std::atof(fcl.c_str() + fs + 14));
             if (flight_speed <= 0.0f) flight_speed = 60.0f;
+            const size_t fy = fcl.find("--flight-straight");
+            if (fy != std::string::npos) flight_yaw = float(std::atof(fcl.c_str() + fy + 17));
         }
         // --settle: hover until nothing is queued before the clock starts.
         // Without it the flight begins in an empty world and spends its whole
@@ -42490,6 +42921,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         double mesh_ms_sum = 0.0;
         int mesh_ms_n = 0;
 
+        // BIOMES_FRAME_LOG=<path>, as the window loop has it: a line a frame,
+        // with every CPU section over 0.05 ms, for placing a hitch.
+        FILE* flog = nullptr;
+        if (const char* fl = std::getenv("BIOMES_FRAME_LOG")) {
+            flog = std::fopen(fl, "w");
+            engine::cpu_profile().set_enabled(true);
+        }
+
         for (;;) {
             MSG m = {};
             while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) {
@@ -42502,10 +42941,19 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const double total = double(now.QuadPart - fstart.QuadPart) / double(ffreq.QuadPart);
             const double dt = double(now.QuadPart - fprev.QuadPart) / double(ffreq.QuadPart);
             fprev = now;
+            if (flog) {
+                engine::cpu_profile().frame_start();
+                std::fprintf(flog, "%.3f %.2f |", total, dt * 1000.0);
+                for (const engine::CpuProfile::Row& r : engine::cpu_profile().last_frame())
+                    if (r.ms > 0.05) std::fprintf(flog, " %s=%.2f;", r.name.c_str(), r.ms);
+                std::fputc('\n', flog);
+            }
             if (total >= flight_seconds) break;
 
             // Constant forward motion with a gentle yaw.
-            g_camera.yaw = float(total) * 0.25f;
+            // --flight-straight <yaw>: no turn, so it really travels -- at 10 m/s
+            // the turn is a circle 40 m across and streams next to nothing.
+            g_camera.yaw = flight_yaw < -9.0f ? float(total) * 0.25f : flight_yaw;
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const float step = flight_speed * float(dt < 0.1 ? dt : 0.1);
@@ -42552,6 +43000,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
         }
 
+        if (flog) std::fclose(flog);
         const engine::FrameStats st = g_renderer.stats();
         std::sort(frame_ms.begin(), frame_ms.end());
         FILE* f = std::fopen("build/flight.txt", "w");

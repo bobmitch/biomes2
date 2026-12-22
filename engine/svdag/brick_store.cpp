@@ -495,6 +495,7 @@ bool BrickStore::load(const std::string& path, uint32_t expect_field_id,
     bricks_.clear();
     dirty_.clear();
     column_top_.clear();
+    column_tiles_.clear();
     ++generation_;
     for (uint32_t b = 0; b < count; ++b) {
         int32_t kx = 0, ky = 0, kz = 0;
@@ -524,6 +525,7 @@ bool BrickStore::load(const std::string& path, uint32_t expect_field_id,
     std::fclose(f);
     // The column map is derived, never saved: rebuilt from what was read.
     column_top_.clear();
+    column_tiles_.clear();
     for (std::unordered_map<BrickKey, Brick, BrickKeyHash>::const_iterator it = bricks_.begin();
          it != bricks_.end(); ++it) {
         for (int i = 0; i < kBrickVoxels; ++i) {
@@ -550,7 +552,11 @@ void BrickStore::mark_column(int vx, int vy, int vz) {
     for (int dz = -1; dz <= 0; ++dz) {
         for (int dx = -1; dx <= 0; ++dx) {
             std::unordered_map<uint64_t, float>::iterator it = column_top_.find(column_key(vx + dx, vz + dz));
-            if (it == column_top_.end()) column_top_[column_key(vx + dx, vz + dz)] = y;
+            if (it == column_top_.end()) {
+                column_top_[column_key(vx + dx, vz + dz)] = y;
+                column_tiles_.insert(tile_key(int(std::floor(float(vx + dx) * kEditVoxel / 64.0f)),
+                                              int(std::floor(float(vz + dz) * kEditVoxel / 64.0f))));
+            }
             else if (y > it->second) it->second = y;
         }
     }

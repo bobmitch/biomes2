@@ -1,0 +1,54 @@
+{
+  "_note": "CC0 leaf and grass scans from ambientCG (https://ambientcg.com, CC0 1.0: no attribution required, kept here anyway), cut into single leaves and laid out as the undergrowth's cards by tools/textures/build_foliage.py. Presentation only. Bark011 is scans.json's own download, used again for the stems.",
+  "source": "ambientCG",
+  "sets": {
+    "LeafSet001": {
+      "use": "dog rose leaflets; a few of the hazel's leaves",
+      "sha256": "8ed9935aa00f0d0a1b8671db4406e424fb4b41f1d2f290971d14968280a52199"
+    },
+    "LeafSet002": {
+      "use": "box sprigs",
+      "sha256": "10fdeb7cbdff8b34609f4158ceca5ef9005e9d44ee17d17ad5b656849cd5925f"
+    },
+    "LeafSet013": {
+      "use": "dry scrub's narrow leaves",
+      "sha256": "59a446c713d907f968da82722f993cb99f516aa0d0c99ca5efb76d6ed05893ea"
+    },
+    "LeafSet019": {
+      "use": "juniper sprays",
+      "sha256": "3654e5cd156ee99192ca0d006f08bdb6d1470f6a9686be2dfad625b37a135d55"
+    },
+    "LeafSet020": {
+      "use": "dandelion leaves",
+      "sha256": "38e1402841e48c103e54f15701b8ce82d6d786c08101ef6a5039d011883245b8"
+    },
+    "LeafSet022": {
+      "use": "laurel leaves",
+      "sha256": "b2bb1712d006c88272d7b588fa5b2c9a0a4ddf2f00bd1e1ff9703fd23c2e0eea"
+    },
+    "LeafSet023": {
+      "use": "dock leaves",
+      "sha256": "91dd2ce090439b62e00bc674485dfb70b572e584aa51a54e59ab3459b72c43bf"
+    },
+    "LeafSet024": {
+      "use": "hazel leaves",
+      "sha256": "5038f0dfb53647b2eed16adb9043f530f82a4fde3321f91ae59df74ba2f7ace1"
+    },
+    "LeafSet025": {
+      "use": "cranesbill leaves",
+      "sha256": "faa7103164af15bc647f26f20624042df41416eb45a4397f768c0d8895d36d4b"
+    },
+    "Foliage002": {
+      "use": "grass seed heads",
+      "sha256": "bdfc42d982a2b70699fb42427171253c4c233dfa424c29aa8e81d6bdca0da082"
+    },
+    "Foliage003": {
+      "use": "brome seed heads",
+      "sha256": "f31f8e3b57f4d967fc2fadf5fb9cf9ff7841554c6911caaa3d077cdfc392907e"
+    },
+    "Bark011": {
+      "use": "bush stems",
+      "sha256": "5f43d90d15833646f996a76b6104af2ea7b1b6e020e0ab73d1195d752310ea88"
+    }
+  }
+}

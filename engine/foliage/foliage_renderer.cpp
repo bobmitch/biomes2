@@ -29,9 +29,14 @@ const UINT kTileCells = 256;         // 16 x 16 cells of 1 m
 const UINT kCellBytes = 28;
 const UINT kEditTops = 1024;         // 32 x 32 half-metre columns a tile
 const UINT kBladeBytes = 32;
-const UINT kCaps[4] = {400000u, 400000u, 160000u, 40000u};
+const UINT kCaps[3] = {400000u, 400000u, 160000u};
 const UINT kBakePerFrame = 24;
 const float kTileM = 16.0f;
+// The shapes' indices, all of them: foliage.hlsl's kIdxFirst and kIdxCount. The
+// view and the check at init both take it -- the view once held an older
+// layout's 204 while the bushes' ran to 264, and an index past a view reads 0,
+// so ten of every bush's eighteen leaf cards were never drawn.
+const UINT kIndices = 120;
 const float kGrassFreq = 1.0f / 45.0f;   // the grass patch noise (foliage.hlsl's grass_freq)
 // The mean of a blade's own height boost: 1 + (kTallMax - 1) u^3, kTallMax 2
 // (foliage.hlsl), whose mean over u is 1.25.
@@ -167,8 +172,6 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
             for (int k = 0; k < 3; ++k) { g[4 + k] = float(c[k].num); g[8 + k] = float(dc[k].num); }
             g[7] = float(gr.number("dry"));
             g[11] = float(gr.number("narrow"));
-            g[12] = float(gr.number("flowers"));
-            g[13] = float(gr.number("bushes"));
         }
     } catch (const std::exception& e) {
         error = std::string("foliage ground data: ") + e.what();
@@ -187,7 +190,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
     {
         // Compute: frame CB, world CB, the ten world buffers (u11..u20, as the
         // mesher and the sea bind them), then this pass's own. 46 DWORDs.
-        D3D12_ROOT_PARAMETER p[24] = {};
+        D3D12_ROOT_PARAMETER p[23] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 1;
         for (int k = 0; k < 10; ++k) {
@@ -198,22 +201,22 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         p[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[13].Descriptor.ShaderRegister = 0;
         p[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[14].Descriptor.ShaderRegister = 1;
         p[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[15].Descriptor.ShaderRegister = 2;
-        for (int k = 0; k < 6; ++k) {
+        for (int k = 0; k < 5; ++k) {
             p[16 + k].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
             p[16 + k].Descriptor.ShaderRegister = 1 + k;
         }
-        p[22].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[22].Descriptor.ShaderRegister = 3;   // edit tops
+        p[21].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[21].Descriptor.ShaderRegister = 3;   // edit tops
         // The trample map (t4), a table because it is a texture, and a static
         // sampler to read it with -- WRAP, which is what makes the toroidal
-        // store a plain frac(world / map_m) on this side. +1 DWORD, 47 of 64.
+        // store a plain frac(world / map_m) on this side. +1 DWORD, 45 of 64.
         D3D12_DESCRIPTOR_RANGE tr = {};
         tr.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         tr.NumDescriptors = 1;
         tr.BaseShaderRegister = 4;
-        p[23].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[23].DescriptorTable.NumDescriptorRanges = 1;
-        p[23].DescriptorTable.pDescriptorRanges = &tr;
-        for (int k = 0; k < 24; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        p[22].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p[22].DescriptorTable.NumDescriptorRanges = 1;
+        p[22].DescriptorTable.pDescriptorRanges = &tr;
+        for (int k = 0; k < 23; ++k) p[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_STATIC_SAMPLER_DESC ss = {};
         ss.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         ss.AddressU = ss.AddressV = ss.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -223,7 +226,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         D3D12_ROOT_SIGNATURE_DESC rsd = {};
         rsd.NumStaticSamplers = 1;
         rsd.pStaticSamplers = &ss;
-        rsd.NumParameters = 24;
+        rsd.NumParameters = 23;
         rsd.pParameters = p;
         ComPtr<ID3DBlob> sig, err;
         HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
@@ -384,26 +387,23 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
     };
     if (!gfx("vs_blade", "ps_blade", blade_pso_)) return false;
     if (!gfx("vs_card", "ps_card", card_pso_)) return false;
-    if (!gfx("vs_bush", "ps_bush", bush_pso_)) return false;
     const D3D12_COMPARISON_FUNC kLess = D3D12_COMPARISON_FUNC_LESS, kEq = D3D12_COMPARISON_FUNC_EQUAL;
     if (!gfx("vs_blade", "ps_blade_depth", blade_depth_pso_, kLess, true, false)) return false;
     if (!gfx("vs_card", "ps_card_depth", card_depth_pso_, kLess, true, false)) return false;
-    if (!gfx("vs_bush", "ps_bush_depth", bush_depth_pso_, kLess, true, false)) return false;
     if (!gfx("vs_blade", "ps_blade_eq", blade_eq_pso_, kEq, false, true)) return false;
     if (!gfx("vs_card", "ps_card_eq", card_eq_pso_, kEq, false, true)) return false;
-    if (!gfx("vs_bush", "ps_bush_eq", bush_eq_pso_, kEq, false, true)) return false;
 
     // --- buffers ---
     const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if (!make_buffer(device_, UINT64(kPool) * kTileCells * kCellBytes, D3D12_HEAP_TYPE_DEFAULT, uav,
                      D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pool_, error, "foliage pool")) return false;
-    for (int l = 0; l < 4; ++l) {
+    for (int l = 0; l < 3; ++l) {
         if (!make_buffer(device_, UINT64(kCaps[l]) * kBladeBytes, D3D12_HEAP_TYPE_DEFAULT, uav,
                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS, lists_[l], error, "foliage list")) return false;
     }
     if (!make_buffer(device_, 64, D3D12_HEAP_TYPE_DEFAULT, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                      counters_, error, "foliage counters")) return false;
-    if (!make_buffer(device_, 4 * 20, D3D12_HEAP_TYPE_DEFAULT, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    if (!make_buffer(device_, 3 * 20, D3D12_HEAP_TYPE_DEFAULT, uav, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                      args_, error, "foliage args")) return false;
     if (!make_buffer(device_, 64, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
                      D3D12_RESOURCE_STATE_COPY_DEST, readback_, error, "foliage readback")) return false;
@@ -437,12 +437,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         const uint32_t t[6] = {b, b + 1, b + 2, b, b + 2, b + 3};
         idx.insert(idx.end(), t, t + 6);
     }
-    for (uint32_t c = 0; c < 24; ++c) {   // 144, at 120: six stems and eighteen leaf cards
-        const uint32_t b = c * 4;
-        const uint32_t t[6] = {b, b + 1, b + 2, b, b + 2, b + 3};
-        idx.insert(idx.end(), t, t + 6);
-    }
-    if (idx.size() != 264) { error = "foliage index layout disagrees with foliage.hlsl"; return false; }
+    if (idx.size() != kIndices) { error = "foliage index layout disagrees with foliage.hlsl"; return false; }
     if (!make_buffer(device_, idx.size() * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
                      D3D12_RESOURCE_STATE_GENERIC_READ, ib_, error, "foliage indices")) return false;
     {
@@ -621,11 +616,11 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     cmd->SetComputeRootShaderResourceView(13, slots_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(14, bake_up_[f]->GetGPUVirtualAddress());
     cmd->SetComputeRootShaderResourceView(15, ground_->GetGPUVirtualAddress());
-    cmd->SetComputeRootShaderResourceView(22, edit_up_[f]->GetGPUVirtualAddress());
-    if (in.trample_table.ptr) cmd->SetComputeRootDescriptorTable(23, in.trample_table);
-    for (int l = 0; l < 4; ++l) cmd->SetComputeRootUnorderedAccessView(16 + l, lists_[l]->GetGPUVirtualAddress());
-    cmd->SetComputeRootUnorderedAccessView(20, counters_->GetGPUVirtualAddress());
-    cmd->SetComputeRootUnorderedAccessView(21, args_->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(21, edit_up_[f]->GetGPUVirtualAddress());
+    if (in.trample_table.ptr) cmd->SetComputeRootDescriptorTable(22, in.trample_table);
+    for (int l = 0; l < 3; ++l) cmd->SetComputeRootUnorderedAccessView(16 + l, lists_[l]->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(19, counters_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(20, args_->GetGPUVirtualAddress());
     if (!bake_now_.empty()) {
         cmd->SetPipelineState(bake_pso_.Get());
         cmd->Dispatch(static_cast<UINT>(bake_now_.size()), 1, 1);
@@ -640,7 +635,7 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     cmd->SetPipelineState(args_pso_.Get());
     cmd->Dispatch(1, 1, 1);
     barrier(cmd, args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-    for (int l = 0; l < 4; ++l)
+    for (int l = 0; l < 3; ++l)
         barrier(cmd, lists_[l].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
     // --- draw ---
@@ -651,16 +646,15 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     D3D12_INDEX_BUFFER_VIEW ibv = {};
     ibv.BufferLocation = ib_->GetGPUVirtualAddress();
-    ibv.SizeInBytes = 204 * 4;
+    ibv.SizeInBytes = kIndices * 4;
     ibv.Format = DXGI_FORMAT_R32_UINT;
     cmd->IASetIndexBuffer(&ibv);
     // With the prepass: every list depth only (bit 8 of the draw constant
     // skips the per-vertex GI, which nothing reads there), then every list
-    // again over that depth at EQUAL. A blade, a card and a bush each make
-    // their own coverage test once, in the first pass.
-    const UINT segs[4] = {5, 2, 0, 0};
-    auto draw_lists = [&](ID3D12PipelineState* const pso[4], UINT flags) {
-        for (int l = 0; l < 4; ++l) {
+    // again over that depth at EQUAL. A blade and a card each make their own coverage test once, in the first pass.
+    const UINT segs[3] = {5, 2, 0};
+    auto draw_lists = [&](ID3D12PipelineState* const pso[3], UINT flags) {
+        for (int l = 0; l < 3; ++l) {
             cmd->SetPipelineState(pso[l]);
             cmd->SetGraphicsRootShaderResourceView(2, lists_[l]->GetGPUVirtualAddress());
             cmd->SetGraphicsRoot32BitConstant(4, segs[l] | flags, 0);
@@ -668,19 +662,17 @@ void FoliageRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame, const F
         }
     };
     if (prepass_on_) {
-        ID3D12PipelineState* const dp[4] = {blade_depth_pso_.Get(), blade_depth_pso_.Get(), card_depth_pso_.Get(),
-                                            bush_depth_pso_.Get()};
-        ID3D12PipelineState* const eq[4] = {blade_eq_pso_.Get(), blade_eq_pso_.Get(), card_eq_pso_.Get(),
-                                            bush_eq_pso_.Get()};
+        ID3D12PipelineState* const dp[3] = {blade_depth_pso_.Get(), blade_depth_pso_.Get(), card_depth_pso_.Get()};
+        ID3D12PipelineState* const eq[3] = {blade_eq_pso_.Get(), blade_eq_pso_.Get(), card_eq_pso_.Get()};
         draw_lists(dp, 0x100u);
         if (prof_) prof_->mark(cmd, "foliage prepass");
         draw_lists(eq, 0u);
     } else {
-        ID3D12PipelineState* const pso[4] = {blade_pso_.Get(), blade_pso_.Get(), card_pso_.Get(), bush_pso_.Get()};
+        ID3D12PipelineState* const pso[3] = {blade_pso_.Get(), blade_pso_.Get(), card_pso_.Get()};
         draw_lists(pso, 0u);
     }
     barrier(cmd, args_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    for (int l = 0; l < 4; ++l)
+    for (int l = 0; l < 3; ++l)
         barrier(cmd, lists_[l].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     bake_now_.clear();
 }
@@ -729,7 +721,7 @@ void FoliageRenderer::grass_at(float x, float z, float& height_m, float& density
     height_m = 0.5f * (hlo + hhi) * (0.6f + 0.8f * tuft) * kTallMean;
 }
 
-bool FoliageRenderer::read_counts(ID3D12CommandQueue* queue, uint32_t out[5], std::string& error) {
+bool FoliageRenderer::read_counts(ID3D12CommandQueue* queue, uint32_t out[4], std::string& error) {
     if (!ready_) return false;
     ComPtr<ID3D12CommandAllocator> al;
     ComPtr<ID3D12GraphicsCommandList> cl;
@@ -741,7 +733,7 @@ bool FoliageRenderer::read_counts(ID3D12CommandQueue* queue, uint32_t out[5], st
         return false;
     }
     barrier(cl.Get(), counters_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    cl->CopyBufferRegion(readback_.Get(), 0, counters_.Get(), 0, 20);
+    cl->CopyBufferRegion(readback_.Get(), 0, counters_.Get(), 0, 16);
     barrier(cl.Get(), counters_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     cl->Close();
     ID3D12CommandList* ls[] = {cl.Get()};
@@ -753,7 +745,7 @@ bool FoliageRenderer::read_counts(ID3D12CommandQueue* queue, uint32_t out[5], st
     CloseHandle(ev);
     uint32_t* p = nullptr;
     readback_->Map(0, nullptr, reinterpret_cast<void**>(&p));
-    for (int k = 0; k < 5; ++k) out[k] = p[k];
+    for (int k = 0; k < 4; ++k) out[k] = p[k];
     readback_->Unmap(0, nullptr);
     return true;
 }

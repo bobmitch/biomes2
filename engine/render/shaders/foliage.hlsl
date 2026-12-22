@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
-// Ground cover: grass blades, clump cards, bushes and flowers, generated on
-// the GPU from the seed every frame and never stored.
+// Ground cover: grass blades and clump cards, generated on the GPU from the
+// seed every frame and never stored. (The bushes and flowers between them are
+// the undergrowth's: engine/foliage/undergrowth.h.)
 //
 //   cs_bake  -- once per 16 m tile as it comes into range: for each 1 m cell,
 //               the real surface height and slope, the blended per-biome
@@ -8,8 +9,8 @@
 //               how much tree canopy shades it. Cached in a pool of tiles.
 //   cs_emit  -- every frame, over the cached cells near the camera: blades
 //               (thinning with distance, wider as they thin so cover holds),
-//               clump cards further out, bushes, flowers on some blade tips.
-//   cs_args  -- the counts into four indirect draws.
+//               and clump cards further out.
+//   cs_args  -- the counts into three indirect draws.
 //
 // Presentation only, on the far side of the golden hash: nothing here is
 // placement anyone can collide with, fell or save. Layer 8's tree patch noise
@@ -58,7 +59,7 @@ static const uint g_segments = g_draw & 0xFFu;
 struct Cell {
     float y;       // surface height
     uint  grad;    // dh/dx, dh/dz as two snorm16 (x4 range)
-    uint  dens;    // grass, flowers, bushes, canopy: 8 bits each
+    uint  dens;    // grass 8 bits, unused 16, canopy 8
     uint  look;    // height lo, height hi (x0.01 m), dry, narrow
     uint  color;   // grass rgb8
     uint  dryc;    // dry rgb8
@@ -67,7 +68,7 @@ struct Cell {
 
 struct Blade {
     float3 pos;
-    uint   a;      // angle 8 | height 8 (cm) | width 4 | tint 4 | flower 1 | narrow 1 | scale 6
+    uint   a;      // angle 8 | height 8 (cm) | width 4 | tint 4 | unused 1 | narrow 1 | scale 6
     uint   color;  // rgb8 + dry 8
     uint   dryc;   // rgb8
     uint   seed;
@@ -90,12 +91,11 @@ SamplerState              g_trample_s : register(s0);
 RWStructuredBuffer<Blade> g_hi       : register(u1);
 RWStructuredBuffer<Blade> g_lo       : register(u2);
 RWStructuredBuffer<Blade> g_cards    : register(u3);
-RWStructuredBuffer<Blade> g_bushes   : register(u4);
-RWStructuredBuffer<uint>  g_count    : register(u5);   // 4 lists + overflow
-RWStructuredBuffer<uint>  g_args     : register(u6);   // 4 x DRAW_INDEXED
+RWStructuredBuffer<uint>  g_count    : register(u4);   // 3 lists + overflow
+RWStructuredBuffer<uint>  g_args     : register(u5);   // 3 x DRAW_INDEXED
 
 static const uint kTile = 16;
-static const uint kCaps[4] = {400000u, 400000u, 160000u, 40000u};
+static const uint kCaps[3] = {400000u, 400000u, 160000u};
 // Index ranges in the shared index buffer, set by FoliageRenderer. A blade
 // instance's range holds kTuftMax blades; vs_blade collapses those past `tuft`.
 static const uint kTuftMax = 3u;
@@ -116,8 +116,8 @@ static const float kWideMin = 1.5f, kWideMax = 2.0f;
 // What the clump cards stand in for, so the sward does not lose height at
 // the hand-over: the blades' mean boost, 1 + (kTallMax - 1) / 4.
 static const float kCardTall = 1.25f;
-static const uint kIdxFirst[4] = {0u, 81u, 108u, 120u};
-static const uint kIdxCount[4] = {81u, 27u, 12u, 144u};
+static const uint kIdxFirst[3] = {0u, 81u, 108u};
+static const uint kIdxCount[3] = {81u, 27u, 12u};
 
 uint pack8(float v) { return uint(saturate(v) * 255.0f + 0.5f); }
 float unpack8(uint v, uint shift) { return float((v >> shift) & 0xFFu) / 255.0f; }
@@ -137,12 +137,11 @@ float2 unpack_push(uint p) {
     return float2(float(x), float(y)) * (kMaxLean / 32767.0f);
 }
 
-// `fast` is what a bush reads and `!fast` what grass does: one field, two
-// recovery rates, which is the whole of "pushed" against "stays flat".
-float2 trample_at(float2 p, bool fast) {
+// The slow pair, which is what grass reads: it stays laid over. (The fast one,
+// what springs back, is the undergrowth's bushes'.)
+float2 trample_at(float2 p) {
     if (trample_m <= 0.0f) return 0.0f;
-    const float4 v = g_trample.SampleLevel(g_trample_s, p / trample_m, 0);
-    return fast ? v.xy : v.zw;
+    return g_trample.SampleLevel(g_trample_s, p / trample_m, 0).zw;
 }
 
 uint fhash(uint a, uint b) {
@@ -189,7 +188,7 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
     const float div = blend_divisor(wsum, wall);
     if (div <= 0.0f) { g_pool[slot * 256u + ci] = c; return; }
 
-    float grass = 0.0f, flowers = 0.0f, bushes = 0.0f, canopy = 0.0f;
+    float grass = 0.0f, canopy = 0.0f;
     float hlo = 0.0f, hhi = 0.0f, dry = 0.0f, narrow = 0.0f, ov = 0.0f, wl = 0.0f;
     float3 col = 0.0f, dcol = 0.0f;
     [unroll] for (int k2 = 0; k2 < 4; ++k2) {
@@ -198,11 +197,9 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         const float4 g0 = g_ground[bb[k2] * 4 + 0];   // grass, cover, hlo, hhi
         const float4 g1 = g_ground[bb[k2] * 4 + 1];   // colour, dry
         const float4 g2 = g_ground[bb[k2] * 4 + 2];   // dry colour, narrow
-        const float4 g3 = g_ground[bb[k2] * 4 + 3];   // flowers, bushes, tree density, tree cover
+        const float4 g3 = g_ground[bb[k2] * 4 + 3];   // unused, unused, tree density, tree cover
         const float patch = tree_patch(x, z, grass_freq, g0.y, 0.12f, s_grass);
         grass += w * g0.x * patch;
-        flowers += w * g3.x * patch;
-        bushes += w * g3.y;
         canopy += w * g3.z * tree_patch(x, z, tree_patch_freq, g3.w, tree_patch_edge, s_tree_patch);
         hlo += w * g0.z; hhi += w * g0.w;
         col += w * g1.rgb; dry += w * g1.a;
@@ -240,7 +237,7 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
     {
         const float4 sea_h = g_arch[w_biome_count * kArchRows + 5];
         const float keep = 1.0f - shore_sand(x, z, h - sea_level, sea_h.z, sea_h.w, w_s_wx) / 0.94f;
-        grass *= keep * keep; flowers *= keep * keep; bushes *= keep * keep;
+        grass *= keep * keep;
         hlo *= lerp(0.45f, 1.0f, keep); hhi *= lerp(0.45f, 1.0f, keep);
         dry = lerp(saturate(dry + 0.35f), dry, keep);
     }
@@ -269,11 +266,11 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         if (!hit) { g_pool[slot * 256u + ci] = c; return; }
         y = yr;
         // A roof overhead: nothing grows in the dark under a ledge.
-        if (roof) grass = flowers = bushes = 0.0f;
+        if (roof) grass = 0.0f;
     }
     const float slope = sqrt(hx * hx + hz * hz);
     const float steep = saturate((0.95f - slope) / 0.35f);
-    grass *= steep; flowers *= steep; bushes *= steep;
+    grass *= steep;
 
     // Where the player has dug (or filled) up to within a metre of the
     // ground, nothing grows: per 0.5 m quarter, so a one-voxel pit bares
@@ -289,13 +286,13 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
     // the grass floated where the ground had been, a lawn over the hole.
     // Anything within a metre of a cave's carve grows nothing.
     if (real_nearest_entrance(x, y, z) < 1.0f + w_cave_wall_amp + w_entrance_falloff) bare = 15u;
-    if (bare == 15u) grass = flowers = bushes = 0.0f;
+    if (bare == 15u) grass = 0.0f;
     c.bare = bare;
 
     c.y = y;
     const int gx = clamp(int(hx * 8192.0f), -32767, 32767), gz = clamp(int(hz * 8192.0f), -32767, 32767);
     c.grad = (uint(gx) & 0xFFFFu) | ((uint(gz) & 0xFFFFu) << 16);
-    c.dens = pack8(grass) | (pack8(flowers * 4.0f) << 8) | (pack8(bushes * 4.0f) << 16) | (pack8(canopy) << 24);
+    c.dens = pack8(grass) | (pack8(canopy) << 24);
     c.look = pack8(hlo / 2.0f) | (pack8(hhi / 2.0f) << 8) | (pack8(dry) << 16) | (pack8(narrow) << 24);
     c.color = pack_rgb(col);
     c.dryc = pack_rgb(dcol);
@@ -317,11 +314,10 @@ bool sphere_visible(float3 p, float r) {
 void put(uint list, Blade b) {
     uint at;
     InterlockedAdd(g_count[list], 1u, at);
-    if (at >= kCaps[list]) { InterlockedAdd(g_count[4], 1u, at); return; }
+    if (at >= kCaps[list]) { InterlockedAdd(g_count[3], 1u, at); return; }
     if (list == 0u) g_hi[at] = b;
     else if (list == 1u) g_lo[at] = b;
-    else if (list == 2u) g_cards[at] = b;
-    else g_bushes[at] = b;
+    else g_cards[at] = b;
 }
 
 [numthreads(16, 16, 1)]
@@ -345,8 +341,6 @@ void cs_emit(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
     if (!sphere_visible(centre + float3(0, 0.5f * hbound, 0), 1.0f + hbound)) return;
 
     const float grass = unpack8(c.dens, 0);
-    const float flowers = unpack8(c.dens, 8) * 0.25f;
-    const float bushes = unpack8(c.dens, 16) * 0.25f;
     const float canopy = unpack8(c.dens, 24);
     const float hlo = unpack8(c.look, 0) * 2.0f;
     const float narrow = unpack8(c.look, 24);
@@ -369,7 +363,6 @@ void cs_emit(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         const uint n = min(uint(ceil(want)), 128u);
         const float widen = clamp(sqrt(1.0f / max(thin, 0.02f)), 1.0f, 4.0f);
         const uint list = d < 22.0f ? 0u : 1u;
-        const uint flower_n = funit(fhash(seed, 77u)) < flowers * 6.0f ? 3u + (seed & 3u) : 0u;
         // Blades scatter over the cell's OWN square and no wider. It looks
         // like a jittered grid and is not one spectrally: a scatter whose
         // jitter is exactly one cell cancels at the lattice frequency
@@ -386,19 +379,19 @@ void cs_emit(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
             const float ht = lerp(hlo, hhi, funit(fhash(h, 5u))) * (0.75f + 0.25f * scale) * (0.6f + 0.8f * tuft);
             b.a = (fhash(h, 7u) & 0xFFu) | (min(uint(ht * 100.0f), 255u) << 8) |
                   (min(uint((widen - 1.0f) * 5.0f), 15u) << 16) | ((fhash(h, 9u) & 0xFu) << 20) |
-                  ((k < flower_n ? 1u : 0u) << 24) | ((narrow > 0.5f ? 1u : 0u) << 25) |
+                  ((narrow > 0.5f ? 1u : 0u) << 25) |
                   (uint(scale * 63.0f) << 26);
             b.color = c.color | (c.look & 0x00FF0000u) << 8;
             b.dryc = c.dryc;
             b.seed = h;
-            b.pad = pack_push(trample_at(b.pos.xz, false));
+            b.pad = pack_push(trample_at(b.pos.xz));
             put(list, b);
         }
     }
 
     // Clump cards, from card_near out: one per cell at the cell's grass
     // density, sized to the grass.
-    // A clump card or a bush spans the cell: none where any of it is dug.
+    // A clump card spans the cell: none where any of it is dug.
     if (c.bare == 0u && d > card_near - 1.0f && d < card_far + 1.0f && funit(fhash(seed, 101u)) < g_eff * 1.15f) {
         Blade b;
         const uint h = fhash(seed, 103u);
@@ -408,34 +401,16 @@ void cs_emit(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
         b.color = c.color | (c.look & 0x00FF0000u) << 8;
         b.dryc = c.dryc;
         b.seed = h;
-        b.pad = pack_push(trample_at(b.pos.xz, false));
+        b.pad = pack_push(trample_at(b.pos.xz));
         put(2u, b);
     }
 
-    // Bushes: more of them under a canopy, which is where undergrowth is.
-    // Bushes reach with the rest of the ground cover (130 m of the shipped
-    // 150), so the option does not leave bushes standing in bare ground.
-    if (c.bare == 0u && d < card_far * (130.0f / 150.0f) &&
-        funit(fhash(seed, 211u)) < bushes * (1.0f + canopy)) {
-        Blade b;
-        const uint h = fhash(seed, 213u);
-        b.pos = float3(float(cx) + 0.3f + 0.4f * funit(h), c.y - 0.1f, float(cz) + 0.3f + 0.4f * funit(fhash(h, 1u)));
-        // 0.25 to 1.4 m across the radius, most of them small: the old even
-        // spread from 0.4 m put a waist-high ball every few metres.
-        const float us = funit(fhash(h, 2u));
-        b.a = (h & 0xFFu) | (uint(25.0f + 115.0f * us * us) << 8);
-        b.color = c.color | (c.look & 0x00FF0000u) << 8;
-        b.dryc = c.dryc;
-        b.seed = h;
-        b.pad = pack_push(trample_at(b.pos.xz, true));   // a bush springs back
-        put(3u, b);
-    }
 }
 
 [numthreads(4, 1, 1)]
 void cs_args(uint3 id : SV_DispatchThreadID) {
     const uint l = id.x;
-    if (l >= 4u) return;
+    if (l >= 3u) return;
     const uint n = min(g_count[l], kCaps[l]);
     g_args[l * 5u + 0u] = kIdxCount[l];
     g_args[l * 5u + 1u] = n;
@@ -722,11 +697,6 @@ SceneOut blade_pixel(FolOut i, bool front) {
     const float ao_dir = lerp(0.06f, 1.0f, pow(i.uv.y, 1.70f));
     // Sunlit tips catch the light: a little warmer and brighter.
     albedo *= 1.0f + 0.25f * i.uv.y * i.uv.y;
-    if ((i.flags & 1u) != 0u && i.uv.y > 0.82f) {
-        const uint hc = i.seed % 4u;
-        albedo = hc == 0u ? float3(0.85f, 0.82f, 0.75f) : hc == 1u ? float3(0.85f, 0.70f, 0.15f)
-               : hc == 2u ? float3(0.55f, 0.35f, 0.70f) : float3(0.80f, 0.30f, 0.30f);
-    }
     if (debug > 0.5f) return scene_flat(float3(0.9f, 0.9f, 0.1f));
     // AO by HEIGHT UP THE BLADE, not a flat share. A flat 0.4 was tuned
     // against the one failure a sward has -- blade-on-blade occlusion at the
@@ -828,166 +798,3 @@ void ps_card_depth(FolOut i) {
 }
 [earlydepthstencil]
 SceneOut ps_card_eq(FolOut i) { return card_pixel(i); }
-
-// A bush (verts 0..95): up to six STEMS from its base, tapered ribbons
-// facing the eye, and up to eighteen leaf cards set along their upper
-// halves -- clusters on branches, not cards on the inside of a ball, which
-// read as a few textures with nothing solid in them. Four kinds from the
-// bush's hash, each its own stems, spread, proportions and leaf count:
-//   0 round       five stems, mid angles, about as tall as wide
-//   1 upright     four near-vertical stems, a vase half again as tall
-//   2 spreading   six low stems, wide and squat
-//   3 sparse      six stems, half the leaves, smaller: twiggy
-// A tint per bush (most green, some yellower, some bluer, a few red), and
-// one in seven needle-leaved, a juniper. Sizes are skewed small at emission.
-static const uint  kBushStems = 6u, kBushCards = 18u;
-
-struct BushShape { uint kind, stems, cards; float wide, tall, el_lo, el_hi, leaf; };
-
-BushShape bush_shape(uint seed) {
-    BushShape s;
-    s.kind = fhash(seed, 70u) % 4u;
-    if (s.kind == 0u)      { s.stems = 5u; s.cards = 18u; s.wide = 1.0f; s.tall = 0.9f;  s.el_lo = 0.35f; s.el_hi = 0.85f; s.leaf = 0.42f; }
-    else if (s.kind == 1u) { s.stems = 4u; s.cards = 16u; s.wide = 0.6f; s.tall = 1.5f;  s.el_lo = 0.75f; s.el_hi = 0.97f; s.leaf = 0.36f; }
-    else if (s.kind == 2u) { s.stems = 6u; s.cards = 18u; s.wide = 1.3f; s.tall = 0.55f; s.el_lo = 0.15f; s.el_hi = 0.45f; s.leaf = 0.40f; }
-    else                   { s.stems = 6u; s.cards = 9u;  s.wide = 0.9f; s.tall = 0.95f; s.el_lo = 0.30f; s.el_hi = 0.90f; s.leaf = 0.30f; }
-    return s;
-}
-
-// Stem `st`'s tip, relative to the base, before the wind.
-float3 bush_tip(uint seed, uint st, BushShape s, float rad) {
-    const uint h = fhash(seed, 300u + st);
-    const float az = (float(st) + 0.6f * funit(h)) / float(s.stems) * 6.2831853f + funit(fhash(seed, 71u)) * 6.2831853f;
-    const float el = lerp(s.el_lo, s.el_hi, funit(fhash(h, 1u)));
-    const float len = rad * (0.75f + 0.35f * funit(fhash(h, 2u)));
-    const float c = sqrt(saturate(1.0f - el * el));
-    return float3(cos(az) * c * s.wide, el * s.tall * 1.25f, sin(az) * c * s.wide) * len;
-}
-
-FolOut collapsed_bush() {
-    FolOut o = (FolOut)0;
-    o.clip = float4(0.0f, 0.0f, 0.0f, 1.0f);   // a zero-area triangle
-    return o;
-}
-
-FolOut vs_bush(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    const Blade b = g_list[iid];
-    const uint q = vid >> 2, k = vid & 3u;
-    const float rad = float((b.a >> 8) & 0xFFu) * 0.01f;
-    const BushShape s = bush_shape(b.seed);
-    const float cu = (k == 1u || k == 2u) ? 1.0f : 0.0f;
-    const float cv = k >= 2u ? 1.0f : 0.0f;
-    // A bush takes the map's FAST pair, so it is shoved aside while something
-    // is in it and back upright a moment after. Its lean is in metres, not a
-    // fraction of a blade, so it goes with the bush's own size.
-    const float2 wind = wind_at(b.pos.xz) * 0.08f + unpack_push(b.pad) * (rad * 0.4f);
-    // Last frame's lean differs from this one's by the wind alone (the push
-    // is held): what moves a stem's tip and a card's centre between frames.
-    const float2 dwind = fol_motion() ? (wind_was(b.pos.xz) - wind_at(b.pos.xz)) * 0.08f : float2(0.0f, 0.0f);
-    const float3 base = b.pos + float3(0.0f, 0.05f, 0.0f);
-    // The bush's own tint.
-    const float tsel = funit(fhash(b.seed, 80u));
-    const float3 tint = tsel < 0.55f ? float3(1.0f, 1.0f, 1.0f)
-                      : tsel < 0.75f ? float3(1.12f, 1.08f, 0.80f)
-                      : tsel < 0.91f ? float3(0.85f, 0.95f, 1.08f)
-                                     : float3(1.25f, 0.72f, 0.58f);
-    const bool needles = funit(fhash(b.seed, 81u)) < 0.14f;
-    FolOut o;
-    o.mv_now = 0.0f;
-    o.mv_prev = 0.0f;
-    if (q < kBushStems) {
-        if (q >= s.stems) return collapsed_bush();
-        // A stem: a ribbon from the base to its tip, turned to face the eye.
-        const float3 tip = bush_tip(b.seed, q, s, rad);
-        const float3 t3 = base + tip + float3(wind.x, 0.0f, wind.y) * saturate(tip.y / max(rad, 0.1f));
-        const float3 along = t3 - base;
-        const float3 mid = base + 0.5f * along;
-        const float3 side = normalize(cross(along, cam_pos - mid));
-        const float w = lerp(0.012f + 0.02f * rad, 0.004f, cv);
-        const float3 p = lerp(base, t3, cv) + side * ((cu - 0.5f) * w);
-        if (fol_motion())
-            fol_set_motion(o.mv_now, o.mv_prev, p, p + float3(dwind.x, 0.0f, dwind.y) * (cv * saturate(tip.y / max(rad, 0.1f))));
-        o.clip = mul(float4(p, 1.0f), view_proj);
-        o.world = p;
-        o.nrm = normalize(normalize(cam_pos - mid) + float3(0.0f, 0.4f, 0.0f));
-        o.uv = float2(cu, cv);
-        o.col = float3(0.30f, 0.24f, 0.18f);
-        o.dcol = o.col;
-        o.dry = 0.0f;
-        o.flags = 1u;
-        o.seed = fhash(b.seed, q);
-        return with_gi(o);
-    }
-    const uint card = q - kBushStems;
-    if (card >= s.cards) return collapsed_bush();
-    const uint h = fhash(b.seed, card);
-    // On the upper half of a stem, a little off it.
-    const uint st = card % s.stems;
-    const float3 tip = bush_tip(b.seed, st, s, rad);
-    const float t = 0.45f + 0.55f * funit(fhash(h, 6u));
-    const float3 dir = normalize(tip + float3(0.0f, 0.001f, 0.0f));
-    const float3 off = (float3(funit(fhash(h, 7u)), funit(fhash(h, 8u)), funit(fhash(h, 9u))) - 0.5f) * (rad * 0.3f);
-    const float3 ctr = base + tip * t + off + float3(wind.x, 0.0f, wind.y) * (t * saturate(tip.y / max(rad, 0.1f)));
-    const float3 nn = normalize(dir + float3(funit(fhash(h, 2u)) - 0.5f, 0.4f, funit(fhash(h, 3u)) - 0.5f));
-    float3 u = normalize(cross(nn, abs(nn.y) < 0.9f ? float3(0, 1, 0) : float3(1, 0, 0)));
-    const float rot = funit(fhash(h, 4u)) * 6.2831853f;
-    u = u * cos(rot) + cross(nn, u) * sin(rot);
-    const float3 v = cross(nn, u);
-    const float sz = rad * s.leaf * (0.75f + 0.5f * funit(fhash(h, 5u)));
-    const float3 p = ctr + u * ((cu - 0.5f) * 2.0f * sz) + v * ((cv - 0.5f) * 2.0f * sz);
-    if (fol_motion())
-        fol_set_motion(o.mv_now, o.mv_prev, p, p + float3(dwind.x, 0.0f, dwind.y) * (t * saturate(tip.y / max(rad, 0.1f))));
-    o.clip = mul(float4(p, 1.0f), view_proj);
-    o.world = p;
-    o.nrm = normalize(dir + float3(0, 0.3f, 0));
-    o.uv = float2(cu, 1.0f - cv);
-    // Bushes a deeper green than the grass round them, in their own tint.
-    o.col = unpack_rgb(b.color) * float3(0.70f, 0.82f, 0.72f) * tint;
-    o.dcol = unpack_rgb(b.dryc) * 0.8f;
-    o.dry = float(b.color >> 24) / 255.0f * 0.5f;
-    o.flags = needles ? 2u : 0u;
-    o.seed = h;
-    return with_gi(o);
-}
-
-// A leaf card's coverage; a stem is solid.
-bool bush_kept(FolOut i) {
-    if ((i.flags & 1u) != 0u) return true;
-    const float blur = length(fwidth(i.uv));
-    const float kind = (i.flags & 2u) != 0u ? 2.0f : 1.0f;
-    const float kk = saturate(blur * 6.0f);
-    float a = kk < 1.0f ? leaf_coverage(i.uv, kind, funit(i.seed), blur, 0.0f) : 0.0f;
-    if (kk > 0.0f) a = lerp(a, leaf_cluster(i.uv, kind, funit(i.seed), 0.0f), kk);
-    return a >= 0.5f;
-}
-
-SceneOut bush_pixel(FolOut i) {
-    if (debug > 0.5f) return scene_flat(float3(0.9f, 0.2f, 0.9f));
-    g_gi_vertex = i.gi;
-    g_fol_mv_now = i.mv_now;
-    g_fol_mv_prev = i.mv_prev;
-    if ((i.flags & 1u) != 0u) {
-        // A stem: bark, rounded across, darker at the base where the leaves
-        // shade it.
-        const float across = 1.0f - abs(i.uv.x * 2.0f - 1.0f);
-        const float3 albedo = i.col * (0.75f + 0.3f * across);
-        return shade_foliage(i.clip, albedo, normalize(i.nrm), lerp(0.45f, 0.85f, i.uv.y), i.world,
-                             normalize(cam_pos - i.world));
-    }
-    // Leaves: sharp, then solid clusters as the card shrinks (leaf.hlsli), as
-    // the trees' cards are -- no screen-fixed dither for TAA to lose. The
-    // coverage is bush_kept's.
-    const float3 albedo = lerp(i.col, i.dcol, i.dry) * (0.85f + 0.3f * funit(fhash(i.seed, 9u)));
-    const float ao = lerp(0.45f, 1.0f, saturate(i.nrm.y));
-    return shade_foliage(i.clip, albedo, normalize(i.nrm), ao, i.world, normalize(cam_pos - i.world));
-}
-
-SceneOut ps_bush(FolOut i) {
-    if (!bush_kept(i)) discard;
-    return bush_pixel(i);
-}
-void ps_bush_depth(FolOut i) {
-    if (!bush_kept(i)) discard;
-}
-[earlydepthstencil]
-SceneOut ps_bush_eq(FolOut i) { return bush_pixel(i); }

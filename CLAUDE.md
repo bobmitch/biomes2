@@ -305,7 +305,7 @@ golden gate is unmoved. See "The shoreline" for both.
 | `worldgen/data/` | `archetypes.json` — the biome table. All tuning lives here. Since v23 each row carries a `tier` (ADR-015), one row carries `centre_radius` instead of an `area_fraction` (placed by geometry, not by quota), and a top-level `wall` block holds the ring: `outside_tier`, `pocket`, `width_m`, `taper`, `rise_m`, `abs_m`, `inside_pull`, and since v29 a `face` block (`relief_m`, `period_m`, `stretch`, `keep`, `octaves`, `strata_m`, `strata_period_m`, `strata_tilt`) read by the 3D DENSITY alone a `material` block -- the ring's OWN rock and scree, which only the ENGINE reads, as it reads `seabed` -- and since v30 a `talus` block (`rise_m`, `run_m`, `curve`, `vary`), the apron at its foot, which IS in the heightfield and so in the hash. Since v24 the top-level `rocks` block is an open LIST of `kinds` (ADR-015 decision 5: boulders, outcrops and nine ore kinds), each biome naming the ones it grows. Since v26 a top-level `sites` block holds layer 11's nine kinds (ADR-015 decision 6), the rocks list holds five more kinds bound to a site by a `site` field, and a `_note` row inside a `kinds` list is a comment (an entry with no `name` and no `_note` is refused, never skipped). |
 | `worldgen/golden/` | Pinned seed hashes. Changes must be deliberate. |
 | `engine/trees/` | Tree meshes (procedural, made here), the CPU tile streamer over layer 8, GPU culling and impostors, and felling: the fall, the crown coming off, the trunk broken into firewood, and a falling tree knocking the next one down. |
-| `engine/foliage/` | Ground cover -- grass, flowers, bushes -- generated on the GPU each frame (`foliage.hlsl`), and `trample.{h,cpp}`, the map of where something has stood in it. |
+| `engine/foliage/` | Grass, generated on the GPU each frame (`foliage.hlsl`); the UNDERGROWTH -- bushes, ferns, wild flowers -- placed on the CPU (`undergrowth.{h,cpp}`, `undergrowth_mesh.cpp`); and `trample.{h,cpp}`, the map of where something has stood in it. |
 | `engine/ui/` | The UI layer: RmlUi's D3D12 renderer, input routing, and the `engine` Lua module (tunables). |
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
 | `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017), and any of these bodies going limp (`ragdoll.h`, ADR-018). |
@@ -327,7 +327,7 @@ golden gate is unmoved. See "The shoreline" for both.
 | `assets/textures/` | `scans.json`, the CC0 surface scans' manifest. Downloads and packs are fetched, never committed. |
 | `assets/audio/` | The sound files, COMMITTED (CC0, 2.1 MB): Kenney's RPG Audio and Impact Sounds under `kenney/`. `README.md` says where each came from. |
 | `engine/audio/` | ADR-020, sound: `audio_table.h` (`game/data/audio.json`, the EVENTS -- no device) and `audio.h` (miniaudio's `ma_engine`, three buses, a voice pool per event). `miniaudio_impl.c` is miniaudio's and stb_vorbis's implementation, compiled once as C. miniaudio is the `third_party/miniaudio` submodule (0.11.26, public domain / MIT-0). |
-| `tools/textures/` | `fetch_scans.py`: downloads the scans and packs them for the engine. |
+| `tools/textures/` | `fetch_scans.py`: downloads the scans and packs them for the engine. `build_foliage.py`: the same for the undergrowth's leaf cards. |
 | `engine/` | Track B runtime (D3D12, `docs/adr-003-*`). Since M1 it evaluates the REAL field: `engine/field/real_field.hlsl` is the caller's side of ADR-001's line (which cells, rivers and shafts are near a point), and `world_gpu.{h,cpp}` uploads them. |
 
 Open gaps -- things built but not finished, and things seen but not fixed
@@ -354,6 +354,14 @@ and bark fall back to their procedural detail.
 
 ```bash
 python -I tools/textures/fetch_scans.py
+```
+
+The bushes' and wild plants' leaf cards are baked from ambientCG's CC0 leaf
+scans the same way (~26 s after the download; without them every leaf is one
+plain shape):
+
+```bash
+python -I tools/textures/build_foliage.py
 ```
 
 The player's character is packed the same way, from the CC0 kit in
@@ -925,6 +933,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--smoke-test` (ADR-014 phase 1: a campfire's plume, asserted on the elements' own POSITIONS -- a pixel count cannot see smoke),
 `--skills-test` (ADR-019: the curve, effects, perks, death, a save and the refusals, on a table it writes itself and the shipping one; no device),
 `--audio-test` (ADR-020: the event table's refusals, the mix READ BACK with no audio device -- panning, distance, cooldown, voice cap, buses, the pause duck -- an event's `db` reaching stealth, and every shipping file decoding; see "Sound"),
+`--bush-test` (the undergrowth: where it grows, and a bush broken through the window's own swing; see The undergrowth),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
@@ -1805,6 +1814,15 @@ timed until it is open.
   markup twice a second put the UI's draw at 2.2 ms a frame with a 35 ms
   hitch at every refresh. Its rows are built once per mode now and only
   text and widths that changed are touched (the HUD's rule): 0.7 ms.
+- **Streaming is timed part by part** ("streaming: rocks", "tree tiles",
+  "mushrooms, forage", "bushes, ferns, flowers", "trees on dug ground", "the
+  trees' draw list"). `BIOMES_FRAME_LOG=<path>` works with `--flight` too: a
+  line a frame, every CPU section over 0.05 ms. **To place a hitch, fly a COPY
+  of the player's save**: a folder of its files plus a `snapshot.txt` holding
+  `args: --seed N --cam ...`, then `--snapshot <dir> --flight 20 --settle
+  --flight-from x y z --flight-speed 10 --flight-straight <yaw>` with their
+  own settings (`build/settings.lua`: 2 km of trees here). Without
+  `--flight-straight` a slow flight circles and streams nothing.
 - **What it found on a real save** (bob1, 4K, vsync, dense birch wood):
   GPU-bound, the CPU working ~3 ms. By the hut at night the GPU frame was
   19.2 ms and the game sat at **exactly 30.0 fps** -- see "THREE BACK
@@ -2472,6 +2490,20 @@ Trees use the terrain's sun, sky term and fog. The draw-distance slider is
 `-`/`=` (100-2000 m, default 500); terrain is unaffected. Cost, uncapped:
 ~0.4 ms a frame at spawn, ~0.6 ms over the densest forest.
 
+**The instance list is edited in place, and only what moved is sent**
+(2026-12-22). At a 2 km draw distance it is 15 MB, and it was rebuilt, copied
+twice and uploaded whole each time a tile landed (9-12 ms, most of it six
+sines a tree for a rotation that never changes) and EVERY FRAME a felled
+thing moved. Now rotations come from the tile's worker (`standing_rot`), what
+felling owns has a block of its own at the front (`tree_extra_room_`, its empty
+places a tree 10,000 km off), so a rolling log rewrites 256 entries, and
+`instances_changed` names the run each frame's buffer has yet to get: 2 ms
+when a tile lands. The dug-ground checks ask only the trees that have just
+landed, or after a dig only the 64 m squares with an edit
+(`BrickStore::edited_near`), and a rock found to stand is not asked again at
+that edit generation. **Tree shadows dither by the TREE's own hash**, not its
+place in the list, which re-rolled every shadow in the wood as a tile landed.
+
 **The instance list has a CAP and a cap cuts its END** (`TreeRenderer::
 kInstanceCap`, 262,144 since 2026-12-18). A felled tree, its stump, its
 logs and the crown's clumps ride in the same list as the standing trees
@@ -2648,8 +2680,7 @@ the LOD 0 prepass 1.37 -> 0.51, LOD 1 1.75 -> 0.69, cascade 0's casters
 same to 0.1 level on every view, conifers checked on seed 0, and the
 frame-to-frame change with the wind running 0.837 against 0.874 (the
 mipped mask is a little steadier). Willows were not looked at: none grows
-near seed 0's spawn or bob1. The bushes' leaf test (foliage.hlsl) still
-computes its pattern.
+near seed 0's spawn or bob1.
 
 **Conifer needles are baked SPRAYS** (2026-12-18; leaf.hlsli
 `needle_spray`, leaf_mask.hlsl, `needle_tuft` and `build_conifer` in
@@ -2671,8 +2702,7 @@ the vertex carries ("Needle normals", Trees group, `--needle-normals <k>`, 0.6;
 struct grew: `mesh_vertex` adds 0.25 x the species' `needle` (SpeciesLook's
 spare word, 1 for the `pine` form) to a needle card's kind 2, and every
 `kind < 2.5` test still calls it foliage. Only a unit that defines
-`LEAF_NEEDLE_SPRAYS` gets the sprays: the ground cover's needled bushes keep the
-old strokes, which they evaluate per pixel. The layout changed with it: a
+`LEAF_NEEDLE_SPRAYS` gets the sprays. The layout changed with it: a
 frond lies along its branch, one card nearly flat and at LOD 0 a narrower
 second rolled steeply to one side -- a V of two flat-ish cards read as well and
 cost the first shadow cascade **53% more fill**, because seen from the sun a
@@ -8219,18 +8249,18 @@ Universal Animation Library[Standard]`, 43 clips on the same joint names).
 
 ### Ground cover
 
-Grass blades, clump cards, bushes and flowers, per biome from the `ground`
+Grass blades and clump cards, per biome from the `ground`
 block in `archetypes.json` -- presentation only, never in the golden hash or
 a save, nothing collides. 16 m tiles of 1 m cells are baked on the GPU as
 they come into range (`cs_bake`: the real surface, bisected inside layer 6's
 overhang as trees are; slope; river and shore; the blended ground cover; a
-canopy factor from layer 8's patch noise, so a forest floor has less grass
-and more bushes) and cached in a 768-tile pool. Every frame `cs_emit` turns
+canopy factor from layer 8's patch noise, so a forest floor has less grass)
+and cached in a 768-tile pool. Every frame `cs_emit` turns
 cached cells in the frustum into: blades (5 segments to 22 m, 2 beyond),
 full density inside 10 m and thinning as (10/d)^2 to 60 m with each blade
 widening by the square root so cover holds, the last blade of a cell
 shrinking rather than popping; crossed clump cards 48-150 m, dither-faded
-against the blades; bushes (below); flowers on a few blade tips. A 6-8 m
+against the blades. Bushes and flowers are the undergrowth's, below. A 6-8 m
 tuft noise varies height and density inside a patch. Same sun, shadows and
 fog as everything else. `G` toggles it. Cost: +0.3 ms a frame walking
 through a meadow (`--walk 15 --uncapped`, with and without `--no-foliage`);
@@ -8483,16 +8513,60 @@ view with `--no-ao`:
   Walking at 1440p **6.38 ms against the shipped 6.44** -- the whole change is
   four lerps and a branch.
 
-**Bushes have stems now** (`vs_bush`, 24 quads: six stems, eighteen leaf
-cards). They were fourteen cards round the inside of a ball -- a few
-textures with nothing solid in them -- and evenly 0.4-1.4 m in radius, so
-waist-high balls every few metres. Now up to six tapered stem ribbons from
-the base, facing the eye, with the leaf cards on their upper halves, in four
-kinds from the bush's hash (round, upright vase, low spreading, sparse
-twiggy), a tint per bush (most green, some yellower, bluer, a few red), one
-in seven needle-leaved, and radii 0.25-1.4 m skewed small (u^2). Leaves cut
-as the trees' are: sharp, then solid clusters (`leaf_cluster`), no dither.
-The index layout is 264 entries (`foliage_renderer.cpp` checks it).
+### The undergrowth: bushes, ferns and wild flowers
+
+`engine/foliage/undergrowth.{h,cpp}`, `undergrowth_mesh.cpp`,
+`shaders/undergrowth.hlsl`; archetypes.json's `undergrowth` block (17 kinds)
+and each biome's own `undergrowth` map; built 2026-12-22, not yet played.
+`--bush-test` is the guard. It replaced foliage.hlsl's GPU bushes and the
+coloured blade tips that stood for flowers.
+
+- **Placed on the CPU**, because a bush can be struck: the swing, the save and
+  the picture must agree on which one. A pure function of its candidate cell
+  (32 m tiles, two workers, patches and shade from the tree rolls), standing on
+  the real surface, clear of trunks, rocks, forage and claimed ground, and
+  gone from dug or built-over ground. OUTSIDE the golden hash: retuning it
+  moves no world. A mistyped key or biome entry is refused.
+- **A BUSH BREAKS** (`strike_bush`, a kind with `health`): any swing, bare
+  fists included (12 health: two punches, one blow of any axe), shaken leaves
+  a blow, then a burst of leaves and twigs, a rustle and a snap, and ONE loose
+  branch worth one wood. It never grows back: broken ids are the world's
+  (`bushes.bin`, kinds by name; a missing file is none broken). Everything else
+  is decoration and a swing does not see it. **An axe swung at a tree takes
+  the bushes in its wedge too**, which `--fell` had to learn.
+- **The cards** (`tools/textures/build_foliage.py`, `assets/textures/
+  foliage.json`): photographed single leaves laid out as sprigs, with fern
+  fronds and flowers drawn; colour, normal, coverage and a THINNESS channel.
+  Its mips keep their coverage, or a far bush thins to twigs.
+- **Light goes through them, at two scales.** A leaf passes light by its
+  thinness, with a forward lobe round the sun, so veins show against it; a
+  CROWN is an ellipsoid of leaves, and what the sun loses on the straight way
+  through it scatters: Beer-Lambert along the chord to the light, with one
+  shadow tap where the ray leaves the crown. `--plant-through 0
+  --plant-scatter 0` is the A/B: against a low sun a bush goes nearly black.
+- Three levels a bush, two a plant, cross-faded; a depth prepass and an EQUAL
+  colour pass; casters in the first two cascades and the lights' faces; motion
+  vectors; the grass's own wind and trample map; a struck bush shakes.
+- **A tile landing in a world with a HUT in it held a frame for half a
+  second** (found in play the same day). Whether a plant is built over is
+  asked of a COLUMN, and `Structures::any_in_box` looked up every 8 m cell of
+  a box 200 km tall: 25,000 hash lookups a plant. It walks the built cells
+  when they are fewer (0.05 us; `--build-test` 18 guards it) -- the brick
+  store's `bricks_in_box` lesson, again. The grass bake asked the same way and
+  paid 40 ms. **Every timing before it was in an EMPTY world**: time streaming
+  with a real save (below).
+- **Never read an upload heap, again**: `g.tint[c] *= b` on a mapped instance
+  cost 0.8 ms of CPU a frame for 1,000 plants. Built on the stack and copied,
+  the whole gather is 0.2 ms.
+- **Cost** at 3840 x 2160 against the old bushes, main built beside it: the GPU
+  frame 10.51 ms against 10.62 at spawn, 11.96 against 12.15 in a forest; the
+  pass itself 0.06-0.20 ms, its shadows 0.02.
+- **The old bushes had never drawn 10 of their 18 leaf cards**: the index
+  buffer's VIEW was still sized for the fourteen-card bush before them.
+- Graphics options "Bushes, ferns and flowers" and "Plant density" (bushes are
+  exempt from it: they are gameplay); the tuning panel's Plants group;
+  `--no-undergrowth`; `--plant <kind> <ahead> <side> [variant] [scale]` and
+  `--plant-sheet` stand kinds up in a still.
 
 Dug ground grows nothing: see Digging, below.
 

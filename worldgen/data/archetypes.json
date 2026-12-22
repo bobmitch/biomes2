@@ -132,6 +132,26 @@
      "form": "stone", "item": "stone", "yield": [1, 1], "regrow_days": 0,
      "look": {"size": 0.40, "stone": [0.52, 0.50, 0.46]}}
   ]},
+  "_note_undergrowth": "The ENGINE's, outside the golden hash (engine/foliage/undergrowth.h): bushes and the small plants between them. Placed on the CPU as a pure function of a candidate cell (cell, metres), so what grows can be retuned without making another world. A biome's `undergrowth` map is plants per SQUARE METRE of a patch, per kind. form is how the engine builds it (shrub, fern, rosette, leafy, cranesbill, daisy, poppy, spire, seed_grass, heather, reed); height [lo, hi] metres, width across over tall (a frond's or leaf's width over its length for fern and leafy); patch_m and cover the drifts it grows in (a noise's period, the share of ground inside one); shade -1 only in the open .. 1 only under trees; sea_m the metres over the sea it grows between; clear_m grass kept off its foot. leaf and flower are cards baked by tools/textures/build_foliage.py; cards, stems, flowers how many, card a card's length in metres; droop, flex (how far it gives in the wind), gloss, dense (how fast light dies inside the crown), tint two ends of the kind's colour. health makes it a BUSH: any swing breaks it once it has taken that much damage (tools' own currency: a fist 6, the wooden axe 18), it gives `yield` of `item` (wood), throws its `burst` (a particles.json row) and is gone from that world for good. Unknown keys are refused.",
+  "undergrowth": {"kinds": [
+    {"name": "hazel", "form": "shrub", "cell": 3.2, "height": [1.1, 1.9], "width": 1.10, "shade": 0.3, "leaf": ["hazel_a", "hazel_b"], "cards": 130, "card": 0.46, "stems": 7, "droop": 0.5, "gloss": 0.5, "dense": 1.7, "clear_m": 0.55, "tint": [[0.50, 0.52, 0.66], [0.76, 0.70, 0.74]], "health": 12, "burst": "bush_leaf"},
+    {"name": "box", "form": "shrub", "cell": 3.0, "height": [0.6, 1.15], "width": 1.25, "leaf": ["box_a", "box_b"], "cards": 130, "card": 0.30, "stems": 7, "droop": 0.2, "flex": 0.6, "dense": 2.8, "clear_m": 0.45, "tint": [[0.55, 0.68, 0.62], [0.82, 0.86, 0.80]], "health": 12, "burst": "bush_leaf_dark"},
+    {"name": "laurel", "form": "shrub", "cell": 3.2, "height": [1.0, 1.7], "width": 1.05, "shade": 0.2, "leaf": ["laurel_a", "laurel_b"], "cards": 115, "card": 0.44, "stems": 6, "droop": 0.35, "flex": 0.7, "dense": 2.0, "clear_m": 0.5, "tint": [[0.52, 0.48, 0.58], [0.74, 0.66, 0.70]], "health": 12, "burst": "bush_leaf_dark"},
+    {"name": "dog_rose", "form": "shrub", "cell": 3.2, "height": [0.9, 1.5], "width": 1.35, "shade": -0.5, "leaf": ["rose_a", "rose_b"], "flower": "fl_rose", "flowers": 34, "cards": 135, "card": 0.40, "stems": 8, "droop": 0.6, "dense": 1.7, "clear_m": 0.5, "tint": [[0.62, 0.68, 0.76], [0.84, 0.82, 0.86]], "health": 12, "burst": "bush_leaf"},
+    {"name": "juniper", "form": "shrub", "cell": 3.0, "height": [0.55, 1.2], "width": 1.6, "leaf": ["juniper_a", "juniper_b"], "cards": 120, "card": 0.40, "stems": 8, "droop": 0.15, "flex": 0.5, "dense": 2.6, "clear_m": 0.5, "tint": [[0.80, 0.84, 0.90], [1.10, 1.0, 1.05]], "health": 12, "burst": "bush_needle"},
+    {"name": "scrub_bush", "form": "shrub", "cell": 3.0, "height": [0.5, 1.05], "width": 1.35, "leaf": ["scrub_a", "scrub_b"], "cards": 80, "card": 0.34, "stems": 9, "droop": 0.2, "flex": 0.6, "dense": 1.5, "clear_m": 0.35, "tint": [[0.85, 0.80, 1.15], [1.15, 0.95, 1.05]], "health": 12, "burst": "bush_leaf_dry"},
+    {"name": "fern", "form": "fern", "cell": 1.3, "height": [0.40, 0.78], "width": 0.50, "patch_m": 26, "cover": 0.45, "shade": 0.7, "leaf": ["fern"], "cards": 12, "clear_m": 0.30, "tint": [[0.66, 0.66, 0.78], [1.0, 0.86, 0.80]]},
+    {"name": "cranesbill", "form": "cranesbill", "cell": 1.2, "height": [0.32, 0.50], "width": 1.5, "patch_m": 19, "cover": 0.30, "leaf": ["geranium"], "flower": "fl_geranium", "flowers": 7, "cards": 18, "card": 0.13, "clear_m": 0.30, "tint": [[0.80, 0.76, 1.3], [1.05, 0.92, 1.4]]},
+    {"name": "dandelion", "form": "rosette", "cell": 1.1, "height": [0.20, 0.34], "patch_m": 23, "cover": 0.28, "shade": -0.8, "leaf": ["dandelion"], "flower": "fl_dandelion", "flowers": 4, "cards": 12, "card": 0.22, "clear_m": 0.32, "tint": [[0.60, 0.68, 0.7], [0.85, 0.86, 0.8]]},
+    {"name": "oxeye", "form": "daisy", "cell": 0.9, "height": [0.50, 0.78], "patch_m": 31, "cover": 0.30, "shade": -0.9, "leaf": ["dandelion"], "flower": "daisy", "flowers": 7, "cards": 10, "card": 0.24, "clear_m": 0.0},
+    {"name": "poppy", "form": "poppy", "cell": 1.0, "height": [0.50, 0.74], "patch_m": 43, "cover": 0.16, "shade": -1.0, "leaf": ["dandelion"], "flower": "fl_poppy", "flowers": 4, "cards": 9, "card": 0.22, "clear_m": 0.0},
+    {"name": "foxglove", "form": "spire", "cell": 1.6, "height": [0.95, 1.50], "patch_m": 29, "cover": 0.22, "shade": 0.2, "leaf": ["dock"], "flower": "spire", "flowers": 2, "cards": 9, "card": 0.32, "flex": 0.5, "clear_m": 0.30},
+    {"name": "dock", "form": "leafy", "cell": 1.6, "height": [0.36, 0.62], "width": 0.62, "patch_m": 24, "cover": 0.30, "leaf": ["dock"], "cards": 10, "clear_m": 0.32, "gloss": 0.7, "tint": [[0.55, 0.68, 0.75], [0.85, 0.88, 0.85]]},
+    {"name": "seed_grass", "form": "seed_grass", "cell": 1.0, "height": [0.65, 1.05], "patch_m": 37, "cover": 0.35, "shade": -0.8, "leaf": ["seed_a"], "cards": 12, "flex": 1.3, "clear_m": 0.0, "tint": [[0.72, 0.88, 1.05], [0.92, 1.0, 0.95]]},
+    {"name": "brome", "form": "seed_grass", "cell": 1.0, "height": [0.55, 0.85], "patch_m": 33, "cover": 0.35, "leaf": ["seed_b"], "cards": 12, "flex": 1.3, "clear_m": 0.0},
+    {"name": "heather", "form": "heather", "cell": 1.0, "height": [0.28, 0.46], "width": 2.0, "patch_m": 35, "cover": 0.40, "shade": -0.5, "leaf": ["heather"], "cards": 34, "flex": 0.6, "dense": 1.6, "clear_m": 0.35, "tint": [[0.85, 0.9, 0.95], [1.15, 1.0, 1.1]]},
+    {"name": "reed", "form": "reed", "cell": 0.8, "height": [1.1, 1.9], "patch_m": 27, "cover": 0.50, "sea_m": [-0.30, 1.6], "shade": -0.3, "leaf": ["blade"], "flowers": 3, "cards": 22, "flex": 1.1, "clear_m": 0.0, "tint": [[0.9, 0.95, 0.9], [1.2, 1.1, 0.9]]}
+  ]},
   "_note_detail": "Layer 4's micro-relief, under the golden hash: ONE noise field shared by every biome -- period is its coarsest octave in metres, then octaves halving at gain -- which each biome scales by its own 'detail' (metres; absent is 0). Hummocks, swales and low banks below the profile's finest octave, so calm land stops reading as one smooth sheet and naturally level ground becomes rare. Scaling a shared field and blending is blending heights, never noise parameters.",
   "detail": {"period": 72.0, "octaves": 3, "gain": 0.5, "fine_period": 16.0, "fine_octaves": 4, "rough_period": 220.0},
   "_note_flats": "Layer 5b, flat sites, under the golden hash: rare level ground to build on. One candidate per cell (metres), jittered inside its middle 56% so no two touch; a biome's 'flats' is the chance its candidate holds a site (absent is 0). A site's pad radius is drawn from radius; its shoulder, where the ground eases back to the terrain, is shoulder x radius but never under shoulder_min. Kept only where the land is already gentle -- no steeper than max_grade (rise over run) across the pad and out to the shoulder -- dry (shore metres above sea), and river_clear metres from any channel. The pad is pulled level to the mean of its own heights. Trees and rocks keep tree_clear metres past the shoulder, so each site is a glade.",
@@ -266,7 +286,7 @@
        "stamp": {"kind": "pad"}}
     ]
   },
-  "_note_ground": "Ground cover -- grass, flowers, bushes -- drawn by the engine on the GPU from the seed. Presentation only: nothing here reaches the golden hash or a save, and a missing block means bare ground. grass is blade density at full patch (1 = the engine's maximum), cover the share of the biome inside a grass patch, dry how far the colour leans to dry_color, narrow 1 for reeds; flowers and bushes are chances per 1 m cell. Grass thins under a tree canopy by the same patch noise layer 8 plants trees with.",
+  "_note_ground": "Ground cover -- the grass -- drawn by the engine on the GPU from the seed. Presentation only: nothing here reaches the golden hash or a save, and a missing block means bare ground. grass is blade density at full patch (1 = the engine's maximum), cover the share of the biome inside a grass patch, dry how far the colour leans to dry_color, narrow 1 for reeds. Bushes and flowers are the `undergrowth` block's. Grass thins under a tree canopy by the same patch noise layer 8 plants trees with.",
   "_note_map_colour": "Each biome row's map_colour (sRGB 0..1) is its colour on the in-game map (ADR-016, engine/map/map_paint.cpp): presentation only, read by the ENGINE, never by worldgen, so nothing here reaches the golden hash. A row without one is painted in its material's ground colour, which is the colour under the grass and reads too alike between biomes on a map.",
   "_note_materials": "Terrain surface materials (ADR-004 L1), indexed by each biome's material_id. Presentation only, like ground: nothing here reaches the golden hash or a save. The engine blends them per mesh vertex with the same four-cell weights layer 4 blends heights with, so a material boundary falls where the terrain's shape changes. ground is level ground -- what shows between and under the grass, so it leans the grass's way where there is grass; rock is anything steeper than about 40 degrees. Colours are sRGB-encoded, as authored; the engine linearises them. Roughness is perceptual, 0 mirror to 1 chalk. seabed is what an ocean cell's share of the blend becomes, so coasts fade to sand; its above_sea is [full up to, gone by] metres over sea level, which is what keeps that share on the shore -- the cell weights know nothing about altitude, and on an archipelago's small landmasses ocean cells sit among the four nearest everywhere, so without it a wooded hilltop 40 m up comes out 70% sand. ground_scan and rock_scan name CC0 scan sets in assets/textures/scans.json: the terrain shader takes their detail -- normal, roughness, occlusion, height -- and retints their albedo to the colour given here, so ground and rock set the colour and the scan the texture.",
   "materials": [
@@ -319,7 +339,8 @@
       "rocks": {"cover": 0.25, "kinds": {"boulder": 0.04, "outcrop": 0.05, "copper_outcrop": 0.30, "shrine_stone": 1.00, "ruin_block": 0.50, "tablet_stone": 1.00}},
       "forage": {"strawberry": 0.5, "sapling": 0.6, "fallen_branch": 0.7, "stone": 0.55},
       "ambient": {"pollen": 1.0},
-      "ground": {"grass": 1.00, "cover": 0.85, "height": [0.25, 0.60], "color": [0.28, 0.44, 0.11], "dry_color": [0.58, 0.52, 0.26], "dry": 0.15, "narrow": 0, "flowers": 0.10, "bushes": 0.012},
+      "ground": {"grass": 1.00, "cover": 0.85, "height": [0.25, 0.60], "color": [0.28, 0.44, 0.11], "dry_color": [0.58, 0.52, 0.26], "dry": 0.15, "narrow": 0},
+      "undergrowth": {"hazel": 0.0035, "box": 0.0035, "dog_rose": 0.006, "cranesbill": 0.1, "dandelion": 0.2, "oxeye": 0.32, "poppy": 0.35, "foxglove": 0.02, "dock": 0.05, "seed_grass": 0.22, "brome": 0.2, "fern": 0.03},
       "trees": {"density": 0.30, "cover": 0.85, "species": {"oak": 1, "birch": 3, "maple": 1, "apple": 2}},
       "caves": {"per_km2": 0.3, "mouth": [5.0, 7.0], "tunnel": [12.0, 24.0], "radius": [1.8, 2.4], "turn": 0.30, "depth": [8.0, 13.0], "chambers": 1, "chamber": [10.0, 15.0], "chamber_height": [4.0, 6.0], "sealed": 0.0}
     },
@@ -333,7 +354,8 @@
       "fog": {"density": 0.0009, "height": 60.0}, "detail_fine": 0.70, "rough": [0.4, 2.4], "material_id": 1, "water_level_offset": 0.0,
       "rocks": {"cover": 0.35, "kinds": {"boulder": 0.06, "outcrop": 0.05, "copper_outcrop": 0.25, "shrine_stone": 1.00, "ruin_block": 0.50, "tablet_stone": 1.00, "barrow_stone": 1.00}},
       "ambient": {"pollen": 0.45},
-      "ground": {"grass": 0.55, "cover": 0.70, "height": [0.15, 0.40], "color": [0.20, 0.35, 0.09], "dry_color": [0.45, 0.42, 0.20], "dry": 0.10, "narrow": 0, "flowers": 0.015, "bushes": 0.09},
+      "ground": {"grass": 0.55, "cover": 0.70, "height": [0.15, 0.40], "color": [0.20, 0.35, 0.09], "dry_color": [0.45, 0.42, 0.20], "dry": 0.10, "narrow": 0},
+      "undergrowth": {"hazel": 0.022, "laurel": 0.01, "box": 0.006, "fern": 0.34, "cranesbill": 0.14, "foxglove": 0.14, "dock": 0.06, "brome": 0.06},
       "trees": {"density": 0.55, "cover": 0.80, "species": {"oak": 3, "maple": 2.5, "beech": 2.5, "birch": 2, "pine": 0.6, "fir": 0.4}, "scale": {"oak": 1.45}},
       "forage": {"sapling": 0.4, "fallen_branch": 0.8, "stone": 0.45},
       "caves": {"per_km2": 2.0, "mouth": [3.0, 4.5], "tunnel": [60.0, 150.0], "radius": [1.6, 2.2], "turn": 0.45, "depth": [15.0, 35.0], "chambers": 1, "chamber": [25.0, 40.0], "chamber_height": [9.0, 14.0], "sealed": 0.0}
@@ -347,7 +369,8 @@
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [6.0, 60.0],
       "fog": {"density": 0.00375, "height": 60.0}, "detail_fine": 0.85, "rough": [0.5, 2.0], "material_id": 2, "water_level_offset": 0.0,
       "rocks": {"cover": 0.20, "kinds": {"boulder": 0.02, "outcrop": 0.00, "ruin_block": 0.50, "sunken_megalith": 1.00}},
-      "ground": {"grass": 0.95, "cover": 0.80, "height": [0.55, 1.15], "color": [0.30, 0.42, 0.15], "dry_color": [0.55, 0.50, 0.28], "dry": 0.25, "narrow": 1, "flowers": 0.02, "bushes": 0.03},
+      "ground": {"grass": 0.95, "cover": 0.80, "height": [0.55, 1.15], "color": [0.30, 0.42, 0.15], "dry_color": [0.55, 0.50, 0.28], "dry": 0.25, "narrow": 1},
+      "undergrowth": {"hazel": 0.01, "fern": 0.18, "dock": 0.16, "reed": 0.85, "cranesbill": 0.08, "brome": 0.18},
       "trees": {"density": 0.35, "cover": 0.60, "species": {"willow": 3, "alder": 3, "birch": 2, "snag": 0.5, "grey_willow": 2}},
       "forage": {"sapling": 0.3, "fallen_branch": 0.5, "stone": 0.25}
     },
@@ -360,7 +383,8 @@
       "overhang_strength": 0.20, "strata_m": 2.50, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
       "fog": {"density": 0.0005, "height": 150.0}, "detail_fine": 1.10, "material_id": 3, "water_level_offset": 0.0,
       "rocks": {"cover": 0.60, "kinds": {"boulder": 0.20, "outcrop": 0.35, "iron_seam": 0.40, "coal_seam": 0.35, "onyx_face": 0.25, "ruin_block": 0.50}},
-      "ground": {"grass": 0.65, "cover": 0.65, "height": [0.10, 0.30], "color": [0.34, 0.42, 0.16], "dry_color": [0.55, 0.48, 0.26], "dry": 0.45, "narrow": 0, "flowers": 0.04, "bushes": 0.05},
+      "ground": {"grass": 0.65, "cover": 0.65, "height": [0.10, 0.30], "color": [0.34, 0.42, 0.16], "dry_color": [0.55, 0.48, 0.26], "dry": 0.45, "narrow": 0},
+      "undergrowth": {"juniper": 0.022, "box": 0.006, "heather": 0.42, "seed_grass": 0.2, "oxeye": 0.08},
       "trees": {"density": 0.22, "cover": 0.40, "species": {"pine": 3, "fir": 2, "birch": 1}},
       "forage": {"fallen_branch": 0.5, "stone": 0.5}
     },
@@ -373,7 +397,8 @@
       "overhang_strength": 0.45, "cave_density": 0.00, "cave_depth_band": [12.0, 180.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.40, "material_id": 4, "water_level_offset": 0.0,
       "rocks": {"cover": 0.50, "kinds": {"boulder": 0.12, "outcrop": 0.30, "sulphur_vent": 0.35, "obsidian_flow": 0.30, "garnet_face": 0.20, "meteoric_iron": 0.80, "basalt_column": 0.90, "ruin_block": 0.50}},
-      "ground": {"grass": 0.18, "cover": 0.30, "height": [0.15, 0.35], "color": [0.42, 0.42, 0.20], "dry_color": [0.62, 0.54, 0.30], "dry": 0.80, "narrow": 0, "flowers": 0.0, "bushes": 0.02},
+      "ground": {"grass": 0.18, "cover": 0.30, "height": [0.15, 0.35], "color": [0.42, 0.42, 0.20], "dry_color": [0.62, 0.54, 0.30], "dry": 0.80, "narrow": 0},
+      "undergrowth": {"scrub_bush": 0.018, "seed_grass": 0.1},
       "trees": {"density": 0.08, "cover": 0.25, "species": {"scrub": 3, "snag": 1}}
     },
     {
@@ -385,7 +410,8 @@
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],
       "fog": {"density": 0.0007, "height": 90.0}, "detail_fine": 0.90, "rough": [0.5, 2.0], "material_id": 5, "water_level_offset": 0.0,
       "rocks": {"cover": 0.50, "kinds": {"boulder": 0.10, "outcrop": 0.15, "ruin_block": 0.50}},
-      "ground": {"grass": 0.35, "cover": 0.50, "height": [0.12, 0.30], "color": [0.24, 0.34, 0.14], "dry_color": [0.48, 0.44, 0.26], "dry": 0.30, "narrow": 0, "flowers": 0.01, "bushes": 0.08},
+      "ground": {"grass": 0.35, "cover": 0.50, "height": [0.12, 0.30], "color": [0.24, 0.34, 0.14], "dry_color": [0.48, 0.44, 0.26], "dry": 0.30, "narrow": 0},
+      "undergrowth": {"juniper": 0.026, "fern": 0.26, "heather": 0.18, "dock": 0.03},
       "trees": {"density": 0.55, "cover": 0.75, "species": {"spruce": 4, "fir": 3, "pine": 1.5, "birch": 0.5}, "scale": {"spruce": 1.3, "fir": 1.3}},
       "forage": {"fallen_branch": 0.5, "stone": 0.5}
     },
@@ -410,7 +436,8 @@
       "overhang_strength": 0.10, "cave_density": 0.00, "cave_depth_band": [18.0, 200.0],
       "fog": {"density": 0.0008, "height": 100.0}, "detail_fine": 0.35, "material_id": 7, "water_level_offset": 0.0,
       "rocks": {"cover": 0.40, "kinds": {"boulder": 0.10, "outcrop": 0.25, "fulgurite": 0.20, "aether_seam": 0.20}},
-      "ground": {"grass": 0.10, "cover": 0.25, "height": [0.06, 0.18], "color": [0.38, 0.42, 0.30], "dry_color": [0.62, 0.62, 0.58], "dry": 0.50, "narrow": 1, "flowers": 0.0, "bushes": 0.02},
+      "ground": {"grass": 0.10, "cover": 0.25, "height": [0.06, 0.18], "color": [0.38, 0.42, 0.30], "dry_color": [0.62, 0.62, 0.58], "dry": 0.50, "narrow": 1},
+      "undergrowth": {"juniper": 0.012, "heather": 0.06},
       "trees": {"density": 0.30, "cover": 0.55, "species": {"spruce": 4, "fir": 4, "snag": 0.5}},
       "forage": {"fallen_branch": 0.3, "stone": 0.6}
     },
@@ -426,7 +453,8 @@
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 0.60, "material_id": 8, "water_level_offset": 0.0,
       "rocks": {"cover": 0.60, "kinds": {"boulder": 0.15, "outcrop": 0.30, "tin_bed": 1.00, "ruin_block": 0.50, "ruin_column": 1.00}},
       "trees": {"density": 0.22, "cover": 0.45, "species": {"cypress": 2, "olive": 3}},
-      "ground": {"grass": 0.05, "cover": 0.20, "height": [0.10, 0.25], "color": [0.40, 0.40, 0.22], "dry_color": [0.58, 0.52, 0.32], "dry": 0.90, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
+      "ground": {"grass": 0.05, "cover": 0.20, "height": [0.10, 0.25], "color": [0.40, 0.40, 0.22], "dry_color": [0.58, 0.52, 0.32], "dry": 0.90, "narrow": 0},
+      "undergrowth": {"laurel": 0.01, "scrub_bush": 0.018, "dog_rose": 0.004, "seed_grass": 0.18, "poppy": 0.12}
     },
     {
       "_note": "ADR-015 decision 2. The one row placed by GEOMETRY rather than by quota: centre_radius claims every land cell whose centroid is inside r 0.12 and no other cell, and its land leaves the quota denominator before the other nine are computed. It has no area_fraction and the loader refuses one. Why not a quota: this disc is a FIXED 4.5 km2 while a seed's total land runs 84-107 km2, so its share swings plus or minus 13% around any fixed fraction, against a quota tolerance of 10% -- it would fail the check on both tails. The danger band is nearly redundant beside the claim and is kept so the table still says where this row belongs in the ordering.",
@@ -439,7 +467,7 @@
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [30.0, 400.0],
       "fog": {"density": 0.0, "height": 0.0}, "detail_fine": 1.10, "material_id": 7, "water_level_offset": 0.0,
       "rocks": {"cover": 0.55, "kinds": {"boulder": 0.12, "outcrop": 0.35, "fulgurite": 0.25, "aether_seam": 0.35}},
-      "ground": {"grass": 0.0, "cover": 0.0, "height": [0.05, 0.15], "color": [0.55, 0.56, 0.52], "dry_color": [0.62, 0.62, 0.60], "dry": 0.80, "narrow": 0, "flowers": 0.0, "bushes": 0.0}
+      "ground": {"grass": 0.0, "cover": 0.0, "height": [0.05, 0.15], "color": [0.55, 0.56, 0.52], "dry_color": [0.62, 0.62, 0.60], "dry": 0.80, "narrow": 0}
     }
   ]
 }

@@ -42,6 +42,7 @@ local GROUPS = {
 	{"local lights", "Local lights (clusters, shadow faces)"},
 	{"trample", "Grass and bushes"},
 	{"foliage", "Grass and bushes"},
+	{"undergrowth", "Grass and bushes"},
 	{"far shadow", "Heightfield GI and far shadow"},
 	{"heightfield GI", "Heightfield GI and far shadow"},
 	{"near field", "Near field (underground light)"},

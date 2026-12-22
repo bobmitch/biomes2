@@ -1013,9 +1013,17 @@ bool TreeRenderer::bake(ID3D12CommandQueue* queue, std::string& error) {
     return true;
 }
 
-void TreeRenderer::set_instances(const std::vector<TreeGpuInstance>& inst) {
-    cpu_instances_ = inst;
+void TreeRenderer::instances_changed(size_t first, size_t count) {
     if (cpu_instances_.size() > kMaxInstances) cpu_instances_.resize(kMaxInstances);
+    for (int f = 0; f < 2; ++f) {
+        std::vector<std::pair<size_t, size_t> >& d = inst_dirty_[f];
+        // The felled block again, or the whole list over whatever was waiting.
+        d.erase(std::remove_if(d.begin(), d.end(), [&](const std::pair<size_t, size_t>& q) {
+                    return q.first >= first && q.second <= first + count; }), d.end());
+        bool held = false;
+        for (const auto& q : d) held = held || (q.first <= first && q.second >= first + count);
+        if (!held) d.push_back(std::make_pair(first, first + count));
+    }
     ++cpu_version_;
 }
 
@@ -1202,11 +1210,13 @@ void TreeRenderer::record_light_shadow(ID3D12GraphicsCommandList* cmd, UINT fram
 void TreeRenderer::upload_instances(UINT f) {
     // Instances go up once per frame in flight, whichever pass runs first --
     // the shadow cascades do, now.
-    if (inst_version_[f] != cpu_version_) {
-        if (!cpu_instances_.empty())
-            std::memcpy(inst_cpu_[f], cpu_instances_.data(), cpu_instances_.size() * sizeof(TreeGpuInstance));
-        inst_version_[f] = cpu_version_;
+    for (const auto& q : inst_dirty_[f]) {
+        const size_t hi = (std::min)(q.second, cpu_instances_.size());
+        if (q.first < hi)
+            std::memcpy(static_cast<TreeGpuInstance*>(inst_cpu_[f]) + q.first, cpu_instances_.data() + q.first,
+                        (hi - q.first) * sizeof(TreeGpuInstance));
     }
+    inst_dirty_[f].clear();
 }
 
 void TreeRenderer::write_cb(UINT f, UINT cb_index, const void* frame_constants) {
