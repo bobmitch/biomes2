@@ -23,6 +23,7 @@ struct CloudSettings {
     float haze_km = 35.0f;         // e-folding of the fade into the horizon
     float detail_amount = 0.5f;    // how deep the detail erodes the edges
     float drift_factor = 2.5f;     // the wind aloft over the ground's
+    float shadow_soft = 35.0f;     // m, the standard deviation of the shadows' edges beyond the sun's own disc
 };
 
 class Clouds {
@@ -31,8 +32,11 @@ public:
     // Then the cloud-shadow map's SRV (kShadowSrv, the composite's t14, right
     // after the resolved pair) and UAV (kShadowUav, right after the UAVs' u10).
     static const UINT kSrvBase = 83, kUavBase = 94, kOutSrv = 106, kShadowSrv = 108, kShadowUav = 105, kHeapEnd = 109;
+    // The shadow map's working textures: 3 SRVs, then 3 UAVs, at the slot init() is given.
+    static const UINT kWorkSlots = 6;
     static const UINT kShadowSize = 512;
     static constexpr float kShadowExtent = 6000.0f;   // m, half width round the camera
+    static constexpr float kMinLightY = 0.06f;        // cloud_shadow.hlsli's kCloudMinY
 
     // What a frame needs from the renderer and the weather.
     struct Frame {
@@ -46,7 +50,7 @@ public:
         float sky_mean[3];
         float ground[3];
         float storm;                // weather.h's dial, 0..1
-        float wind_dir[2];
+        float wind_dir[2];          // the heading ALOFT (weather.h), which leans the tall clouds
         float drift[2];             // the ground wind's drift; aloft is drift_factor x it
         bool  history_valid;
         float flash[4];             // ADR-005 C5: a lightning flash's point and intensity (cd, 0 none)
@@ -54,7 +58,7 @@ public:
 
     bool load(const char* archetypes_path, std::string& error);
     bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resource* transmittance,
-              ID3D12Resource* sky_view, UINT width, UINT height, std::string& error);
+              ID3D12Resource* sky_view, UINT work_slot, UINT width, UINT height, std::string& error);
     bool resize(UINT width, UINT height, std::string& error);
     // Records the frame's weather map, march and resolve. The caller has the
     // renderer's heap bound and the sky-view table readable. Leaves the
@@ -63,6 +67,7 @@ public:
 
     bool ready() const { return ready_; }
     const CloudSettings& settings() const { return settings_; }
+    void set_shadow_soft(float m) { settings_.shadow_soft = m; }
     // The storm's mean coverage, type and precipitation, as last recorded.
     float coverage() const { return coverage_; }
     bool shadow_ready() const { return shadow_readable_; }
@@ -88,12 +93,17 @@ private:
     ID3D12DescriptorHeap* heap_ = nullptr;
     UINT inc_ = 0, w_ = 0, h_ = 0;
     ComPtr<ID3D12Resource> base_, detail_, weather_, raw_, raw_dist_, hist_[2], hdist_[2], out_, out_dist_, shadow_;
+    ComPtr<ID3D12Resource> tau_[2], shadow_tmp_;   // the shadow's optical depth, a history; the blur's first pass
+    UINT work_ = 0;
     float shadow_c_[2] = {0, 0};
+    long long shadow_k_[2] = {0, 0};      // the map's centre in texels of the clouds' own frame
+    unsigned shadow_n_ = 0;               // frames in the history since it last started over
+    float shadow_key_[3] = {0, 0, 0}, shadow_storm_ = -1.0f;
     bool shadow_readable_ = false;
     ComPtr<ID3D12Resource> cb_[2];
     void* cb_cpu_[2] = {};
     ComPtr<ID3D12RootSignature> root_;
-    ComPtr<ID3D12PipelineState> base_pso_, detail_pso_, weather_pso_, march_pso_, temporal_pso_, shadow_pso_;
+    ComPtr<ID3D12PipelineState> base_pso_, detail_pso_, weather_pso_, march_pso_, temporal_pso_, shadow_pso_, along_pso_, across_pso_;
     unsigned prev_ = 0;   // which history holds last frame's
     unsigned long long frames_ = 0;
     float coverage_ = 0.0f, type_ = 0.0f, precip_ = 0.0f;

@@ -3946,9 +3946,9 @@ Valheim's rules, deliberately (`engine/player/`, data in
   character, and the spear is not thrown (gaps.md).
 - **The clock** runs in the window: a day is 30 real minutes (`clock`
   `day_length_min`), day 1 at `--time`'s hour. `Survival` owns it (game
-  seconds since day 1, 00:00); the renderer's hour is set from it in steps
-  of 6 game seconds -- the sky's hemisphere integral (~0.3 ms) re-runs on
-  any change of the hour, and at 48x that was every frame. PgUp / PgDn move
+  seconds since day 1, 00:00); the renderer's hour is set from it every
+  frame, and the renderer integrates the sky (~0.3 ms) every 6 game seconds of
+  it (`update_sky`). PgUp / PgDn move
   it, H runs it 360x. Headless modes never run it: their clock is `--time`.
 - **C++ routes, Lua decides, as before**: `ui.cpp` hands Tab and 1-9 to
   `game.on_key`; `inventory.lua` and `hud.lua` decide what a click does and
@@ -8966,6 +8966,35 @@ archetypes.json `clouds` block. F3 / `--no-clouds`.
   And `fill_light` greys the sky terms (not the ground's bounce) towards
   their luminance by coverage^2 x 0.9: an overcast sky is as bright as a
   clear one but colourless.
+- **The clouds' shadow FADES, it does not step** (2026-12-21, a player:
+  "flickery when a cloud covers the sun"). `--shot ... --cloud-flicker
+  <seconds> [t0] [step_s] [keep] [drift]` is the instrument: the clock as play
+  runs it, the beam's share at 49 ground points every frame
+  (`<shot>.flicker.txt`). Four causes, each measured:
+  - **THE SUN MOVED IN STEPS**, 6 game seconds, eight a second (the sky's
+    hemisphere integral is dear). Shadows cast from 1.5 km jump tens of metres
+    a step under a low sun: 53% of the beam gone between two frames at 17:30.
+    `Renderer::update_sky` turns the lights EVERY frame (`Sky::turn`) and only
+    eases the sky's own terms between integrals. Give it the plain hour.
+  - **16 fixed samples, 300 m apart under a low sun**: clouds arrived a slab at
+    a time, each opaque at once. The march is jittered and its optical DEPTH
+    averaged over ten frames (never the transmittance: a thin cloud hit one
+    frame in three is thin cloud, not a third of a hole). The history needs no
+    resampling because **the map's texel grid rides with the clouds**.
+  - **No penumbra**: `cs_shadow_along` / `_across` spread it by the sun's disc
+    (1 / sin^2 of the elevation along the light, so an edge takes as long to
+    pass however fast a low sun sweeps it) and by `clouds.shadow_soft` (35 m;
+    Weather group, "Cloud shadow softness").
+  - **Under 1.7 degrees of sun the shadow was dropped** and full sun came back
+    under a closed sky. The light's slide is held at `kCloudMinY` instead.
+  At 17:30 the worst frame went 0.51 -> 0.010 of the beam and the wobble
+  (rms under half a second) 0.033 -> 0.001; the sunlit share of the map is
+  within 2 points of before at midday. +0.07 ms at 4K. The clouds lean along
+  `aloft_dir`, the heading over ~4 minutes: a 40 s shift of the surface wind
+  had swung their tops at 100 m/s.
+- **The march spans the layer the WEATHER makes** (`layer` in `cs_march`), not
+  a cumulonimbus's 8 km: a fair day's clouds had steps of up to 300 m and were
+  drawn as stacks of flat slabs towards the horizon.
 - The sea's reflections read the composited sky, so clouds reflect.
 - **Cost** at 2560 x 1440: walking +0.1 ms, a flight at 300 m +0.1-0.25 ms
   (median). One gale flight showed a 99th-percentile frame of 22 ms that a
@@ -10350,6 +10379,17 @@ the terrain and the trees and received by both through one function,
   it never changes size); the far two to a sphere round the CAMERA, so a
   turn between their redraws cannot leave the view outside them. Centres
   snapped to whole texels, so edges do not crawl.
+- **The texel grids are pinned NEAR THE CAMERA** (`shadow_pin_`, moved every
+  48 m; `BIOMES_NO_SHADOW_PIN=1` the A/B), not to the world's origin: the light
+  turning by a hair swung a grid pinned 500 m away by several texels, so every
+  move of the sun redrew all shadows at a new phase and leaves flickered. And
+  **a caster's dither goes by that grid** (trees.hlsl `shadow_px`,
+  `TreeShadowInputs::grid`), never by the map's own texel: keyed on
+  `SV_Position`, every card and impostor rolled its coverage afresh each time
+  the map moved a texel -- every 12 cm walked, for the second cascade. Canopy
+  pixels moving over 8 levels a frame, clouds off, no wind: 0.073% -> 0.035%
+  at 09:00 and 0.052 -> 0.025 at 17:00, against 0.027 and 0.014 with the sun
+  frozen.
 - **Resolution per cascade, in one array**: each draws into a corner of its
   slice at its own size (`shadow_scale` maps uv), so the ATLAS is the
   biggest cascade and the memory is atlas^2 x 4 B x 4 slices.

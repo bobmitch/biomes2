@@ -73,6 +73,10 @@ struct TreeShadowInputs {
     float light_right[3], light_up[3];
     float time;
     float far_plane;
+    // Where the map's texel grid lies, in whole texels from the point it is
+    // pinned to: the casters' dither goes by that and not by the map's own
+    // corner (trees.hlsl shadow_px). 0 for a local light's face.
+    unsigned grid[2];
     // A LOCAL LIGHT'S face: only the trees that can reach its sphere are
     // culled (radius 0 for a sun cascade, which takes them all).
     float light_pos[3];

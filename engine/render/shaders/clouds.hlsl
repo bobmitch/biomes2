@@ -13,6 +13,8 @@
 //   cs_temporal      reproject last frame's by each pixel's cloud distance,
 //                    clamp to this frame's 3x3, blend; also into `out`, the
 //                    texture the post composite reads at a fixed slot
+//   cs_shadow, cs_shadow_along, cs_shadow_across
+//                    each frame: the clouds' shadow on the ground (below)
 //
 // The planet is the atmosphere's (kAtmGround km): world y = 0 is sea level
 // on its surface, its centre (0, -R, 0) metres. Radiance in nits, as the
@@ -21,6 +23,7 @@
 
 #include "engine/render/atmosphere.h"
 #include "engine/render/wind.h"
+#include "engine/render/shaders/cloud_shadow.hlsli"   // kCloudMinY
 
 cbuffer CloudConstants : register(b0) {
     row_major float4x4 inv_view_proj;   // this frame, unjittered, CAMERA-RELATIVE (renderer.h's inv_rel_nj_)
@@ -37,7 +40,11 @@ cbuffer CloudConstants : register(b0) {
     uint   prev_index;  float haze_km;      float detail_amount; float pad0;
     float4 shadow_map;  // the cloud-shadow map: centre x, z in the cloud-base plane; half extent m; texels
     float4 flash;       // ADR-005 C5: a lightning flash's point and luminous intensity (cd, 0 none)
+    float4 shadow_hist;   // the shadow map's: texels to last frame's (x, z), this frame's share (1: no history), jitter index
+    float4 shadow_axis;   // the light's heading over the ground (xy)
+    float4 shadow_blur_w; // standard deviations along and across it, m; which optical depth this frame writes (1: tau0)
 };
+#define SHADOW_STEPS 24
 
 Texture3D<float4> g_base     : register(t0);
 Texture3D<float4> g_detail   : register(t1);
@@ -51,6 +58,10 @@ Texture2D<float>  g_hdist0   : register(t8);
 Texture2D<float4> g_hist1    : register(t9);
 Texture2D<float>  g_hdist1   : register(t10);
 
+Texture2D<float>  g_tau0       : register(t11);   // the shadow map's optical depth, this frame's and last's
+Texture2D<float>  g_tau1       : register(t12);
+Texture2D<float>  g_shadow_tmp : register(t13);
+
 RWTexture3D<float4> u_base     : register(u0);
 RWTexture3D<float4> u_detail   : register(u1);
 RWTexture2D<float4> u_weather  : register(u2);
@@ -63,6 +74,9 @@ RWTexture2D<float>  u_hdist1   : register(u8);
 RWTexture2D<float4> u_out      : register(u9);
 RWTexture2D<float>  u_out_dist : register(u10);
 RWTexture2D<float>  u_shadow   : register(u11);   // the cloud-shadow map (post.hlsl reads it)
+RWTexture2D<float>  u_tau0       : register(u12);
+RWTexture2D<float>  u_tau1       : register(u13);
+RWTexture2D<float>  u_shadow_tmp : register(u14);
 
 SamplerState g_wrap   : register(s0);   // the noise volumes tile
 SamplerState g_clamp  : register(s1);
@@ -318,14 +332,19 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
     }
 
     // The shell between the base and the tallest top.
-    const float Rb = kR + base_alt, Rt = kR + base_alt + kMaxTop;
+    // The tallest the WEATHER makes (the map varies the type by up to 0.15),
+    // not the 8 km a cumulonimbus would need: through that a fair day's 1.5 km
+    // of cumulus got steps up to 300 m apart, each opaque alone, and
+    // clouds towards the horizon were drawn as stacks of flat slabs.
+    const float layer = min(type_top(saturate(cloud_type + 0.15f)), kMaxTop);
+    const float Rb = kR + base_alt, Rt = kR + base_alt + layer;
     const float cam_alt = altitude_of(ro);
     const float2 sb = sphere(ro, d, Rb), st = sphere(ro, d, Rt), sg = sphere(ro, d, kR);
     float t0, t1;
     if (cam_alt < base_alt) {
         if (sg.x > 0.0f && !chart) { u_raw[id.xy] = float4(0, 0, 0, 1); u_raw_dist[id.xy] = 0.0f; return; }   // the ground first
         t0 = sb.y; t1 = st.y;
-    } else if (cam_alt < base_alt + kMaxTop) {
+    } else if (cam_alt < base_alt + layer) {
         t0 = 0.0f; t1 = sb.x > 0.0f ? sb.x : st.y;
     } else {
         if (st.x < 0.0f) { u_raw[id.xy] = float4(0, 0, 0, 1); u_raw_dist[id.xy] = 0.0f; return; }
@@ -424,29 +443,45 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
 // in the plane of the cloud BASE: a texel is the point where a ray towards
 // the light leaves the bottom of the layer. A ground point P finds its texel
 // by sliding along the light onto that plane, P.xz + l.xz (base - P.y) / l.y,
-// so one map serves every height of terrain. Marched through the field
-// without its detail (16 taps); a tenth of the light gets through any cloud,
-// for the light scattered on through it.
+// so one map serves every height of terrain.
+//
+// It must FADE as a cloud crosses a point, never step, and three things
+// make it:
+//  - the texel grid RIDES WITH THE CLOUDS (clouds.cpp snaps the map's centre
+//    in the clouds' own frame), so a cloud's edge keeps its texels and a
+//    ground point slides smoothly across them, and so last frame's map is
+//    this one moved by a whole number of texels: a history with no resampling;
+//  - the march is JITTERED and its optical depth averaged over frames
+//    (cs_shadow). At fixed samples a low sun's steps are 300 m apart, and a
+//    cloud came in a slab at a time, each opaque at once. The DEPTH is
+//    averaged and not the transmittance: a thin cloud hit by one frame in
+//    three is then thin cloud, not a third of a hole;
+//  - the light is not a point. cs_shadow_blur spreads the map by the sun's
+//    disc through the layer's height, which grows as 1 / sin(elevation)
+//    across the light and 1 / sin^2 along it -- so however fast a low sun
+//    sweeps the shadows over the ground, their edges take as long to pass --
+//    and by a softness of its own (archetypes.json clouds.shadow_soft).
 [numthreads(8, 8, 1)]
 void cs_shadow(uint3 id : SV_DispatchThreadID) {
     const uint n = uint(shadow_map.w);
     if (id.x >= n || id.y >= n) return;
-    if (key_dir.y < 0.03f) { u_shadow[id.xy] = 1.0f; return; }
+    const float3 kd = normalize(float3(key_dir.x, max(key_dir.y, kCloudMinY), key_dir.z));
     const float2 xz = shadow_map.xy + ((float2(id.xy) + 0.5f) / float(n) * 2.0f - 1.0f) * shadow_map.z;
     const float3 start = float3(xz.x, base_alt, xz.y);
     // Through the layer as tall as the weather makes it (the map varies the
-    // type by up to 0.15), not always the 8 km a cumulonimbus would need:
-    // 16 steps over 8 km put two or three in a 1.4 km cumulus layer.
-    const float len = min(type_top(saturate(cloud_type + 0.15f)) / key_dir.y, 12000.0f);
-    const float dt = len / 16.0f;
+    // type by up to 0.15), not always the 8 km a cumulonimbus would need.
+    const float len = min(type_top(saturate(cloud_type + 0.15f)) / kd.y, 12000.0f);
+    const float dt = len / float(SHADOW_STEPS);
+    const float j = frac(ign(float2(id.xy)) + shadow_hist.w * 0.61803399f);
     // BIOMES_CLOUDS_DBG=4: the shaped field's PEAK along the ray, before the
     // coverage threshold -- the distribution the threshold has to cut, read
     // back as percentiles in the shot report.
-    if (pad0 > 3.5f && pad0 < 4.5f) {
-        float peak = 0.0f;
-        [loop] for (int s4 = 0; s4 < 16; ++s4) {
-            const float3 p = start + key_dir * ((float(s4) + 0.5f) * dt);
-            const float4 wx = weather_at(p);
+    const bool peak_dbg = pad0 > 3.5f && pad0 < 4.5f;
+    float tau = 0.0f, peak = 0.0f;
+    [loop] for (int s = 0; s < SHADOW_STEPS; ++s) {
+        const float3 p = start + kd * ((float(s) + j) * dt);
+        const float4 wx = weather_at(p);
+        if (peak_dbg) {
             const float alt = altitude_of(p) - base_alt;
             const float hf = alt / type_top(wx.g);
             if (hf <= 0.0f || hf >= 1.0f) continue;
@@ -454,27 +489,58 @@ void cs_shadow(uint3 id : SV_DispatchThreadID) {
             const float4 b = g_base.SampleLevel(g_wrap, float3(q.x, alt, q.z) / base_scale, 0);
             const float low = b.g * 0.625f + b.b * 0.25f + b.a * 0.125f;
             peak = max(peak, saturate(remap(b.r, -(1.0f - low), 1.0f, 0.0f, 1.0f)) * height_profile(hf, wx.g));
+        } else {
+            // WITH the detail erosion, as the clouds are seen: without it the
+            // faint fringe the erosion cuts away stood everywhere and cast
+            // shadow over every texel of the map.
+            tau += cloud_density(p, wx, true) * dt;
         }
-        u_shadow[id.xy] = peak;
-        return;
     }
-    float tau = 0.0f;
-    [loop] for (int s = 0; s < 16; ++s) {
-        const float3 p = start + key_dir * ((float(s) + 0.5f) * dt);
-        // WITH the detail erosion, as the clouds are seen: without it the
-        // faint fringe the erosion cuts away stood everywhere, and at 600 m
-        // a step any fringe made a column opaque -- 22% cover cast shadow
-        // over every texel of the map.
-        tau += cloud_density(p, weather_at(p), true) * dt;
+    // No more than nothing gets through: past this a deep cloud's depth would
+    // only take longer to forget.
+    tau = peak_dbg ? -log(max(peak, 1e-4f)) : min(tau * sigma, 12.0f);
+    const int2 h = int2(id.xy) + int2(shadow_hist.xy);
+    if (shadow_hist.z < 1.0f && all(h >= 0) && all(h < int(n))) {
+        const float old = shadow_blur_w.z > 0.5f ? g_tau1[h] : g_tau0[h];
+        tau = lerp(old, tau, shadow_hist.z);
     }
-    // The key light's DIRECT beam through the layer, and nothing else. It
-    // had a floor of 10% "for light scattered through", but the composite
-    // multiplies the direct target -- a beam that casts sharp shadows -- so
-    // 10% of a 100 klx sun under a storm deck was 10 klx of hard-shadowed
-    // sunlight beside a 14 klx sky: the badlands lay in plain sun under a
-    // closed sky. What a cloud scatters through comes out DIFFUSE, and the
-    // overcast sky term (fill_light) already stands for it.
-    u_shadow[id.xy] = exp(-tau * sigma);
+    if (shadow_blur_w.z > 0.5f) u_tau0[id.xy] = tau;
+    else                        u_tau1[id.xy] = tau;
+}
+
+// One Gaussian of standard deviation `s` metres along `axis`, 25 taps to 2.5 s.
+// The key light's DIRECT beam and nothing else: there was once a floor of 10%
+// "for light scattered through", but the composite multiplies the direct
+// target -- a beam that casts sharp shadows -- so the badlands lay in plain
+// sun under a closed storm. What a cloud scatters through comes out DIFFUSE,
+// and the overcast sky term (fill_light) already stands for it.
+float shadow_tap(int pass_, float2 uv) {
+    // The TRANSMITTANCE is what a wide light averages, so exp comes first.
+    if (pass_ == 1) return g_shadow_tmp.SampleLevel(g_clamp, uv, 0);
+    return exp(-(shadow_blur_w.z > 0.5f ? g_tau0.SampleLevel(g_clamp, uv, 0) : g_tau1.SampleLevel(g_clamp, uv, 0)));
+}
+float shadow_gauss(int pass_, float2 uv, float2 axis, float s) {
+    const float2 du = axis * (s * 2.5f / 12.0f / (2.0f * shadow_map.z));
+    float sum = 0.0f, w = 0.0f;
+    [loop] for (int k = -12; k <= 12; ++k) {
+        const float x = float(k) * 2.5f / 12.0f;
+        const float g = exp(-0.5f * x * x);
+        sum += g * shadow_tap(pass_, uv + du * float(k));
+        w += g;
+    }
+    return sum / w;
+}
+[numthreads(8, 8, 1)]
+void cs_shadow_along(uint3 id : SV_DispatchThreadID) {
+    const uint n = uint(shadow_map.w);
+    if (id.x >= n || id.y >= n) return;
+    u_shadow_tmp[id.xy] = shadow_gauss(0, (float2(id.xy) + 0.5f) / float(n), shadow_axis.xy, shadow_blur_w.x);
+}
+[numthreads(8, 8, 1)]
+void cs_shadow_across(uint3 id : SV_DispatchThreadID) {
+    const uint n = uint(shadow_map.w);
+    if (id.x >= n || id.y >= n) return;
+    u_shadow[id.xy] = shadow_gauss(1, (float2(id.xy) + 0.5f) / float(n), float2(-shadow_axis.y, shadow_axis.x), shadow_blur_w.y);
 }
 
 // --- temporal ---------------------------------------------------------------

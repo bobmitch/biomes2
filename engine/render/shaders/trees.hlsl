@@ -703,10 +703,18 @@ SceneOut ps_mesh_eq(MeshOut i, bool front : SV_IsFrontFace) { return mesh_pixel(
 static const float kCardShadowCover = 0.25f;
 static const float kImpostorShadowOpacity = 0.78f;
 
+// A caster's texel, counted from the point the map's grid is pinned to and not
+// from the map's corner. The map moves by whole texels as the camera walks and
+// the sun turns, and a dither keyed on its own texel rolled every card's and
+// every impostor's coverage afresh each time: under the 12 cm texels of the
+// second cascade, the shade of a whole wood changed many times a second at a
+// walk.
+float2 shadow_px(float2 px) { return px + float2(od_size); }
+
 // The mesh as a shadow caster: the same cut, the same leaf coverage, no
 // colour. Without the leaf test every card would cast a solid square.
 void ps_mesh_shadow(MeshOut i) {
-    if (!keep_pixel(i.clip.xy, i.packed, 0.0f)) discard;
+    if (!keep_pixel(shadow_px(i.clip.xy), i.packed, 0.0f)) discard;
     const uint kind = i.mode & 0xFu;
     if (kind == 1u && i.kind < 0.5f) clip(i.local_y - cut_height + 0.002f);
     if (kind == 2u && i.kind < 0.5f) clip(cut_height + 0.002f - i.local_y);
@@ -726,12 +734,12 @@ void ps_mesh_shadow(MeshOut i) {
             // shadows were the faintest of the four.
             const float rim = 1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f);
             const float card = hash11(i.seed * 977.0f + float(i.packed & 0xFFFFFu));
-            if (rim * kCardShadowCover < frac(dither(i.clip.xy) + card)) discard;
+            if (rim * kCardShadowCover < frac(dither(shadow_px(i.clip.xy)) + card)) discard;
             return;
         }
         const float blur = length(fwidth(i.uv));
         const float2 dx = ddx(i.uv), dy = ddy(i.uv);
-        const float thr = lerp(0.5f, dither(i.clip.xy), saturate(blur * 6.0f));
+        const float thr = lerp(0.5f, dither(shadow_px(i.clip.xy)), saturate(blur * 6.0f));
         // The coverage is at most the rim: under the threshold, no leaf
         // can pass, so skip them (card_coverage says why).
         if (1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f) < thr) discard;
@@ -954,7 +962,7 @@ void ps_impostor_shadow(ImpOut i) {
     // tree shadows darker than the real leaves'. Opacity per tree, dithered
     // with an offset per tree so overlapping crowns stack.
     const float tree = hash11(float(i.packed & 0xFFFFFu) * 0.731f + 0.37f);
-    if (kImpostorShadowOpacity < frac(dither(i.clip.xy) + tree)) discard;
+    if (kImpostorShadowOpacity < frac(dither(shadow_px(i.clip.xy)) + tree)) discard;
 }
 
 // --- the bake ---------------------------------------------------------------

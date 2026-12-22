@@ -177,7 +177,9 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // [+30] the bow spray's water cards (SprayCards), t9 in the
            // translucent layer's table.
            kSprayCardsSrv = kFogOpenUav + 30,
-           kHeapSlots = kFogOpenUav + 31;
+           // [+31 .. +36] the cloud shadow's working textures (Clouds::kWorkSlots).
+           kCloudWork = kFogOpenUav + 31,
+           kHeapSlots = kCloudWork + Clouds::kWorkSlots;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -1548,6 +1550,19 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
     }
     const float U[3] = {L[1] * R[2] - L[2] * R[1], L[2] * R[0] - L[0] * R[2], L[0] * R[1] - L[1] * R[0]};
     const float diag = view.tan_half_fov * std::sqrt(1.0f + view.aspect * view.aspect);
+    // The texel grid is pinned to a point NEAR THE CAMERA. Snapped from the
+    // world's origin, as it was, the light turning by a hair swung the grid by
+    // the whole distance out -- several texels at 500 m -- so each move of the
+    // sun redrew every shadow at a phase of its own, and leaves flickered.
+    // Pinned here it slides by millimetres.
+    static const bool old_pin = std::getenv("BIOMES_NO_SHADOW_PIN") != nullptr;
+    for (int k = 0; k < 3; ++k) {
+        if (std::fabs(view.cam_pos[k] - shadow_pin_[k]) <= 48.0f) continue;
+        for (int j = 0; j < 3; ++j) shadow_pin_[j] = view.cam_pos[j];
+        break;
+    }
+    const float P[3] = {old_pin ? 0.0f : shadow_pin_[0], old_pin ? 0.0f : shadow_pin_[1], old_pin ? 0.0f : shadow_pin_[2]};
+    const float pr = P[0] * R[0] + P[1] * R[1] + P[2] * R[2], pu = P[0] * U[0] + P[1] * U[1] + P[2] * U[2];
     for (UINT c = 0; c < kCascades; ++c) {
         if (!due[c]) continue;
         const float n = cascade_split(c, cascade_split0_), f = cascade_split(c + 1, cascade_split0_);
@@ -1571,10 +1586,11 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
         float ctr[3];
         for (int k = 0; k < 3; ++k) ctr[k] = view.cam_pos[k] + view.cam_fwd[k] * zc;
         const float texel = 2.0f * r / float(cascade_res_[c]);
-        float cx = ctr[0] * R[0] + ctr[1] * R[1] + ctr[2] * R[2];
-        float cy = ctr[0] * U[0] + ctr[1] * U[1] + ctr[2] * U[2];
-        cx = std::floor(cx / texel) * texel;
-        cy = std::floor(cy / texel) * texel;
+        float cx = (ctr[0] - P[0]) * R[0] + (ctr[1] - P[1]) * R[1] + (ctr[2] - P[2]) * R[2];
+        float cy = (ctr[0] - P[0]) * U[0] + (ctr[1] - P[1]) * U[1] + (ctr[2] - P[2]) * U[2];
+        const float gx = std::floor(cx / texel), gy = std::floor(cy / texel);
+        cx = pr + gx * texel;
+        cy = pu + gy * texel;
         const float cz = -(ctr[0] * L[0] + ctr[1] * L[1] + ctr[2] * L[2]);
         const float zn = cz - r - kShadowBack, zf = cz + r + 20.0f;
         const float range = zf - zn;
@@ -1592,6 +1608,9 @@ void Renderer::compute_cascades(const ViewConstants& view, const bool due[]) {
         m[15] = 1.0f;
         cs.texel = texel;
         cs.depth_range = range;
+        // Rows run DOWN the map, against the light's up.
+        cs.grid[0] = old_pin ? 0u : unsigned(int(gx)) & 4095u;
+        cs.grid[1] = old_pin ? 0u : unsigned(-int(gy)) & 4095u;
         for (int k = 0; k < 3; ++k) { cs.right[k] = R[k]; cs.up[k] = U[k]; }
         // Planes, as in tree culling: dot(n, p) + d >= 0 inside.
         float col[4][4];
@@ -1913,6 +1932,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
             }
             si.time = view.time;
             si.far_plane = kFarPlane;
+            for (int k = 0; k < 2; ++k) si.grid[k] = cascades_[c].grid[k];
             trees_.record_shadow(cmd_.Get(), frame_, c, si, tree_settings_);
         }
     }
@@ -2123,7 +2143,7 @@ bool Renderer::create_fog(std::string& error) {
     wakes_.set_physics(true);   // the coarse window is what floats things (phase 4)
     if (!far_wakes_.init(device_.Get(), srv_heap_.Get(), kFarWakeSrv, kFarWakeUav, error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
-    if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(),
+    if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(), kCloudWork,
                       rw_, rh_, error)) return false;
     // Rain's table starts at the scene depth (heap [3]); the canopy map and
     // the heightfield GI's height (the last of its scene SRVs) are past it.
@@ -3591,11 +3611,68 @@ void Renderer::set_time_of_day(float hours) {
     time_hours_ = hours;
 }
 
+float Renderer::cloud_beam_at(const float p[3]) const {
+    const int n = int(Clouds::kShadowSize);
+    const float* l = sky_frame_.key_dir;
+    if (cloud_map_.size() != size_t(n) * n) return 1.0f;
+    float cs[4];
+    clouds_.shadow_params(cs);
+    float f[2];
+    int i[2];
+    for (int k = 0; k < 2; ++k) {
+        const float q = p[k * 2] + l[k * 2] * ((cs[3] - p[1]) / (std::max)(l[1], Clouds::kMinLightY));
+        const float uv = (std::min)(0.999f, (std::max)(0.001f, (q - cs[k]) / (2.0f * cs[2]) + 0.5f));
+        const float t = uv * float(n) - 0.5f;
+        i[k] = int(std::floor(t));
+        f[k] = t - float(i[k]);
+    }
+    auto at = [&](int x, int y) {
+        x = (std::min)(n - 1, (std::max)(0, x));
+        y = (std::min)(n - 1, (std::max)(0, y));
+        return cloud_map_[size_t(y) * n + x];
+    };
+    const float a = at(i[0], i[1]) * (1.0f - f[0]) + at(i[0] + 1, i[1]) * f[0];
+    const float b = at(i[0], i[1] + 1) * (1.0f - f[0]) + at(i[0] + 1, i[1] + 1) * f[0];
+    return a * (1.0f - f[1]) + b * f[1];
+}
+
+// The lights move EVERY frame; the sky's integral over the hemisphere
+// (~0.3 ms) is re-run when the hour has moved kSkyStep, an eighth of a second
+// of play, and eased to from what was shown.
+//
+// The whole of it used to go in those steps, the sun with it, and a step
+// showed twice (--cloud-flicker). The clouds' shadows are cast from 1.5 km and
+// more, so under a low sun 0.025 degrees threw them tens of metres over the
+// ground at once -- half the sunlight at a point gone between two frames --
+// and every leaf's shadow was redrawn on a texel grid of another phase
+// (compute_cascades), eight times a second.
 void Renderer::update_sky(float cam_y) {
-    // Re-evaluate when the hour or the camera's height moved enough to show:
-    // the evaluation integrates the sky over the hemisphere (~0.3 ms).
-    if (std::fabs(time_hours_ - sky_hours_) < 1e-4f && std::fabs(cam_y - sky_cam_y_) < 5.0f) return;
+    const float kSkyStep = 1.0f / 600.0f;   // hours
+    float* shown[5] = {sky_frame_.sky_mean, sky_frame_.ground, sky_frame_.zenith, sky_frame_.horizon_sun,
+                       sky_frame_.horizon_away};
+    const float dh = time_hours_ - sky_hours_;
+    const bool moved = std::fabs(cam_y - sky_cam_y_) >= 5.0f;
+    if (!moved && dh >= 0.0f && dh < kSkyStep) {
+        if (time_hours_ == sky_frame_.hours) return;
+        if (sky_.turn(sky_frame_, time_hours_)) {
+            for (int i = 0; i < 5; ++i)
+                for (int k = 0; k < 3; ++k)
+                    shown[i][k] = sky_from_[i][k] + (sky_to_[i][k] - sky_from_[i][k]) * (dh / kSkyStep);
+            return;
+        }
+    }
+    float was[5][3];
+    for (int i = 0; i < 5; ++i) std::memcpy(was[i], shown[i], sizeof was[i]);
+    const bool was_moon = sky_frame_.key_is_moon;
     sky_frame_ = sky_.evaluate(time_hours_, cam_y);
+    // Eased only from one step to the next of a running clock. A jump, a
+    // climb or the other light takes the new sky at once.
+    const bool ease = !moved && dh >= kSkyStep && dh < 3.0f * kSkyStep && was_moon == sky_frame_.key_is_moon;
+    for (int i = 0; i < 5; ++i) {
+        std::memcpy(sky_to_[i], shown[i], sizeof sky_to_[i]);
+        std::memcpy(sky_from_[i], ease ? was[i] : shown[i], sizeof sky_from_[i]);
+        std::memcpy(shown[i], sky_from_[i], sizeof sky_from_[i]);
+    }
     sky_hours_ = time_hours_;
     sky_cam_y_ = cam_y;
 }
@@ -5468,8 +5545,8 @@ void Renderer::record_clouds() {
     f.time = cur_time_;
     f.cam_alt_km = sky_frame_.cam_alt_km;
     f.storm = weather_now_.storm;
-    f.wind_dir[0] = weather_now_.wind_dir[0];
-    f.wind_dir[1] = weather_now_.wind_dir[1];
+    f.wind_dir[0] = weather_now_.aloft_dir[0];
+    f.wind_dir[1] = weather_now_.aloft_dir[1];
     f.drift[0] = weather_now_.drift[0];
     f.drift[1] = weather_now_.drift[1];
     // A camera that jumped (Tab, a teleport, the first frame) starts over.
@@ -7735,6 +7812,7 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
                 }
             }
             if (n) {
+                cloud_map_ = vals;
                 std::sort(vals.begin(), vals.end());
                 const float q[5] = {0.1f, 0.25f, 0.5f, 0.75f, 0.9f};
                 for (int k = 0; k < 5; ++k) cloud_shadow_report_.pct[k] = vals[size_t(q[k] * float(n - 1))];
