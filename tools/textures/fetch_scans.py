@@ -59,22 +59,24 @@ def load(z, suffix, size, mode):
         data = f.read()
     im = Image.open(io.BytesIO(data))
     im.load()
+    if im.mode.startswith('I'):          # a 16-bit height: convert() would clip it, not scale it
+        im = Image.fromarray(np.uint8(np.asarray(im, dtype=np.float64) / 65535.0 * 255.0 + 0.5))
     im = im.convert(mode)
     if im.size != (size, size):
         im = im.resize((size, size), Image.LANCZOS)
     return np.asarray(im, dtype=np.float64) / (65535.0 if mode == 'I;16' else 255.0)
 
 
-def pack(set_id, zip_path, tile_m, out_path):
+def pack(set_id, zip_path, tile_m, out_path, maps=MAPS):
     with zipfile.ZipFile(zip_path) as z:
-        color = load(z, MAPS['color'], 1024, 'RGB')
+        color = load(z, maps['color'], 1024, 'RGB')
         if color is None:
             raise RuntimeError(f'{set_id}: no colour map in the archive')
         size = color.shape[0]
-        normal = load(z, MAPS['normal'], size, 'RGB')
-        rough = load(z, MAPS['rough'], size, 'L')
-        ao = load(z, MAPS['ao'], size, 'L')
-        height = load(z, MAPS['height'], size, 'L')
+        normal = load(z, maps['normal'], size, 'RGB')
+        rough = load(z, maps['rough'], size, 'L')
+        ao = load(z, maps['ao'], size, 'L')
+        height = load(z, maps['height'], size, 'L')
     lin = srgb_to_linear(color)
     n = normal * 2.0 - 1.0 if normal is not None else np.dstack([np.zeros((size, size)), np.zeros((size, size)), np.ones((size, size))])
     rough = rough if rough is not None else np.full((size, size), 0.8)
@@ -129,7 +131,8 @@ def main():
             raise RuntimeError(f'bad set id {set_id!r}')
         zip_path = os.path.join(DOWNLOAD, f'{set_id}_{res}-JPG.zip')
         if not os.path.exists(zip_path):
-            url = f'https://ambientcg.com/get?file={set_id}_{res}-JPG.zip'
+            # A set from elsewhere names its own address, and what its maps are called (`maps`).
+            url = info.get('url', f'https://ambientcg.com/get?file={set_id}_{res}-JPG.zip')
             req = urllib.request.Request(url, headers={'User-Agent': 'texture-fetch/1.0'})
             with urllib.request.urlopen(req, timeout=120) as r, open(zip_path + '.part', 'wb') as f:
                 while True:
@@ -147,7 +150,7 @@ def main():
             raise RuntimeError(f'{set_id}: sha256 {digest} does not match the manifest')
         out = os.path.join(PACKED, f'{set_id}.bin')
         if repack or not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(zip_path):
-            mean = pack(set_id, zip_path, info['tile_m'], out)
+            mean = pack(set_id, zip_path, info['tile_m'], out, info.get('maps', MAPS))
             print(f'packed {set_id}: mean linear albedo {mean[0]:.3f} {mean[1]:.3f} {mean[2]:.3f}')
     if record:
         with open(MANIFEST, 'w', encoding='utf-8', newline='\n') as f:

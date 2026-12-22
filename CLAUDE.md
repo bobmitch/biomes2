@@ -2226,8 +2226,11 @@ golden gate confirmed it twice.
   shadow lookup. Its occlusion multiplies ambient only.
 - **Bark** uses the trunk's uv, which is already in metres (around, along),
   with a tangent frame from screen-space derivatives -- the tree vertex has
-  none. The birch keeps its procedural bark: no scan in the set reads as
-  birch, and a generic cracked bark lost the dark dashes that make one.
+  none. The birch's is TextureCan's CC0 "Birch Tree Bark" (Wood 0027, since
+  2026-12-22): authored, not photographed -- neither ambientCG nor Poly Haven
+  has a birch or a white poplar. A set in `scans.json` from elsewhere carries
+  its own `url` and `maps`. Its `bark` came down to 0.76, a mean with the dark
+  marks in it.
   Impostors keep the procedural bark; the retint keeps their mean equal.
 - **A material with no scan falls back** to the old noise detail, per
   material; a checkout with no packs renders exactly as before. startup.txt
