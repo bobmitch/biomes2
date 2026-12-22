@@ -8598,6 +8598,11 @@ coloured blade tips that stood for flowers.
 Dug ground grows nothing: see Digging, below.
 
 ### Digging (right mouse)
+- **"Bush detail distance"** (Graphics, 15-120 m, saved; `--plant-detail <m>`,
+  `UndergrowthLook::detail_m`): where the full mesh hands over; a bush's
+  coarsest starts 2.8x further, and its casters' levels move with it. **60 m
+  since 2026-12-22, was 15**: at 4K the pass goes 0.12 -> 0.24 ms (FSR 67%);
+  native, 0.24 at 15, 0.27 at 40, 0.35 at 80 and 0.37 at 120, the frame within noise.
 
 Right click digs where the screen centre (the HUD's crosshair) meets the
 ground, held it digs every 0.2 s; `,` `.` step the radius 0.5 m (ONE edit

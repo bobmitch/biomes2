@@ -23,9 +23,9 @@ const UINT kFramePx = 80;
 const UINT kAtlas = kFrames * kFramePx;   // 640
 const UINT kAtlasMips = 5;                // 640 .. 40; a frame is 5 px at the last
 
-// Visible-list capacity per draw. LOD 0 is the nearest 45 m, LOD 1 out to
-// 170 m; a single model in a monoculture is the worst case for either.
-const UINT kCapLod0 = 1024;
+// Visible-list capacity per draw. LOD 0 is the nearest 60 m by
+// default and 150 at the slider's top, LOD 1 out to 170 m or past it; a single model in a monoculture is the worst case for either.
+const UINT kCapLod0 = 4096;
 const UINT kCapLod1 = 4096;
 const UINT kCapImp = 98304;
 const UINT kMaxInstances = TreeRenderer::kInstanceCap;   // 20 bits of index in a visible entry
@@ -1137,7 +1137,8 @@ void fill_common(TreeFrame& tf, UINT count, UINT models, UINT quad_first, UINT q
     tf.sun_dir[0] = s.sun_dir[0]; tf.sun_dir[1] = s.sun_dir[1]; tf.sun_dir[2] = s.sun_dir[2];
     tf.max_dist = s.max_dist;
     tf.lod0_dist = (std::min)(s.lod0_dist, s.max_dist);
-    tf.lod1_dist = (std::min)(s.lod1_dist, s.max_dist);
+    // The middle level keeps a band of its own however far the first is pushed.
+    tf.lod1_dist = (std::min)((std::max)(s.lod1_dist, 1.3f * s.lod0_dist), s.max_dist);
     tf.instance_count = count;
     tf.model_count = models;
     tf.frames = kFrames;
@@ -1239,6 +1240,7 @@ void TreeRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame, UIN
     tf.far_plane = in.far_plane;
     fill_common(tf, static_cast<UINT>(cpu_instances_.size()), static_cast<UINT>(models_.size()),
                 quad_first_, quad_base_, s);
+    tf.lod0_dist = (std::min)(tf.lod0_dist, s.cast_lod0);
     // 1 + the cascade: the cull and the caster shaders both read it.
     tf.shadow_pass = 1.0f + float(cascade);
     tf.od_size[0] = in.grid[0];
@@ -1307,6 +1309,7 @@ void TreeRenderer::record_light_shadow(ID3D12GraphicsCommandList* cmd, UINT fram
     }
     fill_common(tf, local ? pass_count_ : static_cast<UINT>(cpu_instances_.size()),
                 static_cast<UINT>(models_.size()), quad_first_, quad_base_, s);
+    tf.lod0_dist = (std::min)(tf.lod0_dist, s.cast_lod0);
     tf.shadow_pass = 1.0f;   // the first cascade's floor: full detail, real leaves
     cull_and_draw(cmd, frame, 1 + kSunCascades + face, &tf, true, 0, "light face trees");
     pass_inst_ = 0;

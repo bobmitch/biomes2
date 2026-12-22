@@ -24,8 +24,9 @@ const char* kPack = "assets/textures/packed/foliage.bin";
 const float kPi = 3.14159265f;
 
 // Where each level hands over to the next, metres. A plant's second level is
-// its last; a bush has three.
-const float kLod1 = 15.0f, kLod2 = 42.0f, kLodBand = 0.16f;
+// its last; a bush has three, the third this many times further out than the
+// second (UndergrowthLook::detail_m is the first hand-over).
+const float kLod2Ratio = 2.8f, kLodBand = 0.16f;
 const float kDieS = 0.30f;                       // a broken bush comes apart over this
 const float kNearCast = 20.0f, kMidCast = 116.0f, kLightCast = 24.0f;
 
@@ -908,6 +909,10 @@ void Undergrowth::prepare(UINT frame, const UndergrowthFrameInputs& in) {
     // The bushes reach nearly as far as the ground cover; the small plants
     // stop where they would be a few pixels.
     const float bush_far = in.range * 0.87f, plant_far = std::max(28.0f, std::min(72.0f, in.range * 0.40f));
+    const float lod1 = std::max(1.0f, look.detail_m), lod2 = lod1 * kLod2Ratio;
+    // The casters' own hand-overs move out with the picture's, or a bush would
+    // be lit through one arrangement of leaves and drawn with another.
+    const float cast1 = lod1 * 0.53f, cast2 = lod2 * 1.07f;
     const float near_cast = kNearCast + std::max(0.0f, in.shadow_near - 14.0f);
 
     struct Draw { const Inst* i; uint32_t model; float fade; };
@@ -924,20 +929,20 @@ void Undergrowth::prepare(UINT frame, const UndergrowthFrameInputs& in) {
         const uint32_t m0 = uint32_t(c) * 3;
         // The shadow lists take every plant near enough, IN VIEW OR NOT: one
         // behind the eye still casts in front of it.
-        if (flat < near_cast) list[1].push_back({&q, m0 + (flat < 8.0f ? 0u : 1u), die});
-        if (K.bush() && flat < kMidCast) list[2].push_back({&q, m0 + (flat < 45.0f ? 1u : 2u), die});
+        if (flat < near_cast) list[1].push_back({&q, m0 + (flat < cast1 ? 0u : 1u), die});
+        if (K.bush() && flat < kMidCast) list[2].push_back({&q, m0 + (flat < cast2 ? 1u : 2u), die});
         if (K.bush() && flat < kLightCast) list[3].push_back({&q, m0 + 1, die});
         for (int p = 0; p < 6; ++p)
             if (planes[p][0] * q.x + planes[p][1] * (q.y + 0.5f * h) + planes[p][2] * q.z + planes[p][3] < -r) return;
         const float gone = std::min(1.0f, (far_m - flat) / (0.14f * far_m));
         if (die < 1.0f || gone < 1.0f) {
-            const uint32_t lv = d < kLod1 ? 0u : (d < kLod2 || !K.bush()) ? 1u : 2u;
+            const uint32_t lv = d < lod1 ? 0u : (d < lod2 || !K.bush()) ? 1u : 2u;
             list[0].push_back({&q, m0 + lv, std::max(0.004f, std::min(die, gone))});
             return;
         }
         // Between two levels both draw, on complementary halves of one dither.
-        const float edge = d < 0.5f * (kLod1 + kLod2) ? kLod1 : kLod2;
-        const uint32_t lo = edge == kLod1 ? 0u : 1u;
+        const float edge = d < 0.5f * (lod1 + lod2) ? lod1 : lod2;
+        const uint32_t lo = edge == lod1 ? 0u : 1u;
         const float t = (d - edge * (1.0f - kLodBand)) / (edge * kLodBand);
         if (t <= 0.0f || (lo == 1 && !K.bush())) list[0].push_back({&q, m0 + lo, 1.0f});
         else if (t >= 1.0f) list[0].push_back({&q, m0 + lo + 1, 1.0f});

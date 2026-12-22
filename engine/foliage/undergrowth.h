@@ -82,6 +82,7 @@ struct UndergrowthLook {
     float through = 1.0f;       // light through a single leaf
     float gloss = 1.0f;
     float density = 1.0f;       // a multiplier on how many are drawn
+    float detail_m = 60.0f;     // the full mesh inside this, metres; a bush's coarsest starts 2.8x as far
     float debug = 0.0f;         // 1 the light through leaves and crowns alone, 2 the crown's depth to the sun
 };
 

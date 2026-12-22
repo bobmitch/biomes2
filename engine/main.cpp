@@ -8496,6 +8496,10 @@ void register_tunables() {
     toggle("undergrowth", G, "Bushes, ferns and flowers", [&] { return R.undergrowth_on(); }, [&](bool b) { R.set_undergrowth(b); });
     range("plant_density", G, "Plant density", 0.0f, 1.0f, 0.05f, "x",
           [&] { return R.undergrowth().look.density; }, [&](float v) { R.undergrowth().look.density = v; });
+    // Where the full meshes hand over to the coarser ones: what a player sees
+    // as pop-in, against what the denser cards cost.
+    range("plant_detail", G, "Bush detail distance", 15.0f, 120.0f, 5.0f, "m",
+          [&] { return R.undergrowth().look.detail_m; }, [&](float v) { R.undergrowth().look.detail_m = v; });
     range("plant_scatter", "Plants", "Light through a bush", 0.0f, 3.0f, 0.05f, "x",
           [&] { return R.undergrowth().look.scatter; }, [&](float v) { R.undergrowth().look.scatter = v; });
     range("plant_through", "Plants", "Light through a leaf", 0.0f, 3.0f, 0.05f, "x",
@@ -8531,6 +8535,8 @@ void register_tunables() {
           [&](float v) { R.dark_vision().brightness = v; });
     range("tree_distance", G, "Tree draw distance", 100.0f, 2000.0f, 50.0f, "m",
           [&] { return R.tree_settings().max_dist; }, [&](float v) { R.tree_settings().max_dist = v; });
+    range("tree_detail", G, "Tree detail distance", 30.0f, 150.0f, 5.0f, "m",
+          [&] { return R.tree_settings().lod0_dist; }, [&](float v) { R.tree_settings().lod0_dist = v; });
     choice("texture", G, "Surface texture", {"Flat", "Scans", "Grid", "Scans + grid"},
            [&] { return R.texture_mode(); }, [&](float v) { R.set_texture_mode(std::floor(v + 0.5f)); });
     // The scans' anisotropic filtering: 1, 2, 4, 8, 16 as choices 0..4.
@@ -24062,7 +24068,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             engine::UndergrowthLook& L = g_renderer.undergrowth().look;
             const struct { const char* f; float* v; } dial[] = {{"--plant-scatter ", &L.scatter}, {"--plant-through ", &L.through},
-                                                                {"--plant-gloss ", &L.gloss}, {"--plant-debug ", &L.debug}};
+                                                                {"--plant-gloss ", &L.gloss}, {"--plant-detail ", &L.detail_m}, {"--plant-debug ", &L.debug}};
             for (const auto& d : dial) {
                 const size_t at = c2.find(d.f);
                 if (at != std::string::npos) *d.v = float(std::atof(c2.c_str() + at + std::strlen(d.f)));
@@ -24229,6 +24235,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // Where LOD 0 hands over to LOD 1, in metres: 0 shows LOD 1 up close.
         const size_t tl = c2.find("--tree-lod0");
         if (tl != std::string::npos) g_renderer.tree_settings().lod0_dist = float(std::atof(c2.c_str() + tl + 11));
+        // The most of LOD 0 the shadow passes take (--tree-cast-lod0).
+        const size_t tlc = c2.find("--tree-cast-lod0 ");
+        if (tlc != std::string::npos) g_renderer.tree_settings().cast_lod0 = float(std::atof(c2.c_str() + tlc + 17));
         // Where LOD 1 hands over to the impostors, in metres.
         const size_t tl1 = c2.find("--tree-lod1");
         if (tl1 != std::string::npos) g_renderer.tree_settings().lod1_dist = float(std::atof(c2.c_str() + tl1 + 11));
