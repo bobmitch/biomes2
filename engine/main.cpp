@@ -33033,6 +33033,23 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float fhi[3] = {ox + 4.0f, oy + 7.0f, oz + 4.0f};
                     check(g_structures.any_in_box(flo, fhi), "any_in_box finds the hut");
                     check(!g_structures.any_in_box(nlo, nhi), "any_in_box says no 400 m away");
+                    // Asked of a COLUMN, 200 km tall, as the grass and the
+                    // undergrowth ask it -- once a plant: the same answers, and
+                    // cheap. It walked every 8 m of the height, and a tile of
+                    // plants landing near a hut held a frame for half a second.
+                    {
+                        const float clo[3] = {flo[0], -1.0e5f, flo[2]}, chi[3] = {fhi[0], 1.0e5f, fhi[2]};
+                        const float dlo[3] = {nlo[0], -1.0e5f, nlo[2]}, dhi[3] = {nhi[0], 1.0e5f, nhi[2]};
+                        check(g_structures.any_in_box(clo, chi) && !g_structures.any_in_box(dlo, dhi),
+                              "any_in_box of a whole column says the same");
+                        const auto c0 = std::chrono::steady_clock::now();
+                        int hits = 0;
+                        for (int q = 0; q < 2000; ++q) hits += g_structures.any_in_box(dlo, dhi) ? 1 : 0;
+                        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - c0).count() / 2000.0;
+                        char cb[160];
+                        std::snprintf(cb, sizeof cb, "a column costs %.2f us to ask about (under 20)", us);
+                        check(hits == 0 && us < 20.0, cb);
+                    }
                     const int v0[3] = {int(ox) + 400, int(oy), int(oz) + 400};
                     const int n[3] = {8, 8, 8};
                     std::vector<uint8_t> mask(512, 1);
@@ -42427,11 +42444,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_camera.pitch = -0.22f;
         g_camera.speed = 60.0f;
         const std::string fcl = cmdline ? cmdline : "";
-        float flight_speed = 60.0f;
+        float flight_speed = 60.0f, flight_yaw = -10.0f;
         {
             const size_t fs = fcl.find("--flight-speed");
             if (fs != std::string::npos) flight_speed = float(std::atof(fcl.c_str() + fs + 14));
             if (flight_speed <= 0.0f) flight_speed = 60.0f;
+            const size_t fy = fcl.find("--flight-straight");
+            if (fy != std::string::npos) flight_yaw = float(std::atof(fcl.c_str() + fy + 17));
         }
         // --settle: hover until nothing is queued before the clock starts.
         // Without it the flight begins in an empty world and spends its whole
@@ -42490,6 +42509,14 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         double mesh_ms_sum = 0.0;
         int mesh_ms_n = 0;
 
+        // BIOMES_FRAME_LOG=<path>, as the window loop has it: a line a frame,
+        // with every CPU section over 0.05 ms, for placing a hitch.
+        FILE* flog = nullptr;
+        if (const char* fl = std::getenv("BIOMES_FRAME_LOG")) {
+            flog = std::fopen(fl, "w");
+            engine::cpu_profile().set_enabled(true);
+        }
+
         for (;;) {
             MSG m = {};
             while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) {
@@ -42502,10 +42529,19 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const double total = double(now.QuadPart - fstart.QuadPart) / double(ffreq.QuadPart);
             const double dt = double(now.QuadPart - fprev.QuadPart) / double(ffreq.QuadPart);
             fprev = now;
+            if (flog) {
+                engine::cpu_profile().frame_start();
+                std::fprintf(flog, "%.3f %.2f |", total, dt * 1000.0);
+                for (const engine::CpuProfile::Row& r : engine::cpu_profile().last_frame())
+                    if (r.ms > 0.05) std::fprintf(flog, " %s=%.2f;", r.name.c_str(), r.ms);
+                std::fputc('\n', flog);
+            }
             if (total >= flight_seconds) break;
 
             // Constant forward motion with a gentle yaw.
-            g_camera.yaw = float(total) * 0.25f;
+            // --flight-straight <yaw>: no turn, so it really travels -- at 10 m/s
+            // the turn is a circle 40 m across and streams next to nothing.
+            g_camera.yaw = flight_yaw < -9.0f ? float(total) * 0.25f : flight_yaw;
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const float step = flight_speed * float(dt < 0.1 ? dt : 0.1);
@@ -42552,6 +42588,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
         }
 
+        if (flog) std::fclose(flog);
         const engine::FrameStats st = g_renderer.stats();
         std::sort(frame_ms.begin(), frame_ms.end());
         FILE* f = std::fopen("build/flight.txt", "w");

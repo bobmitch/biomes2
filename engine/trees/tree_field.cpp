@@ -94,6 +94,8 @@ void TreeField::worker() {
                                  k.x * n, k.z * n, k.x * n + n, k.z * n + n, t.trees);
         t.slope.resize(t.trees.size() * 2);
         for (size_t i = 0; i < t.trees.size(); ++i) slope_at(world_, t.trees[i].x, t.trees[i].z, &t.slope[2 * i]);
+        t.rot.resize(t.trees.size() * 4);
+        for (size_t i = 0; i < t.trees.size(); ++i) tree_standing_rotation(t.trees[i], &t.rot[4 * i]);
         QueryPerformanceCounter(&t1);
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -115,6 +117,7 @@ bool TreeField::update(float x, float z, float radius) {
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (size_t i = 0; i < done_.size(); ++i) {
+            fresh_.insert(fresh_.end(), done_[i].second.trees.begin(), done_[i].second.trees.end());
             tiles_[done_[i].first] = std::move(done_[i].second);
             dirty_ = true;
         }
@@ -183,9 +186,30 @@ void TreeField::set_felled(uint32_t id, bool felled) {
 void TreeField::rebuild() {
     standing_.clear();
     standing_slope_.clear();
+    standing_rot_.clear();
+    // The tiles holding a felled or a settled tree are walked; every other
+    // one -- nearly all of them -- is copied whole.
+    std::unordered_set<TileKey, TileKeyHash> odd;
+    auto tile_of = [](uint32_t id) {
+        int i = 0, j = 0;
+        worldgen::tree_cell(id, i, j);
+        TileKey k;
+        k.x = int(std::floor(float(i) / float(kTreeTileCells)));
+        k.z = int(std::floor(float(j) / float(kTreeTileCells)));
+        return k;
+    };
+    for (uint32_t id : felled_) odd.insert(tile_of(id));
+    for (const auto& b : bases_) odd.insert(tile_of(b.first));
     for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
         const std::vector<worldgen::TreeInstance>& ts = it->second.trees;
         const std::vector<float>& sl = it->second.slope;
+        const std::vector<float>& ro = it->second.rot;
+        if (!odd.count(it->first)) {
+            standing_.insert(standing_.end(), ts.begin(), ts.end());
+            standing_slope_.insert(standing_slope_.end(), sl.begin(), sl.end());
+            standing_rot_.insert(standing_rot_.end(), ro.begin(), ro.end());
+            continue;
+        }
         for (size_t i = 0; i < ts.size(); ++i) {
             if (felled_.count(ts[i].id)) continue;
             standing_.push_back(ts[i]);
@@ -196,6 +220,7 @@ void TreeField::rebuild() {
             }
             standing_slope_.push_back(gx);
             standing_slope_.push_back(gz);
+            standing_rot_.insert(standing_rot_.end(), &ro[4 * i], &ro[4 * i] + 4);
         }
     }
     bases_dirty_ = false;

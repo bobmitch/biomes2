@@ -104,6 +104,13 @@ public:
     // per entry of standing(), in the same order; zero for a tree that has
     // settled into dug ground, where the generated slope says nothing.
     const std::vector<float>& standing_slope() const { return standing_slope_; }
+    // The rotation each is drawn with (tree_standing_rotation), four floats per
+    // entry, the same order: six sines a tree, worked out once on the worker
+    // rather than for every tree in the world each time a tile lands.
+    const std::vector<float>& standing_rot() const { return standing_rot_; }
+    // The trees of the tiles that have landed since the last clear_fresh().
+    const std::vector<worldgen::TreeInstance>& fresh() const { return fresh_; }
+    void clear_fresh() { fresh_.clear(); }
     // The same for one tree, worked out now (a stump when it is cut or loaded).
     void ground_slope(uint32_t id, float x, float z, float out[2]) const;
     unsigned long long version() const { return version_; }
@@ -144,6 +151,7 @@ private:
     struct Tile {
         std::vector<worldgen::TreeInstance> trees;
         std::vector<float> slope;   // two per tree: dh/dx, dh/dz
+        std::vector<float> rot;     // four per tree
     };
 
     void worker();
@@ -155,7 +163,8 @@ private:
     std::unordered_map<uint32_t, float> bases_;
     bool bases_dirty_ = false;
     std::vector<worldgen::TreeInstance> standing_;
-    std::vector<float> standing_slope_;
+    std::vector<float> standing_slope_, standing_rot_;
+    std::vector<worldgen::TreeInstance> fresh_;
     unsigned long long version_ = 0;
     bool dirty_ = false;
     bool settled_ = false;

@@ -103,8 +103,12 @@ public:
               std::string& error);
     void shutdown();
 
-    // The whole instance list. Copied; uploaded lazily per frame in flight.
-    void set_instances(const std::vector<TreeGpuInstance>& inst);
+    // The instance list, edited IN PLACE by its one owner (Renderer's
+    // update_trees), who then says which part moved. Uploaded lazily per
+    // frame in flight, and only the part that frame's buffer has not seen: at
+    // a 2 km draw distance the whole list is 15 MB, and a falling tree is one.
+    std::vector<TreeGpuInstance>& edit_instances() { return cpu_instances_; }
+    void instances_changed(size_t first, size_t count);
 
     // Culls and draws. Render target, depth, viewport and scissor must
     // already be bound; leaves the graphics root signature changed.
@@ -252,7 +256,7 @@ private:
     ComPtr<ID3D12Resource> visible_, counters_, args_, stats_;
     ComPtr<ID3D12Resource> inst_up_[2];
     void* inst_cpu_[2] = {};
-    unsigned long long inst_version_[2] = {0, 0};
+    std::vector<std::pair<size_t, size_t> > inst_dirty_[2];   // [first, last) runs each frame's buffer has yet to be sent
     ComPtr<ID3D12Resource> frame_cb_[2];
     void* frame_cb_cpu_[2] = {};
     ComPtr<ID3D12Resource> atlas_albedo_, atlas_normal_;

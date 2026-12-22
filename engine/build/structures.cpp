@@ -562,6 +562,20 @@ bool Structures::any_in_box(const float lo[3], const float hi[3]) const {
     int c0[3], c1[3];
     cell_of(lo, c0);
     cell_of(hi, c1);
+    // The built cells when they are fewer than the box's. Callers ask about a
+    // whole COLUMN -- a box 200 km tall -- which was 25,000 lookups a call: the
+    // undergrowth asks once a plant, and a tile of them landing near a hut
+    // held a frame for half a second.
+    if (double(c1[0] - c0[0] + 1) * double(c1[1] - c0[1] + 1) * double(c1[2] - c0[2] + 1) > double(cells_.size())) {
+        auto un = [](uint64_t v) { return int(v) >= (1 << 20) ? int(v) - (1 << 21) : int(v); };
+        for (std::unordered_map<uint64_t, Cell>::const_iterator it = cells_.begin(); it != cells_.end(); ++it) {
+            const int c[3] = {un((it->first >> 42) & 0x1FFFFF), un((it->first >> 21) & 0x1FFFFF), un(it->first & 0x1FFFFF)};
+            bool in = !it->second.ids.empty();
+            for (int k = 0; k < 3; ++k) in = in && c[k] >= c0[k] && c[k] <= c1[k];
+            if (in) return true;
+        }
+        return false;
+    }
     for (int z = c0[2]; z <= c1[2]; ++z)
         for (int y = c0[1]; y <= c1[1]; ++y)
             for (int x = c0[0]; x <= c1[0]; ++x) {

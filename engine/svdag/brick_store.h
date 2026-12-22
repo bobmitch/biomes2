@@ -22,6 +22,8 @@
 #include <functional>
 #include <cstdint>
 #include <string>
+#include <cmath>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
@@ -159,6 +161,11 @@ public:
     // -- if any. What grass and trees ask: has the ground here been touched,
     // and how high up. Derived (not saved), rebuilt on load.
     bool column_top(int sx, int sz, float& out_top) const;
+    // Whether any edited column lies in the 64 m square holding (x, z): the
+    // cheap question before column_top is asked of every tree in a tile.
+    bool edited_near(float x, float z) const {
+        return !column_tiles_.empty() && column_tiles_.count(tile_key(int(std::floor(x / 64.0f)), int(std::floor(z / 64.0f)))) != 0;
+    }
     // Bumped by every edit and every load: "has anything changed since".
     uint64_t generation() const { return generation_; }
 
@@ -171,7 +178,9 @@ private:
     void mark_column(int vx, int vy, int vz);
 
     std::unordered_map<BrickKey, Brick, BrickKeyHash> bricks_;
+    static uint64_t tile_key(int x, int z) { return (uint64_t(uint32_t(x)) << 32) | uint64_t(uint32_t(z)); }
     std::unordered_map<uint64_t, float> column_top_;
+    std::unordered_set<uint64_t> column_tiles_;   // the 64 m squares column_top_ has anything in
     uint64_t generation_ = 0;
     std::vector<BrickKey> dirty_;
 };

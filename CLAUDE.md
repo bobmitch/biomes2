@@ -1805,6 +1805,15 @@ timed until it is open.
   markup twice a second put the UI's draw at 2.2 ms a frame with a 35 ms
   hitch at every refresh. Its rows are built once per mode now and only
   text and widths that changed are touched (the HUD's rule): 0.7 ms.
+- **Streaming is timed part by part** ("streaming: rocks", "tree tiles",
+  "mushrooms, forage", "bushes, ferns, flowers", "trees on dug ground", "the
+  trees' draw list"). `BIOMES_FRAME_LOG=<path>` works with `--flight` too: a
+  line a frame, every CPU section over 0.05 ms. **To place a hitch, fly a COPY
+  of the player's save**: a folder of its files plus a `snapshot.txt` holding
+  `args: --seed N --cam ...`, then `--snapshot <dir> --flight 20 --settle
+  --flight-from x y z --flight-speed 10 --flight-straight <yaw>` with their
+  own settings (`build/settings.lua`: 2 km of trees here). Without
+  `--flight-straight` a slow flight circles and streams nothing.
 - **What it found on a real save** (bob1, 4K, vsync, dense birch wood):
   GPU-bound, the CPU working ~3 ms. By the hut at night the GPU frame was
   19.2 ms and the game sat at **exactly 30.0 fps** -- see "THREE BACK
@@ -2471,6 +2480,20 @@ hemi-octahedral views, premultiplied, mip-chained on the CPU (~180 ms).
 Trees use the terrain's sun, sky term and fog. The draw-distance slider is
 `-`/`=` (100-2000 m, default 500); terrain is unaffected. Cost, uncapped:
 ~0.4 ms a frame at spawn, ~0.6 ms over the densest forest.
+
+**The instance list is edited in place, and only what moved is sent**
+(2026-12-22). At a 2 km draw distance it is 15 MB, and it was rebuilt, copied
+twice and uploaded whole each time a tile landed (9-12 ms, most of it six
+sines a tree for a rotation that never changes) and EVERY FRAME a felled
+thing moved. Now rotations come from the tile's worker (`standing_rot`), what
+felling owns has a block of its own at the front (`tree_extra_room_`, its empty
+places a tree 10,000 km off), so a rolling log rewrites 256 entries, and
+`instances_changed` names the run each frame's buffer has yet to get: 2 ms
+when a tile lands. The dug-ground checks ask only the trees that have just
+landed, or after a dig only the 64 m squares with an edit
+(`BrickStore::edited_near`), and a rock found to stand is not asked again at
+that edit generation. **Tree shadows dither by the TREE's own hash**, not its
+place in the list, which re-rolled every shadow in the wood as a tile landed.
 
 **The instance list has a CAP and a cap cuts its END** (`TreeRenderer::
 kInstanceCap`, 262,144 since 2026-12-18). A felled tree, its stump, its

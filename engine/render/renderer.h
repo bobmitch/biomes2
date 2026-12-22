@@ -15,6 +15,7 @@
 #include <functional>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "engine/render/fsr.h"
 #include "engine/meshing/chunk_mesher.h"
@@ -1617,7 +1618,7 @@ private:
     bool capture_overlay_ = false;
     CanopyMap canopy_;
     bool canopy_on_ = true, canopy_built_ = false;
-    unsigned long long tree_list_version_ = 0;   // bumped whenever tree_all_ is rebuilt
+    unsigned long long tree_list_version_ = 0;   // bumped whenever the standing trees change
     size_t tree_standing_count_ = 0, tree_extras_drawn_ = 0;   // the last list's two parts (shot report)
 public:
     // The tree list as last handed to the tree renderer: standing trees,
@@ -1875,7 +1876,7 @@ private:
     FoliageSettings  foliage_settings_;
     bool foliage_on_ = true;
     std::vector<TreeGpuInstance> tree_extras_;
-    std::vector<TreeGpuInstance> tree_all_;
+    size_t tree_extra_room_ = 0;   // the list's front block, for what felling owns
     // Motion vectors: each felled thing's position and rotation at the last
     // rebuild (update_tree_list), and whether any moved then.
     std::unordered_map<uint64_t, std::array<float, 7>> tree_extra_prev_;
@@ -1886,6 +1887,7 @@ private:
         float orig = 0.0f;     // the generated base
         float target = 0.0f;   // the ground under the trunk now
         float y = 0.0f, v = 0.0f;
+        float x = 0.0f, z = 0.0f;
         uint64_t gen = 0;      // the edit generation `target` was found for
     };
     std::unordered_map<uint32_t, TreeSink> tree_sink_;
@@ -1898,6 +1900,7 @@ private:
         uint64_t gen = 0;
     };
     std::unordered_map<uint64_t, RockSink> rock_sink_;
+    std::unordered_set<uint64_t> rock_still_;   // asked at rock_gen_seen_, and standing
     uint64_t rock_gen_seen_ = ~0ull;
     unsigned long long rock_field_seen_ = ~0ull;
     bool tree_dirty_ = true;
