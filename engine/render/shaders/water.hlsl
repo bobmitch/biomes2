@@ -82,6 +82,11 @@ cbuffer WaterConstants : register(b0) {
     float4 wake_r;        // ... bubbles (the milky lane), caustics
     float4 wake_f;        // the FINE wakes (phase 3): the window's middle x, z, 1 / extent; w on
     float4 far_w;         // the FAR wakes' texture (phase 5): corner x, z, 1 / extent; w on
+    // THE SHIPS the sea stays out of (Renderer::HullMask, build::HolkasLines).
+    float4 hull_qi[4];    // the inverse of each hull's rotation
+    float4 hull_p[4];     // its position; w 1 if the slot holds a hull
+    float4 hull_l[4];     // half beam, draft, freeboard
+    float4 hull_z[4];     // z of the stern and of the bow
 };
 
 // The lit scene and its depth as the composite left them -- copies, because
@@ -508,6 +513,43 @@ float3 sky_reflection(float3 R) {
     return (sky_view_at(R) * hf.a + hf.rgb) * m.a + m.rgb;
 }
 
+// IS THIS POINT OF THE SEA INSIDE A SHIP? Its hull's lines -- the plan at
+// the sheer, the keel, the sheer, the section -- are HolkasLines'
+// (engine/build/piece_table.cpp), and they are written twice: KEEP THEM IN
+// STEP. A point inside the planking, below the sheer, is the hold: the sea
+// is not drawn there, so a wave higher than the floorboards is not seen
+// washing over them (the hull's own planking is what keeps it out). With a
+// `margin`, a point within that of the hull: the sea's contact foam is not
+// laid over a ship's own bottom, which is not a beach.
+bool in_hull(float3 w, float margin) {
+    [unroll] for (int h = 0; h < 4; ++h) {
+        if (hull_p[h].w < 0.5f) continue;
+        const float4 q = hull_qi[h];
+        const float3 r = w - hull_p[h].xyz;
+        const float3 t = 2.0f * cross(q.xyz, r);
+        const float3 m = r + q.w * t + cross(q.xyz, t);
+        const float zs = hull_z[h].x, zb = hull_z[h].y;
+        if (m.z <= zs - margin || m.z >= zb + margin) continue;
+        const float s = clamp(m.z >= 0.0f ? m.z / zb : -m.z / zs, -1.0f, 1.0f);
+        const float a = abs(s);
+        const float B2 = hull_l[h].x;
+        const float hb = B2 * pow(max(0.0f, 1.0f - pow(a, s >= 0.0f ? 2.4f : 2.0f)), 0.55f);
+        const float keel = hull_l[h].y * (1.0f - 0.92f * pow(a, s >= 0.0f ? 3.0f : 2.6f));
+        const float sheer = hull_l[h].z + (s >= 0.0f ? 0.42f : 0.62f) * (B2 / 1.5f) * s * s;
+        // Up to TWO METRES over her rail, not just to it: a crest running past
+        // her in a gale is not drawn over her deck (KEEP IN STEP with
+        // Rafts::in_hold's kHoldOverRail).
+        if (m.y < -keel - margin || m.y > sheer + 2.0f + margin) continue;
+        const float tt = saturate((m.y + keel) / max(0.05f, sheer + keel));
+        const float qq = 1.0f - tt / 0.62f;
+        const float round = tt < 0.62f ? 0.97f * sqrt(max(0.0f, 1.0f - qq * qq)) : 0.97f + 0.03f * (tt - 0.62f) / 0.38f;
+        const float vee = pow(tt, 0.75f);
+        const float full = 1.0f - pow(a, 2.2f);
+        if (abs(m.x) < hb * (vee + (round - vee) * full) + margin) return true;
+    }
+    return false;
+}
+
 float4 water_colour(VSOut i) {
     // Where water is, is the depth test's: the sheet lies at sea level
     // everywhere and terrain over sea level hides it. What a pixel still needs
@@ -808,7 +850,7 @@ float4 water_colour(VSOut i) {
     const float sea_w = saturate(i.gen + 1.0f) * (1.0f - dug);
     const float rough_w = sea_w * saturate(2.0f * sea_state);
     const float contact = 0.7f * (1.0f - smoothstep(0.1f, 0.3f + 0.5f * rough_w, thick)) *
-                          (1.0f - smoothstep(2.0f, 6.0f, under0));
+                          (1.0f - smoothstep(2.0f, 6.0f, under0)) * (in_hull(gp, 0.2f) ? 0.0f : 1.0f);
     const float surf = lerp(0.15f, 1.0f, sea_w * saturate(0.35f + 2.0f * sea_state));
     // Whitecaps where the surface FOLDS: the Jacobian of the trains' throw
     // (ww_surface_with) and the ripples' (ocean_fft.hlsl) together, 1 on
@@ -1014,6 +1056,7 @@ struct WaterOut {
     float2 motion : SV_Target1;
 };
 WaterOut ps_main(VSOut i) {
+    if (in_hull(i.world, 0.0f)) discard;
     WaterOut o;
     o.colour = water_colour(i);
     o.motion = float2(16384.0f, 0.0f);   // scene_out.hlsli's kMotionStatic

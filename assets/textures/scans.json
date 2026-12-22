@@ -159,6 +159,30 @@
       "use": "a raft's leather sail (ADR-023)",
       "sha256": "0cdd772843bcaefb15fcec99b49c8d6436ab2f1535f39bf3a00ae65bc1e2aa06"
     },
+    "Planks023A": {
+      "tile_m": 2.0,
+      "depth_m": 0.012,
+      "use": "the holkas's hull planking, tarred dark (its strakes run fore and aft)",
+      "sha256": "0d3e5649dcfd41239c9d34c3214c410faec32175d7d77e7de53fba450e33f669"
+    },
+    "Planks039": {
+      "tile_m": 0.9,
+      "depth_m": 0.01,
+      "use": "the holkas's deck and hold floorboards",
+      "sha256": "233def6e21fb12b28abd0c518a6598c039ace8002534eb359606977d3321b9d1"
+    },
+    "Fabric001": {
+      "tile_m": 0.6,
+      "depth_m": 0.003,
+      "use": "the holkas's linen sail",
+      "sha256": "cea13f8f2b44ba8a9d4bced83d26ab344e39502dba24b0b4025b7bd3a180a4c2"
+    },
+    "Clay002": {
+      "tile_m": 0.8,
+      "depth_m": 0.004,
+      "use": "the holkas's amphorae: unglazed terracotta",
+      "sha256": "aa29a541b39ef8304a65a96ab9bbcdd44e23bcdf3822979ca1d5ec895bb0809f"
+    },
     "Rope001": {
       "tile_m": 0.25,
       "depth_m": 0.006,

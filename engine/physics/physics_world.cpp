@@ -1503,7 +1503,9 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
         const float was_sub = submerged_;
         sea_here_ = false;
         submerged_ = 0.0f;
-        if (sea_.on && column_height_) {
+        // In a ship's hold the sea is outside the planking.
+        const bool in_hold = dry_fn_ && dry_fn_(fx, fy + 0.1f, fz);
+        if (sea_.on && column_height_ && !in_hold) {
             // One rule everywhere (water_wave.h ww_sea_at): the water's
             // surface over the feet is sea level plus the deep sea's waves
             // weighted by the generated column's depth (none on land, so an

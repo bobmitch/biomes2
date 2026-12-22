@@ -251,6 +251,12 @@
      "description": "Logs roped together under a leather sail, for one. Built in the water near a workbench. W and S set the sail, A and D the tiller.",
      "cost": [{"item": "wood", "count": 50}, {"item": "leather", "count": 12}, {"item": "wool", "count": 6}]},
 
+    {"id": "holkas", "name": "Holkas", "piece": "holkas",
+     "station": "workbench", "category": "building/vessels",
+     "_temporary": "A STAND-IN COST, for testing her physics and the waves: one wood. Her real recipe wants materials the game does not have yet (planking, pitch, linen, bronze) and is decided later -- then replace the cost and drop this key.",
+     "description": "A Greek merchantman of ten metres: a planked hull, a hold of amphorae, a linen square sail. Built in the water near a workbench. W and S set the sail or the oars, A and D the steering oars.",
+     "cost": [{"item": "wood", "count": 1}]},
+
     {"id": "satyr_offering", "name": "Wine-and-horn offering", "item": "satyr_offering",
      "station": "workbench", "category": "offerings",
      "_temporary": "ADR-015 phase 6: its real cost is horn x4, satyr hoof x2 and honey x2 (game/data/drafts), and nothing provides any of the three yet. This stands in until hunting does -- then replace the cost and drop this key.",

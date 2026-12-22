@@ -975,7 +975,51 @@ SceneOut build_pixel(VSOut i) {
         float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
-        if (i.mat > 7.5f) {
+        if (i.mat > 10.5f) {
+            // A SHIP (build_holkas, piece_table.cpp): its planking (11), its
+            // deck (12), its amphorae (13), its linen sail (14) and its paint
+            // (15 white, 16 dark, 17 ochre) -- each a photographed CC0 scan
+            // read by its EXPLICIT uv, as a raft's parts are: the planking
+            // the detail row's first, the deck and the clay the third row's
+            // (row + 2), the linen the row's own second. Paint is laid over
+            // the planking scan: the wood's seams and relief show through it
+            // and its colour is the paint's. Without the packs, flat colours
+            // near each scan's own.
+            const float m = i.mat;
+            const bool paint = m > 14.5f;
+            falb = m < 11.5f ? float3(0.055f, 0.042f, 0.034f)
+                 : m < 12.5f ? float3(0.40f, 0.29f, 0.17f)
+                 : m < 13.5f ? float3(0.48f, 0.21f, 0.11f)
+                 : m < 14.5f ? float3(0.70f, 0.66f, 0.56f)
+                 : m < 15.5f ? float3(0.78f, 0.76f, 0.68f)
+                 : m < 16.5f ? float3(0.025f, 0.025f, 0.03f)
+                 :             float3(0.24f, 0.085f, 0.045f);
+            frough = m < 11.5f ? 0.55f : (m < 12.5f ? 0.8f : (m < 13.5f ? 0.7f : (m < 14.5f ? 0.9f : 0.6f)));
+            if (i.mode < -0.5f) {
+                const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+                const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                float row = -i.mode;                 // the planking: the detail row
+                bool second = false;
+                if (m > 11.5f && m < 13.5f) { row = -i.mode + 1.0f; second = m > 12.5f; }
+                else if (m > 13.5f && m < 14.5f) { row = -i.mode - 1.0f; second = true; }
+                float3 salb = falb, rn;
+                float srough = frough, sao = 1.0f;
+                if (uv_scan(row, second, i.uv, 1.0f, duvx, duvy, nl, dlx, dly, salb, srough, rn, sao)) {
+                    fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, false);
+                    fao = sao;
+                    if (paint) {
+                        // The paint keeps its colour; the boards under it give
+                        // it their seams (the occlusion) and a little of their
+                        // grain, and it is smoother than the tarred wood.
+                        falb *= 0.78f + 0.22f * sao;
+                        frough = lerp(srough, 0.55f, 0.6f);
+                    } else {
+                        falb = salb;
+                        frough = srough;
+                    }
+                }
+            }
+        } else if (i.mat > 7.5f) {
             // A SPIT'S MEAT (ADR-017 decision 6): slot mat - 8, its state
             // a byte of the instance's emit (build_renderer.cpp): 0 empty,
             // 1..201 raw to done, 201..255 done to burnt.

@@ -6931,11 +6931,12 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   placed), and `lo`/`hi` -- what the draw culls on -- are the whole raft.
 - **Its physics is its own** (the hull's Jolt body is only kinematic):
   PILOTED SHE GOES WHERE SHE POINTS (a keel: her way is turned with her bow);
-  the sail is a WING braced to its best trim against the APPARENT wind
-  (`Rafts::sail_trim`: lift to `lift_max` at `stall_deg`, drag to `drag_flat`
-  square to the wind, the yard no closer than `brace_deg` to the centreline)
-  -- so a reach is fastest and nothing drives within ~50 degrees of the true
-  wind -- plus windage, the rudder sculled and drag, in substeps of 1/60 s;
+  her SPEED is the vessel's SPEED MAP (below) and her forces only say how
+  she gets there; the sail as a WING braced against the APPARENT wind
+  (`Rafts::sail_trim`: lift to `lift_max` at `stall_deg`, drag to `drag_flat`,
+  the yard no closer than `brace_deg` to the centreline) now only braces the
+  yard and fills the cloth; plus windage (when the sail is not driving),
+  the oars and drag, in substeps of 1/60 s;
   heave, pitch and roll are springs to the plane fitted to `ww_sea_at` at
   five points, the tilt CLAMPED (that is "never capsizes"). The wind is the
   weather's mean times `wind_gust_at` there. An EMPTY raft holds its place
@@ -6975,14 +6976,27 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   Space stands up on the deck. **STARBOARD IS MODEL -X** (the view is
   right-handed). `--shot ... --put raft x z yaw --raft-board [rung] --ui
   "map.update(true)"` photographs the panel.
-- **HULL SPEED** (2026-12-20, played: "unrealistically fast" in the top
-  gale): speed had followed the wind in proportion (the sail's push and the
-  drag both go as a speed squared), 3.7 m/s across a 6 m/s wind and ~15 in
-  24. Past `hull_fr` x sqrt(g L) (2.44 m/s for the 3 m raft) a displacement
-  hull climbs its own bow wave, and `wave_drag` x (v / hull speed)^8 is
-  added (`Rafts::wave_drag`, in the step and `steady_speed` alike): on the
-  beam 3.4 m/s in 6, 4.6 in 12, 5.6 in 24. A longer, finer hull later is a
-  higher `hull_fr`.
+- **THE SPEED MAP** (2026-12-21; `Rafts::sail_target`, `resistance`;
+  supersedes the HULL SPEED cap of 2026-12-20). The speeds are DESIGNED, not
+  solved: a sail's real push goes as the wind squared, so in light air the
+  oars beat it, and no tuning of forces made a sail always worth setting. A
+  vessel's row names `sail_min_speed` (full sail, best point of sail, the
+  weather's lightest air `wind_min`) and `sail_max_speed` (a full gale,
+  `wind_max`), rising as the wind's share of that range ^ `wind_curve` (0.5:
+  a breeze is worth most of a gale); the POINT OF SAIL scales it by the TRUE
+  wind's angle off the bow -- nothing inside `no_go_deg`, `sail_floor` of
+  the best at that edge, the best at `best_deg`, `run_share` of the way up
+  from the floor dead before the wind; a sail level takes `share_floor` +
+  (1 - share_floor) x its share; the oars make `paddle_speed` and
+  `paddle_back_speed`. The FORCE is her own resistance at that speed
+  (drag_fwd v|v| + drag_lin v + wave_drag), so mass and drag set how fast
+  she gathers way and carries it, and the steady speed is the number. The
+  loader REFUSES a row whose full sail at the no-go edge in the lightest air
+  (sail_min_speed x sail_floor) is slower than its oars: outside the no-go
+  zone, a sail always beats paddling. `steady_speed` (the gauge's ring) is
+  the map, or the windage drift in the no-go zone. `Rafts::set_wind_range`
+  takes the weather's range (`raft_frame`). The force-model keys
+  `sail_force`, `paddle_n`, `paddle_back_n` are gone (refused as unknown).
 - **WEIGHT ON THE DECK** (2026-12-20): someone standing on it (or the pilot
   at the seat) is a LOAD (`Rafts::load`): the hull floats lower by their
   mass over the waterplane and leans by its moment over the waterplane's
@@ -6996,10 +7010,187 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   kinematic, and the raft's own springs are its dynamics.
 - **The sailing trials take the MEAN wind**: across the gust field's cells a
   40 s run measured the gusts (full sail read slower than half).
-- **Measured** at 6 m/s, full sail: astern 2.80, quarter 3.31, beam 3.70,
-  60 degrees off 1.53, 45 off and dead ahead nothing; reefed / half running
-  2.00 / 2.50; paddle 1.49 and -1.00; a 210 m strait from seed 0's spawn
-  crossed in about 80 s and stepped off dry. gaps.md has what is open.
+- **Measured** (the speed map, `--raft-test`) at 6 m/s, full sail: astern
+  2.29, quarter 2.46, beam 2.32, 60 degrees off 2.02, 45 off and dead ahead
+  drifting back; reefed / half / full running 1.37 / 1.83 / 2.29; on the beam
+  2.53 in 12 and 2.81 in 24; the oars 1.50 and -1.00; a 210 m strait from
+  seed 0's spawn crossed in 85 s. `ram_damage` went 40 -> 80 with the slower
+  top speed (about the same harm at full tilt). gaps.md has what is open.
+
+### The holkas: a ship on the vessel layer
+
+`pieces.json` `holkas`, shape kind `holkas`; built 2026-12-20, played
+2026-12-21. A Greek merchantman of ten metres by three (shape `h` the length
+overall, `w` the beam) on the RAFT'S machinery (`engine/build/raft.h`): a
+`PieceKind::Raft` to everything that asks "is this a vessel", told apart by
+`VesselDef::form` (`VesselForm::Holkas`). Recipe: ONE WOOD at a workbench, a
+stand-in for testing (recipes.json's `_temporary`). `--ship-test` is the
+guard (31 checks, seed 0); docs/gaps.md has what is open.
+
+- **One description of the hull**, `HolkasLines` (piece_table.h/.cpp): the
+  plan at the sheer, the sheer, the keel and the section by station `s`
+  (-1 sternpost .. 1 stem) and girth `t` (0 keel .. 1 sheer), every length a
+  share of the row's numbers. The mesh, the colliders, the ramming points
+  (`vessel_points` in raft.cpp: drawn in to the waterline's breadth and as
+  deep as the keel there), the boarding box, the dry hold and the sea's mask
+  all read it. **The water shader holds a second copy** (`in_hull`,
+  water.hlsl): keep them in step.
+- **Modelled** (`build_holkas`, ~36k triangles; the rig apart, as the
+  raft's, braced about the mast at `mast_z`): two skins of planking per
+  side, the upper strakes painted ochre OUTSIDE only, a keel, a raking stem,
+  a sternpost curling up and forward, two wales, a capping rail, beam ends
+  through the sides, hold floorboards and half-decks fore and aft, the mast
+  with partners, forestay, backstays and shrouds with deadeyes, two quarter
+  rudders with blades and tillers, four oars along the rails, a wooden
+  anchor with a stock and a coil of rope on the foredeck, ~40 amphorae in two
+  rows a side (lathe-turned, with handles) and a painted eye at each bow.
+  The rig: a drooping two-spar yard, a linen sail with brails and bands (a
+  Greek sail's grid), a bolt rope, halyard, lifts, sheets and braces. New
+  helpers: `add_tube_path` (a parallel-transported tube along a path),
+  `smooth_path`, `add_bar`, `add_lathe`, `add_amphora`, `add_hull_paint`.
+- **Every surface is a CC0 scan by explicit uv** (build.hlsl's `mat > 10.5`
+  branch): the hull Planks023A (strakes along the length, v = girth fraction
+  times the girth amidships, so they taper to the ends), the deck Planks039,
+  the cargo Clay002, the sail Fabric001, with the raft's Wood059 and
+  Rope001; paint (15 white, 16 dark, 17 ochre) is laid over the planking
+  scan's relief. A ship claims a THIRD scan row (row + 2: its `deck` and
+  `cargo` roles; `PieceDef::scan_extra`), all three rows or none.
+- **The sea stays out of her hold, two ways**: the water shader discards any
+  pixel inside a hull (`Renderer::set_hull_masks`, up to four, nearest the
+  camera, from `raft_frame`; `WaterConstants` grew to 1040 bytes and its CB
+  is sized from the struct), and keeps its contact foam off her bottom; and
+  physics asks `Rafts::in_hold` (`PhysicsWorld::set_dry_fn`), so a body on
+  her floorboards in a swell higher than they are is dry, not wading.
+- **She is stood IN, not on**: `PieceDef::vessel_boxes` -- the hold floor and
+  the half-decks in lengths that follow her narrowing, 24 lengths of
+  bulwark up to the sheer round her curve, the cargo's rows and the mast --
+  each a kinematic box (`g_raft_body` holds a list per vessel). **A ship's
+  boxes are PUT at her pose with no velocity** (`move_kinematic` with dt 0):
+  the character is stepped against them before the physics system
+  integrates them, so moved by a velocity they lag a frame (6 cm at her
+  pace, jamming every corner) and a riser running away at her speed is never
+  met, so no step-up onto a deck. A body on her deck is carried with her
+  WHOLE pose, pitch and roll included (`raft_frame`). The cargo leaves the
+  sides of the mast clear: the gangway beside it was narrower than a body.
+- **Measured** (`--ship-test`, the speed map: oars 3.0, full sail 5.0 m/s in
+  the lightest air to 9.0 in a full gale): 6 m/s of wind, full sail, 6.15
+  m/s on the beam, 6.93 broad reaching, 5.96 running, 4.64 sixty degrees off,
+  drifting at forty; reefed 3.67, half 4.92 -- each to the hundredth of
+  `steady_speed`; the oars 2.99 / -1.49; full helm 0.24 rad/s. Her drag
+  (drag_fwd 160, drag_lin 500, wave_drag 0) is FEEL: ~3 s to settle under
+  sail, ~7 s at the oars. In a storm beside a raft she pitches 5.6 and rolls
+  8.3 degrees rms against its 6.5 and 10.0 (clamp 16), 0.38 m off the water
+  on average (heave 0.7 Hz and tilt 0.5 Hz springs: at 0.45 / 0.32 she was
+  0.63 m off it and sat in the crests of a gale). Under way at 3.8 m/s in a 1 m swell a body
+  stands up on her stern deck, walks her length past the mast onto the
+  foredeck, is held by the bulwark, and is never wet. Stills:
+  `build/ship_sailing.bmp`, `ship_storm.bmp`, `ship_deck.bmp`,
+  `ship_foredeck.bmp`; `--shot ... --put holkas x z yaw [--raft-board 4]`.
+- **Her WAKE is a chain, not the raft's ellipse** (`wake_sources_frame`):
+  six sources down her waterline, each as wide as she is at the water there
+  and pressing `vessel.wake_pressure` (0.45) x her keel's depth there; the
+  aftmost stirs `wake_stir` (0.4) of the white water, the middle lays the
+  far wake's track. The raft's one ellipse at the wakes' `hull_pressure`
+  (1.6 x her metre of draft) dug a 2.4 m hole under her at 5.4 m/s and threw
+  a 0.84 m crest 8 m aft of her middle -- a wall of water under her tail, no
+  bow wave -- and her trim, sampled 5 m fore and aft (past her posts), sat on
+  it. Now 0.7 m and 0.28 m, a V of diverging waves off her bow and quarters,
+  and she samples her trim at 0.8 of her waterline's ends: at 1.4x her hull
+  speed she squats bow up 5 degrees, as a heavy hull driven that hard does.
+  **Remeasured at the speed map's speeds** (`--ship-test` H, a sweep: the
+  oars, light air, a breeze, 16 m/s on the quarter, a full gale, and the
+  raft in a gale): the crest astern holds at 0.15 m at the oars and ~0.3 m
+  from 5.8 to 9.0 m/s (at 9 m/s her transverse wave is ~52 m long: faster
+  makes it longer, not taller), the trough under her 0.63-0.73 m, so
+  `wake_pressure` stays 0.45. What did NOT hold was her TRIM: her own fit
+  read her own wave field and she rode 5.6 degrees bow up; a vessel now rides
+  `wake_ride` of the wakes (`Rafts::set_wake`; the holkas 0.4, a raft 1 --
+  unchanged), and she trims 3.6 at most up to a breeze. `BIOMES_SHIP_WAKE_ONLY=1`
+  runs that section alone; stills `build/ship_wake_breeze.bmp`,
+  `ship_wake_quarter.bmp` (the gale), `raft_wake_gale.bmp`. A raft's wake is
+  unchanged (`wake_pressure` absent takes `hull_pressure`; `--wake-test`
+  green).
+- **The sea stays out of the volume up to 2 m over her rail** (water.hlsl
+  `in_hull`, `Rafts::in_hold`'s kHoldOverRail -- in step): in a gale the
+  crests running past her had drawn straight over her deck.
+- **A/B and reuse**: nothing changes for the raft (`--raft-test` all green);
+  ships are piloted, saved (`rafts.txt`), shoved and rammed as rafts are.
+
+### The bow's spray: water thrown when she drives into a wave
+
+`engine/build/bow_spray.{h,cpp}` (`BowSpray`, `g_bow`), `bow_step` / `bow_frame`
+in main.cpp, `engine/particles/spray_cards.{h,cpp}`,
+`shaders/particles_spray.hlsl`; built 2026-12-21. `--ship-test` section I is the
+guard. For every vessel, the raft included.
+
+- **WHEN AND HOW HARD is physical, the look is not.** The forward hull is cut
+  into five stretches a side. Each frame, at a POINT OF THE HULL there, `rise`
+  is how fast the water climbs it (the wave, her plunge and her way into the
+  wave's face in one difference), `impact` the closing speed along the skin's
+  own normal (way x the plan's narrowing + rise x the FLARE), and `power` =
+  rise x impact is what throws the water. No timer anywhere: a calm throws
+  nothing, a bow lifting out throws nothing. Her own wake is left out of the
+  water she meets. `Tuning::power_lo` / `power_hi` (1.2, 12) are where a sheet
+  begins and is whole. The skin also shoulders the water OUTWARD at her way x
+  the narrowing (`BowJet::carry`): without it she sailed over her own spray and
+  it showed inside the hull.
+- **Three particle rows** (`bow_sheet`, `bow_mist`, `bow_drop`), thrown at a
+  RATE while the water climbs, through `Renderer::emit_jet` (`Particles::Jet`: a
+  burst along a line, off something moving, at a speed of its own -- those rows'
+  speeds are SHARES of it). White water is stirred into the wakes beside her.
+- **A sixth draw mode, `spray`** (`PT_MODE_SPRAY`): soft cards of torn water
+  lying ALONG THEIR OWN VELOCITY, in the translucent pass's place and on its
+  root signature but UNSORTED (white water over white water is the same in any
+  order), so the 2,048-entry sort does not cap it. The cards are baked at
+  startup (a membrane, ligaments, beads, drops; `BIOMES_SPRAY_DUMP=1` writes
+  `build/spray_cards.bmp`), and a card COMES APART: a threshold climbs through
+  the baked "how long this water lasts". It writes the reactive mask. Its sky is
+  `fill_light`'s, greyed by cloud as the sea's foam is; the raw one drew the
+  spray blue under an overcast. Its sun is `Renderer::clouds_sunlit`.
+- **`cut: "drop"`** is a cutout speck of WATER: along its flight, no contact
+  shadow or AO. Lit as a chip of wood is, drops flew darker than the spray.
+- **Measured** (90 s runs): a 6 m/s breeze 6 slams a minute past half strength,
+  a storm at 7 m/s 34, lying to in it 0; mean thrown 0.18 / 0.73 / 0.01. Cost at
+  4K with a sheet up: +0.95 ms from the helm, +1.9 at worst (standing behind it),
+  nothing with none in the air.
+- **Knobs**: `vessel.bow_spray` (a row's share; holkas 1, raft 0.6), the tuning
+  panel's Water group ("Bow spray"), `--no-bow-spray`.
+  `BIOMES_SHIP_BOW_ONLY=measure|look|breeze` runs that section alone, each to
+  its own report (`build/ship_test_bow_<part>.txt`) so they can run at once.
+- The particles' request buffer is one a frame in flight now (it was one for
+  both: the brick staging's gotcha).
+
+### A new vessel: what to set
+
+The holkas is the pattern for the vessels to come -- a small sailboat
+between the raft and her, and a longship above her, as fast but bigger.
+
+- **Speeds are the speed map's six numbers** (The raft, "THE SPEED MAP"):
+  `paddle_speed`, `sail_min_speed`, `sail_max_speed`, `sail_floor`, and the
+  shared shape (`no_go_deg` 50, `best_deg` 115, `run_share` 0.6,
+  `wind_curve` 0.5, `share_floor` 0.4). Keep `sail_min_speed x sail_floor
+  >= paddle_speed` (the loader refuses otherwise). A first guess: the
+  sailboat oars 2.2, sail 3.0-5.5, floor 0.75; the longship oars 3.5 (she is
+  rowed), sail 5.0-9.5, floor 0.7.
+- **Feel is mass and drag**: the time to settle on a speed is about
+  mass / (2 drag_fwd v + drag_lin) at that speed; choose drag_fwd and
+  drag_lin for a few seconds under sail and a little longer at the oars;
+  leave `wave_drag` 0 unless she should stiffen at speed.
+- **Riding the sea**: heave_hz ~0.7 and tilt_hz ~0.5 for a 10 m hull
+  (faster for smaller), `max_tilt_deg` her clamp, `wake_ride` the share of
+  the wakes she bobs on (shorter hull, nearer 1).
+- **Her wake**: `wake_pressure` x draft is her head (0.45 for the holkas:
+  a ~0.3 m crest astern at every speed); `wake_stir` her white water. A
+  planked hull presses as a chain down her waterline (`wake_sources_frame`).
+- **Her bow**: `bow_spray` 1 to start; how hard she slams comes out of her lines
+  (narrowing and flare) and her speed. A new form needs its own stretches in
+  `BowSpray::step`.
+- **What is HOLKAS-SPECIFIC today**: the lines (`HolkasLines`), the mesh
+  (`build_holkas`), the colliders (`build_holkas_boxes`), the ramming points,
+  the hold and the sea's mask all read `VesselForm::Holkas`. A new hull is a
+  new form with lines of its own, or the holkas's lines generalised to take
+  their proportions from the row; the water shader's copy of the lines
+  (`in_hull`) must follow.
 
 ### Skills (ADR-019)
 

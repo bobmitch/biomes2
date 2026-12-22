@@ -47,6 +47,7 @@ float draw_code(particles::Draw d) {
         case particles::Draw::Cloud:    return float(PT_MODE_CLOUD);
         case particles::Draw::Flame:    return float(PT_MODE_FLAME);
         case particles::Draw::Glint:    return float(PT_MODE_GLINT);
+        case particles::Draw::Spray:    return float(PT_MODE_SPRAY);
         default:                        return float(PT_MODE_TRANSLUCENT);
     }
 }
@@ -199,9 +200,12 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
         g.extra[0] = k.flutter_on ? k.flutter : 0.0f;
         g.extra[1] = k.emit_radius_m;
         // The cut bits: a cutout kind's shape, a translucent kind's card.
+        // ... and a spray kind's, 0 a sheet and 1 mist.
         g.extra[2] = k.draw == particles::Draw::Translucent
                          ? float(int(k.card))
-                         : (k.cut == particles::Cut::Triangle ? 1.0f : 0.0f);
+                         : k.draw == particles::Draw::Spray
+                         ? (k.card == particles::Card::Mist ? 1.0f : 0.0f)
+                         : float(int(k.cut));   // Cut's order is PT_CUT_*'s
         g.extra[3] = k.light.mode == particles::LightMode::None
                          ? 0.0f
                          : (k.light.mode == particles::LightMode::Group ? 1.0f : 2.0f);
@@ -272,7 +276,9 @@ bool Particles::init(ID3D12Device* device, const particles::ParticleTable& table
 
     if (!make_buffer(device_.Get(), kinds_, gpu.size() * sizeof(KindGpu),
                      D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ) ||
-        !make_buffer(device_.Get(), reqs_buf_, kMaxRequests * sizeof(Req),
+        !make_buffer(device_.Get(), reqs_buf_[0], kMaxRequests * sizeof(Req),
+                     D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ) ||
+        !make_buffer(device_.Get(), reqs_buf_[1], kMaxRequests * sizeof(Req),
                      D3D12_HEAP_TYPE_UPLOAD, false, D3D12_RESOURCE_STATE_GENERIC_READ) ||
         !make_buffer(device_.Get(), pool_, size_t(pool_size_) * sizeof(Readback),
                      D3D12_HEAP_TYPE_DEFAULT, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) ||
@@ -505,8 +511,24 @@ int Particles::emit(int kind, const float pos[3], const float dir[3], float radi
     // HOW BIG, as a share of the row's own size_m: the EMITTER's, as the
     // radius is. A torch's flame is a third of a campfire's.
     r.size = size > 0.0f ? size : 1.0f;
+    r.vel[3] = 1.0f;    // a plain burst: at rest, the row's own speeds
+    r.span[3] = 1.0f;   // ... from a point, for the row's own lives
+    if (k.draw == particles::Draw::Spray) spray_live_s_ = (std::max)(spray_live_s_, k.life_s.hi);
     reqs_.push_back(r);
     return count;
+}
+
+int Particles::emit_jet(int kind, const Jet& j) {
+    if (j.count < 1) return 0;
+    const int n = emit(kind, j.pos, j.dir, j.radius, j.size, j.count);
+    if (n <= 0) return 0;
+    Req& r = reqs_.back();
+    for (int k = 0; k < 3; ++k) { r.vel[k] = j.carry[k]; r.span[k] = j.span[k]; }
+    r.vel[3] = j.speed;
+    r.span[3] = j.life;
+    const particles::ParticleKind& pk = table_.kinds[size_t(kind)];
+    if (pk.draw == particles::Draw::Spray) spray_live_s_ = (std::max)(spray_live_s_, pk.life_s.hi * j.life);
+    return n;
 }
 
 void Particles::packed_words(int kind, unsigned& kind_word, unsigned& colour_word) const {
@@ -518,7 +540,7 @@ void Particles::packed_words(int kind, unsigned& kind_word, unsigned& colour_wor
     kind_word = (unsigned(kind) & PT_KIND_MASK) |
                 ((k.draw == particles::Draw::Translucent
                       ? (unsigned(k.card) & 7u)
-                      : (k.cut == particles::Cut::Triangle ? PT_CUT_TRIANGLE : PT_CUT_DISC))
+                      : unsigned(k.cut))
                  << PT_CUT_SHIFT) |
                 (op << PT_OPACITY_SHIFT) |
                 ((unsigned(draw_code(k.draw) + 0.5f) & PT_MODE_MASK) << PT_MODE_SHIFT);
@@ -554,15 +576,17 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
         trans_live_s_ -= f.dt;
         if (trans_live_s_ < 0.0f) trans_live_s_ = 0.0f;
     }
+    if (spray_live_s_ > 0.0f) spray_live_s_ = (std::max)(0.0f, spray_live_s_ - f.dt);
     if (!ready_) return;
 
     const UINT nreq = UINT(reqs_.size());
+    ID3D12Resource* const reqs_buf = reqs_buf_[f.index % kFrames].Get();
     if (nreq) {
         void* p = nullptr;
         D3D12_RANGE none = {0, 0};
-        if (SUCCEEDED(reqs_buf_->Map(0, &none, &p))) {
+        if (SUCCEEDED(reqs_buf->Map(0, &none, &p))) {
             std::memcpy(p, reqs_.data(), reqs_.size() * sizeof(Req));
-            reqs_buf_->Unmap(0, nullptr);
+            reqs_buf->Unmap(0, nullptr);
         }
     }
 
@@ -625,7 +649,7 @@ void Particles::record(ID3D12GraphicsCommandList* cmd, const Frame& f,
     cmd->SetComputeRootSignature(root_.Get());
     cmd->SetComputeRoot32BitConstants(0, 24, &sim, 0);
     cmd->SetComputeRootShaderResourceView(1, kinds_->GetGPUVirtualAddress());
-    cmd->SetComputeRootShaderResourceView(2, reqs_buf_->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(2, reqs_buf->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(3, pool_->GetGPUVirtualAddress());
     if (world.ptr) cmd->SetComputeRootDescriptorTable(4, world);
     cmd->SetComputeRootUnorderedAccessView(5, cursor_buf_->GetGPUVirtualAddress());
@@ -782,7 +806,7 @@ struct TransConstants {
     // and the sky's mean. Six-way needs a direction to blend by and an
     // intensity to multiply, and phase 1's flat stand-in needed neither.
     float key_dir[3];      float sixway_on;
-    float key_lux[3];      float pad1;
+    float key_lux[3];      float key_open;
     float sky_mean[3];     float emit_n;
     float pad3[4];
     // THE FIRE UNDER THE PLUME (decision 5): xyz and range, then candela.
@@ -799,6 +823,7 @@ static_assert(sizeof(TransConstants) == 304 + kTransEmitters * 32,
 // bigger and an element lying along the ground never reaches full strength.
 const float kTransSoft = 0.5f;
 const char* kTransShader = "engine/particles/shaders/particles_trans.hlsl";
+const char* kSprayShader = "engine/particles/shaders/particles_spray.hlsl";
 const char* kSortShader = "engine/particles/shaders/particles_trans_sort.hlsl";
 // Matches cbuffer SortConstants in particles_trans_sort.hlsl, as ROOT
 // CONSTANTS: eight DWORDs is cheaper than a CBV and there is nothing else
@@ -819,7 +844,7 @@ const float kGroupSigma = 0.9f;
 // THE TRANSLUCENT PASS (docs/adr-013 phase 1), which is a pass and not a
 // pipeline on the terrain's root: it draws after cs_composite, onto the lit
 // scene, with the post chain's textures bound and no DSV at all.
-bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], std::string& error) {
+bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[7], std::string& error) {
     if (!device_) { error = "particles: init_translucent before init"; return false; }
     for (UINT f = 0; f < kFrames; ++f) {
         D3D12_HEAP_PROPERTIES hp = {};
@@ -848,9 +873,10 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
         // t5 is the sort list, a ROOT SRV, so the table's registers are
         // not contiguous: t1..t4 the post chain's, then t6 and t7 the
         // six-way bake's two cards (phase 3).
-        static const UINT kReg[6] = {1, 2, 3, 4, 6, 7};
-        D3D12_DESCRIPTOR_RANGE r[6] = {};
-        for (UINT k = 0; k < 6; ++k) {
+        // ... and t9 the spray cards (spray_cards.h).
+        static const UINT kReg[7] = {1, 2, 3, 4, 6, 7, 9};
+        D3D12_DESCRIPTOR_RANGE r[7] = {};
+        for (UINT k = 0; k < 7; ++k) {
             r[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             r[k].NumDescriptors = 1;
             r[k].BaseShaderRegister = kReg[k];
@@ -865,7 +891,7 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
         p[1].Descriptor.ShaderRegister = 0;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        p[2].DescriptorTable.NumDescriptorRanges = 6;
+        p[2].DescriptorTable.NumDescriptorRanges = 7;
         p[2].DescriptorTable.pDescriptorRanges = r;
         // haze.hlsli's three samplers, as water.hlsl declares them. The
         // third WRAPS IN U because the sky-view table wraps in azimuth.
@@ -1044,13 +1070,34 @@ bool Particles::init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], s
         error = "particles: translucent CreateGraphicsPipelineState failed";
         return false;
     }
+    // THE SPRAY PASS: the same root and blend, its own shaders, and a second
+    // target -- the scene's REACTIVE mask, blended MAX, as the glows do.
+    ComPtr<ID3DBlob> svs, sps;
+    if (!compile_shader(kSprayShader, "vs_spray", "vs_5_1", svs, error) ||
+        !compile_shader(kSprayShader, "ps_spray", "ps_5_1", sps, error))
+        return false;
+    pd.VS = {svs->GetBufferPointer(), svs->GetBufferSize()};
+    pd.PS = {sps->GetBufferPointer(), sps->GetBufferSize()};
+    pd.BlendState.IndependentBlendEnable = TRUE;
+    D3D12_RENDER_TARGET_BLEND_DESC& rb = pd.BlendState.RenderTarget[1];
+    rb.BlendEnable = TRUE;
+    rb.SrcBlend = rb.DestBlend = D3D12_BLEND_ONE;
+    rb.BlendOp = D3D12_BLEND_OP_MAX;
+    rb.SrcBlendAlpha = rb.DestBlendAlpha = D3D12_BLEND_ONE;
+    rb.BlendOpAlpha = D3D12_BLEND_OP_MAX;
+    rb.LogicOp = D3D12_LOGIC_OP_NOOP;
+    rb.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.NumRenderTargets = 2;
+    pd.RTVFormats[1] = scene_targets::kReactive;
+    if (FAILED(device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&spray_pso_)))) {
+        error = "particles: spray CreateGraphicsPipelineState failed";
+        return false;
+    }
     return true;
 }
 
-void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT frame,
-                                        const TransFrame& f, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
-                                        D3D12_GPU_DESCRIPTOR_HANDLE table) {
-    if (!ready_ || !trans_pso_ || !draw_translucent_) return;
+// The frame's constants, which the translucent and the spray pass share.
+void Particles::fill_trans_cb(UINT frame, const TransFrame& f) {
     TransConstants c = {};
     std::memcpy(c.view_proj, f.view_proj, sizeof c.view_proj);
     for (int k = 0; k < 3; ++k) {
@@ -1078,6 +1125,7 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
         c.key_lux[k] = f.key_lux[k];
         c.sky_mean[k] = f.sky_mean[k];
     }
+    c.key_open = f.key_open;
     c.emit_n = float(f.emitters < 0 ? 0 : (f.emitters > kTransEmitters ? kTransEmitters : f.emitters));
     std::memcpy(c.emit_pos, f.emit_pos, sizeof c.emit_pos);
     std::memcpy(c.emit_lux, f.emit_lux, sizeof c.emit_lux);
@@ -1086,6 +1134,44 @@ void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT fra
     c.debug = trans_debug_ ? 1.0f : 0.0f;
     c.haze_on = trans_haze_ ? 1.0f : 0.0f;
     std::memcpy(trans_cb_cpu_[frame % kFrames], &c, sizeof c);
+}
+
+void Particles::record_draw_spray(ID3D12GraphicsCommandList* cmd, UINT frame, const TransFrame& f,
+                                  const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2],
+                                  D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    if (!ready_ || !any_spray()) return;
+    fill_trans_cb(frame, f);
+    pool_for_draw(cmd, true);
+    D3D12_VIEWPORT vp = {};
+    vp.Width = float(f.width);
+    vp.Height = float(f.height);
+    vp.MaxDepth = 1.0f;
+    D3D12_RECT sc = {0, 0, LONG(f.width), LONG(f.height)};
+    cmd->RSSetViewports(1, &vp);
+    cmd->RSSetScissorRects(1, &sc);
+    cmd->OMSetRenderTargets(2, rtvs, FALSE, nullptr);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmd->SetGraphicsRootSignature(trans_root_.Get());
+    cmd->SetGraphicsRootConstantBufferView(0, trans_cb_[frame % kFrames]->GetGPUVirtualAddress());
+    cmd->SetGraphicsRootDescriptorTable(2, table);
+    cmd->SetPipelineState(spray_pso_.Get());
+    // ONLY THE SPRAY KINDS' OWN SLICES, by moving the root SRV to each one's
+    // first slot: a kind's slice is contiguous, and walking the whole pool
+    // for these few hundred cost more than drawing them.
+    for (size_t k = 0; k < table_.kinds.size(); ++k) {
+        if (table_.kinds[k].draw != particles::Draw::Spray) continue;
+        cmd->SetGraphicsRootShaderResourceView(
+            1, pool_->GetGPUVirtualAddress() + UINT64(begin_[k]) * sizeof(Readback));
+        cmd->DrawInstanced(6, UINT(table_.kinds[k].budget), 0, 0);
+    }
+    pool_for_draw(cmd, false);
+}
+
+void Particles::record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT frame,
+                                        const TransFrame& f, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+                                        D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    if (!ready_ || !trans_pso_ || !draw_translucent_) return;
+    fill_trans_cb(frame, f);
 
     pool_for_draw(cmd, true);
 

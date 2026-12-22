@@ -106,8 +106,14 @@ struct WaterConstants {
     float wake_r[4];       // ... bubbles, caustics
     float wake_f[4];       // the FINE wakes (phase 3): the window's middle x, z, 1 / extent; w on
     float far_w[4];        // the FAR wakes' texture (phase 5): corner x, z, 1 / extent; w on
+    // THE SHIPS the sea stays out of (Renderer::HullMask): per hull, its
+    // inverse rotation, its position and whether it is there, and its lines.
+    float hull_qi[4][4];
+    float hull_p[4][4];    // x, y, z, 1 if this slot is a hull
+    float hull_l[4][4];    // half beam, draft, freeboard, unused
+    float hull_z[4][4];    // z of the stern, of the bow, unused, unused
 };
-static_assert(sizeof(WaterConstants) == 784, "WaterConstants must match water.hlsl");
+static_assert(sizeof(WaterConstants) == 784 + 256, "WaterConstants must match water.hlsl");
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -168,7 +174,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // the sea's table, t34 in the terrain's (caustics).
            kWakeFineSrv = kFogOpenUav + 26, kWakeFineUav = kFogOpenUav + 27,
            kFarWakeSrv = kFogOpenUav + 28, kFarWakeUav = kFogOpenUav + 29,   // ADR-026 phase 5
-           kHeapSlots = kFogOpenUav + 30;
+           // [+30] the bow spray's water cards (SprayCards), t9 in the
+           // translucent layer's table.
+           kSprayCardsSrv = kFogOpenUav + 30,
+           kHeapSlots = kFogOpenUav + 31;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -951,7 +960,9 @@ bool Renderer::create_water_pipeline(std::string& error) {
         hp.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd = {};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = 1024;                // CBVs are 256-byte aligned; 560 bytes since the sea moved after the composite
+        // CBVs are 256-byte aligned: WaterConstants rounded up (1040 bytes since
+        // the ships' hull masks).
+        rd.Width = (sizeof(WaterConstants) + 255) & ~size_t(255);
         rd.Height = 1;
         rd.DepthOrArraySize = 1;
         rd.MipLevels = 1;
@@ -3691,6 +3702,12 @@ float Renderer::outdoor_ev100() const {
     return std::log2((std::max)(grey, 1.0e-6f)) + 3.0f;
 }
 
+float Renderer::clouds_sunlit() const {
+    const float cov = clouds_on_ && clouds_.ready() ? clouds_.coverage() : 0.0f;
+    const float sun = 1.0f - (cov - 0.05f) / 0.78f;
+    return sun < 0.0f ? 0.0f : (sun > 1.0f ? 1.0f : sun);
+}
+
 float Renderer::illuminance_at(const float p[3]) const {
     auto lum = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
     const SkyFrame& f = sky_frame_;
@@ -3703,10 +3720,7 @@ float Renderer::illuminance_at(const float p[3]) const {
             // The cloud shadow map's sunlit share by coverage, as the shot
             // report measures it: 0.17 85%, 0.35 70%, 0.56 45%, 0.68 20%,
             // 0.80 2%. A mean, not the shadow at p.
-            const float cov = clouds_on_ && clouds_.ready() ? clouds_.coverage() : 0.0f;
-            float sun = 1.0f - (cov - 0.05f) / 0.78f;
-            sun = sun < 0.0f ? 0.0f : (sun > 1.0f ? 1.0f : sun);
-            lux += key * sun;
+            lux += key * clouds_sunlit();
         }
     }
     // The sky: pi x its mean radiance on a level surface, by the open sky.
@@ -4053,7 +4067,7 @@ bool Renderer::reload_particles(std::string& error) {
 // draw and layer C's ambient fields. Shared by the success and the
 // put-it-back paths above, so the two cannot drift.
 bool Renderer::reload_particle_passes(const particles::ParticleTable& table, std::string& error) {
-    const UINT tslots[6] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1};
+    const UINT tslots[7] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1, kSprayCardsSrv};
     std::string terr;
     if (!particles_.init_translucent(kSceneFormat, tslots, terr)) {
         error = "no translucent pass: " + terr;
@@ -4081,8 +4095,9 @@ bool Renderer::reload_builds(const build::PieceTable* table, std::string& missin
     // already does.
     for (int i = 0; i < table->size() && missing_scan.empty(); ++i) {
         const build::PieceDef& d = (*table)[i];
-        const std::string* names[4] = {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b};
-        for (int k = 0; k < 4; ++k)
+        const std::string* names[6] = {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b,
+                                       &d.scan_extra, &d.scan_extra_b};
+        for (int k = 0; k < 6; ++k)
             if (!names[k]->empty() && !scans_.has(*names[k])) { missing_scan = *names[k]; break; }
     }
     // The extra rows are the piece table's alone, so handing them all back
@@ -4298,7 +4313,20 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                     startup_log().push_back(std::make_pair(std::string(sl), sw_ms));
                 }
             }
-            const UINT tslots[6] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1};
+            // THE SPRAY CARDS, torn water, baked beside it.
+            {
+                std::string serr;
+                if (!spray_cards_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kSprayCardsSrv, serr)) {
+                    startup_log().push_back(std::make_pair(std::string("spray cards: ") + serr, 0.0));
+                    particles_.set_spray(false);
+                } else {
+                    char sl[128];
+                    std::snprintf(sl, sizeof sl, "phase: spray cards %dx%d, %d layers", SprayCards::kSize,
+                                  SprayCards::kSize, SprayCards::kLayers);
+                    startup_log().push_back(std::make_pair(std::string(sl), spray_cards_.bake_ms()));
+                }
+            }
+            const UINT tslots[7] = {3, 10, 11, 32, kSixwaySrv, kSixwaySrv + 1, kSprayCardsSrv};
             std::string terr;
             if (!particles_.init_translucent(kSceneFormat, tslots, terr))
                 startup_log().push_back(
@@ -5314,8 +5342,25 @@ void Renderer::record_translucent() {
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += SIZE_T(2) * rinc;
     bind_shader_heaps(cmd_.Get());
-    particles_.record_draw_translucent(cmd_.Get(), UINT(frame_), f, rtv,
-                                       srv_heap_->GetGPUDescriptorHandleForHeapStart());
+    f.key_open = clouds_sunlit();
+    if (particles_.any_translucent())
+        particles_.record_draw_translucent(cmd_.Get(), UINT(frame_), f, rtv,
+                                           srv_heap_->GetGPUDescriptorHandleForHeapStart());
+    // THE BOW'S SPRAY over it, with the reactive mask (post_rtv_heap_'s sixth)
+    // as its second target: it is still a render target here.
+    if (!cam_under_ && particles_.any_spray()) {
+        prof_.mark(cmd_.Get(), "particles translucent");
+        // The sky as the sea's own foam takes it, greyed and dimmed by the
+        // clouds: white water under an overcast is grey, not blue.
+        float lit[7][4];
+        fill_light(lit);
+        for (int k = 0; k < 3; ++k) f.sky_mean[k] = lit[2][k];
+        D3D12_CPU_DESCRIPTOR_HANDLE two[2] = {rtv, post_rtv_heap_->GetCPUDescriptorHandleForHeapStart()};
+        two[1].ptr += SIZE_T(5) * rinc;
+        particles_.record_draw_spray(cmd_.Get(), UINT(frame_), f, two,
+                                     srv_heap_->GetGPUDescriptorHandleForHeapStart());
+        prof_.mark(cmd_.Get(), "bow spray");
+    }
 
     tr(sky_view_tex_.Get(), read, nps);
     tr(ap_tex_.Get(), read, nps);
@@ -5713,8 +5758,8 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // ADR-013 phase 1: only when a ROW asks for the pass. With no
     // translucent kind in the table the pass is never recorded at all, so
     // the shipping world pays nothing for a pool walk nobody can see.
-    const bool trans = !wire && particles_on_ && particles_.ready() &&
-                       particles_.translucent_ready() && particles_.any_translucent();
+    const bool trans = !wire && particles_on_ && particles_.ready() && particles_.translucent_ready() &&
+                       (particles_.any_translucent() || (!cam_under_ && particles_.any_spray()));
     if (water_pending_) {
         record_water();
         prof_.mark(cmd_.Get(), "sea");
@@ -6780,6 +6825,13 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             wc.wake_f[3] = 1.0f;
         }
         far_wakes_.window(wc.far_w);   // the far wakes' texture (phase 5)
+        for (size_t h = 0; h < hull_masks_.size() && h < size_t(kHullMasks); ++h) {
+            const HullMask& m = hull_masks_[h];
+            wc.hull_qi[h][0] = -m.q[0]; wc.hull_qi[h][1] = -m.q[1]; wc.hull_qi[h][2] = -m.q[2]; wc.hull_qi[h][3] = m.q[3];
+            wc.hull_p[h][0] = m.pos[0]; wc.hull_p[h][1] = m.pos[1]; wc.hull_p[h][2] = m.pos[2]; wc.hull_p[h][3] = 1.0f;
+            wc.hull_l[h][0] = 0.5f * m.beam; wc.hull_l[h][1] = m.draft; wc.hull_l[h][2] = m.freeboard;
+            wc.hull_z[h][0] = m.z_stern; wc.hull_z[h][1] = m.z_bow;
+        }
         {
             // How they are seen -- and the caustics, which the wind's ripples
             // cast in shallows with no wake at all.
@@ -8601,6 +8653,12 @@ int Renderer::emit_particles(const char* id, const float pos[3], const float dir
     return particles_.emit(k, pos, dir, radius, size, count);
 }
 
+int Renderer::emit_jet(const char* id, const Particles::Jet& j) {
+    if (!particles_on_ || !particles_.ready() || !id) return 0;
+    const int k = particles_.table().find(id);
+    return k < 0 ? 0 : particles_.emit_jet(k, j);
+}
+
 bool Renderer::pick_mushroom(const float eye[3], const float dir[3], const float hand[3], float reach) {
     if (!mushrooms_on_) return false;
     // Whatever the camera's ray meets first hides what is behind it.
@@ -8949,8 +9007,11 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
             const build::PieceDef& d = (*table)[i];
             if (d.scan_primary.empty() && d.scan_secondary.empty()) continue;
             char key[512];
-            std::snprintf(key, sizeof key, "%s|%s|%s|%s|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f",
+            std::snprintf(key, sizeof key, "%s|%s|%s|%s|%s|%s|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f|%.4f %.4f %.4f",
                           d.scan_primary.c_str(), d.scan_secondary.c_str(), d.scan_detail.c_str(), d.scan_detail_b.c_str(),
+                          d.scan_extra.c_str(), d.scan_extra_b.c_str(),
+                          double(d.scan_extra_srgb[0]), double(d.scan_extra_srgb[1]), double(d.scan_extra_srgb[2]),
+                          double(d.scan_extra_b_srgb[0]), double(d.scan_extra_b_srgb[1]), double(d.scan_extra_b_srgb[2]),
                           double(d.scan_primary_srgb[0]), double(d.scan_primary_srgb[1]), double(d.scan_primary_srgb[2]),
                           double(d.scan_secondary_srgb[0]), double(d.scan_secondary_srgb[1]), double(d.scan_secondary_srgb[2]),
                           double(d.scan_detail_srgb[0]), double(d.scan_detail_srgb[1]), double(d.scan_detail_srgb[2]),
@@ -8967,13 +9028,20 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
             // a row + 1 off the end of the table reads zeroes, which is
             // layer 0 -- a real scan, the wrong one.
             const bool detail = !d.scan_detail.empty();
-            if (detail && scans_.rows_left() < 2) continue;
+            // ...and a SHIP's third, straight after it (row + 2): its deck
+            // and its cargo. All three or none.
+            const bool extra = !d.scan_extra.empty();
+            if (detail && scans_.rows_left() < (extra ? 3u : 2u)) continue;
             rows[size_t(i)] = scans_.add_row(d.scan_primary, d.scan_primary_srgb, d.scan_secondary, d.scan_secondary_srgb);
             if (rows[size_t(i)] >= 0) ++got;
             if (rows[size_t(i)] >= 0 && detail)
                 scans_.add_row(d.scan_detail, d.scan_detail_srgb,
                                d.scan_detail_b.empty() ? d.scan_detail : d.scan_detail_b,
                                d.scan_detail_b.empty() ? d.scan_detail_srgb : d.scan_detail_b_srgb, true);
+            if (rows[size_t(i)] >= 0 && detail && extra)
+                scans_.add_row(d.scan_extra, d.scan_extra_srgb,
+                               d.scan_extra_b.empty() ? d.scan_extra : d.scan_extra_b,
+                               d.scan_extra_b.empty() ? d.scan_extra_srgb : d.scan_extra_b_srgb, true);
             same[key] = rows[size_t(i)];
         }
         builds_.set_scan_rows(rows);

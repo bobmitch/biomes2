@@ -1435,7 +1435,1158 @@ void build_corner(PieceDef& d, bool hip) {
     }
 }
 
+// --- A HOLKAS, DRAWN ---------------------------------------------------------
+// A Greek merchantman of about ten metres (HolkasLines has the hull's lines).
+// Everything is built from those lines and the row's two numbers, and every
+// surface is textured by an EXPLICIT uv in metres -- it moves, as a raft
+// does -- reading photographed CC0 scans: the planking (`kMatHull`, the
+// detail row's first), the deck (`kMatDeck`, the third row's first), the
+// amphorae (`kMatClay`, the third row's second), the linen sail (`kMatLinen`,
+// the row's second), the dressed timber and the rope as a raft's. The paint
+// -- the ochre band along the sheer strakes and the eyes at the bow -- is
+// laid over the planking scan's own relief and roughness.
+//
+// THE HULL is a grid per side (station s by girth t), its strakes running
+// along the length in the planking scan and narrowing towards the ends as a
+// real strake does (v is the girth FRACTION times the girth amidships). Its
+// inside is the same grid set in by the planks' thickness. Over it: a keel,
+// a stem and a sternpost that curls up and forward, two wales, a capping
+// rail, beam ends through the sides, the hold's floorboards and the
+// half-decks fore and aft, the mast and its standing rigging, two quarter
+// rudders with their tillers, oars laid along the rails, an anchor and a
+// coil of rope on the foredeck, and a cargo of amphorae standing in two
+// rows down each side of the hold.
+const float kMatHull = 11.0f;
+const float kMatDeck = 12.0f;
+const float kMatClay = 13.0f;
+const float kMatLinen = 14.0f;
+const float kMatPaintWhite = 15.0f;
+const float kMatPaintDark = 16.0f;
+const float kMatOchre = 17.0f;
+
+// A triangle wound so that its face looks along `out` (front faces are
+// clockwise from outside here: add_box says why).
+void push_tri_out(const std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, uint32_t a, uint32_t b,
+                  uint32_t c, const float out[3]) {
+    const float* A = v[a].pos;
+    const float* B = v[b].pos;
+    const float* C = v[c].pos;
+    const float e1[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]};
+    const float e2[3] = {C[0] - A[0], C[1] - A[1], C[2] - A[2]};
+    const float n[3] = {e2[1] * e1[2] - e2[2] * e1[1], e2[2] * e1[0] - e2[0] * e1[2], e2[0] * e1[1] - e2[1] * e1[0]};
+    if (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] < 1e-18f) return;   // no area: draws nothing
+    idx.push_back(a);
+    if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] >= 0.0f) { idx.push_back(b); idx.push_back(c); }
+    else { idx.push_back(c); idx.push_back(b); }
+}
+
+// A GRID of rows x cols vertices already pushed from `base`, row-major, each
+// quad split into two triangles wound to face the AVERAGE of its corners'
+// normals (which the caller has set to point out of the surface).
+void grid_tris(const std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, uint32_t base, int rows,
+               int cols) {
+    for (int i = 0; i + 1 < rows; ++i)
+        for (int j = 0; j + 1 < cols; ++j) {
+            const uint32_t a = base + uint32_t(i * cols + j), b = a + 1, c = a + uint32_t(cols) + 1,
+                           d = a + uint32_t(cols);
+            float out[3];
+            for (int k = 0; k < 3; ++k) out[k] = v[a].nrm[k] + v[b].nrm[k] + v[c].nrm[k] + v[d].nrm[k];
+            push_tri_out(v, idx, a, b, c, out);
+            push_tri_out(v, idx, a, c, d, out);
+        }
+}
+
+void norm3(float a[3]) {
+    const float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    if (l > 1e-12f) { a[0] /= l; a[1] /= l; a[2] /= l; }
+}
+
+void cross3(const float a[3], const float b[3], float o[3]) {
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+// A TUBE ALONG A PATH: rings of `sides` round each point, the frame carried
+// along by parallel transport so a curved rail or a curling sternpost does
+// not twist, the radius per point, and caps at both ends. The uv is a log's:
+// (round, along), in metres, so the timber and the rope read their scans
+// the way a straight stick does; `tan` is the local direction.
+void add_tube_path(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const std::vector<float>& pts,
+                   const std::vector<float>& rad, float mat, int sides = 8, float uv_shift = 0.0f,
+                   bool caps = true) {
+    const int n = int(pts.size() / 3);
+    if (n < 2) return;
+    std::vector<float> T(size_t(n) * 3), N(size_t(n) * 3);
+    for (int i = 0; i < n; ++i) {
+        const int a = i > 0 ? i - 1 : i, b = i + 1 < n ? i + 1 : i;
+        float t[3] = {pts[size_t(b) * 3] - pts[size_t(a) * 3], pts[size_t(b) * 3 + 1] - pts[size_t(a) * 3 + 1],
+                      pts[size_t(b) * 3 + 2] - pts[size_t(a) * 3 + 2]};
+        norm3(t);
+        for (int k = 0; k < 3; ++k) T[size_t(i) * 3 + size_t(k)] = t[k];
+    }
+    {
+        // The first normal: square to the tangent, as near "up" or "across" as it can be.
+        const float* t = &T[0];
+        float r[3] = {0.0f, 1.0f, 0.0f};
+        if (std::fabs(t[1]) > 0.9f) { r[0] = 1.0f; r[1] = 0.0f; }
+        float nn[3];
+        cross3(t, r, nn);
+        norm3(nn);
+        for (int k = 0; k < 3; ++k) N[size_t(k)] = nn[k];
+    }
+    for (int i = 1; i < n; ++i) {
+        // Parallel transport: the last normal, less its part along the new tangent.
+        const float* t = &T[size_t(i) * 3];
+        float nn[3] = {N[size_t(i - 1) * 3], N[size_t(i - 1) * 3 + 1], N[size_t(i - 1) * 3 + 2]};
+        const float d = nn[0] * t[0] + nn[1] * t[1] + nn[2] * t[2];
+        for (int k = 0; k < 3; ++k) nn[k] -= d * t[k];
+        norm3(nn);
+        for (int k = 0; k < 3; ++k) N[size_t(i) * 3 + size_t(k)] = nn[k];
+    }
+    const uint32_t base = uint32_t(v.size());
+    float along = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        if (i > 0) {
+            float d2 = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                const float e = pts[size_t(i) * 3 + size_t(k)] - pts[size_t(i - 1) * 3 + size_t(k)];
+                d2 += e * e;
+            }
+            along += std::sqrt(d2);
+        }
+        const float* t = &T[size_t(i) * 3];
+        const float* nn = &N[size_t(i) * 3];
+        float bb[3];
+        cross3(t, nn, bb);
+        const float r = rad[size_t(i)];
+        for (int s = 0; s <= sides; ++s) {
+            const float ph = 6.2831853f * float(s) / float(sides);
+            PieceDef::Vertex x = {};
+            for (int k = 0; k < 3; ++k) {
+                x.nrm[k] = nn[k] * std::cos(ph) + bb[k] * std::sin(ph);
+                x.pos[k] = pts[size_t(i) * 3 + size_t(k)] + x.nrm[k] * r;
+                x.tan[k] = t[k];
+            }
+            x.mat = mat;
+            x.uv[0] = r * ph + uv_shift;
+            x.uv[1] = along + 1.7f * uv_shift;
+            v.push_back(x);
+        }
+    }
+    const uint32_t row = uint32_t(sides + 1);
+    for (int i = 0; i + 1 < n; ++i)
+        for (int s = 0; s < sides; ++s) {
+            const uint32_t p0 = base + uint32_t(i) * row + uint32_t(s), p1 = p0 + 1, q0 = p0 + row, q1 = q0 + 1;
+            idx.push_back(p0); idx.push_back(q0); idx.push_back(p1);
+            idx.push_back(p1); idx.push_back(q0); idx.push_back(q1);
+        }
+    if (!caps) return;
+    for (int end = 0; end < 2; ++end) {
+        const int i = end ? n - 1 : 0;
+        const float sg = end ? 1.0f : -1.0f;
+        const float* t = &T[size_t(i) * 3];
+        const float* nn = &N[size_t(i) * 3];
+        float bb[3];
+        cross3(t, nn, bb);
+        const uint32_t cb = uint32_t(v.size());
+        PieceDef::Vertex mid = {};
+        for (int k = 0; k < 3; ++k) { mid.pos[k] = pts[size_t(i) * 3 + size_t(k)]; mid.nrm[k] = t[k] * sg; mid.tan[k] = t[k]; }
+        mid.mat = mat;
+        mid.uv[0] = uv_shift; mid.uv[1] = uv_shift;
+        v.push_back(mid);
+        for (int s = 0; s <= sides; ++s) {
+            const float ph = 6.2831853f * float(s) / float(sides);
+            PieceDef::Vertex x = {};
+            for (int k = 0; k < 3; ++k) {
+                x.pos[k] = pts[size_t(i) * 3 + size_t(k)] + (nn[k] * std::cos(ph) + bb[k] * std::sin(ph)) * rad[size_t(i)];
+                x.nrm[k] = t[k] * sg;
+                x.tan[k] = t[k];
+            }
+            x.mat = mat;
+            x.uv[0] = uv_shift + rad[size_t(i)] * std::cos(ph);
+            x.uv[1] = uv_shift + rad[size_t(i)] * std::sin(ph);
+            v.push_back(x);
+        }
+        const float out[3] = {t[0] * sg, t[1] * sg, t[2] * sg};
+        for (int s = 0; s < sides; ++s) push_tri_out(v, idx, cb, cb + 1 + uint32_t(s), cb + 2 + uint32_t(s), out);
+    }
+}
+
+// A smooth path through control points (Catmull-Rom, `per` points a span),
+// for the posts and the yard.
+std::vector<float> smooth_path(const std::vector<float>& c, int per) {
+    std::vector<float> o;
+    const int n = int(c.size() / 3);
+    auto P = [&](int i, int k) { i = i < 0 ? 0 : (i >= n ? n - 1 : i); return c[size_t(i) * 3 + size_t(k)]; };
+    for (int i = 0; i + 1 < n; ++i)
+        for (int s = 0; s < per; ++s) {
+            const float t = float(s) / float(per), t2 = t * t, t3 = t2 * t;
+            for (int k = 0; k < 3; ++k) {
+                const float p0 = P(i - 1, k), p1 = P(i, k), p2 = P(i + 1, k), p3 = P(i + 2, k);
+                o.push_back(0.5f * (2.0f * p1 + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                                    (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3));
+            }
+        }
+    for (int k = 0; k < 3; ++k) o.push_back(c[size_t(n - 1) * 3 + size_t(k)]);
+    return o;
+}
+
+// A SQUARE-SECTIONED BAR from a to b, `hw` across and `hh` up (up as near
+// the world's +y as the bar allows), flat-faced, with the timber's uv: round
+// it in metres, along it in metres, `tan` its axis. Beams, deck edges, a
+// rudder's blade.
+void add_bar(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float a[3], const float b[3],
+             float hw, float hh, float mat, const float up_hint[3] = nullptr) {
+    float ax[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float len = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    if (len < 1e-5f) return;
+    for (int k = 0; k < 3; ++k) ax[k] /= len;
+    float up[3] = {0.0f, 1.0f, 0.0f};
+    if (up_hint) { up[0] = up_hint[0]; up[1] = up_hint[1]; up[2] = up_hint[2]; }
+    if (std::fabs(ax[0] * up[0] + ax[1] * up[1] + ax[2] * up[2]) > 0.95f) { up[0] = 1.0f; up[1] = 0.0f; up[2] = 0.0f; }
+    float side[3];
+    cross3(ax, up, side);
+    norm3(side);
+    float u2[3];
+    cross3(side, ax, u2);
+    norm3(u2);
+    // Four long faces: +side, +up, -side, -up.
+    const float* dirs[4] = {side, u2, side, u2};
+    const float sgn[4] = {1.0f, 1.0f, -1.0f, -1.0f};
+    const float ext[4] = {hw, hh, hw, hh};
+    const float* other[4] = {u2, side, u2, side};
+    const float oext[4] = {hh, hw, hh, hw};
+    float around = 0.0f;
+    for (int f = 0; f < 4; ++f) {
+        const uint32_t base = uint32_t(v.size());
+        for (int e = 0; e < 2; ++e)
+            for (int c2 = 0; c2 < 2; ++c2) {
+                PieceDef::Vertex x = {};
+                const float* o = e ? b : a;
+                const float oc = c2 ? 1.0f : -1.0f;
+                for (int k = 0; k < 3; ++k) {
+                    x.nrm[k] = dirs[f][k] * sgn[f];
+                    x.pos[k] = o[k] + dirs[f][k] * sgn[f] * ext[f] + other[f][k] * oc * oext[f];
+                    x.tan[k] = ax[k];
+                }
+                x.mat = mat;
+                x.uv[0] = around + (c2 ? 2.0f * oext[f] : 0.0f);
+                x.uv[1] = e ? len : 0.0f;
+                v.push_back(x);
+            }
+        around += 2.0f * oext[f];
+        const float out[3] = {dirs[f][0] * sgn[f], dirs[f][1] * sgn[f], dirs[f][2] * sgn[f]};
+        push_tri_out(v, idx, base, base + 1, base + 3, out);
+        push_tri_out(v, idx, base, base + 3, base + 2, out);
+    }
+    // The ends.
+    for (int e = 0; e < 2; ++e) {
+        const float* o = e ? b : a;
+        const float sg = e ? 1.0f : -1.0f;
+        const uint32_t base = uint32_t(v.size());
+        for (int c = 0; c < 4; ++c) {
+            const float su = (c == 1 || c == 2) ? 1.0f : -1.0f, sv = (c >= 2) ? 1.0f : -1.0f;
+            PieceDef::Vertex x = {};
+            for (int k = 0; k < 3; ++k) {
+                x.pos[k] = o[k] + side[k] * su * hw + u2[k] * sv * hh;
+                x.nrm[k] = ax[k] * sg;
+                x.tan[k] = ax[k];
+            }
+            x.mat = mat;
+            x.uv[0] = su * hw;
+            x.uv[1] = sv * hh;
+            v.push_back(x);
+        }
+        const float out[3] = {ax[0] * sg, ax[1] * sg, ax[2] * sg};
+        push_tri_out(v, idx, base, base + 1, base + 2, out);
+        push_tri_out(v, idx, base, base + 2, base + 3, out);
+    }
+}
+
+// A SURFACE OF REVOLUTION about +y at `c`, turned `tilt` about z then `yaw`
+// about y: (radius, height) pairs from the foot up. An amphora's body.
+void add_lathe(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float* prof, int np,
+               const float c[3], float yaw, float tilt, int seg, float mat) {
+    const uint32_t base = uint32_t(v.size());
+    const float cy = std::cos(yaw), sy = std::sin(yaw), ct = std::cos(tilt), st = std::sin(tilt);
+    auto place = [&](const float l[3], float o[3]) {
+        // tilt about z, then yaw about y
+        const float x1 = l[0] * ct - l[1] * st, y1 = l[0] * st + l[1] * ct, z1 = l[2];
+        o[0] = x1 * cy + z1 * sy;
+        o[1] = y1;
+        o[2] = -x1 * sy + z1 * cy;
+    };
+    float girth = 0.0f;
+    for (int i = 0; i < np; ++i) {
+        if (i > 0) {
+            const float dr = prof[i * 2] - prof[(i - 1) * 2], dh = prof[i * 2 + 1] - prof[(i - 1) * 2 + 1];
+            girth += std::sqrt(dr * dr + dh * dh);
+        }
+        // The profile's own slope, for the normal.
+        const int a = i > 0 ? i - 1 : i, b = i + 1 < np ? i + 1 : i;
+        const float dr = prof[b * 2] - prof[a * 2], dh = prof[b * 2 + 1] - prof[a * 2 + 1];
+        for (int s = 0; s <= seg; ++s) {
+            const float ph = 6.2831853f * float(s) / float(seg);
+            const float ca = std::cos(ph), sa = std::sin(ph);
+            const float lp[3] = {prof[i * 2] * ca, prof[i * 2 + 1], prof[i * 2] * sa};
+            float ln[3] = {dh * ca, -dr, dh * sa};
+            norm3(ln);
+            PieceDef::Vertex x = {};
+            float wp[3], wn[3];
+            place(lp, wp);
+            place(ln, wn);
+            for (int k = 0; k < 3; ++k) { x.pos[k] = c[k] + wp[k]; x.nrm[k] = wn[k]; }
+            const float upa[3] = {0.0f, 1.0f, 0.0f};
+            place(upa, x.tan);
+            x.mat = mat;
+            x.uv[0] = 0.18f * ph;
+            x.uv[1] = girth;
+            v.push_back(x);
+        }
+    }
+    grid_tris(v, idx, base, np, seg + 1);
+}
+
+// One amphora, standing on its toe at `foot` (sunk a little into the
+// dunnage), `h` tall: a transport jar's profile -- a spike of a toe, a long
+// body, a sharp shoulder, a neck and a rolled rim -- and two handles from the
+// shoulder to the neck. Turned `yaw` and leaning `tilt`.
+void add_amphora(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float foot[3], float h,
+                 float yaw, float tilt) {
+    static const float prof[][2] = {{0.000f, 0.000f}, {0.022f, 0.010f}, {0.030f, 0.060f}, {0.042f, 0.110f},
+                                    {0.095f, 0.200f}, {0.150f, 0.320f}, {0.172f, 0.440f}, {0.175f, 0.540f},
+                                    {0.160f, 0.610f}, {0.115f, 0.670f}, {0.060f, 0.705f}, {0.048f, 0.760f},
+                                    {0.046f, 0.840f}, {0.062f, 0.860f}, {0.064f, 0.885f}, {0.050f, 0.895f},
+                                    {0.040f, 0.880f}};
+    const int np = int(sizeof prof / sizeof prof[0]);
+    float p[64];
+    const float k = h / 0.895f;
+    for (int i = 0; i < np; ++i) { p[i * 2] = prof[i][0] * k; p[i * 2 + 1] = prof[i][1] * k; }
+    add_lathe(v, idx, p, np, foot, yaw, tilt, 12, kMatClay);
+    // The handles: from the shoulder up and out, over, and into the neck.
+    const float cy = std::cos(yaw), sy = std::sin(yaw), ct = std::cos(tilt), st = std::sin(tilt);
+    for (int side = -1; side <= 1; side += 2) {
+        std::vector<float> c;
+        const float ctrl[4][2] = {{0.140f, 0.640f}, {0.135f, 0.760f}, {0.105f, 0.800f}, {0.052f, 0.790f}};
+        for (int i = 0; i < 4; ++i) {
+            const float l[3] = {float(side) * ctrl[i][0] * k, ctrl[i][1] * k, 0.0f};
+            const float x1 = l[0] * ct - l[1] * st, y1 = l[0] * st + l[1] * ct;
+            c.push_back(foot[0] + x1 * cy);
+            c.push_back(foot[1] + y1);
+            c.push_back(foot[2] - x1 * sy);
+        }
+        std::vector<float> path = smooth_path(c, 3);
+        std::vector<float> rad(path.size() / 3, 0.016f * k);
+        add_tube_path(v, idx, path, rad, kMatClay, 6);
+    }
+}
+
+// A DISC OF PAINT laid on the hull at (s, t) on `side`: an ellipse `a` long
+// (along the hull) and `b` high, `lift` metres proud of the planking, as a
+// fan that follows the hull's curve.
+void add_hull_paint(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const HolkasLines& H,
+                    float s0, float t0, float side, float a, float b, float lift, float mat, float pinch) {
+    const float depth = H.sheer(s0) + H.keel(s0);
+    const float dz_ds = s0 >= 0.0f ? H.z_bow : -H.z_stern;
+    auto at = [&](float du, float dv, float out[3], float n[3]) {
+        const float s = s0 + du / dz_ds, t = t0 + dv / depth;
+        float p[3], ps[3], pt[3];
+        H.point(s, t, side, p);
+        H.point(s + 0.002f, t, side, ps);
+        H.point(s, t + 0.002f, side, pt);
+        const float es[3] = {ps[0] - p[0], ps[1] - p[1], ps[2] - p[2]};
+        const float et[3] = {pt[0] - p[0], pt[1] - p[1], pt[2] - p[2]};
+        cross3(et, es, n);
+        for (int k = 0; k < 3; ++k) n[k] *= side;
+        norm3(n);
+        for (int k = 0; k < 3; ++k) out[k] = p[k] + n[k] * lift;
+    };
+    const int seg = 20;
+    const uint32_t cb = uint32_t(v.size());
+    {
+        PieceDef::Vertex m = {};
+        at(0.0f, 0.0f, m.pos, m.nrm);
+        m.mat = mat;
+        m.uv[0] = H.z_of(s0);
+        m.uv[1] = t0 * H.girth();
+        v.push_back(m);
+    }
+    for (int i = 0; i <= seg; ++i) {
+        const float ph = 6.2831853f * float(i) / float(seg);
+        // A LENS rather than an ellipse when pinched: the eye's corners come
+        // to points.
+        const float c = std::cos(ph), sn = std::sin(ph);
+        const float sh = std::pow(std::fabs(sn), pinch) * (sn < 0.0f ? -1.0f : 1.0f);
+        PieceDef::Vertex x = {};
+        at(a * c, b * sh, x.pos, x.nrm);
+        x.mat = mat;
+        x.uv[0] = H.z_of(s0) + a * c;
+        x.uv[1] = t0 * H.girth() + b * sh;
+        v.push_back(x);
+    }
+    float out[3] = {v[cb].nrm[0], v[cb].nrm[1], v[cb].nrm[2]};
+    for (int i = 0; i < seg; ++i) push_tri_out(v, idx, cb, cb + 1 + uint32_t(i), cb + 2 + uint32_t(i), out);
+}
+
+// THE HULL: its two skins, the paint, every timber on it, the decks, the
+// mast and its stays, the rudders, oars, anchor and cargo.
+void build_holkas_hull(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    const HolkasLines H(d.w, d.h);
+    const float G = H.girth();
+    FireRng rng;
+    rng.s = 0x40C7A5u;   // every holkas the same holkas
+    const int NS = 72;
+    // THE SKINS, in two bands of girth so the paint is a band of its own
+    // vertices (a vertex's material interpolates across a triangle): the
+    // planking below t_paint, the ochre sheer strakes above it.
+    const float t_paint = 0.84f;
+    for (int side = -1; side <= 1; side += 2) {
+        for (int band = 0; band < 2; ++band) {
+            const float t0 = band == 0 ? 0.0f : t_paint, t1 = band == 0 ? t_paint : 1.0f;
+            const int NT = band == 0 ? 22 : 4;
+            const float mat = band == 0 ? kMatHull : kMatOchre;
+            for (int skin = 0; skin < 2; ++skin) {
+                const uint32_t base = uint32_t(v.size());
+                for (int i = 0; i <= NS; ++i) {
+                    // Stations closer together at the ends, where the lines turn fast.
+                    const float u = -1.0f + 2.0f * float(i) / float(NS);
+                    const float s = std::sin(u * 1.5707963f) * 0.15f + u * 0.85f;
+                    for (int j = 0; j <= NT; ++j) {
+                        const float t = t0 + (t1 - t0) * float(j) / float(NT);
+                        float p[3], ps[3], pt[3];
+                        H.point(s, t, float(side), p);
+                        const float ds = s < 0.999f ? 0.002f : -0.002f, dt = t < 0.999f ? 0.002f : -0.002f;
+                        H.point(s + ds, t, float(side), ps);
+                        H.point(s, t + dt, float(side), pt);
+                        float es[3] = {ps[0] - p[0], ps[1] - p[1], ps[2] - p[2]};
+                        float et[3] = {pt[0] - p[0], pt[1] - p[1], pt[2] - p[2]};
+                        if (ds < 0.0f) for (int k = 0; k < 3; ++k) es[k] = -es[k];
+                        if (dt < 0.0f) for (int k = 0; k < 3; ++k) et[k] = -et[k];
+                        float n[3];
+                        cross3(et, es, n);
+                        for (int k = 0; k < 3; ++k) n[k] *= float(side);
+                        norm3(n);
+                        // The keel line has no width: its normal points down.
+                        if (t < 1e-4f) { n[0] = 0.15f * float(side); n[1] = -1.0f; n[2] = 0.0f; norm3(n); }
+                        PieceDef::Vertex x = {};
+                        const float sg = skin == 0 ? 1.0f : -1.0f;
+                        for (int k = 0; k < 3; ++k) {
+                            x.pos[k] = p[k] - (skin == 0 ? 0.0f : n[k] * H.plank);
+                            x.nrm[k] = n[k] * sg;
+                        }
+                        // Inside, the frames' feet keep the skin off the keel.
+                        if (skin == 1 && t < 0.08f) x.pos[1] += (0.08f - t) * 0.6f;
+                        // The paint is on the OUTSIDE: the inside is bare planking.
+                        x.mat = skin == 0 ? mat : kMatHull;
+                        x.uv[0] = p[2];
+                        x.uv[1] = t * G + (side > 0 ? 0.0f : 0.37f);
+                        v.push_back(x);
+                    }
+                }
+                grid_tris(v, idx, base, NS + 1, NT + 1);
+            }
+        }
+        // The top of the planking, from the outer skin to the inner.
+        {
+            const uint32_t base = uint32_t(v.size());
+            for (int i = 0; i <= NS; ++i) {
+                const float u = -1.0f + 2.0f * float(i) / float(NS);
+                const float s = std::sin(u * 1.5707963f) * 0.15f + u * 0.85f;
+                float p[3];
+                H.point(s, 1.0f, float(side), p);
+                for (int e = 0; e < 2; ++e) {
+                    PieceDef::Vertex x = {};
+                    x.pos[0] = p[0] - float(side) * (e ? H.plank : 0.0f);
+                    x.pos[1] = p[1];
+                    x.pos[2] = p[2];
+                    x.nrm[1] = 1.0f;
+                    x.mat = kMatHull;
+                    x.uv[0] = p[2];
+                    x.uv[1] = G + (e ? H.plank : 0.0f);
+                    v.push_back(x);
+                }
+            }
+            grid_tris(v, idx, base, NS + 1, 2);
+        }
+    }
+
+    // THE KEEL, along the bottom from the sternpost's heel to the forefoot.
+    {
+        std::vector<float> path, rad;
+        for (int i = 0; i <= 40; ++i) {
+            const float s = -0.97f + 1.94f * float(i) / 40.0f;
+            path.push_back(0.0f);
+            path.push_back(-H.keel(s) - 0.05f);
+            path.push_back(H.z_of(s));
+            rad.push_back(0.085f);
+        }
+        add_tube_path(v, idx, path, rad, kMatTimber, 6, 0.4f);
+    }
+    // THE STEM: up the bow's own end, standing a little proud of the sheer,
+    // leaning forward, with a knob at its head.
+    {
+        const float zb = H.z_bow;
+        const float hy = H.sheer(1.0f);
+        const float ctrl[] = {0.0f, -H.keel(0.97f) - 0.05f, H.z_of(0.97f),
+                              0.0f, -0.25f, zb - 0.02f,
+                              0.0f, 0.4f, zb + 0.06f,
+                              0.0f, hy * 0.75f, zb + 0.12f,
+                              0.0f, hy + 0.2f, zb + 0.2f,
+                              0.0f, hy + 0.5f, zb + 0.22f};
+        std::vector<float> path = smooth_path(std::vector<float>(ctrl, ctrl + 18), 6);
+        std::vector<float> rad;
+        const int n = int(path.size() / 3);
+        for (int i = 0; i < n; ++i) rad.push_back(0.1f - 0.03f * float(i) / float(n - 1));
+        add_tube_path(v, idx, path, rad, kMatTimber, 8, 1.1f);
+        const float k0[3] = {0.0f, hy + 0.48f, zb + 0.22f}, k1[3] = {0.0f, hy + 0.62f, zb + 0.24f};
+        add_log(v, idx, k0, k1, 0.1f, kMatTimber, 8, 0.3f);
+    }
+    // THE STERNPOST: up from the heel and over in a long curl forward -- the
+    // swan's neck a merchantman carried over her helmsman.
+    {
+        const float zs = H.z_stern;
+        const float hy = H.sheer(-1.0f);
+        const float ctrl[] = {0.0f, -H.keel(-0.97f) - 0.05f, H.z_of(-0.97f),
+                              0.0f, -0.2f, zs + 0.02f,
+                              0.0f, 0.5f, zs - 0.08f,
+                              0.0f, hy, zs - 0.18f,
+                              0.0f, hy + 0.65f, zs - 0.2f,
+                              0.0f, hy + 1.15f, zs - 0.05f,
+                              0.0f, hy + 1.38f, zs + 0.28f,
+                              0.0f, hy + 1.3f, zs + 0.58f,
+                              0.0f, hy + 1.08f, zs + 0.62f};
+        std::vector<float> path = smooth_path(std::vector<float>(ctrl, ctrl + 27), 6);
+        std::vector<float> rad;
+        const int n = int(path.size() / 3);
+        for (int i = 0; i < n; ++i) {
+            const float f = float(i) / float(n - 1);
+            rad.push_back(0.115f - 0.065f * f * f);
+        }
+        add_tube_path(v, idx, path, rad, kMatTimber, 8, 2.3f);
+    }
+    // TWO WALES on each side: thick strakes standing proud of the planking,
+    // the upper one along the paint's lower edge.
+    for (int side = -1; side <= 1; side += 2)
+        for (int w = 0; w < 2; ++w) {
+            const float tw = w == 0 ? 0.6f : t_paint;
+            std::vector<float> path, rad;
+            for (int i = 0; i <= 60; ++i) {
+                const float s = -0.95f + 1.9f * float(i) / 60.0f;
+                float p[3], q[3];
+                H.point(s, tw, float(side), p);
+                H.point(s, tw + 0.01f, float(side), q);
+                const float r = 0.05f * (1.0f - 0.45f * s * s * s * s);
+                path.push_back(p[0] + float(side) * r * 0.55f);
+                path.push_back(p[1]);
+                path.push_back(p[2]);
+                rad.push_back(r);
+            }
+            add_tube_path(v, idx, path, rad, kMatTimber, 6, 0.7f * float(w) + 0.2f * float(side));
+        }
+    // THE CAPPING RAIL along the sheer, over both skins.
+    for (int side = -1; side <= 1; side += 2) {
+        std::vector<float> path, rad;
+        for (int i = 0; i <= 64; ++i) {
+            const float s = -0.985f + 1.97f * float(i) / 64.0f;
+            float p[3];
+            H.point(s, 1.0f, float(side), p);
+            path.push_back(p[0] - float(side) * 0.5f * H.plank);
+            path.push_back(p[1] + 0.035f);
+            path.push_back(p[2]);
+            rad.push_back(0.055f);
+        }
+        add_tube_path(v, idx, path, rad, kMatTimber, 6, 1.3f + 0.4f * float(side));
+    }
+    // BEAM ENDS through the sides, an ancient hull's mark: the deck beams'
+    // ends standing out of the planking under the sheer strakes.
+    {
+        const float zs[] = {-3.1f, -2.4f, -1.25f, -0.05f, 1.15f, 2.2f, 3.0f};
+        for (float z : zs) {
+            const float s = H.s_of(z);
+            const float t = 0.9f;
+            for (int side = -1; side <= 1; side += 2) {
+                float p[3];
+                H.point(s, t, float(side), p);
+                const float a[3] = {p[0] - float(side) * 0.12f, p[1], p[2]};
+                const float b[3] = {p[0] + float(side) * 0.16f, p[1], p[2]};
+                add_bar(v, idx, a, b, 0.07f, 0.075f, kMatTimber);
+            }
+        }
+    }
+    // THE HOLD's FLOORBOARDS, from the stern deck to the foredeck, out to the
+    // inside of the planking.
+    auto deck_strip = [&](float z0, float z1, float y, int nz) {
+        const uint32_t base = uint32_t(v.size());
+        for (int i = 0; i <= nz; ++i) {
+            const float z = z0 + (z1 - z0) * float(i) / float(nz);
+            const float hw = (std::max)(0.02f, H.inner_half_breadth(z, y) - 0.01f);
+            for (int e = 0; e < 2; ++e) {
+                PieceDef::Vertex x = {};
+                x.pos[0] = e ? hw : -hw;
+                x.pos[1] = y;
+                x.pos[2] = z;
+                x.nrm[1] = 1.0f;
+                x.mat = kMatDeck;
+                x.uv[0] = z;
+                x.uv[1] = x.pos[0];
+                v.push_back(x);
+            }
+        }
+        grid_tris(v, idx, base, nz + 1, 2);
+    };
+    // Where the half-decks end towards the posts: the inside is too narrow
+    // to stand in past there.
+    float z_aft_end = H.z_aft_deck, z_fore_end = H.z_fore_deck;
+    while (z_aft_end > H.z_stern + 0.05f && H.inner_half_breadth(z_aft_end - 0.05f, H.deck_y) > 0.12f) z_aft_end -= 0.05f;
+    while (z_fore_end < H.z_bow - 0.05f && H.inner_half_breadth(z_fore_end + 0.05f, H.deck_y) > 0.12f) z_fore_end += 0.05f;
+    deck_strip(H.z_aft_deck, H.z_fore_deck, H.floor_y, 28);
+    deck_strip(z_aft_end, H.z_aft_deck, H.deck_y, 12);
+    deck_strip(H.z_fore_deck, z_fore_end, H.deck_y, 10);
+    // The half-decks' faces down to the floor, and a beam along each edge.
+    for (int e = 0; e < 2; ++e) {
+        const float z = e == 0 ? H.z_aft_deck : H.z_fore_deck;
+        const float hw = H.inner_half_breadth(z, H.deck_y) - 0.01f;
+        const float out[3] = {0.0f, 0.0f, e == 0 ? 1.0f : -1.0f};
+        const uint32_t base = uint32_t(v.size());
+        const float ys[2] = {H.floor_y, H.deck_y};
+        for (int r = 0; r < 2; ++r)
+            for (int c = 0; c < 2; ++c) {
+                PieceDef::Vertex x = {};
+                x.pos[0] = c ? hw : -hw;
+                x.pos[1] = ys[r];
+                x.pos[2] = z;
+                x.nrm[2] = out[2];
+                x.mat = kMatDeck;
+                x.uv[0] = x.pos[1] * 1.3f + 0.5f;
+                x.uv[1] = x.pos[0];
+                v.push_back(x);
+            }
+        push_tri_out(v, idx, base, base + 1, base + 3, out);
+        push_tri_out(v, idx, base, base + 3, base + 2, out);
+        const float a[3] = {-hw - 0.08f, H.deck_y - 0.06f, z + out[2] * 0.05f};
+        const float b[3] = {hw + 0.08f, H.deck_y - 0.06f, z + out[2] * 0.05f};
+        add_bar(v, idx, a, b, 0.07f, 0.065f, kMatTimber);
+    }
+    // THE MAST, stepped through the floor, tapering to a masthead block; and
+    // its partners, a frame of timber round it at the floor.
+    const float mz = H.mast_z;
+    const float mast_top = 8.55f;
+    {
+        std::vector<float> path, rad;
+        for (int i = 0; i <= 10; ++i) {
+            const float f = float(i) / 10.0f;
+            path.push_back(0.0f);
+            path.push_back(H.floor_y - 0.3f + (mast_top - H.floor_y + 0.3f) * f);
+            path.push_back(mz);
+            rad.push_back(0.14f - 0.055f * f);
+        }
+        add_tube_path(v, idx, path, rad, kMatTimber, 10, 0.9f);
+        const float lo[3] = {-0.13f, mast_top - 0.05f, mz - 0.13f};
+        const float hi[3] = {0.13f, mast_top + 0.28f, mz + 0.13f};
+        const float a[3] = {0.0f, lo[1], mz}, b[3] = {0.0f, hi[1], mz};
+        add_bar(v, idx, a, b, 0.13f, 0.13f, kMatTimber, nullptr);
+        (void)lo; (void)hi;
+        for (int e = -1; e <= 1; e += 2) {
+            const float p0[3] = {-0.32f, H.floor_y + 0.06f, mz + float(e) * 0.2f};
+            const float p1[3] = {0.32f, H.floor_y + 0.06f, mz + float(e) * 0.2f};
+            add_bar(v, idx, p0, p1, 0.06f, 0.06f, kMatTimber);
+            const float q0[3] = {float(e) * 0.2f, H.floor_y + 0.06f, mz - 0.32f};
+            const float q1[3] = {float(e) * 0.2f, H.floor_y + 0.06f, mz + 0.32f};
+            add_bar(v, idx, q0, q1, 0.06f, 0.06f, kMatTimber);
+        }
+    }
+    // THE STANDING RIGGING: a forestay to the stem head, two backstays to
+    // the quarters, two shrouds a side to the rail abaft the mast.
+    {
+        const float head[3] = {0.0f, mast_top + 0.15f, mz};
+        const float rr = 0.016f;
+        const float stem[3] = {0.0f, H.sheer(1.0f) + 0.45f, H.z_bow + 0.2f};
+        add_log(v, idx, head, stem, rr, kMatRope, 5);
+        for (int side = -1; side <= 1; side += 2) {
+            const float sq = -0.72f;
+            float q[3];
+            H.point(sq, 1.0f, float(side), q);
+            q[0] -= float(side) * 0.05f;
+            q[1] += 0.06f;
+            add_log(v, idx, head, q, rr, kMatRope, 5);
+            for (int k = 0; k < 2; ++k) {
+                const float z = mz - 0.35f - 0.55f * float(k);
+                float p[3];
+                H.point(H.s_of(z), 1.0f, float(side), p);
+                p[0] -= float(side) * 0.03f;
+                p[1] += 0.05f;
+                const float top[3] = {0.0f, mast_top - 0.1f, mz};
+                add_log(v, idx, top, p, rr, kMatRope, 5);
+                // A lanyard's deadeye at the rail: a fat short block of timber.
+                const float d0[3] = {p[0], p[1] + 0.12f, p[2]};
+                const float d1[3] = {p[0], p[1] + 0.26f, p[2]};
+                add_log(v, idx, d0, d1, 0.045f, kMatTimber, 6, 0.2f * float(k));
+            }
+        }
+    }
+    // TWO QUARTER RUDDERS, one each side: a loom down through a strap at the
+    // quarter, its blade in the water aft, and a tiller inboard to the
+    // helmsman on the stern deck.
+    for (int side = -1; side <= 1; side += 2) {
+        const float s_q = -0.8f;
+        float q[3];
+        H.point(s_q, 0.92f, float(side), q);
+        const float sx = float(side);
+        const float pivot[3] = {q[0] + sx * 0.24f, q[1], q[2]};
+        const float top[3] = {q[0] + sx * 0.05f, H.sheer(s_q) + 0.75f, q[2] + 0.45f};
+        // The loom continues past the pivot to the blade's foot.
+        float dir[3] = {pivot[0] - top[0], pivot[1] - top[1], pivot[2] - top[2]};
+        norm3(dir);
+        const float foot[3] = {pivot[0] + dir[0] * 2.3f + sx * 0.05f, pivot[1] + dir[1] * 2.3f, pivot[2] + dir[2] * 2.3f};
+        add_log(v, idx, top, foot, 0.06f, kMatTimber, 8, 0.5f + sx);
+        // The blade: the loom's lower part, broadened, its faces athwartships.
+        const float b0[3] = {pivot[0] + dir[0] * 1.05f, pivot[1] + dir[1] * 1.05f, pivot[2] + dir[2] * 1.05f};
+        const float b1[3] = {foot[0] + dir[0] * 0.1f, foot[1] + dir[1] * 0.1f, foot[2] + dir[2] * 0.1f};
+        const float across[3] = {sx, 0.0f, 0.0f};
+        // `up` for the bar is the blade's broad direction: aft along the hull.
+        float broad[3];
+        cross3(dir, across, broad);
+        norm3(broad);
+        const float c0[3] = {b0[0] + broad[0] * 0.12f, b0[1] + broad[1] * 0.12f, b0[2] + broad[2] * 0.12f};
+        const float c1[3] = {b1[0] + broad[0] * 0.14f, b1[1] + broad[1] * 0.14f, b1[2] + broad[2] * 0.14f};
+        add_bar(v, idx, c0, c1, 0.03f, 0.17f, kMatTimber, broad);
+        // The strap at the quarter, and the beam it hangs from.
+        const float s0[3] = {q[0] - sx * 0.15f, q[1] + 0.02f, q[2]};
+        const float s1[3] = {pivot[0] + sx * 0.12f, q[1] + 0.02f, q[2]};
+        add_bar(v, idx, s0, s1, 0.08f, 0.08f, kMatTimber);
+        const float r0[3] = {pivot[0] - sx * 0.02f, pivot[1] - 0.1f, pivot[2] - 0.06f};
+        const float r1[3] = {pivot[0] + sx * 0.08f, pivot[1] + 0.12f, pivot[2] + 0.06f};
+        add_log(v, idx, r0, r1, 0.075f, kMatRope, 6);
+        // The tiller, inboard over the rail at the loom's head.
+        const float t0[3] = {top[0] - sx * 0.02f, top[1] - 0.12f, top[2]};
+        const float t1[3] = {sx * 0.45f, top[1] - 0.2f, top[2] + 0.35f};
+        add_log(v, idx, t0, t1, 0.032f, kMatTimber, 6, 0.8f);
+    }
+    // OARS laid along the inside of the rails, two a side, blades forward,
+    // for the calm.
+    for (int side = -1; side <= 1; side += 2)
+        for (int k = 0; k < 2; ++k) {
+            const float z0 = -2.1f + 0.15f * float(k), z1 = 2.0f + 0.2f * float(k);
+            const float y0 = H.sheer(H.s_of(z0)) + 0.1f + 0.06f * float(k);
+            const float y1 = H.sheer(H.s_of(z1)) + 0.1f + 0.06f * float(k);
+            const float x0 = float(side) * (H.inner_half_breadth(z0, y0 - 0.2f) - 0.08f - 0.07f * float(k));
+            const float x1 = float(side) * (H.inner_half_breadth(z1, y1 - 0.2f) - 0.08f - 0.07f * float(k));
+            const float a[3] = {x0, y0, z0}, b[3] = {x1, y1, z1};
+            add_log(v, idx, a, b, 0.032f, kMatTimber, 6, 0.3f * float(k) + float(side));
+            float ax[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            norm3(ax);
+            const float bb0[3] = {b[0] - ax[0] * 0.85f, b[1] - ax[1] * 0.85f, b[2] - ax[2] * 0.85f};
+            const float flat[3] = {float(side), 0.0f, 0.0f};
+            add_bar(v, idx, bb0, b, 0.075f, 0.014f, kMatTimber, flat);
+        }
+    // THE ANCHOR on the foredeck: a wooden shank and arms, a lead stock
+    // across its head (drawn in the darkened timber), and a coil of rope.
+    {
+        const float y = H.deck_y + 0.06f;
+        const float z = H.z_fore_deck + 0.55f;
+        const float a[3] = {-0.55f, y, z}, b[3] = {0.45f, y, z + 0.1f};
+        add_log(v, idx, a, b, 0.045f, kMatTimber, 6, 0.4f);
+        const float arm0[3] = {0.45f, y, z + 0.1f};
+        const float arm1[3] = {0.62f, y, z + 0.38f};
+        const float arm2[3] = {0.66f, y, z - 0.2f};
+        add_log(v, idx, arm0, arm1, 0.04f, kMatTimber, 6);
+        add_log(v, idx, arm0, arm2, 0.04f, kMatTimber, 6);
+        const float s0[3] = {-0.5f, y + 0.02f, z - 0.32f}, s1[3] = {-0.56f, y + 0.02f, z + 0.3f};
+        add_bar(v, idx, s0, s1, 0.04f, 0.035f, kMatPaintDark);
+        // The coil: a flat helix of rope.
+        std::vector<float> path, rad;
+        const float cx = -0.25f, cz = z - 0.55f;
+        for (int i = 0; i <= 120; ++i) {
+            const float a2 = 6.2831853f * float(i) / 30.0f;
+            const float r = 0.12f + 0.11f * float(i) / 120.0f;
+            path.push_back(cx + r * std::cos(a2));
+            path.push_back(H.deck_y + 0.025f + 0.012f * std::sin(a2 * 0.5f));
+            path.push_back(cz + r * std::sin(a2));
+            rad.push_back(0.022f);
+        }
+        add_tube_path(v, idx, path, rad, kMatRope, 5, 0.0f);
+    }
+    // THE CARGO: amphorae standing in two rows down each side of the hold,
+    // leaving the middle clear to walk and the sides of the mast clear to get
+    // past it (the gangway either side of the mast is narrower than a body
+    // where the cargo runs on), each a little out of true.
+    for (int side = -1; side <= 1; side += 2)
+        for (float z = -2.15f; z <= 2.55f; z += 0.4f) {
+            if (std::fabs(z - H.mast_z) < 1.0f) continue;
+            const float hin = H.inner_half_breadth(z, H.floor_y + 0.4f);
+            for (int row = 0; row < 2; ++row) {
+                const float x = hin - 0.2f - 0.34f * float(row);
+                if (x < 0.78f) continue;
+                const float h = rng.in(0.68f, 0.76f);
+                const float foot[3] = {float(side) * x + rng.in(-0.02f, 0.02f), H.floor_y - 0.04f,
+                                       z + 0.18f * float(row) + rng.in(-0.03f, 0.03f)};
+                add_amphora(v, idx, foot, h, rng.in(0.0f, 6.283f), rng.in(-0.05f, 0.05f) + float(side) * 0.03f);
+            }
+        }
+    // THE EYES at the bow, one each side, that let her see her way: a white
+    // lens with a dark iris, painted over the planking.
+    for (int side = -1; side <= 1; side += 2) {
+        add_hull_paint(v, idx, H, 0.86f, 0.74f, float(side), 0.22f, 0.11f, 0.008f, kMatPaintWhite, 1.6f);
+        add_hull_paint(v, idx, H, 0.86f, 0.74f, float(side), 0.075f, 0.075f, 0.014f, kMatPaintDark, 1.0f);
+    }
+}
+
+// THE RIG, about the mast's foot (`at`): a long yard of two spars, the linen
+// sail let down `share` of its depth and bellied forward by `fill`, the brails
+// running down its fore side and the bands sewn across it, what of it is
+// brailed up under the yard, its halyard and lifts to the masthead, its
+// sheets and braces aft. Drawn apart from the hull so the yard can be braced.
+void build_holkas_rig(PieceDef& d, float share, float fill, const float at[3]) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    const HolkasLines H(d.w, d.h);
+    auto P = [&](float x, float y, float z, float o[3]) { o[0] = at[0] + x; o[1] = at[1] + y; o[2] = at[2] + z; };
+    const float mast_top = 8.55f;
+    const float yard_y = 8.05f;
+    const float yz = 0.2f;
+    const float half = 3.75f;
+    // THE YARD, drooping a little at its arms, thickest at the slings.
+    {
+        std::vector<float> path, rad;
+        for (int i = 0; i <= 16; ++i) {
+            const float u = -1.0f + 2.0f * float(i) / 16.0f;
+            float o[3];
+            P(u * half, yard_y - 0.14f * u * u, yz, o);
+            path.insert(path.end(), o, o + 3);
+            rad.push_back(0.1f - 0.05f * u * u);
+        }
+        add_tube_path(v, idx, path, rad, kMatTimber, 8, 0.6f);
+        // The two spars' fishing: rope lashed round the middle.
+        for (int k = -1; k <= 1; k += 2) {
+            float a[3], b[3];
+            P(float(k) * 0.32f, yard_y - 0.01f, yz, a);
+            P(float(k) * 0.5f, yard_y - 0.01f, yz, b);
+            add_log(v, idx, a, b, 0.115f, kMatRope, 8);
+        }
+    }
+    // THE HALYARD and the LIFTS: from the masthead (on the mast's axis, so
+    // exact however the yard is braced) to the slings and the yardarms.
+    {
+        float head[3], mid[3];
+        P(0.0f, mast_top + 0.15f, 0.0f, head);
+        P(0.0f, yard_y + 0.08f, yz, mid);
+        add_log(v, idx, head, mid, 0.022f, kMatRope, 5);
+        for (int k = -1; k <= 1; k += 2) {
+            float arm[3];
+            P(float(k) * (half - 0.15f), yard_y - 0.12f, yz, arm);
+            add_log(v, idx, head, arm, 0.013f, kMatRope, 4);
+        }
+    }
+    const float drop = 5.35f;
+    // WHAT IS BRAILED UP: the furled sail bunched under the yard, fatter the
+    // more of it is up.
+    if (share < 0.999f) {
+        const float rr = 0.05f + 0.17f * (1.0f - share);
+        std::vector<float> path, rad;
+        for (int i = 0; i <= 16; ++i) {
+            const float u = -0.96f + 1.92f * float(i) / 16.0f;
+            float o[3];
+            // Gathered in festoons between the brails.
+            const float fest = 0.05f * (1.0f - share) * (0.5f + 0.5f * std::cos(u * 3.14159f * 4.5f));
+            P(u * half, yard_y - 0.1f - rr - 0.12f * u * u - fest, yz + 0.04f, o);
+            path.insert(path.end(), o, o + 3);
+            rad.push_back(rr * (1.0f - 0.35f * u * u));
+        }
+        add_tube_path(v, idx, path, rad, kMatLinen, 9, 0.0f);
+    }
+    if (share <= 0.0f) return;
+    const float Hs = drop * share;
+    const float vtop = yard_y - 0.1f - (share < 0.999f ? 0.1f + 0.3f * (1.0f - share) : 0.0f);
+    const int NU = 20, NV = 18;
+    const float belly = 0.03f + 0.85f * fill;
+    const float ripple = 0.06f * (1.0f - fill) * (1.0f - fill);
+    auto at_uv = [&](float fu, float fv, float o[3]) {
+        // Fuller low and in the middle; the head held flat by the yard.
+        const float bow = belly * std::sin(3.14159265f * fu) * (0.15f + 0.85f * std::sin(1.35f * fv + 0.15f));
+        const float wob = ripple * std::sin(fv * 17.0f + fu * 7.0f) * std::sin(3.14159265f * fu);
+        const float x = (-half + 0.1f) + (2.0f * half - 0.2f) * fu;
+        const float yy = vtop - Hs * fv * (1.0f - 0.06f * fill * std::sin(3.14159265f * fu)) -
+                         0.14f * ((x / half) * (x / half)) * (1.0f - fv);
+        // A sail filling from astern curls its leeches in a little.
+        const float curl = 0.12f * fill * fv * (std::fabs(2.0f * fu - 1.0f));
+        P(x * (1.0f - curl * 0.08f), yy, yz + 0.07f + bow + wob, o);
+    };
+    // The cloth, both faces (each its own winding, a centimetre apart).
+    {
+        const uint32_t base = uint32_t(v.size());
+        for (int face = 0; face < 2; ++face) {
+            const uint32_t fb = uint32_t(v.size());
+            for (int j = 0; j <= NV; ++j)
+                for (int i = 0; i <= NU; ++i) {
+                    const float fu = float(i) / float(NU), fv = float(j) / float(NV);
+                    float p[3], pu[3], pv[3];
+                    at_uv(fu, fv, p);
+                    at_uv(fu + 0.01f, fv, pu);
+                    at_uv(fu, fv + 0.01f, pv);
+                    const float eu[3] = {pu[0] - p[0], pu[1] - p[1], pu[2] - p[2]};
+                    const float ev[3] = {pv[0] - p[0], pv[1] - p[1], pv[2] - p[2]};
+                    float n[3];
+                    cross3(eu, ev, n);   // u along +x, v down: u x v points forward (+z)
+                    norm3(n);
+                    if (n[2] < 0.0f) for (int k = 0; k < 3; ++k) n[k] = -n[k];
+                    PieceDef::Vertex x = {};
+                    for (int k = 0; k < 3; ++k) {
+                        x.nrm[k] = face == 0 ? n[k] : -n[k];
+                        x.pos[k] = p[k] - (face == 0 ? 0.0f : n[k] * 0.012f);
+                    }
+                    x.mat = kMatLinen;
+                    x.uv[0] = (2.0f * half - 0.2f) * fu;
+                    x.uv[1] = drop * (1.0f - share) + Hs * fv;
+                    v.push_back(x);
+                }
+            grid_tris(v, idx, fb, NV + 1, NU + 1);
+        }
+        (void)base;
+    }
+    // THE BRAILS down its fore side, a ring's breadth off the cloth, and the
+    // BANDS sewn across it: the grid a Greek sail is drawn with.
+    {
+        const int brails = 9;
+        for (int b = 0; b < brails; ++b) {
+            const float fu = (float(b) + 0.5f) / float(brails);
+            std::vector<float> path, rad;
+            for (int j = 0; j <= NV; ++j) {
+                float o[3];
+                at_uv(fu, float(j) / float(NV), o);
+                o[2] += 0.025f;
+                path.insert(path.end(), o, o + 3);
+                rad.push_back(0.011f);
+            }
+            add_tube_path(v, idx, path, rad, kMatRope, 4, 0.0f, false);
+        }
+        const int bands = int(std::floor(Hs / 0.75f));
+        for (int k = 1; k <= bands; ++k) {
+            const float fv = (float(k) * 0.75f) / Hs;
+            if (fv > 0.99f) break;
+            std::vector<float> path, rad;
+            for (int i = 0; i <= NU; ++i) {
+                float o[3];
+                at_uv(float(i) / float(NU), fv, o);
+                o[2] += 0.012f;
+                path.insert(path.end(), o, o + 3);
+                rad.push_back(0.009f);
+            }
+            add_tube_path(v, idx, path, rad, kMatRope, 4, 0.0f, false);
+        }
+        // The bolt rope round the foot.
+        std::vector<float> path, rad;
+        for (int i = 0; i <= NU; ++i) {
+            float o[3];
+            at_uv(float(i) / float(NU), 1.0f, o);
+            path.insert(path.end(), o, o + 3);
+            rad.push_back(0.018f);
+        }
+        add_tube_path(v, idx, path, rad, kMatRope, 5, 0.0f);
+    }
+    // SHEETS from the foot's corners aft to the quarters, and BRACES from the
+    // yardarms aft to the stern: in the rig's own frame, so they turn with it
+    // (as a crew would have them hauled).
+    {
+        float fl[3], fr[3], dl[3], dr[3];
+        at_uv(0.0f, 1.0f, fl);
+        at_uv(1.0f, 1.0f, fr);
+        const float zq = -3.0f - H.mast_z;
+        P(-0.5f * d.w + 0.35f, H.sheer(-0.65f) + 0.05f - at[1], zq, dl);
+        P(0.5f * d.w - 0.35f, H.sheer(-0.65f) + 0.05f - at[1], zq, dr);
+        add_log(v, idx, fl, dl, 0.014f, kMatRope, 4);
+        add_log(v, idx, fr, dr, 0.014f, kMatRope, 4);
+        float al[3], ar[3], sl[3], sr[3];
+        P(-half + 0.08f, yard_y - 0.14f, yz, al);
+        P(half - 0.08f, yard_y - 0.14f, yz, ar);
+        P(-0.75f, H.sheer(-0.92f) + 0.4f - at[1], H.z_stern + 0.35f - H.mast_z, sl);
+        P(0.75f, H.sheer(-0.92f) + 0.4f - at[1], H.z_stern + 0.35f - H.mast_z, sr);
+        add_log(v, idx, al, sl, 0.011f, kMatRope, 4);
+        add_log(v, idx, ar, sr, 0.011f, kMatRope, 4);
+    }
+}
+
+void build_holkas(PieceDef& d) {
+    const float mast[3] = {0.0f, 0.0f, d.vessel.mast_z};
+    const float origin[3] = {0.0f, 0.0f, 0.0f};
+    const float share = d.vessel.sail_levels[d.sail < 0 ? 0 : (d.sail > 3 ? 3 : d.sail)];
+    const float fill = float(d.fill) / float(PieceDef::kRigFills - 1);
+    switch (d.vessel_part) {
+        case PieceDef::VesselPart::Whole: build_holkas_hull(d); build_holkas_rig(d, 0.0f, 0.0f, mast); break;
+        case PieceDef::VesselPart::Hull: build_holkas_hull(d); break;
+        case PieceDef::VesselPart::Rig: build_holkas_rig(d, share, fill, origin); break;
+    }
+}
+
+// WHAT A HOLKAS COLLIDES AS (VesselBox, model space): the hold's floor and
+// the half-decks as boxes under their planking, the bulwarks as thin walls
+// up to the sheer, segment by segment round the hull's curve, the cargo's
+// two rows down each side (a step too high to climb, so the gangway down the
+// middle is the way fore and aft), and the mast.
+void build_holkas_boxes(PieceDef& d) {
+    const HolkasLines H(d.w, d.h);
+    std::vector<VesselBox>& out = d.vessel_boxes;
+    out.clear();
+    auto box = [&](float x0, float x1, float y0, float y1, float z0, float z1) {
+        VesselBox b;
+        b.c[0] = 0.5f * (x0 + x1); b.c[1] = 0.5f * (y0 + y1); b.c[2] = 0.5f * (z0 + z1);
+        b.h[0] = 0.5f * (x1 - x0); b.h[1] = 0.5f * (y1 - y0); b.h[2] = 0.5f * (z1 - z0);
+        out.push_back(b);
+    };
+    auto narrowest = [&](float z0, float z1, float y) {
+        float m = 1e9f;
+        for (int i = 0; i <= 4; ++i) m = (std::min)(m, H.inner_half_breadth(z0 + (z1 - z0) * float(i) / 4.0f, y));
+        return (std::max)(0.05f, m);
+    };
+    // The floor, in five lengths so each follows the hull's narrowing.
+    const int nf = 5;
+    for (int i = 0; i < nf; ++i) {
+        const float z0 = H.z_aft_deck + (H.z_fore_deck - H.z_aft_deck) * float(i) / float(nf);
+        const float z1 = H.z_aft_deck + (H.z_fore_deck - H.z_aft_deck) * float(i + 1) / float(nf);
+        const float hw = narrowest(z0, z1, H.floor_y);
+        box(-hw, hw, H.floor_y - 0.5f, H.floor_y, z0, z1);
+    }
+    // The half-decks.
+    float z_aft_end = H.z_aft_deck, z_fore_end = H.z_fore_deck;
+    while (z_aft_end > H.z_stern + 0.05f && H.inner_half_breadth(z_aft_end - 0.05f, H.deck_y) > 0.12f) z_aft_end -= 0.05f;
+    while (z_fore_end < H.z_bow - 0.05f && H.inner_half_breadth(z_fore_end + 0.05f, H.deck_y) > 0.12f) z_fore_end += 0.05f;
+    for (int i = 0; i < 3; ++i) {
+        const float z0 = z_aft_end + (H.z_aft_deck - z_aft_end) * float(i) / 3.0f;
+        const float z1 = z_aft_end + (H.z_aft_deck - z_aft_end) * float(i + 1) / 3.0f;
+        const float hw = narrowest(z0, z1, H.deck_y);
+        box(-hw, hw, H.deck_y - 0.45f, H.deck_y, z0, z1);
+        const float f0 = H.z_fore_deck + (z_fore_end - H.z_fore_deck) * float(i) / 3.0f;
+        const float f1 = H.z_fore_deck + (z_fore_end - H.z_fore_deck) * float(i + 1) / 3.0f;
+        const float fw = narrowest(f0, f1, H.deck_y);
+        box(-fw, fw, H.deck_y - 0.45f, H.deck_y, f0, f1);
+    }
+    // The bulwarks: a thin wall along the inside of the planking, up to the
+    // lower of the sheer's heights at its two ends, round the hull.
+    const int nr = 12;
+    for (int side = -1; side <= 1; side += 2)
+        for (int i = 0; i < nr; ++i) {
+            const float z0 = z_aft_end + (z_fore_end - z_aft_end) * float(i) / float(nr);
+            const float z1 = z_aft_end + (z_fore_end - z_aft_end) * float(i + 1) / float(nr);
+            const float y_top = (std::min)(H.sheer(H.s_of(z0)), H.sheer(H.s_of(z1))) + 0.05f;
+            const float x0 = float(side) * H.inner_half_breadth(z0, y_top - 0.3f);
+            const float x1 = float(side) * H.inner_half_breadth(z1, y_top - 0.3f);
+            const float th = 0.08f;
+            VesselBox b;
+            const float dx = x1 - x0, dz = z1 - z0;
+            const float len = std::sqrt(dx * dx + dz * dz);
+            b.yaw = std::atan2(dx, dz);
+            // Its inner face on the planking's inside: the centre half its
+            // thickness outboard, square to the run.
+            const float nx = dz / len * float(side), nz = -dx / len * float(side);
+            b.c[0] = 0.5f * (x0 + x1) + nx * 0.5f * th;
+            b.c[2] = 0.5f * (z0 + z1) + nz * 0.5f * th;
+            const float y_bot = H.floor_y - 0.3f;
+            b.c[1] = 0.5f * (y_bot + y_top);
+            b.h[0] = 0.5f * th;
+            b.h[1] = 0.5f * (y_top - y_bot);
+            b.h[2] = 0.5f * len + 0.04f;
+            out.push_back(b);
+        }
+    // The cargo, two rows a side, aft of the mast and forward of it.
+    for (int side = -1; side <= 1; side += 2)
+        for (int k = 0; k < 2; ++k) {
+            const float z0 = k == 0 ? -2.35f : H.mast_z + 1.1f, z1 = k == 0 ? H.mast_z - 0.75f : 2.75f;
+            const float hin = narrowest(z0, z1, H.floor_y + 0.4f);
+            const float xin = 0.66f;
+            if (hin <= xin + 0.05f) continue;
+            if (side > 0) box(xin, hin, H.floor_y, H.floor_y + 0.68f, z0, z1);
+            else box(-hin, -xin, H.floor_y, H.floor_y + 0.68f, z0, z1);
+        }
+    // The mast.
+    box(-0.13f, 0.13f, H.floor_y, H.floor_y + 2.6f, H.mast_z - 0.13f, H.mast_z + 0.13f);
+}
+
 }  // namespace
+
+// --- THE HOLKAS'S LINES (piece_table.h) ---------------------------------------
+HolkasLines::HolkasLines(float w, float h) {
+    L = h;
+    B = w;
+    const float kl = h / 10.0f, kb = w / 3.0f;
+    z_stern = -4.35f * kl;
+    z_bow = 4.45f * kl;
+    draft = 1.0f * kb;
+    freeboard = 0.95f * kb;
+    z_aft_deck = -2.55f * kl;
+    z_fore_deck = 2.95f * kl;
+    mast_z = 0.55f * kl;
+}
+
+// The plan at the sheer: full amidships, closing to the posts -- a little
+// finer forward than aft, as a merchantman's bow is to her stern.
+float HolkasLines::half_breadth(float s) const {
+    const float a = (std::min)(1.0f, std::fabs(s));
+    const float p = s >= 0.0f ? 2.4f : 2.0f;
+    const float f = 1.0f - std::pow(a, p);
+    return f <= 0.0f ? 0.0f : 0.5f * B * std::pow(f, 0.55f);
+}
+
+// The sheer rises to both ends, more at the stern.
+float HolkasLines::sheer(float s) const {
+    return freeboard + (s >= 0.0f ? 0.42f : 0.62f) * (B / 3.0f) * s * s;
+}
+
+// The keel's depth under the waterline: deepest amidships, sweeping up to a
+// forefoot and a heel a hand's breadth under the water at the posts.
+float HolkasLines::keel(float s) const {
+    const float a = (std::min)(1.0f, std::fabs(s));
+    const float p = s >= 0.0f ? 3.0f : 2.6f;
+    return draft * (1.0f - 0.92f * std::pow(a, p));
+}
+
+// The section, as a share of the half breadth at girth t: a round bilge
+// that reaches its full breadth a little above the waterline and flares the
+// last few centimetres to the sheer amidships, turning to a V towards the
+// posts.
+float HolkasLines::shape(float s, float t) const {
+    t = (std::max)(0.0f, (std::min)(1.0f, t));
+    const float tb = 0.62f;
+    float round;
+    if (t < tb) {
+        const float q = 1.0f - t / tb;
+        round = 0.97f * std::sqrt((std::max)(0.0f, 1.0f - q * q));
+    } else {
+        round = 0.97f + 0.03f * (t - tb) / (1.0f - tb);
+    }
+    const float vee = std::pow(t, 0.75f);
+    const float a = (std::min)(1.0f, std::fabs(s));
+    const float full = 1.0f - std::pow(a, 2.2f);
+    return vee + (round - vee) * full;
+}
+
+void HolkasLines::point(float s, float t, float side, float out[3]) const {
+    s = (std::max)(-1.0f, (std::min)(1.0f, s));
+    const float k = keel(s), h = sheer(s);
+    out[0] = side * half_breadth(s) * shape(s, t);
+    out[1] = -k + t * (h + k);
+    out[2] = z_of(s);
+}
+
+float HolkasLines::inner_half_breadth(float z, float y) const {
+    const float s = (std::max)(-1.0f, (std::min)(1.0f, s_of(z)));
+    const float k = keel(s), h = sheer(s);
+    const float t = (y + k) / (std::max)(0.05f, h + k);
+    return (std::max)(0.0f, half_breadth(s) * shape(s, t) - plank);
+}
+
+float HolkasLines::girth() const {
+    float g = 0.0f, prev[3];
+    point(0.0f, 0.0f, 1.0f, prev);
+    for (int i = 1; i <= 48; ++i) {
+        float p[3];
+        point(0.0f, float(i) / 48.0f, 1.0f, p);
+        g += std::sqrt((p[0] - prev[0]) * (p[0] - prev[0]) + (p[1] - prev[1]) * (p[1] - prev[1]));
+        for (int k = 0; k < 3; ++k) prev[k] = p[k];
+    }
+    return g;
+}
 
 // --- THE LIGHTMAP'S TILE (docs/adr-012 phase 0) ------------------------
 // One rect per quad of the mesh, shelf-packed into a tile the atlas hands
@@ -1677,12 +2828,23 @@ void PieceTable::build_geometry(PieceDef& d) {
         // rope and a leather sail (build_raft).
         case PieceKind::Raft: {
             const float r = 0.5f * t;
+            const bool ship = d.vessel.form == VesselForm::Holkas;
             float lo[3] = {-0.5f * d.w - 0.1f, -0.62f, -0.5f * d.h - 0.62f};
             float hi[3] = {0.5f * d.w + 0.1f, 2.6f, 0.5f * d.h + 0.15f};
+            // A SHIP's: its rudders out at the quarters and down past the
+            // keel, its masthead and its posts.
+            if (ship) {
+                const HolkasLines H(d.w, d.h);
+                lo[0] = -0.5f * d.w - 0.7f; lo[1] = -H.draft - 1.3f; lo[2] = H.z_stern - 0.9f;
+                hi[0] = 0.5f * d.w + 0.7f; hi[1] = 9.0f; hi[2] = H.z_bow + 0.6f;
+            }
             // A RIG's own frame is the mast's foot.
             if (d.vessel_part == PieceDef::VesselPart::Rig) {
                 lo[0] = -1.0f; lo[1] = 0.0f; lo[2] = -1.0f;
                 hi[0] = 1.0f; hi[1] = 2.6f; hi[2] = 1.0f;
+                if (ship) {
+                    lo[0] = -4.2f; lo[2] = -5.4f; hi[0] = 4.2f; hi[1] = 9.0f; hi[2] = 1.8f;
+                }
             }
             // ITS SIX FACES ARE A TOKEN: a raft is never placed, so the
             // surface cache never gives it a tile -- it draws with the
@@ -1692,7 +2854,12 @@ void PieceTable::build_geometry(PieceDef& d) {
             const float tlo[3] = {-0.25f, -r, -0.25f}, thi[3] = {0.25f, r, 0.25f};
             add_box(d.verts, d.idx, tlo, thi);
             for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
-            build_raft(d);
+            if (ship) {
+                build_holkas(d);
+                if (d.vessel_part != PieceDef::VesselPart::Rig) build_holkas_boxes(d);
+            } else {
+                build_raft(d);
+            }
             break;
         }
         // THE PIECES THAT ARE NOT BOXES (GiPart in the header): their
@@ -1976,9 +3143,12 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "spit") d.kind = PieceKind::Spit;
             else if (kind == "rack") d.kind = PieceKind::Rack;
             else if (kind == "raft") d.kind = PieceKind::Raft;
+            // A SHIP is a vessel like a raft, drawn and collided as a planked
+            // hull (HolkasLines).
+            else if (kind == "holkas") { d.kind = PieceKind::Raft; d.vessel.form = VesselForm::Holkas; }
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
                                                  "campfire, stair, gable, roof_cap, roof_ocorner, "
-                                                 "roof_icorner, spit, rack or raft");
+                                                 "roof_icorner, spit, rack, raft or holkas");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -2153,12 +3323,15 @@ bool PieceTable::load(const char* path, std::string& error) {
                 VesselDef& V = d.vessel;
                 struct Key { const char* k; float* f; };
                 const Key keys[] = {
-                    {"mass_kg", &V.mass_kg}, {"draft_m", &V.draft_m}, {"sail_force", &V.sail_force},
+                    {"mass_kg", &V.mass_kg}, {"draft_m", &V.draft_m},
+                    {"sail_min_speed", &V.sail_min_speed}, {"sail_max_speed", &V.sail_max_speed},
+                    {"wind_curve", &V.wind_curve}, {"no_go_deg", &V.no_go_deg}, {"best_deg", &V.best_deg},
+                    {"sail_floor", &V.sail_floor}, {"run_share", &V.run_share}, {"share_floor", &V.share_floor},
+                    {"paddle_speed", &V.paddle_speed}, {"paddle_back_speed", &V.paddle_back_speed},
                     {"brace_deg", &V.brace_deg}, {"lift_max", &V.lift_max}, {"stall_deg", &V.stall_deg},
                     {"drag_min", &V.drag_min}, {"drag_flat", &V.drag_flat}, {"brace_tau", &V.brace_tau},
                     {"fill_wind", &V.fill_wind}, {"windage", &V.windage},
                     {"drag_fwd", &V.drag_fwd}, {"drag_side", &V.drag_side}, {"drag_lin", &V.drag_lin},
-                    {"paddle_n", &V.paddle_n}, {"paddle_back_n", &V.paddle_back_n},
                     {"max_speed", &V.max_speed}, {"turn_still", &V.turn_still},
                     {"turn_per_ms", &V.turn_per_ms}, {"turn_max", &V.turn_max}, {"turn_tau", &V.turn_tau},
                     {"heave_hz", &V.heave_hz}, {"tilt_hz", &V.tilt_hz}, {"max_tilt_deg", &V.max_tilt_deg},
@@ -2166,7 +3339,9 @@ bool PieceTable::load(const char* path, std::string& error) {
                     {"ram_cooldown_s", &V.ram_cooldown_s}, {"sink_s", &V.sink_s},
                     {"min_depth_m", &V.min_depth_m}, {"leave_m", &V.leave_m}, {"board_m", &V.board_m},
                     {"push_n", &V.push_n}, {"push_speed", &V.push_speed}, {"moored_tau_s", &V.moored_tau_s},
-                    {"ground_friction", &V.ground_friction}, {"hull_fr", &V.hull_fr}, {"wave_drag", &V.wave_drag}};
+                    {"ground_friction", &V.ground_friction}, {"hull_fr", &V.hull_fr}, {"wave_drag", &V.wave_drag},
+                    {"wake_pressure", &V.wake_pressure}, {"wake_stir", &V.wake_stir}, {"wake_ride", &V.wake_ride},
+                    {"bow_spray", &V.bow_spray}};
                 // A TYPO IS REFUSED, never ignored: a speed that silently kept
                 // its default is a tuning session spent on nothing.
                 for (const auto& kv : vs.obj) {
@@ -2196,11 +3371,31 @@ bool PieceTable::load(const char* path, std::string& error) {
                     V.max_tilt_deg >= 60.0f || V.brace_deg < 0.0f || V.brace_deg >= 90.0f ||
                     V.stall_deg <= 0.0f || V.stall_deg >= 90.0f || V.lift_max < 0.0f ||
                     V.drag_flat <= 0.0f || V.drag_min < 0.0f || V.brace_tau <= 0.0f || V.fill_wind <= 0.0f ||
-                    V.moored_tau_s <= 0.0f || V.push_n < 0.0f || V.push_speed <= 0.0f || V.ground_friction < 0.0f)
+                    V.moored_tau_s <= 0.0f || V.push_n < 0.0f || V.push_speed <= 0.0f || V.ground_friction < 0.0f ||
+                    V.bow_spray < 0.0f || V.bow_spray > 3.0f)
                     throw std::runtime_error(d.id + ": vessel numbers out of range");
                 V.dead_deg = V.brace_deg;   // the apparent wind's dead zone, derived
+                // WHERE THE MAST IS STEPPED: the hull form's, not data.
+                V.mast_z = V.form == VesselForm::Holkas ? HolkasLines(d.w, d.h).mast_z : kRaftMastZ;
                 if (V.hull_fr <= 0.05f || V.wave_drag < 0.0f)
                     throw std::runtime_error(d.id + ": vessel hull_fr over 0.05 and wave_drag not negative");
+                // THE SPEED MAP (raft.cpp sail_target): a range that rises, a
+                // point of sail that makes sense, and a sail that is always
+                // worth more than the oars outside the no-go zone.
+                if (!(V.sail_min_speed > 0.0f && V.sail_max_speed >= V.sail_min_speed && V.sail_max_speed <= V.max_speed) ||
+                    !(V.wind_curve > 0.0f) || !(V.no_go_deg > 0.0f && V.no_go_deg < V.best_deg && V.best_deg < 180.0f) ||
+                    !(V.sail_floor > 0.0f && V.sail_floor <= 1.0f) || V.run_share < 0.0f || V.run_share > 1.0f ||
+                    V.share_floor < 0.0f || V.share_floor >= 1.0f || !(V.paddle_speed > 0.0f) || V.paddle_back_speed < 0.0f ||
+                    V.paddle_speed > V.max_speed)
+                    throw std::runtime_error(d.id + ": vessel speed map out of range (sail_min_speed <= sail_max_speed <= "
+                                                    "max_speed, 0 < no_go_deg < best_deg < 180, sail_floor in (0, 1])");
+                if (V.sail_min_speed * V.sail_floor < V.paddle_speed) {
+                    char m[200];
+                    std::snprintf(m, sizeof m, "%s: full sail in the lightest air just outside the no-go zone (%.2f m/s) is slower "
+                                  "than the oars (%.2f): raise sail_min_speed or sail_floor", d.id.c_str(),
+                                  double(V.sail_min_speed * V.sail_floor), double(V.paddle_speed));
+                    throw std::runtime_error(m);
+                }
                 V.hull_speed = V.hull_fr * std::sqrt(9.81f * d.h);   // the hull's length is its h
             } else if (d.kind == PieceKind::Raft) {
                 throw std::runtime_error(d.id + ": a raft needs a vessel block");
@@ -2313,8 +3508,16 @@ bool PieceTable::load(const char* path, std::string& error) {
                             for (const auto& kv : sc.obj) {
                                 const std::string& role = kv.first;
                                 if (role == "_note") continue;
-                                if (role != "timber" && role != "sail" && role != "bark" && role != "rope")
-                                    throw std::runtime_error(d.id + ": scans: a raft's roles are timber, sail, bark and rope, not " + role);
+                                // A SHIP's planking is its `hull` (the raft's bark
+                                // slot), and it has two more: its `deck` and its
+                                // `cargo`, on a third row.
+                                const bool ship = d.vessel.form == VesselForm::Holkas;
+                                const bool ok_role = role == "timber" || role == "sail" || role == "rope" ||
+                                                     (!ship && role == "bark") ||
+                                                     (ship && (role == "hull" || role == "deck" || role == "cargo"));
+                                if (!ok_role)
+                                    throw std::runtime_error(d.id + (ship ? ": scans: a ship's roles are timber, sail, hull, rope, deck and cargo, not "
+                                                                          : ": scans: a raft's roles are timber, sail, bark and rope, not ") + role);
                                 const jsonlite::Value& one = kv.second;
                                 const std::string name = one.string("scan");
                                 float c[3] = {d.colour[0], d.colour[1], d.colour[2]};
@@ -2323,11 +3526,18 @@ bool PieceTable::load(const char* path, std::string& error) {
                                 if (role == "sail") { d.scan_secondary = name; for (int k = 0; k < 3; ++k) d.scan_secondary_srgb[k] = c[k]; }
                                 if (role == "bark") { d.scan_detail = name; for (int k = 0; k < 3; ++k) d.scan_detail_srgb[k] = c[k]; }
                                 if (role == "rope") { d.scan_detail_b = name; for (int k = 0; k < 3; ++k) d.scan_detail_b_srgb[k] = c[k]; }
+                                if (role == "hull") { d.scan_detail = name; for (int k = 0; k < 3; ++k) d.scan_detail_srgb[k] = c[k]; }
+                                if (role == "deck") { d.scan_extra = name; for (int k = 0; k < 3; ++k) d.scan_extra_srgb[k] = c[k]; }
+                                if (role == "cargo") { d.scan_extra_b = name; for (int k = 0; k < 3; ++k) d.scan_extra_b_srgb[k] = c[k]; }
                             }
                         }
                         // The shader reads the rope on the detail row, so a
                         // raft with rope and no bark still claims one.
                         if (d.scan_detail.empty() && !d.scan_detail_b.empty()) d.scan_detail = d.scan_detail_b;
+                        // ...and the third row (row + 2) is read by its place,
+                        // so a ship with a deck or cargo scan claims all three.
+                        if (d.scan_extra.empty() && !d.scan_extra_b.empty()) d.scan_extra = d.scan_extra_b;
+                        if (!d.scan_extra.empty() && d.scan_detail.empty()) d.scan_detail = d.scan_extra;
                         break;
                     }
                 }
@@ -2421,7 +3631,8 @@ int PieceTable::find(const std::string& id) const {
 std::vector<std::string> PieceTable::scan_names() const {
     std::vector<std::string> out;
     for (const PieceDef& d : p_)
-        for (const std::string* n : {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b})
+        for (const std::string* n : {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b,
+                                     &d.scan_extra, &d.scan_extra_b})
             if (!n->empty() && std::find(out.begin(), out.end(), *n) == out.end()) out.push_back(*n);
     return out;
 }

@@ -260,6 +260,7 @@ if(BIOMES2_ENGINE)
     engine/map/map_renderer.cpp
     engine/map/explored.cpp
     engine/render/foam_pattern.cpp
+    engine/particles/spray_cards.cpp
     engine/rocks/rock_mesh.cpp
     engine/rocks/rock_look.cpp
     engine/rocks/mining.cpp
@@ -276,6 +277,7 @@ if(BIOMES2_ENGINE)
     engine/build/prefabs.cpp
     engine/build/placement.cpp
     engine/build/raft.cpp
+    engine/build/bow_spray.cpp
     engine/build/build_renderer.cpp
     engine/build/build_lightmap.cpp
     engine/player/items.cpp

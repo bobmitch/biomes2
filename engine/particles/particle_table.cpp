@@ -26,13 +26,16 @@ Layer parse_layer(const std::string& s) {
 Cut parse_cut(const std::string& s) {
     if (s == "disc") return Cut::Disc;
     if (s == "triangle") return Cut::Triangle;
-    throw std::runtime_error("cut '" + s + "': disc or triangle");
+    if (s == "drop") return Cut::Drop;
+    throw std::runtime_error("cut '" + s + "': disc, triangle or drop");
 }
 
 Card parse_card(const std::string& s) {
     if (s == "smoke") return Card::Smoke;
     if (s == "dust") return Card::Dust;
-    throw std::runtime_error("card '" + s + "': smoke or dust");
+    if (s == "sheet") return Card::Sheet;
+    if (s == "mist") return Card::Mist;
+    throw std::runtime_error("card '" + s + "': smoke or dust, or for a spray row sheet or mist");
 }
 
 Draw parse_draw(const std::string& s) {
@@ -42,8 +45,9 @@ Draw parse_draw(const std::string& s) {
     if (s == "flame") return Draw::Flame;
     if (s == "translucent") return Draw::Translucent;
     if (s == "glint") return Draw::Glint;
+    if (s == "spray") return Draw::Spray;
     throw std::runtime_error("draw '" + s +
-                             "': cutout, additive, cloud, flame, translucent or glint");
+                             "': cutout, additive, cloud, flame, translucent, glint or spray");
 }
 
 EmitShape parse_shape(const std::string& s) {
@@ -99,8 +103,16 @@ const char* layer_name(Layer l) {
         default: return "medium";
     }
 }
-const char* cut_name(Cut c) { return c == Cut::Disc ? "disc" : "triangle"; }
-const char* card_name(Card c) { return c == Card::Smoke ? "smoke" : "dust"; }
+const char* cut_name(Cut c) { return c == Cut::Disc ? "disc" : c == Cut::Triangle ? "triangle" : "drop"; }
+const char* card_name(Card c) {
+    switch (c) {
+        case Card::Smoke: return "smoke";
+        case Card::Dust: return "dust";
+        case Card::Sheet: return "sheet";
+        case Card::Mist: return "mist";
+    }
+    return "smoke";
+}
 
 const char* draw_name(Draw d) {
     switch (d) {
@@ -110,6 +122,7 @@ const char* draw_name(Draw d) {
         case Draw::Flame: return "flame";
         case Draw::Translucent: return "translucent";
         case Draw::Glint: return "glint";
+        case Draw::Spray: return "spray";
     }
     // No `default`, deliberately: a new mode must fail to compile here
     // rather than silently report itself as some other one.
@@ -177,10 +190,17 @@ bool ParticleTable::load(const char* path, std::string& error) {
                 // a CUT by the cutout pass, so it is refused rather than
                 // turning a speck into a triangle in silence.
                 if (e.has("card")) {
-                    if (k.draw != Draw::Translucent)
-                        throw std::runtime_error("'card' is for translucent rows only");
+                    if (k.draw != Draw::Translucent && k.draw != Draw::Spray)
+                        throw std::runtime_error("'card' is for translucent and spray rows only");
                     k.card = parse_card(e.string("card"));
+                } else if (k.draw == Draw::Spray) {
+                    k.card = Card::Sheet;
                 }
+                // Each of the two passes reads a bake of its own.
+                if ((k.draw == Draw::Translucent && (k.card == Card::Sheet || k.card == Card::Mist)) ||
+                    (k.draw == Draw::Spray && k.card != Card::Sheet && k.card != Card::Mist))
+                    throw std::runtime_error(std::string("card '") + card_name(k.card) + "' is not one a " +
+                                             draw_name(k.draw) + " row has");
                 // A CLOUD mote's share of its pixels. Per kind and not one
                 // constant, because a cloud reads only by its motes
                 // overlapping: the close puff's share leaves a landing

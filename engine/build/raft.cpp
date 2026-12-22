@@ -53,6 +53,33 @@ void hull_points(float hw, float hl, float p[kHullPts][2]) {
     std::memcpy(p, pts, sizeof pts);
 }
 
+// THE HULL'S BOTTOM POINTS AND HOW DEEP EACH IS (x, z, depth under the
+// waterline): a raft's are its box's, all at its draft; a ship's follow its
+// LINES -- drawn in to the waterline's breadth towards the ends, where the
+// plan closes, and as deep as the keel is there -- so a pointed bow does not
+// run aground on water its box's corner would have been over.
+void vessel_points(const PieceDef& d, float p[kHullPts][3]) {
+    float q[kHullPts][2];
+    hull_points(0.5f * d.w, 0.5f * d.h, q);
+    for (int i = 0; i < kHullPts; ++i) {
+        p[i][0] = q[i][0];
+        p[i][1] = q[i][1];
+        p[i][2] = d.vessel.draft_m;
+    }
+    if (d.vessel.form != VesselForm::Holkas) return;
+    const HolkasLines H(d.w, d.h);
+    for (int i = 0; i < kHullPts; ++i) {
+        const float u = q[i][0] / (0.5f * d.w), vz = q[i][1] / (0.5f * d.h);
+        const float s = 0.97f * vz;
+        const float t_wl = H.keel(s) / (H.keel(s) + H.sheer(s));
+        p[i][0] = u * H.half_breadth(s) * H.shape(s, t_wl);
+        p[i][1] = H.z_of(s);
+        // A point off the centreline is up the bilge, shallower than the keel.
+        const float tx = std::fabs(u) * t_wl;
+        p[i][2] = H.keel(s) * (1.0f - tx / (std::max)(t_wl, 1e-3f) * 0.6f);
+    }
+}
+
 }  // namespace
 
 uint32_t Rafts::add(int type, const float pos[3], float yaw) {
@@ -112,7 +139,7 @@ int Rafts::rig_type(const Raft& r) const {
 }
 
 void Rafts::rig_pose(const Raft& r, float pos[3], float rot[4]) const {
-    const float mast[3] = {0.0f, 0.0f, kRaftMastZ};
+    const float mast[3] = {0.0f, 0.0f, def(r).vessel.mast_z};
     to_world(r, mast, pos);
     float q[4];
     rotation(r, q);
@@ -219,6 +246,14 @@ void Rafts::hull_box(const Raft& r, float lo[3], float hi[3]) const {
     lo[0] = -0.5f * d.w; hi[0] = 0.5f * d.w;
     lo[1] = -d.vessel.draft_m - 0.04f; hi[1] = 0.5f * d.thickness + 0.12f;
     lo[2] = -0.5f * d.h; hi[2] = 0.5f * d.h;
+    // A SHIP's is its hull's envelope, keel to sheer amidships and post to
+    // post: what a ray boards and a body is near. It is not what is stood on
+    // (PieceDef::vessel_boxes is).
+    if (d.vessel.form == VesselForm::Holkas) {
+        const HolkasLines H(d.w, d.h);
+        hi[1] = H.freeboard;
+        lo[2] = H.z_stern; hi[2] = H.z_bow;
+    }
 }
 
 uint32_t Rafts::ray(const float o[3], const float d[3], float maxd, float& t_out) const {
@@ -271,6 +306,33 @@ float Rafts::hull_distance(const Raft& r, const float p[3]) const {
     return std::sqrt(s);
 }
 
+bool Rafts::in_hold(const float p[3]) const {
+    for (const Raft& r : rafts_) {
+        if (r.sinking) continue;
+        const PieceDef& d = def(r);
+        if (d.vessel.form != VesselForm::Holkas) continue;
+        const float dx = p[0] - r.pos[0], dz = p[2] - r.pos[2];
+        const float reach = 0.5f * d.h + 1.0f;
+        if (dx * dx + dz * dz > reach * reach) continue;
+        float q[4];
+        rotation(r, q);
+        const float qi[4] = {-q[0], -q[1], -q[2], q[3]};
+        const float rel[3] = {dx, p[1] - r.pos[1], dz};
+        float m[3];
+        qrot(qi, rel, m);
+        const HolkasLines H(d.w, d.h);
+        if (m[2] <= H.z_stern || m[2] >= H.z_bow) continue;
+        const float s = H.s_of(m[2]);
+        // Up to kHoldOverRail over her rail (water.hlsl's in_hull keeps the
+        // sea's drawing out of the same volume): a crest running past her
+        // does not wet a body on her deck.
+        const float kHoldOverRail = 2.0f;
+        if (m[1] < -H.keel(s) || m[1] > H.sheer(s) + kHoldOverRail) continue;
+        if (std::fabs(m[0]) < H.inner_half_breadth(m[2], (std::min)(m[1], H.sheer(s)))) return true;
+    }
+    return false;
+}
+
 bool Rafts::step_off_point(const Raft& r, float out[3]) const {
     if (!ground_ || !solid_) return false;
     const PieceDef& d = def(r);
@@ -309,15 +371,14 @@ bool Rafts::step_off_point(const Raft& r, float out[3]) const {
 
 int Rafts::count_aground(const Raft& r, float water_mid) const {
     const PieceDef& d = def(r);
-    float pts[kHullPts][2];
-    hull_points(0.5f * d.w, 0.5f * d.h, pts);
+    float pts[kHullPts][3];
+    vessel_points(d, pts);
     const float sy = std::sin(r.yaw), cy = std::cos(r.yaw);
-    const float y = water_mid - d.vessel.draft_m + 0.02f;
     int n = 0;
     for (int i = 0; i < kHullPts; ++i) {
         const float wx = r.pos[0] + pts[i][0] * cy + pts[i][1] * sy;
         const float wz = r.pos[2] - pts[i][0] * sy + pts[i][1] * cy;
-        if (solid_(wx, y, wz)) ++n;
+        if (solid_(wx, water_mid - pts[i][2] + 0.02f, wz)) ++n;
     }
     return n;
 }
@@ -352,6 +413,39 @@ void Rafts::step(float dt) {
 
 // The wave-making drag along the bow (VesselDef::wave_drag): nothing to
 // speak of under hull speed, a wall past it.
+float Rafts::s_wind_lo = 0.5f;
+float Rafts::s_wind_hi = 24.0f;
+
+// THE SPEED MAP (VesselDef): full sail's speed on her best point of sail by
+// the wind's share of the weather's range, times the point of sail's share
+// and the sail level's.
+float Rafts::sail_target(const VesselDef& V, float wind, float from_deg, float share) {
+    if (share <= 0.0f) return 0.0f;
+    const float b = std::fabs(from_deg);
+    if (b < V.no_go_deg) return 0.0f;
+    const float span = (std::max)(0.1f, s_wind_hi - s_wind_lo);
+    const float g = std::pow(clampf((wind - s_wind_lo) / span, 0.0f, 1.0f), V.wind_curve);
+    const float best = V.sail_min_speed + (V.sail_max_speed - V.sail_min_speed) * g;
+    // The point of sail: rising from the floor at the no-go zone's edge to the
+    // best (a quarter cosine, so it leaves the edge briskly), then easing to
+    // run_share of the way up from the floor dead before the wind.
+    float bump;
+    if (b <= V.best_deg) {
+        const float u = (V.best_deg - b) / (V.best_deg - V.no_go_deg);
+        const float c = std::cos(0.5f * kPi * u);
+        bump = c * c;
+    } else {
+        const float u = (b - V.best_deg) / (180.0f - V.best_deg);
+        bump = 1.0f - (1.0f - V.run_share) * u * u;
+    }
+    const float point = V.sail_floor + (1.0f - V.sail_floor) * bump;
+    return best * point * (V.share_floor + (1.0f - V.share_floor) * clampf(share, 0.0f, 1.0f));
+}
+
+float Rafts::resistance(const VesselDef& V, float v) {
+    return V.drag_fwd * v * std::fabs(v) + V.drag_lin * v + wave_drag(V, v);
+}
+
 float Rafts::wave_drag(const VesselDef& V, float v) {
     const float u = std::fabs(v) / (std::max)(V.hull_speed, 0.1f);
     const float u2 = u * u, u4 = u2 * u2;
@@ -371,17 +465,31 @@ void Rafts::step_one(Raft& r, float dt) {
     const float right[2] = {cy, -sy};
 
     // --- THE WATER: five points, a plane fitted, springs towards it ------
+    // ... less what of the wakes she does not ride (VesselDef::wake_ride).
+    const float ride_off = wake_ && V.wake_ride < 1.0f ? 1.0f - V.wake_ride : 0.0f;
+    auto water_ = [&](float x, float z) {
+        return this->water_(x, z) - (ride_off > 0.0f ? ride_off * wake_(x, z) : 0.0f);
+    };
     {
         const float mid = water_(r.pos[0], r.pos[2]);
-        const float bow = water_(r.pos[0] + fwd[0] * hl, r.pos[2] + fwd[1] * hl);
-        const float stern = water_(r.pos[0] - fwd[0] * hl, r.pos[2] - fwd[1] * hl);
+        // Fore and aft at the hull's own ends: a ship's are her waterline's,
+        // inside her posts -- sampled at her box's ends, past them, her trim
+        // read the crest of her own stern wave and held her tail up.
+        float hf = hl, ha = hl;
+        if (V.form == VesselForm::Holkas) {
+            const HolkasLines L(d.w, d.h);
+            hf = 0.8f * L.z_bow;
+            ha = -0.8f * L.z_stern;
+        }
+        const float bow = water_(r.pos[0] + fwd[0] * hf, r.pos[2] + fwd[1] * hf);
+        const float stern = water_(r.pos[0] - fwd[0] * ha, r.pos[2] - fwd[1] * ha);
         const float stbd = water_(r.pos[0] + right[0] * hw, r.pos[2] + right[1] * hw);
         const float port = water_(r.pos[0] - right[0] * hw, r.pos[2] - right[1] * hw);
         float heave = (2.0f * mid + bow + stern + stbd + port) / 6.0f;
         r.water_y = heave;
         const float tmax = V.max_tilt_deg * kPi / 180.0f;
         // Bow up is a NEGATIVE angle about the model's x (y' = -z sin a).
-        float pitch_t = -std::atan2(bow - stern, d.h);
+        float pitch_t = -std::atan2(bow - stern, hf + ha);
         float roll_t = std::atan2(stbd - port, d.w);
         // SOMEONE ON THE DECK (load): the hull floats lower by their mass
         // over the waterplane, and leans by its moment over the waterplane's
@@ -439,10 +547,21 @@ void Rafts::step_one(Raft& r, float dt) {
             const bool from_starboard = app[0] * right[0] + app[1] * right[1] > 0.0f;
             float delta, cn;
             const float drive = sail_trim(V, beta, delta, cn);
+            // THE SAIL DRIVES HER TO THE SPEED MAP's speed for the TRUE wind
+            // at her and its angle off the bow: the push is what her own
+            // resistance asks at that speed, so she reaches it at the pace her
+            // mass and that resistance allow. (The yard and the cloth, below,
+            // still answer the apparent wind: that is what a crew trims to.)
             if (manned && share > 0.0f) {
-                const float push = V.sail_force * share * A * A * drive;
-                r.drive = push;
-                F[0] += fwd[0] * push; F[1] += fwd[1] * push;
+                const float W = std::sqrt(w[0] * w[0] + w[1] * w[1]);
+                const float from = W > 1e-3f ? std::acos(clampf(-(w[0] * fwd[0] + w[1] * fwd[1]) / W, -1.0f, 1.0f)) * 180.0f / kPi
+                                             : 0.0f;
+                const float vt = sail_target(V, W, from, share);
+                if (vt > 0.0f) {
+                    const float push = resistance(V, vt);
+                    r.drive = push;
+                    F[0] += fwd[0] * push; F[1] += fwd[1] * push;
+                }
             }
             // THE YARD BRACED ROUND: square across running, turned towards
             // the centreline as the wind comes forward, the windward
@@ -456,16 +575,26 @@ void Rafts::step_one(Raft& r, float dt) {
         }
         r.brace += (brace_t - r.brace) * (1.0f - std::exp(-dt / V.brace_tau));
         r.fill += (fill_t - r.fill) * (1.0f - std::exp(-dt / 0.6f));
-        // Windage at every sail, along the bow when she is piloted.
-        if (manned) {
+        // Windage, along the bow when she is piloted and the sail is not
+        // driving her: paddling, stopped, or in the no-go zone. (Under sail it
+        // is in the speed map.)
+        if (manned && r.drive <= 0.0f) {
             const float along = (app[0] * fwd[0] + app[1] * fwd[1]) * V.windage * A;
             F[0] += fwd[0] * along; F[1] += fwd[1] * along;
         }
     }
     if (manned) {
         // THE RUDDER SCULLED, with the sail stowed.
-        if (r.ladder == 1) { F[0] += fwd[0] * V.paddle_n; F[1] += fwd[1] * V.paddle_n; }
-        if (r.ladder == -1) { F[0] -= fwd[0] * V.paddle_back_n; F[1] -= fwd[1] * V.paddle_back_n; }
+        // The oars make their speed, as the sail does: they push with her
+        // resistance there.
+        if (r.ladder == 1) {
+            const float p = resistance(V, V.paddle_speed);
+            F[0] += fwd[0] * p; F[1] += fwd[1] * p;
+        }
+        if (r.ladder == -1) {
+            const float p = resistance(V, V.paddle_back_speed);
+            F[0] -= fwd[0] * p; F[1] -= fwd[1] * p;
+        }
     } else {
         // AN EMPTY RAFT HOLDS ITS PLACE (decision 18): no wind moves it,
         // and what way it had -- a shove's -- dies away over moored_tau_s.
@@ -537,15 +666,15 @@ void Rafts::step_one(Raft& r, float dt) {
     r.pos[2] += r.vel[1] * dt;
     const int now = count_aground(r, r.water_y);
     if (now > 0) {
-        float pts[kHullPts][2];
-        hull_points(hw, hl, pts);
+        float pts[kHullPts][3];
+        vessel_points(d, pts);
         const float sy2 = std::sin(r.yaw), cy2 = std::cos(r.yaw);
         const float y = r.water_y - V.draft_m + 0.02f;
         float worst = 0.0f, at[3] = {r.pos[0], y, r.pos[2]};
         for (int i = 0; i < kHullPts; ++i) {
             const float ox = pts[i][0] * cy2 + pts[i][1] * sy2;
             const float oz = -pts[i][0] * sy2 + pts[i][1] * cy2;
-            if (!solid_(r.pos[0] + ox, y, r.pos[2] + oz)) continue;
+            if (!solid_(r.pos[0] + ox, r.water_y - pts[i][2] + 0.02f, r.pos[2] + oz)) continue;
             const float l = std::sqrt(ox * ox + oz * oz);
             if (l < 1e-4f) continue;
             const float n[2] = {ox / l, oz / l};
@@ -634,20 +763,16 @@ float Rafts::sail_trim(const VesselDef& V, float beta_deg, float& delta_deg, flo
 }
 
 float Rafts::steady_speed(const VesselDef& V, float wind, float from_rad, float share) {
-    // Along the bow only: piloted, she goes where she points. The air moves
-    // along -(cos, sin) in (fore-aft, abeam), at `wind`; the APPARENT wind is
-    // that less her own way, and the sail is trimmed to it.
+    // Under sail outside the no-go zone: the speed map. Otherwise what the
+    // windage alone settles her at, along the bow: the air moves along
+    // -(cos, sin) in (fore-aft, abeam), and only its fore-aft part counts.
+    const float vt = sail_target(V, wind, std::fabs(from_rad) * 180.0f / kPi, share);
+    if (vt > 0.0f) return vt;
     const float ax = -std::cos(from_rad) * wind, ay = -std::sin(from_rad) * wind;
     auto net = [&](float v) {
         const float px = ax - v, py = ay;
         const float A = std::sqrt(px * px + py * py);
-        float f = 0.0f;
-        if (A > 1e-4f) {
-            const float beta = std::acos(clampf(-px / A, -1.0f, 1.0f)) * 180.0f / kPi;
-            float delta, cn;
-            f += V.sail_force * share * A * A * sail_trim(V, beta, delta, cn) + V.windage * A * px;
-        }
-        return f - (V.drag_fwd * v * std::fabs(v) + V.drag_lin * v + wave_drag(V, v));
+        return V.windage * A * px - resistance(V, v);
     };
     float lo = -V.max_speed, hi = V.max_speed;
     if (net(hi) >= 0.0f) return hi;

@@ -52,20 +52,24 @@ enum class Layer { Ballistic, Ambient, Medium };
 // colour (a spark cools to red), twinkles over its life and is never
 // smaller than a few pixels -- a cue that something lies there to be
 // picked up, not a thing that burns.
-enum class Draw { Cutout, Additive, Cloud, Flame, Translucent, Glint };
+enum class Draw { Cutout, Additive, Cloud, Flame, Translucent, Glint, Spray };
 
 // The SHAPE a cutout speck is cut to. A disc cannot show that it is
 // turning, so the tumble in the draw needs something with an axis; a
 // triangle is a splinter, which is what comes off wood.
-enum class Cut { Disc, Triangle };
+// `drop` is WATER in the air: drawn out along its own flight and lit as a
+// drop is, by all that is round it (particles_draw.hlsl).
+enum class Cut { Disc, Triangle, Drop };
 
 // Which BAKED CARD a translucent kind wears (sixway.h). The six-way bake is
 // one shape per layer of a texture array, made at startup, and a kind picks
 // its layer here: smoke billows, dust is torn and wispy. It rides in the
 // particle's CUT bits, which only cutout kinds read -- a translucent kind
 // has no cut -- so it costs no new bit in a word that has none to spare.
-enum class Card { Smoke, Dust };
-static const int kCardCount = 2;
+// A SPRAY row's cards are its own bake (spray_cards.h), not the six-way one:
+// `sheet` water still hanging together, `mist` what it breaks down to.
+enum class Card { Smoke, Dust, Sheet, Mist };
+static const int kCardCount = 2;   // the six-way bake's: smoke and dust
 
 enum class EmitShape { Point, Cone, Sphere, Disc };
 enum class Collide { None, Bounce, Stick, Die };
