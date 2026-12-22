@@ -1,26 +1,26 @@
 // ---------------------------------------------------------------------------
-// Foam's fine structure: a tileable texture of BUBBLES, baked once.
+// FOAM'S STRUCTURE: a tileable height map of a foam NET, baked once.
 //
-// Up close sea foam is a froth of holes of many sizes in a white film. The
-// sea's shader reads this at three scales (0.5 m, 12 cm and 3 cm cells; see
-// water.hlsl) to break its foam up below the lace's half metre. A texture
-// rather than the same pattern evaluated per pixel: the procedural version
-// searched nine lattice points an octave, 27 a pixel, and cost +0.4 ms of the
-// sea pass at 1440p wherever foam filled the view -- and the mip chain is the
-// filtering that fades each octave into its mean as it shrinks under a pixel,
-// for free and without aliasing.
+// Sea foam is not a white sheet with holes punched in it. It is a raft of
+// bubbles that comes apart: big cells open first, their walls are full of
+// middling cells, and those walls of small ones, until only the threads where
+// big cells meet are left. So the bake is three Voronoi nets of walls inside
+// one another (6, 15 and 38 cells a tile, warped so no wall is straight, the
+// walls' corners rounded and thick as a froth's are), summed big over small,
+// and that sum is the ORDER in which the foam goes.
 //
-// 512 x 512 texels, 16 x 16 cells (32 texels a cell), RGBA8 with a full mip
-// chain. Each cell holds one jittered point, the centre of a hole of its own
-// radius (0.45-0.9 of a cell). b = min over points of |p - q| / r -- the
-// minimum of distance over radius, so b is continuous where holes of
-// different sizes straddle a cell border:
-//   R  saturate(b): 0 at a hole's centre, 1 in the film between holes
-//   GB the gradient of b (cells^-1), / 2.5, biased to 0.5: the foam's relief
-//   A  saturate(b / 2): whether a texel is in a hole (b < 1) or the film
-// mean() is R's average over the tile, which is what the smallest mip holds;
-// the shader fades each octave into it, so the foam's coverage does not move
-// as detail comes and goes.
+// It is then EQUALISED: R is a texel's rank among all of them, uniform on
+// 0..1. So "keep R > 1 - density" covers exactly `density` of the water,
+// whatever the density -- and past where a pixel holds the net, the density
+// itself is the average, with nothing to calibrate and no step on the way.
+// (The pattern this replaced was round holes in a film: thresholded, it read
+// as a sheet of polka dots.)
+//
+// 1024^2 RGBA8, a full mip chain:
+//   R  the net's height, equalised (its smallest mip is 0.5)
+//   GB its gradient per tile, / 48, biased to 0.5: the foam's relief
+//   A  the smallest net alone: the froth's own bubbles
+// Read at two scales by water.hlsl's foam_net.
 // ---------------------------------------------------------------------------
 #pragma once
 
@@ -33,8 +33,10 @@ namespace engine {
 
 class FoamPattern {
 public:
-    static constexpr int kSize = 512;
-    static constexpr int kCells = 16;
+    static constexpr int kSize = 1024;
+    // How much of the shore's and the objects' foam is drawn: the tuning
+    // panel's "Shore foam", --shore-foam <k>; 0 draws none.
+    static inline float shore_gain = 1.0f;
 
     // Bakes, uploads (one wait) and writes the SRV at `heap`[slot].
     bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, UINT slot,
@@ -44,7 +46,7 @@ public:
 
 private:
     Microsoft::WRL::ComPtr<ID3D12Resource> tex_;
-    float mean_ = 0.6f;
+    float mean_ = 0.5f;
     double bake_ms_ = 0.0;
 };
 

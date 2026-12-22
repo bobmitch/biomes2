@@ -8686,6 +8686,9 @@ void register_tunables() {
     // the bed still textured. 0 is the authored night nits at every hour --
     // invisible by day -- and the A/B.
     // The water a ship's bow throws driving into a wave (bow_frame).
+    // The shore's foam and the ring round what stands in the water (water.hlsl).
+    range("shore_foam", "Water", "Shore foam", 0.0f, 2.0f, 0.1f, "",
+          [&] { return engine::FoamPattern::shore_gain; }, [&](float v) { engine::FoamPattern::shore_gain = v; });
     range("bow_spray", "Water", "Bow spray", 0.0f, 2.0f, 0.1f, "",
           [&] { return g_bow_gain; }, [&](float v) { g_bow_gain = v; });
     range("fire_day", "Lighting", "Fire by day", 0.0f, 1.0f, 0.05f, "",
@@ -23374,6 +23377,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
     }
     if (no_water) g_renderer.set_water(false);
+    if (cmdline) {
+        const std::string sfc(cmdline);
+        const size_t at = sfc.find("--shore-foam ");
+        if (at != std::string::npos) engine::FoamPattern::shore_gain = float(std::atof(sfc.c_str() + at + 13));
+    }
     if (cmdline && std::string(cmdline).find("--no-ssr") != std::string::npos) g_renderer.set_ssr(false);
     if (cmdline && std::string(cmdline).find("--no-wave-detail") != std::string::npos) g_renderer.set_wave_detail(false);
     if (cmdline && std::string(cmdline).find("--no-clouds") != std::string::npos) g_renderer.set_clouds(false);

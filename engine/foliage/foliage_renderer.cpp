@@ -713,6 +713,10 @@ void FoliageRenderer::grass_at(float x, float z, float& height_m, float& density
     canopy = (std::min)(1.0f, canopy / 0.45f);
     const float h = world_->height(x, z);
     if (h < sea_level_ + 0.25f) return;
+    const float keep = 1.0f - world_->beach_sand(x, z, h) / 0.94f;   // the bake's own thinning over the beach
+    grass *= keep * keep;
+    hlo *= 0.45f + 0.55f * keep;
+    hhi *= 0.45f + 0.55f * keep;
     // No channel test since v48: layer 5's channels are dry valleys and the
     // bake grows grass in them (foliage.hlsl), so this expectation does too.
     const float hx = world_->height(x + 0.5f, z) - world_->height(x - 0.5f, z);

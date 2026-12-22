@@ -416,8 +416,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   nearer object), a far hit is fogged twice, nothing runs down a slope or
   drips off a rock, and wetness is the same everywhere the sky reaches.
   [The wet world]
-- The swash has only been judged in stills, no sandy beach checked, and
-  wet sand has no drying time. [The shoreline]
+- The swash and its foam have only been judged in stills, and wet sand has no
+  drying time. The surf lines keep a clock of their own (6.5 s), not the
+  waves', so a line does not always arrive with an uprush; local lights do
+  not light the foam (nor the sea). [The shoreline]
 - No rain, cloud or fetch shelter behind islands. [Weather]
 - Clouds at the shipped quarter resolution show 4 x 4 stair-steps along a low
   sun's lit edges; "Cloud resolution" at half cures them (CLAUDE.md). Their
@@ -1538,15 +1540,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   so a site's level wanders a little more from seed to seed than it did.
   Unmeasured. [Micro-relief and flat sites]
 
-- **Beaches are thin since v22.** Land with no biome cell -- 3.4% of all
-  dry land, the wide bare sand round the spawn island -- is gone
-  (`land_cell_share`, validate's `land coverage`). What made those
-  stretches read as beach was the bug: sand now shows only where an
-  all-sea cell is among the blend's four, so most coasts are grass or wood
-  to a thin strip at the waterline. A deliberate beach wants a term of its
-  own -- a band over sea level by height and slope, in `terrain_material`
-  -- which is presentation and outside the hash. [Terrain surface
-  materials]
+- **The beach is one sand for every biome** (`seabed.beach`, 2026-12-22): a
+  black ashland shore or a shingle under a cliff would want the biome's own
+  choice. Its width follows the ground's slope alone, so flat coasts have
+  wide ones. [The shoreline]
 
 - **Thousands of edit bricks in one place break the overlay, and the
   device with it.** `BIOMES_DIG_SKY=1 --crater-test 100 20 --crater-sync`
