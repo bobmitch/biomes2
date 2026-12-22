@@ -186,7 +186,8 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // the undergrowth's cards (Undergrowth): two arrays, t1 and t2 in its
            // own table.
            kPlantCardsSrv = kWhiteUav + 1,
-           kHeapSlots = kPlantCardsSrv + 2;
+           kLeafColourSrv = kPlantCardsSrv + 2,   // the trees' photographed leaves' colour (TreeRenderer), t9 in their table
+           kHeapSlots = kLeafColourSrv + 1;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -4366,7 +4367,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                           ForestMap::kSize, 100.0f * forest_.forested_share());
             startup_log().push_back(std::make_pair(std::string(line), forest_.bake_ms()));
         }
-        if (!trees_.init(device_.Get(), queue_.Get(), looks, srv_heap_.Get(), 1, error)) return false;
+        if (!trees_.init(device_.Get(), queue_.Get(), looks, srv_heap_.Get(), 1, kLeafColourSrv, error)) return false;
         trees_.set_scan_sampler(scan_sampler());
         if (prof_.init(device_.Get(), queue_.Get())) {
             trees_.set_profiler(&prof_);

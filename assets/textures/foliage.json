@@ -1,5 +1,5 @@
 {
-  "_note": "CC0 leaf and grass scans from ambientCG (https://ambientcg.com, CC0 1.0: no attribution required, kept here anyway), cut into single leaves and laid out as the undergrowth's cards by tools/textures/build_foliage.py. Presentation only. Bark011 is scans.json's own download, used again for the stems.",
+  "_note": "CC0 leaf and grass scans from ambientCG (https://ambientcg.com, CC0 1.0: no attribution required, kept here anyway), cut into single leaves and laid out as the undergrowth's cards by tools/textures/build_foliage.py and as the broadleaf trees' by tools/textures/build_tree_leaves.py. Presentation only. Bark011 is scans.json's own download, used again for the stems.",
   "source": "ambientCG",
   "sets": {
     "LeafSet001": {
@@ -9,6 +9,26 @@
     "LeafSet002": {
       "use": "box sprigs",
       "sha256": "10fdeb7cbdff8b34609f4158ceca5ef9005e9d44ee17d17ad5b656849cd5925f"
+    },
+    "LeafSet004": {
+      "use": "the birch's leaves",
+      "sha256": "b9994984499c42cab9ac7327fe8c4821103b83f802dc76f133c5131af04372e6"
+    },
+    "LeafSet010": {
+      "use": "the maple's leaves",
+      "sha256": "b72dbfeac10c42cbe17d34b4d744c19acdc818c064159ee9258e7e77648f3792"
+    },
+    "LeafSet014": {
+      "use": "the beech's leaves (a hornbeam's)",
+      "sha256": "6608b4ebfc74fad675adea30ec1a23a53dd8905b2d9cc9435653aa7bcc00da31"
+    },
+    "LeafSet016": {
+      "use": "the oak's leaves",
+      "sha256": "c624926d28eeabc266ee942a1a0dc4aa559b10d575f3a37ecaa71915cde02220"
+    },
+    "LeafSet018": {
+      "use": "the apple's leaves",
+      "sha256": "47874a3a882a337a89fb5ebad890bf8f1449f39ccad5cd8056a48358d6568295"
     },
     "LeafSet013": {
       "use": "dry scrub's narrow leaves",
@@ -23,7 +43,7 @@
       "sha256": "38e1402841e48c103e54f15701b8ce82d6d786c08101ef6a5039d011883245b8"
     },
     "LeafSet022": {
-      "use": "laurel leaves",
+      "use": "laurel leaves; the olive's and the willow's, narrowed",
       "sha256": "b2bb1712d006c88272d7b588fa5b2c9a0a4ddf2f00bd1e1ff9703fd23c2e0eea"
     },
     "LeafSet023": {
@@ -31,7 +51,7 @@
       "sha256": "91dd2ce090439b62e00bc674485dfb70b572e584aa51a54e59ab3459b72c43bf"
     },
     "LeafSet024": {
-      "use": "hazel leaves",
+      "use": "hazel leaves; the alder's",
       "sha256": "5038f0dfb53647b2eed16adb9043f530f82a4fde3321f91ae59df74ba2f7ace1"
     },
     "LeafSet025": {

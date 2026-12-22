@@ -1,5 +1,5 @@
 {
-  "_note": "CC0 PBR scans from ambientCG (https://ambientcg.com, CC0 1.0: no attribution required, kept here anyway). Presentation only: nothing here reaches worldgen or the golden hash. `tools/textures/fetch_scans.py` downloads each set at `resolution`, checks it against `sha256` when one is recorded, and packs it into assets/textures/packed/<id>.bin, which the engine reads. Downloads and packs are not in git. `tile_m` is how many metres one repeat of the texture covers in the world. Which biome uses which set is archetypes.json's `materials` block (`ground_scan`, `rock_scan`); which species uses which bark is the `trees` block (`bark_scan`). `depth_m` is the parallax depth: how many metres the height map's full range stands for (engine/render/shaders/pom.hlsli).",
+  "_note": "CC0 PBR scans from ambientCG (https://ambientcg.com, CC0 1.0: no attribution required, kept here anyway); a set with a `url` comes from there instead, and `maps` says what its files are called. Presentation only: nothing here reaches worldgen or the golden hash. `tools/textures/fetch_scans.py` downloads each set at `resolution`, checks it against `sha256` when one is recorded, and packs it into assets/textures/packed/<id>.bin, which the engine reads. Downloads and packs are not in git. `tile_m` is how many metres one repeat of the texture covers in the world. Which biome uses which set is archetypes.json's `materials` block (`ground_scan`, `rock_scan`); which species uses which bark is the `trees` block (`bark_scan`). `depth_m` is the parallax depth: how many metres the height map's full range stands for (engine/render/shaders/pom.hlsli).",
   "source": "ambientCG",
   "resolution": "1K",
   "sets": {
@@ -134,6 +134,20 @@
       "depth_m": 0.015,
       "use": "bark: grey-green",
       "sha256": "5f43d90d15833646f996a76b6104af2ea7b1b6e020e0ab73d1195d752310ea88"
+    },
+    "TextureCan_Wood0027": {
+      "tile_m": 1.0,
+      "depth_m": 0.008,
+      "use": "bark: silver birch (TextureCan's 'Birch Tree Bark', https://www.texturecan.com/details/221/, CC0 1.0; authored, not scanned)",
+      "url": "https://www.texturecan.com/downloads/wood_0027/wood_0027_1k_RX4LjN.zip",
+      "maps": {
+        "color": "_color_1k.jpg",
+        "normal": "_normal_opengl_1k.png",
+        "rough": "_roughness_1k.jpg",
+        "ao": "_ao_1k.jpg",
+        "height": "_height_1k.png"
+      },
+      "sha256": "d9251bdb292933846e33bc91b1b48d200b16c0eecb44950590312e8d01c7ae22"
     },
     "Planks012": {
       "tile_m": 2.2,
