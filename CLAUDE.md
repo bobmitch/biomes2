@@ -1363,6 +1363,13 @@ last run's.
   including the handover's 77, was measuring that loop. Cached per column,
   the uncapped `--flight 10` frame is 0.37 ms (2,684 fps), with the same
   1.1 M triangles. A/B'd by disabling only the cache lookup.
+- **A resident chunk may have NO slot** (`kNoSlot`: it meshed to nothing and
+  gave it back), and `Streamer::slot_of` still says true. `stage_meshes`
+  copied from it and the driver removed the device (DXGI_ERROR_INVALID_CALL,
+  no unfinished work) on entering any dug world from the main menu, where the
+  loaded edits re-mesh every chunk at once. "Invalid call" with DRED finding
+  nothing means a command was RECORDED badly: `Close()` reports it, and the
+  frame's is checked now.
 - **The per-frame mesh budget is wired to more than the queue.**
   `kReadbackChunksPerFrame` must be at least the budget: a chunk meshed past
   the readback's capacity never reports its heights, so physics never gets

@@ -7072,6 +7072,12 @@ void Renderer::stage_meshes() {
         ++taken;
         UINT slot = 0;
         if (!streamer_.slot_of(k, slot)) continue;
+        // Resident with NO slot: it meshed to nothing and gave it back
+        // (Streamer::release_empty), so there is no mesh to copy. Taken for a
+        // slot, kNoSlot put the copy far past the buffer and the driver took
+        // the device away -- on entering a dug world from the main menu, where
+        // every chunk is meshed again at once.
+        if (slot >= kSlots) continue;
         slots[m.count] = slot;
         m.keys[m.count] = k;
         m.slots[m.count] = slot;
@@ -7288,7 +7294,10 @@ void Renderer::render(const ViewConstants& view) {
     to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     cmd_->ResourceBarrier(1, &to_present);
 
-    cmd_->Close();
+    // A command recorded with a bad argument is only reported HERE, and an
+    // unclosed list handed to the queue removes the device: "invalid call,
+    // no unfinished work", with nothing to say it was ours.
+    if (FAILED(cmd_->Close())) { device_lost("Close: a command this frame was recorded with a bad argument"); return; }
     ID3D12CommandList* lists[] = {cmd_.Get()};
     queue_->ExecuteCommandLists(1, lists);
 
