@@ -44,6 +44,9 @@ cbuffer CloudConstants : register(b0) {
     float4 shadow_hist;   // the shadow map's: texels to last frame's (x, z), this frame's share (1: no history), jitter index
     float4 shadow_axis;   // the light's heading over the ground (xy)
     float4 shadow_blur_w; // standard deviations along and across it, m; which optical depth this frame writes (1: tau0); clouds.crisp
+    float4 hist_res;      // the resolve's resolution and its inverse: `res` times sub.z
+    float4 sub;           // where in its pixel this frame's march looks (xy, 0..1); resolve pixels a march pixel each way; the cirrus
+    float4 env;           // the panorama's texels this frame: first x, y and stride
 };
 #define SHADOW_STEPS 24
 
@@ -78,6 +81,7 @@ RWTexture2D<float>  u_shadow   : register(u11);   // the cloud-shadow map (post.
 RWTexture2D<float>  u_tau0       : register(u12);
 RWTexture2D<float>  u_tau1       : register(u13);
 RWTexture2D<float>  u_shadow_tmp : register(u14);
+RWTexture2D<float4> u_env        : register(u15);   // the sky panorama (cs_env)
 
 SamplerState g_wrap   : register(s0);   // the noise volumes tile
 SamplerState g_clamp  : register(s1);
@@ -237,6 +241,11 @@ float4 weather_at(float3 p) {
 // ray caught a different billow each frame and the ground wobbled, and the
 // map is blurred wider than a billow anyway.
 static const int kDensCoarse = 0, kDensGate = 1, kDensFine = 2, kDensShadow = 3;
+// How far past its threshold the shaped field stood at the last sample: 0 a
+// cloud's edge, 1 its solid middle. The density saturates a little way in, so
+// a closed deck was one even grey from horizon to horizon; this still tells
+// its thick parts from its thin ones (cs_march's ambient).
+static float g_heavy = 0.0f;
 float cloud_density(float3 p, float4 wx, int what) {
     const float alt = altitude_of(p) - base_alt;
     const float top = type_top(wx.g);
@@ -273,6 +282,9 @@ float cloud_density(float3 p, float4 wx, int what) {
     const float crisp = shadow_blur_w.w > 0.0f && (what == kDensGate || what == kDensFine)
                       ? shadow_blur_w.w * (1.0f - smoothstep(8000.0f, 24000.0f, length(p - cam_pos))) : 0.0f;
     const float over = (c - cut) / 0.06f + crisp * 0.55f;
+    // By the raw billows, not the thresholded field: under a closed deck that
+    // stands far past its threshold everywhere.
+    g_heavy = saturate((c - cut) / 0.10f) * smoothstep(0.55f, 0.95f, b.r) ;
     c = saturate(over);
     if (c <= 0.0f || what == kDensCoarse || what == kDensGate) return c;
     if (crisp > 0.0f) {
@@ -335,31 +347,53 @@ float3 sky_view(float3 d) {
     return g_skyview.SampleLevel(g_wrap_u, float2(u, v), 0).rgb;
 }
 
-[numthreads(8, 8, 1)]
-void cs_march(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= uint(res.x) || id.y >= uint(res.y)) return;
-    const float2 uv = (float2(id.xy) + 0.5f) * inv_res;
-    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-    // BIOMES_CLOUDS_DBG=1: the weather map itself, over the screen.
-    if (pad0 > 0.5f && pad0 < 1.5f) {
-        u_raw[id.xy] = float4(g_weather.SampleLevel(g_clamp, uv, 0).rgb * 20000.0f, 0.0f);
-        u_raw_dist[id.xy] = 0.001f;
-        return;
-    }
-    const float4 hp = mul(float4(ndc, 1.0f, 1.0f), inv_view_proj);
-    float3 ro = cam_pos;
-    float3 d = normalize(hp.xyz / hp.w);
-    // BIOMES_CLOUDS_DBG=2: a top-down chart of the sky's real cover -- a ray
-    // straight up from the ground under every pixel, over +-10 km, its
-    // transmittance painted (bright clear, dark cloud). What share of the sky
-    // the clouds actually cover, which the view from the ground cannot show:
-    // straight up it looks between the clouds, at the horizon through them all.
-    const bool chart = pad0 > 1.5f && pad0 < 2.5f;
-    if (chart) {
-        ro = float3((uv.x * 2.0f - 1.0f) * 10000.0f, 0.0f, (uv.y * 2.0f - 1.0f) * 10000.0f);
-        d = float3(0.0f, 1.0f, 0.0f);
-    }
+// CIRRUS: ice at 9 km, a sheet and not a volume -- one sample of streaked
+// noise where the ray crosses it, behind everything the march drew. (light,
+// transmittance), and how far along the ray it lies. The streaks run along one
+// fixed heading: axes that turned with the wind would pivot kilometres away
+// (wind.h). It drifts faster than the low cloud, the wind up there being
+// stronger, so the two decks slide over each other.
+static const float kCirrusAlt = 9000.0f;
+// The base volume's Perlin alone, taken back out of its Perlin-Worley: smooth,
+// 0..1 about a half, four cells to the tile.
+float cirrus_n(float3 p) {
+    const float2 v = g_base.SampleLevel(g_wrap, p, 0).rg;
+    return saturate((v.x - v.y) / max(1.0f - v.y, 0.05f));
+}
+float4 cirrus(float3 ro, float3 d, out float tc) {
+    tc = sphere(ro, d, kR + kCirrusAlt).y;
+    if (sub.w <= 0.0f || d.y <= 0.01f || altitude_of(ro) > kCirrusAlt || tc > 150000.0f) return float4(0, 0, 0, 1);
+    const float3 p = ro + d * tc;
+    const float2 q0 = p.xz - drift * 1.7f;
+    const float2 q = float2(q0.x * 0.891f + q0.y * 0.454f, -q0.x * 0.454f + q0.y * 0.891f) / 1000.0f;   // km, along and across the streaks
+    // Each scale pushed ACROSS the fibres by less than its own width: pushed
+    // further, the streaks fold over each other and the sky is marbled paper.
+    const float bend = cirrus_n(float3(q.x / 71.0f, 0.37f, q.y / 90.0f)) - 0.5f;
+    const float wisp = cirrus_n(float3(q.x / 33.0f, 0.91f, q.y / 40.0f)) - 0.5f;
+    const float field = smoothstep(0.50f, 0.68f, 0.6f * cirrus_n(float3(q.x / 160.0f, 0.71f, q.y / 95.0f)) +
+                                                 0.4f * cirrus_n(float3(q.x / 62.0f, 0.23f, q.y / 41.0f)));
+    const float a = cirrus_n(float3(q.x / 95.0f, 0.13f, (q.y + 14.0f * bend) / 26.0f));
+    const float b = cirrus_n(float3(q.x / 46.0f, 0.55f, (q.y + 14.0f * bend + 3.0f * wisp) / 7.5f));
+    const float c = cirrus_n(float3(q.x / 17.0f, 0.83f, (q.y + 14.0f * bend + 3.0f * wisp) / 2.6f));
+    const float f = 0.45f * a + 0.33f * b + 0.22f * c;
+    const float tau = sub.w * field * pow(saturate((f - 0.40f) / 0.30f), 1.5f) * 0.42f / max(d.y, 0.2f);
+    const float al = 1.0f - exp(-tau);
+    const float cphase = dot(d, key_dir);
+    const float3 S = key_at(kCirrusAlt) * (0.10f + 0.6f * min(cloud_phase(cphase, 0.9f), 1.0f)) + sky_mean * 0.5f;
+    // Lost into the horizon's air as the low clouds are.
+    const float h = 1.0f - exp(-tc / (haze_km * 2200.0f));
+    return float4(lerp(S, sky_view(d), h) * al, 1.0f - al);
+}
 
+// What the clouds do along a ray: the light they send back along it, what they
+// let through and how far off they are. `j` jitters the first step, 0..1;
+// between step_lo and step_hi steps by the path's length. `chart` leaves out
+// everything but the low cloud's transmittance. False: no cloud can lie on it.
+bool march_ray(float3 ro, float3 d, float j, float step_lo, float step_hi, bool chart,
+               out float3 L, out float T, out float dist) {
+    L = float3(0.0f, 0.0f, 0.0f);
+    T = 1.0f;
+    dist = 0.0f;
     // The shell between the base and the tallest top.
     // The tallest the WEATHER makes (the map varies the type by up to 0.15),
     // not the 8 km a cumulonimbus would need: through that a fair day's 1.5 km
@@ -371,25 +405,23 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
     const float2 sb = sphere(ro, d, Rb), st = sphere(ro, d, Rt), sg = sphere(ro, d, kR);
     float t0, t1;
     if (cam_alt < base_alt) {
-        if (sg.x > 0.0f && !chart) { u_raw[id.xy] = float4(0, 0, 0, 1); u_raw_dist[id.xy] = 0.0f; return; }   // the ground first
+        if (sg.x > 0.0f && !chart) return false;   // the ground first
         t0 = sb.y; t1 = st.y;
     } else if (cam_alt < base_alt + layer) {
         t0 = 0.0f; t1 = sb.x > 0.0f ? sb.x : st.y;
     } else {
-        if (st.x < 0.0f) { u_raw[id.xy] = float4(0, 0, 0, 1); u_raw_dist[id.xy] = 0.0f; return; }
+        if (st.x < 0.0f) return false;
         t0 = st.x; t1 = sb.x > 0.0f ? sb.x : st.y;
     }
     const float kFar = 80000.0f;
     t1 = min(t1, t0 + 40000.0f);
-    if (t0 > kFar || t1 <= t0) { u_raw[id.xy] = float4(0, 0, 0, 1); u_raw_dist[id.xy] = 0.0f; return; }
+    if (t0 > kFar || t1 <= t0) return false;
 
-    const int steps = int(lerp(64.0f, 128.0f, saturate((t1 - t0) / 20000.0f)));
+    const int steps = int(lerp(step_lo, step_hi, saturate((t1 - t0) / 20000.0f)));
     const float dt = (t1 - t0) / float(steps);
-    const float j = frac(ign(float2(id.xy)) + frame * 0.61803399f);
     const float cphase = dot(d, key_dir);
 
-    float3 L = 0.0f;
-    float T = 1.0f, dsum = 0.0f, wsum = 0.0f;
+    float dsum = 0.0f, wsum = 0.0f;
     float t = t0 + dt * j;
     int empty = 0;
     [loop] for (int s = 0; s < steps; ++s) {
@@ -399,6 +431,7 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
         if (dens > 0.0f) {
             dens = cloud_density(p, wx, kDensFine);
             if (dens > 0.0f) {
+                const float g_heavy_at = g_heavy;
                 // Optical depth to the key light: a cone of six taps,
                 // growing, through the field without its detail.
                 float tau = 0.0f;
@@ -414,15 +447,34 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
                 const float hf = saturate((alt - base_alt) / type_top(wx.g));
                 // Multiple scattering (Hillaire 2016): octaves with less
                 // extinction, less energy and a broader phase.
+                // Six octaves losing a quarter of their energy each: a
+                // droplet absorbs next to nothing, so a thick cloud sends
+                // back most of what falls on it (L ~ 0.2 of the sun's lux as
+                // nits, an albedo near 0.7). At four octaves losing half, a
+                // sunlit cumulus returned 0.08 -- it stood GREY in a noon
+                // sky, darker than the haze under it.
                 float ms = 0.0f, a = 1.0f, bb = 1.0f, cc = 1.0f;
-                [unroll] for (int o = 0; o < 4; ++o) {
+                [unroll] for (int o = 0; o < 6; ++o) {
                     ms += bb * exp(-tau * a) * cloud_phase(cphase, cc);
-                    a *= 0.5f; bb *= 0.5f; cc *= 0.5f;
+                    a *= 0.42f; bb *= 0.74f; cc *= 0.5f;
                 }
                 // Powder (Schneider): the inside of a billow facing the
                 // light is darker than its edges, seen away from the light.
                 const float powder = lerp(1.0f, 1.0f - exp(-dens * sigma * 120.0f), 0.5f - 0.5f * cphase);
-                const float3 ambient = lerp(ground * 0.6f, sky_mean * 1.4f, hf);
+                // The light from all round. From above: the sky, through
+                // what cloud still lies over the sample (two taps straight
+                // up through the undetailed field), so hollows and undersides
+                // are darker than tops. From below: the ground's bounce, and
+                // the bright horizon under the deck, which reaches the base
+                // more where the cloud is thin (g_heavy, kept from before the
+                // taps, which write it too): the folds of an overcast.
+                const float heavy = g_heavy_at;
+                const float3 u1 = p + float3(0.0f, 90.0f, 0.0f), u2 = p + float3(0.0f, 320.0f, 0.0f);
+                const float up = cloud_density(u1, wx, kDensCoarse) * 140.0f + cloud_density(u2, wx, kDensCoarse) * 330.0f;
+                const float sky_in = 0.22f + 0.78f * exp(-up * sigma * 0.09f);
+                const float under = saturate(1.0f - hf * 1.6f);
+                const float3 ambient = sky_mean * (1.35f * sky_in * lerp(0.45f, 1.0f, hf)) +
+                                       (ground * 0.45f + sky_mean * 0.35f) * (under * lerp(1.45f, 0.22f, heavy));
                 float3 S = key_at(alt) * (ms * powder) + ambient;
                 // Lightning inside the cloud (ADR-005 C5): the flash's light
                 // DIFFUSES through the droplets rather than travelling
@@ -452,18 +504,85 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
         t += dt;
         if (t > t1) break;
     }
+    if (chart) return true;
+    dist = wsum > 1e-4f ? dsum / wsum : t0 + 0.5f * (t1 - t0);
+    // Far clouds fade into the atmosphere's own horizon (the sky-view table
+    // holds the air's in-scatter along the whole path).
+    const float h = 1.0f - exp(-dist / (haze_km * 1000.0f));
+    L = lerp(L, sky_view(d) * (1.0f - T), h);
+    if (T > 0.02f) {
+        float tc;
+        const float4 ci = cirrus(ro, d, tc);
+        L += T * ci.rgb;
+        T *= ci.a;
+        if (wsum <= 1e-4f && ci.a < 1.0f) dist = tc;   // the cirrus alone: reprojected at its own distance
+    }
+    return true;
+}
+
+[numthreads(8, 8, 1)]
+void cs_march(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= uint(res.x) || id.y >= uint(res.y)) return;
+    // A different part of the pixel each frame, which cs_temporal files under
+    // the finer pixel it belongs to.
+    const float2 uv = (float2(id.xy) + sub.xy) * inv_res;
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    // BIOMES_CLOUDS_DBG=1: the weather map itself, over the screen.
+    if (pad0 > 0.5f && pad0 < 1.5f) {
+        u_raw[id.xy] = float4(g_weather.SampleLevel(g_clamp, uv, 0).rgb * 20000.0f, 0.0f);
+        u_raw_dist[id.xy] = 0.001f;
+        return;
+    }
+    const float4 hp = mul(float4(ndc, 1.0f, 1.0f), inv_view_proj);
+    float3 ro = cam_pos;
+    float3 d = normalize(hp.xyz / hp.w);
+    // BIOMES_CLOUDS_DBG=2: a top-down chart of the sky's real cover -- a ray
+    // straight up from the ground under every pixel, over +-10 km, its
+    // transmittance painted (bright clear, dark cloud). What share of the sky
+    // the clouds actually cover, which the view from the ground cannot show:
+    // straight up it looks between the clouds, at the horizon through them all.
+    const bool chart = pad0 > 1.5f && pad0 < 2.5f;
+    if (chart) {
+        ro = float3((uv.x * 2.0f - 1.0f) * 10000.0f, 0.0f, (uv.y * 2.0f - 1.0f) * 10000.0f);
+        d = float3(0.0f, 1.0f, 0.0f);
+    }
+
+    float3 L;
+    float T, dist;
+    const float j = frac(ign(float2(id.xy)) + frame * 0.61803399f);
+    march_ray(ro, d, j, 64.0f, 128.0f, chart || pad0 > 2.5f, L, T, dist);
     if (chart || pad0 > 2.5f) {   // 3: the same for the camera's own rays
         u_raw[id.xy] = float4(T.xxx * 20000.0f, 0.0f);
         u_raw_dist[id.xy] = 0.001f;
         return;
     }
-    const float dist = wsum > 1e-4f ? dsum / wsum : t0 + 0.5f * (t1 - t0);
-    // Far clouds fade into the atmosphere's own horizon (the sky-view table
-    // holds the air's in-scatter along the whole path).
-    const float h = 1.0f - exp(-dist / (haze_km * 1000.0f));
-    L = lerp(L, sky_view(d) * (1.0f - T), h);
     u_raw[id.xy] = float4(L, T);
     u_raw_dist[id.xy] = dist * 0.001f;   // km
+}
+
+// THE SKY OVERHEAD, clouds and all, for what looks at it without having it on
+// screen: the sea's reflections (water.hlsl sky_reflection). A paraboloid map
+// of the upper hemisphere, xz / (1 + y), a sixteenth of it a frame in an
+// interleaved pattern, so it costs a few thousand short marches. Before it a
+// reflected ray that left the top of the screen met the bare sky table -- a
+// sky with no clouds in it -- and the sea under a broken sky was cut into
+// hard-edged patches where some waves' rays landed on screen and their
+// neighbours' did not.
+[numthreads(8, 8, 1)]
+void cs_env(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    u_env.GetDimensions(w, h);
+    const uint2 t = id.xy * uint(env.z) + uint2(env.xy);
+    if (t.x >= w || t.y >= h) return;
+    const float2 q = (float2(t) + 0.5f) / float2(w, h) * 2.0f - 1.0f;
+    const float r2 = min(dot(q, q), 1.0f);
+    // Past the rim, the horizon there: the bilinear read at it stays clean.
+    const float2 qr = dot(q, q) > 1.0f ? normalize(q) : q;
+    const float3 d = normalize(float3(2.0f * qr.x, max(1.0f - r2, 0.02f), 2.0f * qr.y));
+    float3 L;
+    float T, dist;
+    march_ray(cam_pos, d, 0.5f, 28.0f, 48.0f, false, L, T, dist);
+    u_env[t] = float4(sky_view(d) * T + L, 1.0f);
 }
 
 // --- the cloud-shadow map (ADR-005 C2) -------------------------------------
@@ -576,13 +695,21 @@ void cs_shadow_across(uint3 id : SV_DispatchThreadID) {
 
 [numthreads(8, 8, 1)]
 void cs_temporal(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= uint(res.x) || id.y >= uint(res.y)) return;
+    // At TWICE the march's resolution each way below full quality (sub.z):
+    // each frame marches one of the four finer pixels under every march pixel,
+    // so a still sky is resolved at the finer size after four frames for a
+    // quarter of its cost, and a moving one falls back to the march's own
+    // softness only where its history is refused.
+    if (id.x >= uint(hist_res.x) || id.y >= uint(hist_res.y)) return;
     const int2 p = int2(id.xy);
-    const float4 cur = g_raw[p];
-    const float dist = g_raw_dist[p];
+    const int up = int(sub.z);
+    const int2 rp = min(p / up, int2(res) - 1);
+    const bool fresh = up == 1 || all(p - (p / up) * up == int2(sub.xy * float(up)));
+    const float2 uv = (float2(p) + 0.5f) * hist_res.zw;
+    const float4 cur = fresh ? g_raw[rp] : g_raw.SampleLevel(g_clamp, uv - (sub.xy - 0.5f) * inv_res, 0);
+    const float dist = g_raw_dist[rp];
     float4 outc = cur;
     if (history_valid > 0.5f) {
-        const float2 uv = (float2(p) + 0.5f) * inv_res;
         const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
         const float4 hp = mul(float4(ndc, 1.0f, 1.0f), inv_view_proj);
         const float3 d = normalize(hp.xyz / hp.w);
@@ -597,11 +724,11 @@ void cs_temporal(uint3 id : SV_DispatchThreadID) {
                 float4 lo = cur, hi = cur;
                 [unroll] for (int y = -1; y <= 1; ++y)
                 [unroll] for (int x = -1; x <= 1; ++x) {
-                    const float4 s = g_raw[clamp(p + int2(x, y), int2(0, 0), int2(res) - 1)];
+                    const float4 s = g_raw[clamp(rp + int2(x, y), int2(0, 0), int2(res) - 1)];
                     lo = min(lo, s);
                     hi = max(hi, s);
                 }
-                outc = lerp(clamp(hist, lo, hi), cur, 0.12f);
+                outc = lerp(clamp(hist, lo, hi), cur, up == 1 ? 0.12f : (fresh ? 0.35f : 0.03f));
             }
         }
     }

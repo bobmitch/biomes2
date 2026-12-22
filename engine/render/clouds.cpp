@@ -29,8 +29,11 @@ struct CloudConstants {
     float shadow_hist[4];
     float shadow_axis[4];
     float shadow_blur_w[4];
+    float hist_res[4];
+    float sub[4];
+    float env[4];
 };
-static_assert(sizeof(CloudConstants) == 368, "CloudConstants must match clouds.hlsl");
+static_assert(sizeof(CloudConstants) == 416, "CloudConstants must match clouds.hlsl");
 
 const char* kCloudShader = "engine/render/shaders/clouds.hlsl";
 const UINT kWeatherSize = 512;
@@ -61,6 +64,7 @@ bool Clouds::load(const char* archetypes_path, std::string& error) {
         if (c.has("detail_amount")) s.detail_amount = float(c.number("detail_amount"));
         if (c.has("drift_factor")) s.drift_factor = float(c.number("drift_factor"));
         if (c.has("crisp")) s.crisp = float(c.number("crisp"));
+        if (c.has("cirrus")) s.cirrus = float(c.number("cirrus"));
         if (c.has("shadow_soft")) s.shadow_soft = float(c.number("shadow_soft"));
     } catch (const std::exception& e) {
         error = std::string("archetypes.json clouds: ") + e.what();
@@ -144,7 +148,8 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
         !make_tex(device, tau_[1], D3D12_RESOURCE_DIMENSION_TEXTURE2D, kShadowSize, kShadowSize, 1,
                   DXGI_FORMAT_R16_FLOAT, kNps) ||
         !make_tex(device, shadow_tmp_, D3D12_RESOURCE_DIMENSION_TEXTURE2D, kShadowSize, kShadowSize, 1,
-                  DXGI_FORMAT_R16_FLOAT, kNps)) {
+                  DXGI_FORMAT_R16_FLOAT, kNps) ||
+        !make_tex(device, env_, D3D12_RESOURCE_DIMENSION_TEXTURE2D, kEnvSize, kEnvSize, 1, f16, kUav)) {
         error = "cloud volumes";
         return false;
     }
@@ -157,6 +162,8 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
         ID3D12Resource* r[3] = {tau_[0].Get(), tau_[1].Get(), shadow_tmp_.Get()};
         for (UINT k = 0; k < 3; ++k) view2d(device, r[k], DXGI_FORMAT_R16_FLOAT, cpu(work_ + k), cpu(work_ + 3 + k));
     }
+    view2d(device, env_.Get(), f16, cpu(env_srv(work_)), cpu(work_ + 6));
+    env_n_ = 0;
     shadow_n_ = 0;
     shadow_readable_ = false;
     device->CreateShaderResourceView(transmittance, nullptr, cpu(kSrvBase + 3));
@@ -189,7 +196,7 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
         ws.NumDescriptors = 3;
         ws.BaseShaderRegister = 11;
         wu.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        wu.NumDescriptors = 3;
+        wu.NumDescriptors = 4;   // ... and u15 the sky panorama
         wu.BaseShaderRegister = 12;
         D3D12_ROOT_PARAMETER p[5] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -228,11 +235,11 @@ bool Clouds::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resour
             return false;
         }
     }
-    const char* entries[8] = {"cs_noise_base", "cs_noise_detail", "cs_weather", "cs_march", "cs_temporal", "cs_shadow",
-                              "cs_shadow_along", "cs_shadow_across"};
-    ComPtr<ID3D12PipelineState>* psos[8] = {&base_pso_, &detail_pso_, &weather_pso_, &march_pso_, &temporal_pso_,
-                                            &shadow_pso_, &along_pso_, &across_pso_};
-    for (int k = 0; k < 8; ++k) {
+    const char* entries[9] = {"cs_noise_base", "cs_noise_detail", "cs_weather", "cs_march", "cs_temporal", "cs_shadow",
+                              "cs_shadow_along", "cs_shadow_across", "cs_env"};
+    ComPtr<ID3D12PipelineState>* psos[9] = {&base_pso_, &detail_pso_, &weather_pso_, &march_pso_, &temporal_pso_,
+                                            &shadow_pso_, &along_pso_, &across_pso_, &env_pso_};
+    for (int k = 0; k < 9; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader(kCloudShader, entries[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -270,10 +277,12 @@ bool Clouds::resize(UINT width, UINT height, std::string& error) {
 bool Clouds::make_targets(std::string& error) {
     const DXGI_FORMAT f16 = DXGI_FORMAT_R16G16B16A16_FLOAT, r16 = DXGI_FORMAT_R16_FLOAT;
     const D3D12_RESOURCE_DIMENSION t2 = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    // Resolved at twice the march's size below full quality (cs_temporal).
+    const UINT W = w_ * resolve_scale(), H = h_ * resolve_scale();
     if (!make_tex(dev_, raw_, t2, w_, h_, 1, f16, kUav) || !make_tex(dev_, raw_dist_, t2, w_, h_, 1, r16, kUav) ||
-        !make_tex(dev_, hist_[0], t2, w_, h_, 1, f16, kNps) || !make_tex(dev_, hdist_[0], t2, w_, h_, 1, r16, kNps) ||
-        !make_tex(dev_, hist_[1], t2, w_, h_, 1, f16, kNps) || !make_tex(dev_, hdist_[1], t2, w_, h_, 1, r16, kNps) ||
-        !make_tex(dev_, out_, t2, w_, h_, 1, f16, kUav) || !make_tex(dev_, out_dist_, t2, w_, h_, 1, r16, kUav)) {
+        !make_tex(dev_, hist_[0], t2, W, H, 1, f16, kNps) || !make_tex(dev_, hdist_[0], t2, W, H, 1, r16, kNps) ||
+        !make_tex(dev_, hist_[1], t2, W, H, 1, f16, kNps) || !make_tex(dev_, hdist_[1], t2, W, H, 1, r16, kNps) ||
+        !make_tex(dev_, out_, t2, W, H, 1, f16, kUav) || !make_tex(dev_, out_dist_, t2, W, H, 1, r16, kUav)) {
         error = "cloud targets";
         return false;
     }
@@ -401,6 +410,32 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
         c.shadow_blur_w[2] = (frames_ & 1u) ? 0.0f : 1.0f;
         c.shadow_blur_w[3] = settings_.crisp;   // the word was spare
     }
+    {
+        const UINT up = resolve_scale();
+        c.hist_res[0] = float(w_ * up);
+        c.hist_res[1] = float(h_ * up);
+        c.hist_res[2] = 1.0f / c.hist_res[0];
+        c.hist_res[3] = 1.0f / c.hist_res[1];
+        // Diagonal first, so two frames already cover both axes.
+        static const float ox[4] = {0, 1, 1, 0}, oy[4] = {0, 1, 0, 1};
+        const unsigned k = unsigned(frames_ & 3u);
+        c.sub[0] = up == 1 ? 0.5f : 0.25f + 0.5f * ox[k];
+        c.sub[1] = up == 1 ? 0.5f : 0.25f + 0.5f * oy[k];
+        c.sub[2] = float(up);
+        c.sub[3] = settings_.cirrus * (1.0f - smooth01(0.6f, 0.9f, s));   // a storm's own deck hides it
+    }
+    // The panorama: a sixteenth of it a frame, all of it when there is none
+    // yet or the light or the weather has jumped (the shadow's own history has
+    // just started over for the same reasons).
+    const bool env_all = env_n_ == 0 || shadow_n_ == 1;
+    {
+        static const float bx[16] = {0, 2, 2, 0, 1, 3, 3, 1, 1, 3, 3, 1, 0, 2, 2, 0};
+        static const float by[16] = {0, 2, 0, 2, 1, 3, 1, 3, 0, 2, 0, 2, 1, 3, 1, 3};
+        const unsigned k = unsigned(env_n_ & 15u);
+        c.env[0] = env_all ? 0.0f : bx[k];
+        c.env[1] = env_all ? 0.0f : by[k];
+        c.env[2] = env_all ? 1.0f : 4.0f;
+    }
     std::memcpy(cb_cpu_[frame & 1u], &c, sizeof c);
 
     cmd->SetComputeRootSignature(root_.Get());
@@ -439,6 +474,14 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
     cmd->Dispatch(kShadowSize / 8, kShadowSize / 8, 1);
     tr(shadow_.Get(), kUav, kRead);
     shadow_readable_ = true;
+    if (env_n_ > 0) tr(env_.Get(), kRead, kUav);
+    cmd->SetPipelineState(env_pso_.Get());
+    {
+        const UINT g = env_all ? kEnvSize / 8 : kEnvSize / 32;
+        cmd->Dispatch(g, g, 1);
+    }
+    tr(env_.Get(), kUav, kRead);
+    ++env_n_;
 
     if (frames_ > 0) {
         tr(raw_.Get(), kNps, kUav);
@@ -457,7 +500,7 @@ void Clouds::record(ID3D12GraphicsCommandList* cmd, UINT frame, const Frame& f) 
     tr(hist_[cur].Get(), kNps, kUav);
     tr(hdist_[cur].Get(), kNps, kUav);
     cmd->SetPipelineState(temporal_pso_.Get());
-    cmd->Dispatch((w_ + 7) / 8, (h_ + 7) / 8, 1);
+    cmd->Dispatch((w_ * resolve_scale() + 7) / 8, (h_ * resolve_scale() + 7) / 8, 1);
     tr(hist_[cur].Get(), kUav, kNps);
     tr(hdist_[cur].Get(), kUav, kNps);
     tr(out_.Get(), kUav, kRead);

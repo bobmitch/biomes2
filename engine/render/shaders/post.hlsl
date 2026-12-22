@@ -482,8 +482,91 @@ float3 puddle_reflection(float3 P, float4 pm, out float how) {
     return lerp(pm.rgb, pm.a * seen, conf);
 }
 
-[numthreads(8, 8, 1)]
-void cs_composite(uint3 id : SV_DispatchThreadID) {
+// --- the stars -------------------------------------------------------------
+//
+// In the frame that turns with the SUN about the celestial pole (latitude 40
+// N: due north, 40 degrees up), so they rise, wheel round the pole and set by
+// the game's own clock with nothing passed in. One star at most per cell of a
+// grid on the cube round that frame, kept inside its cell so one cell answers
+// a pixel; brightness by the real sky's rule, ten faint ones to every bright
+// one two magnitudes up. Each is a blob a pixel and a bit across whatever the
+// resolution, or TAA would eat it. The MILKY WAY is a band of noise about a
+// tilted great circle, with a dark lane down it.
+//
+// Added to the sky under everything: a daylit sky is ten thousand times over
+// them and the moon's glow drowns the faint ones, with no switch.
+uint star_pcg(uint v) {
+    const uint s = v * 747796405u + 2891336453u;
+    const uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+float star_noise(float3 p) {
+    const float3 i = floor(p), f = p - i, u = f * f * (3.0f - 2.0f * f);
+    float n[8];
+    [unroll] for (int k = 0; k < 8; ++k) {
+        const int3 c = int3(i) + int3(k & 1, (k >> 1) & 1, (k >> 2) & 1) + 512;
+        n[k] = float(star_pcg(uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u) & 0xffffu) / 65535.0f;
+    }
+    return lerp(lerp(lerp(n[0], n[1], u.x), lerp(n[2], n[3], u.x), u.y),
+                lerp(lerp(n[4], n[5], u.x), lerp(n[6], n[7], u.x), u.y), u.z);
+}
+float3 stars(float3 d) {
+    if (storm.z <= 0.0f || sky_sun_dir.y > 0.02f || d.y <= 0.0f) return float3(0, 0, 0);
+    const float3 pole = float3(0.0f, 0.6427876f, -0.7660444f);
+    const float3 e1 = normalize(sky_sun_dir - pole * dot(sky_sun_dir, pole)), e2 = cross(pole, e1);
+    const float3 s = float3(dot(d, e1), dot(d, pole), dot(d, e2));
+    // The cube's face and the place on it.
+    const float3 a = abs(s);
+    float2 uv;
+    float m;
+    uint face;
+    if (a.x >= a.y && a.x >= a.z)      { m = a.x; uv = s.yz; face = s.x > 0.0f ? 0u : 1u; }
+    else if (a.y >= a.z)               { m = a.y; uv = s.xz; face = s.y > 0.0f ? 2u : 3u; }
+    else                               { m = a.z; uv = s.xy; face = s.z > 0.0f ? 4u : 5u; }
+    uv /= m;
+    // Radians a unit of uv, near enough everywhere on the face.
+    const float per = 1.0f / (1.0f + dot(uv, uv));
+    float3 c = float3(0, 0, 0);
+    // The galaxy's plane, and how far off it.
+    const float3 gn = float3(0.4839f, 0.4559f, 0.7472f);
+    const float lat = dot(s, gn);
+    const float band = exp(-lat * lat / 0.030f);
+    [unroll] for (int layer = 0; layer < 2; ++layer) {
+        const float n = layer == 0 ? 42.0f : 110.0f;   // cells across half a face
+        const float2 g = uv * n;
+        const int2 cell = int2(floor(g));
+        const uint h0 = star_pcg(uint(cell.x + 1024) * 7919u ^ uint(cell.y + 1024) * 104729u ^ (face * 4u + uint(layer)) * 15485863u);
+        const uint h1 = star_pcg(h0), h2 = star_pcg(h1);
+        const float keep = layer == 0 ? 0.30f : 0.16f + 0.34f * band;
+        if (float(h0 & 0xffffu) / 65535.0f > keep) continue;
+        const float2 at = 0.22f + 0.56f * float2(h1 & 0xffffu, h1 >> 16) / 65535.0f;
+        // Across in pixels: the cell's offset, to radians, over a pixel's.
+        const float2 off = (g - float2(cell) - at) / n * sqrt(per) / max(wet.z, 1e-6f);
+        const float u = float(h2 & 0xffffu) / 65535.0f;
+        const float mag = layer == 0 ? min(0.10f / pow(max(u, 0.004f), 0.75f), 3.2f) : 0.035f / pow(max(u, 0.05f), 0.6f);
+        const float rad = 1.05f + 0.35f * saturate(mag - 0.4f);
+        const float blob = exp(-dot(off, off) / (rad * rad));
+        // Blue-white to amber.
+        const float temp = float(h2 >> 16) / 65535.0f;
+        const float3 col = temp < 0.55f ? lerp(float3(0.72f, 0.83f, 1.0f), float3(1.0f, 1.0f, 1.0f), temp / 0.55f)
+                                        : lerp(float3(1.0f, 1.0f, 1.0f), float3(1.0f, 0.72f, 0.46f), (temp - 0.55f) / 0.45f);
+        // Twinkling, stronger through the thick air low down.
+        const float tw = 1.0f + lerp(0.30f, 0.08f, saturate(d.y * 2.0f)) * sin(time * (3.0f + 5.0f * temp) + float(h1 & 1023u));
+        c += col * (mag * blob * tw);
+    }
+    if (band > 0.01f) {
+        const float cloud = 0.55f * star_noise(s * 5.0f) + 0.30f * star_noise(s * 13.0f) + 0.15f * star_noise(s * 31.0f);
+        const float lane = smoothstep(0.02f, 0.10f, abs(lat + 0.10f * (star_noise(s * 4.0f + 9.0f) - 0.5f)));
+        c += lerp(float3(0.020f, 0.021f, 0.030f), float3(0.034f, 0.027f, 0.022f), saturate(s.x * 0.5f + 0.5f)) *
+             (band * smoothstep(0.25f, 0.80f, cloud) * lerp(0.30f, 1.0f, lane));
+    }
+    // Through the air, and gone at the horizon.
+    return c * (storm.z * exp(-0.16f / max(d.y, 0.02f)) * smoothstep(0.02f, -0.12f, sky_sun_dir.y));
+}
+
+// `night` is a literal, one pipeline each way: with the stars in the one
+// shader every pixel of every day paid for their registers, 0.1 ms at 4K.
+void composite(uint3 id, bool night) {
     if (id.x >= width || id.y >= height) return;
     const int2 p = int2(id.xy);
     const float z = g_depth[p];
@@ -508,7 +591,8 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
         const float vis = 1.0f;
         const float4 apf = aerial(uv, far_plane);
         // The clouds (ADR-005) in front of the sky, the sun's disk behind them.
-        float3 sky = sky_at(d);
+        float3 sky = sky_at(d, night);
+        if (night) sky += stars(d);
         if (clouds_on > 0.5f) {
             const float4 cl = g_clouds.SampleLevel(g_linear, uv, 0);
             sky = sky * cl.a + cl.rgb;
@@ -621,6 +705,10 @@ void cs_composite(uint3 id : SV_DispatchThreadID) {
     if (debug > 2.5f && debug < 3.5f) c = g_ssgi_view[min(p / 2, int2((width + 1) / 2 - 1, (height + 1) / 2 - 1))].rgb / 3.14159265f;
     u_scene[p] = float4(c, mark);
 }
+[numthreads(8, 8, 1)]
+void cs_composite(uint3 id : SV_DispatchThreadID) { composite(id, false); }
+[numthreads(8, 8, 1)]
+void cs_composite_night(uint3 id : SV_DispatchThreadID) { composite(id, true); }
 
 // --- under the sea (ADR-006 stage 2) -----------------------------------------
 // Only while the eye is under the sea, after the sea has drawn (its surface,

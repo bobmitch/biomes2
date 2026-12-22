@@ -84,7 +84,8 @@ struct WaterConstants {
     float light[7][4]; // the frame's light (ADR-004 L2): Renderer::fill_light
     float wave_amp[WW_WAVES];   // the weather's sea (water_wave.h)
     float wave_steep;
-    float pad2[3];
+    float sky_env;       // the clouds' sky panorama is there to reflect (clouds.hlsl cs_env)
+    float pad2[2];
     // The post chain's share (haze.hlsli) and the water's optics.
     float inv_size[2];    float near_plane;    float cam_alt_km;
     float sky_sun_dir[3]; float fog_on;
@@ -112,8 +113,9 @@ struct WaterConstants {
     float hull_p[4][4];    // x, y, z, 1 if this slot is a hull
     float hull_l[4][4];    // half beam, draft, freeboard, unused
     float hull_z[4][4];    // z of the stern, of the bow, unused, unused
+    float white_w[4];      // the whitecaps' foam (Whitecaps): the window's middle x, z, 1 / extent; w on
 };
-static_assert(sizeof(WaterConstants) == 784 + 256, "WaterConstants must match water.hlsl");
+static_assert(sizeof(WaterConstants) == 784 + 256 + 16, "WaterConstants must match water.hlsl");
 
 // Heap slots past the RT denoiser's: the sea's copies of the lit scene and of
 // depth, which it reads while it draws into the one and tests against the
@@ -179,7 +181,9 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            kSprayCardsSrv = kFogOpenUav + 30,
            // [+31 .. +36] the cloud shadow's working textures (Clouds::kWorkSlots).
            kCloudWork = kFogOpenUav + 31,
-           kHeapSlots = kCloudWork + Clouds::kWorkSlots;
+           // the whitecaps' foam (Whitecaps): SRV, UAV -- t13 in the sea's table.
+           kWhiteSrv = kCloudWork + Clouds::kWorkSlots, kWhiteUav = kWhiteSrv + 1,
+           kHeapSlots = kWhiteUav + 1;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -841,11 +845,11 @@ bool Renderer::create_water_pipeline(std::string& error) {
         // t10 the wakes (ADR-026 phase 1, Wakes): read by the vertex shader
         // too, which is why the table and the wrap sampler are visible to all.
         // t12 the FAR wakes' texture (phase 5, FarWakes).
-        D3D12_DESCRIPTOR_RANGE wr[13] = {};
-        const UINT w_heap[13] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
+        D3D12_DESCRIPTOR_RANGE wr[15] = {};
+        const UINT w_heap[15] = {kWaterSceneSrv, kWaterDepthSrv, 10, 11, 32, OceanDetail::kSrvSlot, Clouds::kShadowSrv,
                                  kFoamSrv, FarShadow::kSrvVis, kHazeShadowSrv, Wakes::kSrvSlot, kWakeFineSrv,
-                                 kFarWakeSrv};
-        for (UINT k = 0; k < 13; ++k) {
+                                 kFarWakeSrv, kWhiteSrv, Clouds::env_srv(kCloudWork)};
+        for (UINT k = 0; k < 15; ++k) {
             wr[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             wr[k].NumDescriptors = 1;
             wr[k].BaseShaderRegister = k;
@@ -853,7 +857,7 @@ bool Renderer::create_water_pipeline(std::string& error) {
         }
         params[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-        params[12].DescriptorTable.NumDescriptorRanges = 13;
+        params[12].DescriptorTable.NumDescriptorRanges = 15;
         params[12].DescriptorTable.pDescriptorRanges = wr;
         D3D12_STATIC_SAMPLER_DESC ss[4] = {};
         ss[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2040,7 +2044,15 @@ void Renderer::record_hfgi(const float vp[16]) {
     cmd_->ExecuteIndirect(cmd_sig_.Get(), kSlots, mesher_.draw_args(), 0, nullptr, 0);
     // Rocks on the map too: an outcrop shades and bounces like terrain.
     if (rocks_on_ && rocks_.ready()) rocks_.record_top(cmd_.Get(), UINT(frame_));
-    hfgi_.record(cmd_.Get(), UINT(frame_), shadow_cb_[frame_]->GetGPUVirtualAddress());
+    float cloud[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (clouds_on_ && clouds_.ready() && clouds_.shadow_ready()) clouds_.shadow_params(cloud);
+    // The first map lit under clouds: what was built before there was a
+    // shadow map bounced the bare sun.
+    if ((cloud[2] > 0.0f) != hfgi_clouded_) {
+        hfgi_clouded_ = cloud[2] > 0.0f;
+        hfgi_.reset_bounce();
+    }
+    hfgi_.record(cmd_.Get(), UINT(frame_), shadow_cb_[frame_]->GetGPUVirtualAddress(), cloud);
 }
 
 
@@ -2146,6 +2158,7 @@ bool Renderer::create_fog(std::string& error) {
     if (!weather_.load("worldgen/data/archetypes.json", error)) return false;
     if (!load_water_optics("worldgen/data/archetypes.json", error)) return false;
     if (!ocean_.init(device_.Get(), srv_heap_.Get(), error)) return false;
+    if (!whitecaps_.init(device_.Get(), srv_heap_.Get(), kWhiteSrv, kWhiteUav, error)) return false;
     if (!wakes_.init(device_.Get(), srv_heap_.Get(), Wakes::kSrvSlot, Wakes::kUavSlot, Wakes::kCoarseTexel, error))
         return false;
     if (!wakes_fine_.init(device_.Get(), srv_heap_.Get(), kWakeFineSrv, kWakeFineUav, Wakes::kFineTexel, error))
@@ -2155,6 +2168,7 @@ bool Renderer::create_fog(std::string& error) {
     if (!far_wakes_.init(device_.Get(), srv_heap_.Get(), kFarWakeSrv, kFarWakeUav, error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
     if (crisp_set_ >= 0.0f) clouds_.set_crisp(crisp_set_);
+    if (cirrus_set_ >= 0.0f) clouds_.set_cirrus(cirrus_set_);
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(), kCloudWork,
                       rw_, rh_, error)) return false;
     // Rain's table starts at the scene depth (heap [3]); the canopy map and
@@ -3696,6 +3710,9 @@ void Renderer::fill_light(float out[7][4]) const {
         for (int k = 0; k < 3; ++k) out[i][k] = src[i][k];
         out[i][3] = 0.0f;
     }
+    out[1][3] = 1.0f;
+    out[2][3] = sky_facing_;   // how far the sky light goes by the way a surface faces
+    out[3][3] = leaf_bounce_;  // the light crowns pass on
     // Under cloud (ADR-005 C2) the sky light loses its colour, not its
     // strength: an overcast sky is about as bright as a clear one, but grey,
     // and it is the clouds' own base the land is lit by. Each sky term goes to
@@ -3704,6 +3721,16 @@ void Renderer::fill_light(float out[7][4]) const {
     if (clouds_on_ && clouds_.ready()) {
         const float cov = clouds_.coverage();
         const float g = cov * cov * 0.9f;
+        // The share of the ground the sun reaches between the clouds: the
+        // sun's part of the ground's bounce goes by it, and the sky's own
+        // directions (lighting.hlsli sky_facing) flatten with it.
+        const float sunlit = clouds_sunlit();
+        out[1][3] = sunlit;
+        if (gi_clouds_) {
+            const float up = f.key_dir[1] > 0.0f ? f.key_dir[1] : 0.0f;
+            const float alb[3] = {kGroundBounceR, kGroundBounceG, kGroundBounceB};
+            for (int k = 0; k < 3; ++k) out[3][k] -= alb[k] * f.key_lux[k] * up / 3.14159265f * (1.0f - sunlit);
+        }
         for (int i = 2; i < 7; ++i) {
             if (i == 3) continue;   // the ground's bounce keeps the ground's colour
             const float y = 0.2126f * out[i][0] + 0.7152f * out[i][1] + 0.0722f * out[i][2];
@@ -5122,14 +5149,14 @@ bool Renderer::create_post_pipelines(std::string& error) {
         }
     }
     const char* kPost = "engine/render/shaders/post.hlsl";
-    const char* cs_e[14] = {"cs_ao", "cs_composite", "cs_taa", "cs_hist_clear", "cs_histogram", "cs_exposure", "cs_ssgi",
+    const char* cs_e[15] = {"cs_ao", "cs_composite", "cs_taa", "cs_hist_clear", "cs_histogram", "cs_exposure", "cs_ssgi",
                             "cs_underwater", "cs_dof_focus", "cs_dof_prefilter", "cs_dof_bokeh", "cs_motion",
-                            "cs_upscale", "cs_fsr_masks"};
-    ComPtr<ID3D12PipelineState>* cs_o[14] = {&ao_pso_, &composite_pso_, &taa_pso_,
+                            "cs_upscale", "cs_fsr_masks", "cs_composite_night"};
+    ComPtr<ID3D12PipelineState>* cs_o[15] = {&ao_pso_, &composite_pso_, &taa_pso_,
                                              &hist_clear_pso_, &hist_pso_, &expo_pso_, &ssgi_pso_, &underwater_pso_,
                                              &dof_focus_pso_, &dof_prefilter_pso_, &dof_bokeh_pso_, &motion_pso_,
-                                             &upscale_pso_, &fsr_masks_pso_};
-    for (int k = 0; k < 14; ++k) {
+                                             &upscale_pso_, &fsr_masks_pso_, &composite_night_pso_};
+    for (int k = 0; k < 15; ++k) {
         ComPtr<ID3DBlob> cs;
         if (!compile_shader(kPost, cs_e[k], "cs_5_1", cs, error)) return false;
         D3D12_COMPUTE_PIPELINE_STATE_DESC cd = {};
@@ -5239,6 +5266,7 @@ void Renderer::record_water() {
     // The ripples' tiles for this frame (ocean_fft.hlsl): compute, then
     // readable by the sea's pixel shader.
     if (detail_on_) ocean_.record(cmd_.Get(), UINT(frame_));
+    whitecaps_.record(cmd_.Get(), UINT(frame_));
     {
         ID3D12Resource* wbw[10] = {
             world_.cells(), world_.cell_offsets(), world_.cell_items(),
@@ -5641,6 +5669,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         pc.wet[3] = puddle_now > 0.0f ? 1.0f : 0.0f;
     }
     pc.storm[0] = storm_dim();
+    pc.storm[2] = stars_;   // the stars' brightness (post.hlsl stars)
     pc.storm[1] = near_on_ ? near_.camera_dark() : 0.0f;   // post.hlsl: the haze past 64 m
     height_fog_constants(pc.hfog, !wire);
     pc.fog_near = kFogNear;
@@ -5836,7 +5865,8 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         ssgi_valid_ = false;
     }
     // Direct x contact + ambient x AO.
-    cmd_->SetPipelineState(composite_pso_.Get());
+    // With the stars and the moon once the sun is down.
+    cmd_->SetPipelineState(sky_frame_.sun_dir[1] < 0.02f ? composite_night_pso_.Get() : composite_pso_.Get());
     cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
     prof_.mark(cmd_.Get(), "composite (contact shadows, haze, puddles)");
     // The sea and the rain draw onto the scene as a render target.
@@ -6893,6 +6923,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         wc.swash_runup = swash_.runup;
         // The clouds' shadow; record_clouds runs before the sea draws.
         wc.clouds_on = (clouds_on_ && clouds_.ready()) ? 1.0f : 0.0f;
+        wc.sky_env = wc.clouds_on;   // the sky panorama, made in record_clouds
         height_fog_constants(wc.hfog, mode_ != Mode::Wireframe);
         clouds_.shadow_params(wc.cloud_shadow);
         far_.constants(shadows_on_ && far_on_ && mode_ != Mode::Wireframe, wc.far_map);
@@ -6914,6 +6945,8 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             wc.wake_f[3] = 1.0f;
         }
         far_wakes_.window(wc.far_w);   // the far wakes' texture (phase 5)
+        whitecaps_.update(view.cam_pos[0], view.cam_pos[2], view.time, sea_, wc.sea_state, wc.wind_v, wc.wind_drift);
+        whitecaps_.window(wc.white_w);
         for (size_t h = 0; h < hull_masks_.size() && h < size_t(kHullMasks); ++h) {
             const HullMask& m = hull_masks_[h];
             wc.hull_qi[h][0] = -m.q[0]; wc.hull_qi[h][1] = -m.q[1]; wc.hull_qi[h][2] = -m.q[2]; wc.hull_qi[h][3] = m.q[3];

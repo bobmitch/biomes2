@@ -8567,6 +8567,14 @@ void register_tunables() {
           [&] { return R.cloud_shadow_soft(); }, [&](float v) { R.set_cloud_shadow_soft(v); });
     range("cloud_crisp", W, "Cloud fine detail", 0.0f, 2.0f, 0.05f, "x",
           [&] { return R.cloud_crisp(); }, [&](float v) { R.set_cloud_crisp(v); });
+    range("cloud_cirrus", W, "High cloud (cirrus)", 0.0f, 2.0f, 0.05f, "x",
+          [&] { return R.cloud_cirrus(); }, [&](float v) { R.set_cloud_cirrus(v); });
+    range("sky_facing", "Lighting", "Sky light by direction", 0.0f, 2.0f, 0.05f, "x",
+          [&] { return R.sky_facing(); }, [&](float v) { R.set_sky_facing(v); });
+    range("leaf_bounce", "Lighting", "Green light under crowns", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.leaf_bounce(); }, [&](float v) { R.set_leaf_bounce(v); });
+    range("stars", W, "Stars", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.stars(); }, [&](float v) { R.set_stars(v); });
     toggle("rain_drawn", W, "Rain drawn", [&] { return R.rain_on(); }, [&](bool b) { R.set_rain_on(b); });
     toggle("lightning", W, "Lightning", [&] { return R.lightning_on(); }, [&](bool b) { R.set_lightning(b); });
 
@@ -23685,6 +23693,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // The clouds' finer billows (archetypes.json clouds.crisp; 0 none).
             const size_t cc = c2.find("--cloud-crisp ");
             if (cc != std::string::npos) g_renderer.set_cloud_crisp(float(std::atof(c2.c_str() + cc + 14)));
+            const size_t cir = c2.find("--cirrus ");
+            if (cir != std::string::npos) g_renderer.set_cloud_cirrus(float(std::atof(c2.c_str() + cir + 9)));
+            const size_t skf = c2.find("--sky-facing ");
+            if (skf != std::string::npos) g_renderer.set_sky_facing(float(std::atof(c2.c_str() + skf + 13)));
+            const size_t lfb = c2.find("--leaf-bounce ");
+            if (lfb != std::string::npos) g_renderer.set_leaf_bounce(float(std::atof(c2.c_str() + lfb + 14)));
+            const size_t sta = c2.find("--stars ");
+            if (sta != std::string::npos) g_renderer.set_stars(float(std::atof(c2.c_str() + sta + 8)));
             // The RENDER SCALE (ADR-024 phase 2): the scene drawn at this
             // share of the window's size and upscaled. 1 is the window's.
             const size_t rs = c2.find("--render-scale ");
@@ -34858,6 +34874,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // sqrt-space: the check's "half" is a QUARTER of the light, and
             // 1.8x in this view is 3.25x in nits. See the report.
             g_renderer.set_ev100_fixed(13.5f);
+            // The sky one colour from everywhere: this measures the CACHE's
+            // share, and a wall lit by the side of the sky it faces moves the
+            // ratio with the cache unchanged.
+            const float had_sf6 = g_renderer.sky_facing();
+            g_renderer.set_sky_facing(0.0f);
             RECT cr6;
             GetClientRect(hwnd, &cr6);
             const float vw6 = float(cr6.right - cr6.left), vh6 = float(cr6.bottom - cr6.top);
@@ -34912,6 +34933,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_forage(had_fg6);
             g_renderer.set_rocks(had_rk6);
             g_renderer.set_ev100_fixed(had_ev6);
+            g_renderer.set_sky_facing(had_sf6);
 
             std::vector<unsigned char> RW, R1, R2, RF, O1, OF;
             const bool read6 = shot6 && slurp6("build/build_lm_room_warm.bmp", RW) &&

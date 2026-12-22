@@ -31,6 +31,7 @@
 #include "engine/render/fog.h"
 #include "engine/render/weather.h"
 #include "engine/render/ocean_detail.h"
+#include "engine/render/whitecaps.h"
 #include "engine/render/wakes.h"
 #include "engine/render/far_wakes.h"
 #include "engine/render/clouds.h"
@@ -298,6 +299,18 @@ public:
     void set_cloud_shadow_soft(float m) { clouds_.set_shadow_soft(m); }
     float cloud_crisp() const { return clouds_.settings().crisp; }
     void set_cloud_crisp(float k) { crisp_set_ = k; clouds_.set_crisp(k); }
+    // The high ice cloud (archetypes.json clouds.cirrus) and the stars; 0 none.
+    float cloud_cirrus() const { return clouds_.settings().cirrus; }
+    void set_cloud_cirrus(float k) { cirrus_set_ = k; clouds_.set_cirrus(k); }
+    float stars() const { return stars_; }
+    void set_stars(float k) { stars_ = k; }
+    // The sky's light by the way a surface faces, and the green light through
+    // the crowns (lighting.hlsli); 0 is the old one colour from everywhere.
+    float sky_facing() const { return sky_facing_; }
+    void set_sky_facing(float k) { sky_facing_ = k; }
+    float leaf_bounce() const { return leaf_bounce_; }
+    void set_leaf_bounce(float k) { leaf_bounce_ = k; }
+    void set_gi_clouds(bool on) { gi_clouds_ = on; }
     void set_clouds(bool on) { clouds_on_ = on; }
     // The clouds' march: 0 a quarter of the render size each way, 1 half, 2
     // full (Graphics, "Cloud resolution"; --cloud-quality).
@@ -1465,6 +1478,7 @@ private:
     bool ssr_on_ = true;
     // The ripples: two FFT tiles a frame (ocean_detail.h). F4, --no-wave-detail.
     OceanDetail ocean_;
+    Whitecaps whitecaps_;   // the foam breaking crests leave (whitecaps.h)
     Wakes wakes_;
     Wakes wakes_fine_;      // phase 3: the sub-metre window round the player
     FarWakes far_wakes_;    // phase 5: the hulls' tracks, drawn past the window
@@ -1477,6 +1491,10 @@ private:
     bool  caustics_on_ = true;
     // Volumetric clouds (ADR-005, clouds.h). F3, --no-clouds.
     Clouds clouds_;
+    float cirrus_set_ = -1.0f;  // --cirrus, as crisp_set_
+    float stars_ = 1.0f;
+    bool  gi_clouds_ = true, hfgi_clouded_ = false;
+    float sky_facing_ = 1.0f, leaf_bounce_ = 1.0f;
     float crisp_set_ = -1.0f;   // --cloud-crisp, kept over the table's when it is read; negative: the table's
     bool clouds_on_ = true;
     Rain rain_;
@@ -1543,7 +1561,7 @@ private:
     float motion_dt_ = 1.0f / 60.0f;    // the frame's step, for things moved by a velocity
     float motion_prev_time_ = 0.0f;     // last frame's clock (view.time), for the sway's motion
     ComPtr<ID3D12RootSignature> post_root_;
-    ComPtr<ID3D12PipelineState> ao_pso_, composite_pso_, taa_pso_, final_pso_, ssgi_pso_;
+    ComPtr<ID3D12PipelineState> ao_pso_, composite_pso_, composite_night_pso_, taa_pso_, final_pso_, ssgi_pso_;
     // ADR-006 stage 2: the water between the eye and everything, while the
     // eye is under the sea (post.hlsl cs_underwater; cam_under_ decides).
     ComPtr<ID3D12PipelineState> underwater_pso_;

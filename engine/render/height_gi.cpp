@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/render/height_gi.h"
+#include "engine/render/clouds.h"
 #include "engine/render/near_field.h"   // NearField::kSrvVis
 #include "engine/render/shader_compile.h"
 #include "engine/render/shader_heaps.h"
@@ -19,8 +20,9 @@ namespace {
 struct HfConstants {
     float origin_xz[2]; float y_top; float y_range;
     UINT  first;        float pad0[3];
+    float cloud[4];     // the clouds' shadow map: centre x, z, half extent (0 none), base
 };
-static_assert(sizeof(HfConstants) == 32, "HfConstants must match height_gi.hlsl");
+static_assert(sizeof(HfConstants) == 48, "HfConstants must match height_gi.hlsl");
 const D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 }  // namespace
 
@@ -121,7 +123,10 @@ bool HeightGi::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::strin
     // Root: the update's constants, the frame's shadow constants (the light,
     // the sky, the canopy), the SRVs it reads, the UAVs it writes.
     {
-        D3D12_DESCRIPTOR_RANGE sr[5] = {};
+        D3D12_DESCRIPTOR_RANGE sr[6] = {};
+        // The clouds' shadow on the key light (t60, clouds.hlsl), last frame's.
+        sr[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; sr[5].NumDescriptors = 1; sr[5].BaseShaderRegister = 60;
+        sr[5].OffsetInDescriptorsFromTableStart = Clouds::kShadowSrv;
         // The near field's probe visibility volume (t30).
         sr[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; sr[4].NumDescriptors = 1; sr[4].BaseShaderRegister = 30;
         sr[4].OffsetInDescriptorsFromTableStart = NearField::kSrvVis;
@@ -142,7 +147,7 @@ bool HeightGi::init(ID3D12Device* device, ID3D12DescriptorHeap* heap, std::strin
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].Descriptor.ShaderRegister = 0;
         p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 2;
         p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[2].DescriptorTable.NumDescriptorRanges = 5; p[2].DescriptorTable.pDescriptorRanges = sr;
+        p[2].DescriptorTable.NumDescriptorRanges = 6; p[2].DescriptorTable.pDescriptorRanges = sr;
         p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p[3].DescriptorTable.NumDescriptorRanges = 1; p[3].DescriptorTable.pDescriptorRanges = &ur;
         p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; p[4].Descriptor.ShaderRegister = 6;   // the camera's share
@@ -244,13 +249,15 @@ bool HeightGi::begin(const float cam[3], float hours, unsigned long long frame, 
     return true;
 }
 
-void HeightGi::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL_ADDRESS shadow_cb) {
+void HeightGi::record(ID3D12GraphicsCommandList* cmd, UINT frame, D3D12_GPU_VIRTUAL_ADDRESS shadow_cb,
+                      const float cloud[4]) {
     const UINT f = frame & 1u;
     HfConstants hc = {};
     hc.origin_xz[0] = origin_[0];
     hc.origin_xz[1] = origin_[1];
     hc.y_top = y_top_;
     hc.y_range = y_range_;
+    std::memcpy(hc.cloud, cloud, sizeof hc.cloud);
     hc.first = built_ ? (drop_bounce_ ? 2u : 0u) : 1u;   // 2: the last rebuild's sky, none of its bounce
     std::memcpy(cb_cpu_[f], &hc, sizeof hc);
     auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
