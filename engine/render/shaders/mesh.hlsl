@@ -692,20 +692,30 @@ SceneOut ps_main(VSOut i) {
             sw.runup = runup;
             const float now = ww_swash(i.world.x, i.world.z, l_swash.z, sw);
             // Damp to the highest run-up and a little over (spray, the
-            // capillary rise in sand), fading over 40 cm: at 0.85 of it the
-            // band ended about where the sheet already stood and barely showed.
+            // capillary rise in sand), drying out over half a metre of height
+            // along a line that WANDERS: at one height it was a contour, and
+            // under a grazing eye the damp's gloss (0.35, with a film at 0.06
+            // over it) mirrored the sky up to that contour -- a grey strip
+            // with a hard edge across the land, the line between "land" and
+            // "sea". Damp sand is darker, hardly glossier; only the skin of
+            // water a wave has just left shines, and it soaks away downhill.
             // Not on DUG ground (the mesher's flag): the band goes by height
             // alone, and a pit dug to just over sea level wore it on its
             // floor, surf with no water. Dug water is calm (water.hlsl), so
             // under sea level it has no swash either.
             const float shore = 1.0f - saturate(i.dug);
-            const float damp = saturate((runup + 0.2f - above) / 0.4f) * shore;
-            const float film = (above > now ? saturate(1.0f - (above - now) / 0.3f) : 1.0f) * shore;
-            const float wet = max(damp, film);
-            albedo *= lerp(1.0f, 0.55f, wet);
-            rough = lerp(rough, min(rough, 0.35f), damp);
-            rough = lerp(rough, 0.06f, film);
-            ns = normalize(lerp(ns, n, 0.8f * film));
+            const float wander = 0.6f * value_noise(i.world.xz * 0.21f) + 0.4f * value_noise(i.world.xz * 0.9f);
+            const float grain = sr.ok ? sr.height : 0.5f;   // the hollows between grains stay wet longest
+            const float line_y = runup * (0.45f + 0.75f * wander) + 0.12f - 0.12f * grain;
+            const float damp = smoothstep(0.5f, 0.0f, above - line_y + 0.25f) * shore;
+            const float skin = above > now ? saturate(1.0f - (above - now) / (0.05f + 0.13f * wander)) : 1.0f;
+            // Not UNDER the water: there is no skin of it on sand it covers, and
+            // glossy ripples there glared white through the shallows.
+            const float film = skin * skin * (1.0f - 0.5f * grain) * smoothstep(-0.05f, 0.01f, above - now) * shore;
+            albedo *= lerp(1.0f, 0.58f, max(damp, film));
+            rough = lerp(rough, min(rough, 0.62f), damp);
+            rough = lerp(rough, 0.22f, film);
+            ns = normalize(lerp(ns, n, 0.75f * film));
         }
     }
 

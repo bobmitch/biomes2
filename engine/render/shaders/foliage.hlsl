@@ -16,6 +16,7 @@
 // is evaluated here (it is dual-compile) only to thin grass under canopy.
 // ---------------------------------------------------------------------------
 #include "engine/field/real_field.hlsl"
+#include "engine/field/shore.h"
 #include "engine/render/shaders/shadow.hlsli"
 #include "engine/render/shaders/leaf.hlsli"
 #include "engine/render/shaders/scene_out.hlsli"
@@ -232,6 +233,16 @@ void cs_bake(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) {
     // in them, so only the sea's edge is bare.
     if (h < sea_level + 0.25f) {
         g_pool[slot * 256u + ci] = c; return;
+    }
+    // Over the beach (engine/field/shore.h) the sward thins and shortens into
+    // the sand, tuft by tuft: cut off at one height it drew the shore's
+    // contour in grass.
+    {
+        const float4 sea_h = g_arch[w_biome_count * kArchRows + 5];
+        const float keep = 1.0f - shore_sand(x, z, h - sea_level, sea_h.z, sea_h.w, w_s_wx) / 0.94f;
+        grass *= keep * keep; flowers *= keep * keep; bushes *= keep * keep;
+        hlo *= lerp(0.45f, 1.0f, keep); hhi *= lerp(0.45f, 1.0f, keep);
+        dry = lerp(saturate(dry + 0.35f), dry, keep);
     }
     float y = h;
     const float span = ov * w_overhang_scale;

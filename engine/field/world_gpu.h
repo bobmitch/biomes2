@@ -15,6 +15,7 @@
 #define ENGINE_WORLD_GPU_H
 
 #include "worldgen/world.h"
+#include "engine/field/shore.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -211,6 +212,10 @@ public:
     // The same field the kernel evaluates, on this side of the line. Every
     // CPU-side check in the engine goes through these two so there is one
     // place that knows how the generator is called.
+    // The beach's share of sand on ground h metres up at (x, z) (shore.h).
+    float beach_sand(float x, float z, float h) const {
+        return worldgen::shore_sand(x, z, h - params_.sea_level, beach_[0], beach_[1], world_.s_wx);
+    }
     float height(float x, float z, float voxel = 0.0f) const {
         const float r = std::sqrt(x * x + z * z) / params_.radius;
         return worldgen::terrain_height(world_, params_, table_, x, z, r, voxel);
@@ -263,6 +268,7 @@ public:
     ID3D12Resource* world_cb() const { return world_cb_.Get(); }
 
 private:
+    float beach_[2] = {0.15f, 1.0f};   // archetypes.json seabed.beach
     struct ColumnSpan { float mn, mx, cave; };   // sampled surface min/max; lowest cave (or 3.4e38)
     mutable std::unordered_map<unsigned long long, ColumnSpan> column_cache_;
     // worldgen::caves_enabled at load. Off, the band drops the 64 m it kept

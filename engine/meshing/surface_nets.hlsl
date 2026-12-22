@@ -20,6 +20,7 @@
 // dialect unmodified; real_field.hlsl is the caller's side of the line --
 // the spatial indices, which are written per backend.
 #include "engine/field/real_field.hlsl"
+#include "engine/field/shore.h"
 
 // A chunk OWNS 32 cells; neighbouring chunk origins are 32 voxels apart. It
 // MESHES 33, one ghost layer on the high side, because the quad joining its
@@ -324,7 +325,9 @@ uint2 terrain_material(float x, float y, float z, bool dug, out uint3 wts) {
     // Natural ground UNDER the sea is seabed whatever cells lie round it: a
     // bay between land cells kept its meadow's soil two metres down, and its
     // shallows were a neon green. Not where it was dug: a pit's own soil.
-    const float under = dug ? 0.0f : 0.94f * (1.0f - wg_smoothstep(-1.4f, -0.2f, y - w_sea_level));
+    // And it runs up OUT of the sea, as a beach whose top wanders along the
+    // shore (engine/field/shore.h).
+    const float under = dug ? 0.0f : shore_sand(x, z, y - w_sea_level, sea_h.z, sea_h.w, w_s_wx);
     const float ocean = max((wall > 0.0f ? saturate(1.0f - wl / wall) : 1.0f) * beach, under);
     if (wl > 0.0f) { ground /= wl; rock /= wl; } else { ground = sea_g; rock = sea_r; }
     const float land = wl > 0.0f ? (1.0f - ocean) / wl : 0.0f;

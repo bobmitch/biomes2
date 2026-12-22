@@ -228,6 +228,12 @@ bool WorldGpu::build(ID3D12Device* device, ID3D12GraphicsCommandList* cmd,
                     const jsonlite::Array& h = sb.array("above_sea");
                     for (size_t k = 0; k < 2 && k < h.size(); ++k) p[20 + k] = float(h[k].num);
                 }
+                // ... and the beach's lowest and highest top (shore.h).
+                if (sb.has("beach")) {
+                    const jsonlite::Array& h = sb.array("beach");
+                    for (size_t k = 0; k < 2 && k < h.size(); ++k) beach_[k] = float(h[k].num);
+                }
+                p[22] = beach_[0]; p[23] = beach_[1];
             }
         } catch (const std::exception& e) {
             error = std::string("archetypes.json materials: ") + e.what();
