@@ -1108,6 +1108,12 @@ void cs_exposure(uint3 id : SV_DispatchThreadID) {
 // 1/F - 1/d instead, and was tried first: focused on a hill a kilometre off
 // it left every pixel under a quarter of a pixel's blur, where Valheim still
 // softens what lies beyond -- a far focus there is not a deep one.
+//
+// THE SKY STANDS AT kDofSky, past the far plane, for its blur and its focus
+// alike. At infinity (its F/d 0) it took the whole blur at EVERY finite focus,
+// so looking at it could never make it sharp. It is outside dof_a.w, which
+// limits the focus on land and sea alone.
+static const float kDofSky = 30000.0f;
 
 float dof_focus() {
     return u_expo[3].w > 0.5f ? u_expo[3].x : dof_a.z;
@@ -1115,12 +1121,13 @@ float dof_focus() {
 
 // The blur radius in half-resolution pixels of a surface at depth z.
 float dof_coc(float z, float focus) {
-    const float inv_d = z >= 1.0f ? 0.0f : 1.0f / linear_depth(z);
-    return min(dof_a.y * max(1.0f - focus * inv_d, 0.0f), dof_b.z);
+    const float d = z >= 1.0f ? kDofSky : linear_depth(z);
+    return min(dof_a.y * max(1.0f - focus / d, 0.0f), dof_b.z);
 }
 
 groupshared float gs_dof_log[64];
 groupshared float gs_dof_n[64];
+groupshared float gs_dof_sky[64];
 
 [numthreads(64, 1, 1)]
 void cs_dof_focus(uint3 id : SV_DispatchThreadID) {
@@ -1132,8 +1139,12 @@ void cs_dof_focus(uint3 id : SV_DispatchThreadID) {
     const float2 uv = 0.5f + f * float2(0.06f, 0.08f);
     const int2 p = clamp(int2(uv * float2(width, height)), int2(0, 0), int2(width - 1, height - 1));
     const float z = g_depth[p];
-    const float d = z >= 1.0f ? dof_a.w : linear_depth(z);
-    const bool keep = d >= dof_b.y;
+    // Sky is counted apart from the mean: gaps in a crown would otherwise
+    // drag the focus far past the trees.
+    const bool sky = z >= 1.0f;
+    const float d = linear_depth(min(z, 0.999999f));
+    const bool keep = !sky && d >= dof_b.y;
+    gs_dof_sky[id.x] = sky ? 1.0f : 0.0f;
     gs_dof_log[id.x] = keep ? log(clamp(d, dof_a.z, dof_a.w)) : 0.0f;
     gs_dof_n[id.x] = keep ? 1.0f : 0.0f;
     GroupMemoryBarrierWithGroupSync();
@@ -1141,6 +1152,7 @@ void cs_dof_focus(uint3 id : SV_DispatchThreadID) {
         if (id.x < s) {
             gs_dof_log[id.x] += gs_dof_log[id.x + s];
             gs_dof_n[id.x] += gs_dof_n[id.x + s];
+            gs_dof_sky[id.x] += gs_dof_sky[id.x + s];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -1148,18 +1160,27 @@ void cs_dof_focus(uint3 id : SV_DispatchThreadID) {
     const float4 prev = u_expo[3];
     const bool valid = prev.w > 0.5f;
     const float n = gs_dof_n[0];
+    const float n_sky = gs_dof_sky[0];
+    // Looking at the sky: most of what is seen past the player is. A wider
+    // share to start than to go on, or a swaying twig would pump the focus.
+    const bool was_sky = valid && prev.y > 0.99f * kDofSky;
+    const bool at_sky = n_sky > (was_sky ? 0.4f : 0.6f) * (n + n_sky);
     // Nothing but the player in view: keep looking where we were.
     float target = n > 0.0f ? exp(gs_dof_log[0] / n) : (valid ? prev.y : dof_a.z);
     if (dof_b.w > 0.0f) target = dof_b.w;
     target = clamp(target, dof_a.z, dof_a.w);
+    if (at_sky && dof_b.w <= 0.0f) target = kDofSky;
     float focus = target;
     if (valid && (expo_flags & 1u) == 0u) {
         // Eased in log distance, the same at any frame rate: 50 m to 500 m
         // takes as long as 5 m to 50 m, which is how a pull of focus reads.
         const float k = 1.0f - exp(-dt / max(dof_b.x, 1e-3f));
-        focus = exp(log(clamp(prev.x, dof_a.z, dof_a.w)) + (log(target) - log(clamp(prev.x, dof_a.z, dof_a.w))) * k);
+        // From where it is, the sky's distance included: held to dof_a.w it
+        // would jump there on looking down.
+        const float from = log(clamp(prev.x, dof_a.z, kDofSky));
+        focus = exp(from + (log(target) - from) * k);
     }
-    u_expo[3] = float4(focus, target, n, 1.0f);
+    u_expo[3] = float4(focus, target, n + n_sky, 1.0f);
 }
 
 float dof_karis(float3 c) {
@@ -1369,7 +1390,7 @@ float4 ps_final(FsOut i) : SV_Target {
         // cap, blue where the focus is (within 10% of it).
         if (debug == 8.0f) {
             const float z = g_depth[to_render(p)];
-            const float d = z >= 1.0f ? 1e9f : linear_depth(z);
+            const float d = z >= 1.0f ? kDofSky : linear_depth(z);
             const float near_focus = 1.0f - smoothstep(0.0f, 0.1f, abs(d / dof_focus() - 1.0f));
             return float4(blend, r / max(dof_b.z, 1e-3f), near_focus, 1.0f);
         }

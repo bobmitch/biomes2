@@ -8662,7 +8662,8 @@ shadow, before its removal, 0.76-0.95). Walking cost within noise.
 
 `post.hlsl`'s DoF section; ON by default, strength 0.5 (chosen in play).
 Graphics options: "Depth of field", "Depth of field strength", "Nearest
-focus" (Valheim's own default, 50 m), "Furthest focus" (to 3000 m), all
+focus" (Valheim's own default, 50 m), "Furthest focus" (6000 m, up to the
+far plane's 16 km), all
 saved. **Every headless mode has it OFF** (they measure other things, and
 an autofocus and a blurred sky only add drift to their pixel comparisons);
 `--dof` puts it in a still, as the player sees it. The tuning panel's "Depth of
@@ -8688,6 +8689,12 @@ has a `depth of field:` line with the focus it chose.
   thin lens (1/F - 1/d) was built first and, focused on a hill 1 km off,
   left every pixel under a quarter-pixel of blur -- Valheim's still softens
   what lies beyond.
+- **Looking at the sky focuses on it.** The sky stands at `kDofSky` (30 km),
+  for its blur and its focus alike: at infinity it took the whole blur at any
+  finite focus, so no slider could sharpen it. "Furthest focus" limits land
+  and sea alone. The sky is the target when it is over 60% of the patch (40%
+  to stay), and is left out of the mean otherwise, so gaps in a crown do not
+  pull the focus past the trees.
 - **The autofocus looks past the player**: `place_walk_camera` hands
   `set_dof_ignore` the camera's distance + 0.8 m, since the camera looks at
   the pivot over the head. A still (no walk) ignores nothing.
