@@ -57,7 +57,7 @@ struct TreeFrame {
     float depth_only;   // 1: the depth prepass's constants
     float leaf_mask_on; // 1: leaves from the baked masks (leaf_mask.hlsl)
     float needle_normals; // how far a needle's roundness tilts the normal (0 off)
-    float tf_pad;
+    float photo_leaves;   // 1: the broadleaf species' photographed leaves
     float prev_wind_v[4];      // motion vectors: the wind, its drift and the clock LAST frame
     float prev_wind_drift[2];
     float prev_time;
@@ -85,7 +85,7 @@ struct LookGpu {
     float leaf[3]; float bark_layer;   // the bark scan's layer, -1 procedural
     float bark_tint[3]; float bark_inv_tile;
     float bark_depth; float bend;      // the bark scan's parallax depth, metres; the wind's give (tree_sway.h)
-    float needle; float pad;           // the needle spray's style: 0 a frond, 1 a pine tuft (leaf.hlsli)
+    float needle; float card;          // the needle spray's style: 0 a frond, 1 a pine tuft (leaf.hlsli); the photographed leaves' first mask layer, -1 none
 };
 static_assert(sizeof(LookGpu) == 64, "SpeciesLook must match trees.hlsl");
 
@@ -202,7 +202,7 @@ bool TreeRenderer::create_pipelines(std::string& error) {
     {
         // The impostor atlases (t5, t6) at srv_slot_, and the baked leaf
         // masks (t7) at kLeafMaskSlot in the same heap.
-        D3D12_DESCRIPTOR_RANGE range2[2] = {};
+        D3D12_DESCRIPTOR_RANGE range2[3] = {};
         D3D12_DESCRIPTOR_RANGE& range = range2[0];
         range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         range.NumDescriptors = 2;
@@ -211,6 +211,11 @@ bool TreeRenderer::create_pipelines(std::string& error) {
         range2[1].NumDescriptors = 1;
         range2[1].BaseShaderRegister = 7;
         range2[1].OffsetInDescriptorsFromTableStart = kLeafMaskSlot - srv_slot_;
+        // The photographed leaves' colour (t9).
+        range2[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        range2[2].NumDescriptors = 1;
+        range2[2].BaseShaderRegister = 9;
+        range2[2].OffsetInDescriptorsFromTableStart = leaf_colour_slot_ - srv_slot_;
         // The shadow table: the sun's map at heap [0], and since ADR-004 L3
         // the local lights' buffers and atlas at [24..28] (t20..t24).
         D3D12_DESCRIPTOR_RANGE srange[9] = {};
@@ -268,7 +273,7 @@ bool TreeRenderer::create_pipelines(std::string& error) {
             p[2 + k].Descriptor.ShaderRegister = k;
         }
         p[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[7].DescriptorTable.NumDescriptorRanges = 2;
+        p[7].DescriptorTable.NumDescriptorRanges = 3;
         p[7].DescriptorTable.pDescriptorRanges = range2;
         p[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[8].Descriptor.ShaderRegister = 2;
@@ -460,11 +465,12 @@ bool TreeRenderer::create_pipelines(std::string& error) {
 
 bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
                         const std::vector<TreeLook>& looks, ID3D12DescriptorHeap* heap, UINT slot,
-                        std::string& error) {
+                        UINT leaf_colour_slot, std::string& error) {
     device_ = device;
     looks_ = looks;
     srv_heap_ = heap;
     srv_slot_ = slot;
+    leaf_colour_slot_ = leaf_colour_slot;
     if (looks_.empty()) { ready_ = false; return true; }
 
     HRESULT hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&init_alloc_));
@@ -552,6 +558,7 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
         startup_log().push_back(std::make_pair(std::string(line), startup_now_ms() - tg0));
     }
 
+    if (!read_leaf_pack(error)) return false;
     std::vector<LookGpu> lk(ns);
     for (uint32_t s = 0; s < ns; ++s) {
         for (int k = 0; k < 3; ++k) { lk[s].bark[k] = looks_[s].bark[k]; lk[s].leaf[k] = looks_[s].leaf[k]; }
@@ -560,6 +567,18 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
         lk[s].leaf_kind = looks_[s].form == TreeForm::Weeping ? 1.0f : 0.0f;
         // A pine's needles are tufts; every other needled form's are fronds.
         lk[s].needle = looks_[s].form == TreeForm::Pine ? 1.0f : 0.0f;
+        // The photographed leaves, where the species names a card and the
+        // pack is here. A name the pack has not got is a typo, not a choice.
+        lk[s].card = -1.0f;
+        if (!looks_[s].leaf_card.empty() && !leaf_kinds_.empty()) {
+            const auto it = std::find(leaf_kinds_.begin(), leaf_kinds_.end(), looks_[s].leaf_card);
+            if (it == leaf_kinds_.end()) {
+                error = "tree species " + std::to_string(s) + " wants the leaf card " + looks_[s].leaf_card +
+                        ", which tree_leaves.bin has not got (run tools/textures/build_tree_leaves.py)";
+                return false;
+            }
+            lk[s].card = float(kLeafCategories * kLeafVariants + UINT(it - leaf_kinds_.begin()) * leaf_pack_variants_);
+        }
         lk[s].bark_layer = looks_[s].bark_layer;
         lk[s].bark_inv_tile = looks_[s].bark_inv_tile;
         lk[s].bark_depth = looks_[s].bark_depth;
@@ -693,15 +712,50 @@ bool TreeRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
 // Texture2DArray, every mip baked from the pattern itself. The UAVs live in
 // a small heap of their own for the bake; the draws read one SRV at
 // kLeafMaskSlot in the renderer's heap.
+//
+// After the baked layers come the photographed leaves' (read_leaf_pack),
+// copied in from the pack; the shaders pick a layer and read the same way.
+bool TreeRenderer::read_leaf_pack(std::string& error) {
+    leaf_pack_.clear();
+    leaf_kinds_.clear();
+    leaf_pack_variants_ = 0;
+    FILE* f = std::fopen("assets/textures/packed/tree_leaves.bin", "rb");
+    if (!f) {
+        startup_log().push_back(std::make_pair(
+            std::string("trees: no photographed leaves (run python -I tools/textures/build_tree_leaves.py)"), 0.0));
+        return true;
+    }
+    char magic[4] = {};
+    UINT h[4] = {};
+    bool ok = std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "TLF1", 4) == 0 && std::fread(h, 4, 4, f) == 4 &&
+              h[0] == kLeafMaskSize && h[1] == kLeafMaskMips && h[2] >= 1 && h[2] <= 64 && h[3] >= 1 && h[3] <= 16;
+    for (UINT k = 0; ok && k < h[2]; ++k) {
+        char name[17] = {};
+        ok = std::fread(name, 1, 16, f) == 16;
+        leaf_kinds_.push_back(name);
+    }
+    if (ok) {
+        size_t each = 0;
+        for (UINT m = 0; m < kLeafMaskMips; ++m) each += size_t(kLeafMaskSize >> m) * (kLeafMaskSize >> m) * 4;
+        leaf_pack_variants_ = h[3];
+        leaf_pack_.resize(each * h[2] * h[3] * 2);
+        ok = std::fread(leaf_pack_.data(), 1, leaf_pack_.size(), f) == leaf_pack_.size();
+    }
+    std::fclose(f);
+    if (!ok) error = "assets/textures/packed/tree_leaves.bin is damaged or of another version (run python -I tools/textures/build_tree_leaves.py --rebake)";
+    return ok;
+}
+
 bool TreeRenderer::bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error) {
     const UINT layers = kLeafCategories * kLeafVariants;
+    const UINT photo = static_cast<UINT>(leaf_kinds_.size()) * leaf_pack_variants_;
     D3D12_HEAP_PROPERTIES hp = {};
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC rd = {};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     rd.Width = kLeafMaskSize;
     rd.Height = kLeafMaskSize;
-    rd.DepthOrArraySize = UINT16(layers);
+    rd.DepthOrArraySize = UINT16(layers + photo);
     rd.MipLevels = UINT16(kLeafMaskMips);
     rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     rd.SampleDesc.Count = 1;
@@ -775,19 +829,69 @@ bool TreeRenderer::bake_leaf_mask(ID3D12CommandQueue* queue, std::string& error)
         init_cmd_->SetComputeRootDescriptorTable(1, g);
         init_cmd_->Dispatch((size + 7) / 8, (size + 7) / 8, layers);
     }
-    barrier(init_cmd_.Get(), leaf_mask_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // The photographed leaves: coverage into the mask's last layers, colour
+    // into an array of its own (a single white-ratio texel without the pack,
+    // so the descriptor is always there).
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const UINT cw = photo ? kLeafMaskSize : 1u, cm = photo ? kLeafMaskMips : 1u, cl = photo ? photo : 1u;
+    rd.Width = cw;
+    rd.Height = cw;
+    rd.DepthOrArraySize = UINT16(cl);
+    rd.MipLevels = UINT16(cm);
+    rd.Flags = D3D12_RESOURCE_FLAG_NONE;
+    hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                          IID_PPV_ARGS(&leaf_colour_));
+    if (FAILED(hr)) { error = hr_text("leaf colour texture", hr); return false; }
+    leaf_colour_->SetName(L"tree leaf colour");
+    if (!photo) leaf_pack_.assign(4, 128);
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp(size_t(cl) * cm);
+    UINT64 total = 0;
+    device_->GetCopyableFootprints(&rd, 0, cl * cm, 0, fp.data(), nullptr, nullptr, &total);
+    ComPtr<ID3D12Resource> up[2];
+    barrier(init_cmd_.Get(), leaf_mask_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+    size_t src = 0;
+    for (int t = photo ? 0 : 1; t < 2; ++t) {
+        if (!make_buffer(device_, total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
+                         D3D12_RESOURCE_STATE_GENERIC_READ, up[t], error, "leaf cards")) return false;
+        unsigned char* p = nullptr;
+        up[t]->Map(0, nullptr, reinterpret_cast<void**>(&p));
+        for (UINT l = 0; l < cl; ++l)
+            for (UINT m = 0; m < cm; ++m) {
+                const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& q = fp[size_t(l) * cm + m];
+                const size_t row = size_t((std::max)(1u, cw >> m)) * 4;
+                for (UINT y = 0; y < (std::max)(1u, cw >> m); ++y, src += row)
+                    std::memcpy(p + q.Offset + size_t(y) * q.Footprint.RowPitch, &leaf_pack_[src], row);
+                D3D12_TEXTURE_COPY_LOCATION d = {}, s = {};
+                d.pResource = t == 0 ? leaf_mask_.Get() : leaf_colour_.Get();
+                d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                d.SubresourceIndex = m + (t == 0 ? layers + l : l) * cm;
+                s.pResource = up[t].Get();
+                s.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                s.PlacedFootprint = q;
+                init_cmd_->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+            }
+        up[t]->Unmap(0, nullptr);
+    }
+    barrier(init_cmd_.Get(), leaf_mask_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
+    barrier(init_cmd_.Get(), leaf_colour_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
     if (!run_and_wait(queue, error)) return false;
+    std::vector<unsigned char>().swap(leaf_pack_);
     // Its SRV in the renderer's heap, where every tree table reads t7.
     D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
     sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sd.Texture2DArray.MipLevels = kLeafMaskMips;
-    sd.Texture2DArray.ArraySize = layers;
-    D3D12_CPU_DESCRIPTOR_HANDLE h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+    sd.Texture2DArray.ArraySize = layers + photo;
+    const D3D12_CPU_DESCRIPTOR_HANDLE h0 = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE h = h0;
     h.ptr += SIZE_T(kLeafMaskSlot) * inc;
     device_->CreateShaderResourceView(leaf_mask_.Get(), &sd, h);
+    sd.Texture2DArray.MipLevels = cm;
+    sd.Texture2DArray.ArraySize = cl;
+    h = h0;
+    h.ptr += SIZE_T(leaf_colour_slot_) * inc;
+    device_->CreateShaderResourceView(leaf_colour_.Get(), &sd, h);
     return true;
 }
 
@@ -1050,6 +1154,7 @@ void fill_common(TreeFrame& tf, UINT count, UINT models, UINT quad_first, UINT q
     tf.debug = s.debug;
     tf.leaf_mask_on = s.leaf_mask ? 1.0f : 0.0f;
     tf.needle_normals = s.needle_normals;
+    tf.photo_leaves = s.photo_leaves ? 1.0f : 0.0f;
 }
 }  // namespace
 

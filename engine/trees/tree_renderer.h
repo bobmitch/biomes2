@@ -48,6 +48,9 @@ struct TreeDrawSettings {
     // Leaf coverage from the baked masks (leaf_mask.hlsl) rather than
     // computed per fragment; --no-leaf-mask for A/B.
     bool leaf_mask = true;
+    // The broadleaf trees' photographed leaves (build_tree_leaves.py) rather
+    // than the procedural pattern; --no-photo-leaves for A/B.
+    bool photo_leaves = true;
     // How far a needle's baked roundness tilts a spray's normal (leaf_mask.hlsl
     // B A); 0 lights every spray by the crown's normal alone.
     // --needle-normals <k>, the Trees group's "Needle normals".
@@ -100,7 +103,7 @@ public:
     // `slot` and `slot + 1`, and the shadow map's is at 0.
     bool init(ID3D12Device* device, ID3D12CommandQueue* queue,
               const std::vector<TreeLook>& looks, ID3D12DescriptorHeap* heap, UINT slot,
-              std::string& error);
+              UINT leaf_colour_slot, std::string& error);
     void shutdown();
 
     // The instance list, edited IN PLACE by its one owner (Renderer's
@@ -237,6 +240,15 @@ public:
     // RT shadow's denoiser had (renderer.cpp's heap map).
     static const UINT kLeafCategories = 4, kLeafVariants = 16, kLeafMaskSize = 512, kLeafMaskMips = 10, kLeafMaskSlot = 76;
 private:
+    // THE PHOTOGRAPHED LEAVES (tools/textures/build_tree_leaves.py): their
+    // coverage follows the procedural layers in the mask array, their colour
+    // is an array of its own at leaf_colour_slot_ (t9). Without the pack the
+    // colour array is one texel and no species has a card.
+    bool read_leaf_pack(std::string& error);
+    std::vector<unsigned char> leaf_pack_;
+    std::vector<std::string> leaf_kinds_;
+    UINT leaf_pack_variants_ = 0, leaf_colour_slot_ = 0;
+    ComPtr<ID3D12Resource> leaf_colour_;
     ComPtr<ID3D12Resource> leaf_mask_;
     ComPtr<ID3D12RootSignature> leaf_bake_root_;
     ComPtr<ID3D12PipelineState> leaf_bake_pso_;

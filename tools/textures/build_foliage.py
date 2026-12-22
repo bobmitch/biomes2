@@ -194,7 +194,10 @@ class Card:
         u = ac / (sc * squash) + 0.5 * w
         v = h - up / sc
         inside = (u >= 0) & (u < w - 1.001) & (v >= 0) & (v < h - 1.001)
-        u0, v0 = np.clip(u, 0, w - 1.001), np.clip(v, 0, h - 1.001)
+        if not inside.any():
+            return
+        # Only the leaf's own pixels are read: most of its window is empty.
+        u0, v0 = u[inside], v[inside]
         iu, iv = u0.astype(np.int32), v0.astype(np.int32)
         fu, fv = u0 - iu, v0 - iv
 
@@ -203,9 +206,11 @@ class Card:
                 a1, b1 = fu[..., None], fv[..., None]
             else:
                 a1, b1 = fu, fv
-            return ((m[iv, iu] * (1 - a1) + m[iv, iu + 1] * a1) * (1 - b1) +
-                    (m[iv + 1, iu] * (1 - a1) + m[iv + 1, iu + 1] * a1) * b1)
-        a = samp(lf.a) * inside
+            out = np.zeros(inside.shape + m.shape[2:], np.float32)
+            out[inside] = ((m[iv, iu] * (1 - a1) + m[iv, iu + 1] * a1) * (1 - b1) +
+                           (m[iv + 1, iu] * (1 - a1) + m[iv + 1, iu + 1] * a1) * b1)
+            return out
+        a = samp(lf.a)
         n = samp(lf.n)
         side = np.clip(ac / max(half, 1.0), -1.0, 1.0)
         nx = n[..., 0] + fold * side

@@ -8915,6 +8915,9 @@ void register_tunables() {
     // fragment, live.
     toggle("leaf_mask", "Trees", "Baked leaf masks", [&] { return R.tree_settings().leaf_mask; },
            [&](bool b) { R.tree_settings().leaf_mask = b; });
+    // The broadleaf trees' photographed leaves against the procedural ones.
+    toggle("photo_leaves", "Trees", "Photographed leaves", [&] { return R.tree_settings().photo_leaves; },
+           [&](bool b) { R.tree_settings().photo_leaves = b; });
     // How far a needle's baked roundness tilts a conifer spray's normal
     // (leaf_mask.hlsl B A); 0 lights the sprays by the crown's normal alone.
     range("needle_normals", "Trees", "Needle normals", 0.0f, 2.0f, 0.05f, "",
@@ -23763,6 +23766,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-trees") != std::string::npos) g_renderer.set_trees(false);
         if (c2.find("--no-tree-prepass") != std::string::npos) g_renderer.set_tree_prepass(false);
         if (c2.find("--no-leaf-mask") != std::string::npos) g_renderer.tree_settings().leaf_mask = false;
+        if (c2.find("--no-photo-leaves") != std::string::npos) g_renderer.tree_settings().photo_leaves = false;
         const size_t nnm = c2.find("--needle-normals");
         if (nnm != std::string::npos) g_renderer.tree_settings().needle_normals = float(std::atof(c2.c_str() + nnm + 16));
         if (c2.find("--no-grass-prepass") != std::string::npos) g_renderer.set_grass_prepass(false);

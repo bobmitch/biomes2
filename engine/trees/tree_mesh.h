@@ -66,6 +66,9 @@ struct TreeLook {
     // empty keeps the procedural bark. The renderer fills the rest from the
     // scan library before the trees initialise.
     std::string bark_scan;
+    // Its cards in the photographed leaf pack (tools/textures/
+    // build_tree_leaves.py); empty keeps the procedural leaves.
+    std::string leaf_card;
     float bark_layer = -1.0f, bark_inv_tile = 1.0f, bark_tint[3] = {1.0f, 1.0f, 1.0f}, bark_depth = 0.0f;
 };
 

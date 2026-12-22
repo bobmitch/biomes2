@@ -9,7 +9,8 @@
 //
 // Lit the way mesh.hlsl lights the ground -- same sun, same sky term, same
 // fog -- so a tree and the terrain under it never disagree about the light.
-// Bark and leaves are procedural: no image files, as for the ground.
+// Bark and broad leaves come from the CC0 scans where a species names one
+// (bark_scan, leaf_card), and are procedural where it does not.
 // ---------------------------------------------------------------------------
 
 struct TreeVertex {
@@ -67,7 +68,7 @@ struct SpeciesLook {
     float  bark_depth;      // the scan's parallax depth, metres (pom.hlsli)
     float  bend;            // how far the wind bends it (archetypes.json shape.bend; tree_sway.h)
     float  needle;          // the needle spray's style: 0 a frond, 1 a pine tuft (leaf.hlsli)
-    float  pad;
+    float  card;            // the photographed leaves' first mask layer; -1 none
 };
 
 // The CC0 scans (scan_library.h): A sRGB albedo + height, B normal xy,
@@ -107,7 +108,7 @@ cbuffer TreeFrame : register(b0) {
     float  depth_only;                   // 1: the depth prepass -- the vertex shader skips the GI
     float  leaf_mask_on;                 // 1: leaf coverage from the baked masks (leaf_mask.hlsl), 0 computed
     float  needle_normals;               // how far a needle's roundness tilts the normal (0 off)
-    float  tf_pad;
+    float  photo_leaves;                 // 1: the broadleaf species' photographed leaves
     // Motion vectors (motion.hlsli): the wind, its drift and the clock LAST
     // frame, so the sway can be worked out where it was.
     float4 prev_wind_v;
@@ -131,10 +132,19 @@ SamplerState                   g_linear    : register(s0);
 // per category (broad, narrow, frond, tuft) and variant.
 Texture2DArray<float4>         g_leaf_mask : register(t7);
 static const uint kLeafVariants = 16u;
+// The photographed leaves (tools/textures/build_tree_leaves.py). Their
+// coverage is in the mask's last layers, laid out as a procedural card's is
+// but with a normal in B A; here RGB the colour as a ratio to the card's own
+// mean, (ratio)^(1/2.2) / 2, so it scales the species' authored sRGB leaf
+// colour, and A how much light a point passes against the leaf's mean, / 2.
+Texture2DArray<float4>         g_leaf_colour : register(t9);
+static const uint kPhotoVariants = 4u;
+static const uint kPhotoFirst = 64u;   // kLeafCategories x kLeafVariants (tree_renderer.h)
 
 // A needle card's kind is 2 for a frond and 2.25 for a pine tuft (mesh_vertex
 // adds the species' style), which every `kind < 2.5` test still calls foliage.
-float leaf_mask_layer(float kind, float narrow, float seed) {
+float leaf_mask_layer(float kind, float narrow, float seed, float card) {
+    if (card >= 0.0f) return card + float(uint(frac(seed * 11.37f + 0.29f) * float(kPhotoVariants)) % kPhotoVariants);
     const uint cat = kind > 2.1f ? 3u : (kind > 1.5f ? 2u : (narrow > 0.5f ? 1u : 0u));
     const uint var = uint(frac(seed * 11.37f + 0.29f) * float(kLeafVariants)) % kLeafVariants;
     return float(cat * kLeafVariants + var);
@@ -276,7 +286,8 @@ void wet_leaf_sheen(inout float3 dir, inout float3 amb, float3 n, float3 v, floa
     amb += kSkyMean * (F * 0.2f * wet * gi_sky_visibility(world, nn));
 }
 
-SceneOut shade(float3 albedo_srgb, float3 n, float ao, float3 world, bool foliage, float sh, float4 clip) {
+// `thin`: how much of the sun this point of a leaf passes, against its mean.
+SceneOut shade(float3 albedo_srgb, float3 n, float ao, float3 world, bool foliage, float sh, float4 clip, float thin = 1.0f) {
     float3 albedo = srgb_to_linear(albedo_srgb);
     const float3 v = normalize(cam_pos - world);
     // Rain (ADR-005 C4): bark soaks dark and takes a sheen; leaves darken a
@@ -291,7 +302,7 @@ SceneOut shade(float3 albedo_srgb, float3 n, float ao, float3 world, bool foliag
         // that reaches the underside. With the ground's plain Lambert term
         // the underside of every crown went black -- shards of black card
         // against the sky, which is what the first close-up showed.
-        dir = leaf_sun_light(albedo, n, v, 0.6f, 0.7f, sh) * (0.85f * (0.45f + 0.55f * ao));
+        dir = leaf_sun_light(albedo, n, v, 0.6f, 0.7f * thin, sh) * (0.85f * (0.45f + 0.55f * ao));
         amb = albedo / kPi * gi_diffuse(world, n, v) * (0.45f + 0.55f * ao) +
               local_lights_leaf(albedo, n, v, 0.6f, 0.7f, world, clip) * (0.85f * (0.45f + 0.55f * ao)) +
               flash_leaf(albedo, n, v, world, 0.6f, 0.7f) * (0.45f + 0.55f * ao);
@@ -328,7 +339,7 @@ struct MeshOut {
     nointerpolation float scale : TEXCOORD12;
     nointerpolation float narrow : TEXCOORD13;
     nointerpolation float4 bscan : TEXCOORD15;      // the bark scan: tint rgb, layer (-1 none)
-    nointerpolation float2 bscan_tile : TEXCOORD16; // 1 / its tile, metres; parallax depth, metres
+    nointerpolation float3 bscan_tile : TEXCOORD16; // 1 / its tile, metres; parallax depth, metres; the photographed leaves' first layer, -1 none
     float4 gi    : TEXCOORD14;   // gi_diffuse per vertex: irradiance, and its scale for specular (lighting.hlsli)
     // Motion vectors (motion.hlsli): this frame's and last frame's clip
     // positions, unjittered. Zero (and so static) outside the camera's pass.
@@ -485,7 +496,7 @@ MeshOut mesh_vertex(uint vid, uint iid, bool lit) {
     o.scale = inst.scale;
     o.narrow = lk.leaf_kind;
     o.bscan = float4(lk.bark_tint, lk.bark_layer);
-    o.bscan_tile = float2(lk.bark_inv_tile, lk.bark_depth);
+    o.bscan_tile = float3(lk.bark_inv_tile, lk.bark_depth, photo_leaves > 0.5f && leaf_mask_on > 0.5f ? lk.card : -1.0f);
     o.gi = float4(0.0f, 0.0f, 0.0f, 1.0f);
     o.mv_now = float4(0.0f, 0.0f, 0.0f, 0.0f);
     o.mv_prev = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -529,7 +540,7 @@ MeshOut vs_mesh_shadow(uint vid : SV_VertexID, uint iid : SV_InstanceID) { retur
 // the caller where `blur` is.
 float mask_coverage(MeshOut i, float blur, float k, float2 dx, float2 dy) {
     const float rim = 1.0f - saturate((length(i.uv - 0.5f) - 0.40f) / 0.1f);
-    const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed)), dx, dy);
+    const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed, i.bscan_tile.z)), dx, dy);
     if (i.narrow > 0.5f) return rim * m.r;
     // A spray's needles fill in towards its own silhouette as it shrinks;
     // the broad leaves towards their pattern's average fill.
@@ -613,6 +624,7 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
     const float3 wdx = ddx(i.world), wdy = ddy(i.world);
     const float2 udx = ddx(i.uv), udy = ddy(i.uv);
     float bark_psh = 1.0f;   // the bark scan's parallax self-shadow
+    float thin = 1.0f;       // a photographed leaf's veins pass less light
     float3 ng = n;           // the geometric normal: the shadow lookup's offset
     if (i.kind < 0.5f) {
         if (!front) n = -n;
@@ -629,14 +641,22 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
         foliage = true;
         const float var = 0.82f + 0.36f * frac(i.seed * 7.31f) ;
         albedo = i.leaf * var * (0.9f + 0.2f * i.tint);
-        if (i.kind > 1.5f && leaf_mask_on > 0.5f && needle_normals > 0.0f) {
+        const float card = i.bscan_tile.z;
+        if (card >= 0.0f) {
+            // The scan's own colour round the species' authored one, its
+            // veins against the light.
+            const float4 c = g_leaf_colour.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed, card) - float(kPhotoFirst)), udx, udy) * 2.0f;
+            albedo *= c.rgb;
+            thin = c.a;
+        }
+        if (((i.kind > 1.5f && leaf_mask_on > 0.5f) || card >= 0.0f) && needle_normals > 0.0f) {
             // A NEEDLE IS ROUND: the baked tilt across each needle, in the
             // card's own frame (its uv's world directions, from the
             // derivatives), on top of the crown-shaped normal the vertex
             // carries -- so a spray shades as needles catching the light
             // rather than as one flat cut-out. Faded out as the needles go
             // sub-pixel, where the crown's normal is the whole answer.
-            const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed)), udx, udy);
+            const float4 m = g_leaf_mask.SampleGrad(g_linear, float3(i.uv, leaf_mask_layer(i.kind, i.narrow, i.seed, card)), udx, udy);
             const float det = udx.x * udy.y - udx.y * udy.x;
             if (abs(det) > 1e-12f) {
                 const float3 T = (wdx * udy.y - wdy * udx.y) / det;
@@ -645,7 +665,7 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
                 const float2 tilt = (m.ba * 2.0f - 1.0f) * (needle_normals * near);
                 n = normalize(n + normalize(T) * tilt.x + normalize(B) * tilt.y);
                 // The spray's inside is in its own shade: needles over needles.
-                ao *= lerp(1.0f, 0.75f + 0.25f * saturate(1.5f - m.g), near);
+                if (card < 0.0f) ao *= lerp(1.0f, 0.75f + 0.25f * saturate(1.5f - m.g), near);
             }
         }
         // Sunlit cards a touch yellower, shaded ones bluer: the cheapest
@@ -672,7 +692,7 @@ SceneOut mesh_pixel(MeshOut i, bool front, bool od, bool test) {
         return scene_flat(((i.packed >> 29) & 1u) != 0u ? float3(0.2f, 0.8f, 0.2f) : float3(0.9f, 0.2f, 0.2f));
     }
     g_gi_vertex = i.gi;
-    SceneOut so = shade(albedo, n, ao, i.world, foliage, shadow_factor(i.world, ng) * bark_psh, i.clip);
+    SceneOut so = shade(albedo, n, ao, i.world, foliage, shadow_factor(i.world, ng) * bark_psh, i.clip, thin);
     so.motion = motion_uv(i.mv_now, i.mv_prev);
     return so;
 }

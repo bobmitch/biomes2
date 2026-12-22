@@ -806,6 +806,7 @@ bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_pat
                 l.limbs = int(s.number("limbs"));
                 l.leaf_density = float(s.number("leaf_density"));
                 if (s.has("bark_scan")) l.bark_scan = s.string("bark_scan");
+                if (s.has("leaf_card")) l.leaf_card = s.string("leaf_card");
                 if (s.has("bend")) l.bend = float(s.number("bend"));
                 if (s.has("roots")) l.roots = float(s.number("roots"));
                 if (s.has("spread")) l.spread = float(s.number("spread"));

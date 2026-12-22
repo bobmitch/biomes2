@@ -364,6 +364,13 @@ plain shape):
 python -I tools/textures/build_foliage.py
 ```
 
+The broadleaf trees' leaf cards come from the same scans (~45 s; without them
+the crowns keep the procedural leaves):
+
+```bash
+python -I tools/textures/build_tree_leaves.py
+```
+
 The player's character is packed the same way, from the CC0 kit in
 `assets/models/` (not in git either); without a pack the engine walks with
 no body drawn, and `build/startup.txt` says what to run.
@@ -2684,6 +2691,23 @@ same to 0.1 level on every view, conifers checked on seed 0, and the
 frame-to-frame change with the wind running 0.837 against 0.874 (the
 mipped mask is a little steadier). Willows were not looked at: none grows
 near seed 0's spawn or bob1.
+
+**Broadleaf crowns wear PHOTOGRAPHED leaves** (2026-12-22, not yet played;
+`tools/textures/build_tree_leaves.py`, archetypes.json `shape.leaf_card`;
+`--no-photo-leaves` and the Trees group's "Photographed leaves" for A/B).
+Beside the scanned bark and the photographed bushes the hashed ellipses read as
+confetti. The CC0 leaf scans (oak, maple, hornbeam for beech, ...) are laid out
+as boughs, 8 kinds x 4 variants, by the undergrowth's own baker; the willow's is
+a strand. **What was tuned stays**: a card is filled to the procedural pattern's
+own coverage (0.444 of its disc, the willow's 0.181), its far cluster field is
+the same noise, the impostor bake is untouched, and its colour is a RATIO to its
+own mean on the species' authored `leaf` -- mean colour of three views within
+0.7 of a level. Coverage and a normal follow the procedural layers in the leaf
+mask array (from layer 64); colour and thinness (veins against the sun) are an
+array of their own (t9, `kLeafColourSrv`). ~90 MB. Conifers keep their needle
+sprays. No pack: the procedural leaves, and startup.txt says what to run.
+4K in the densest wood 12.7-12.9 ms against 13.1-13.2 without; frame-to-frame
+change in a 5 m/s wind 1.83 levels against 3.10.
 
 **Conifer needles are baked SPRAYS** (2026-12-18; leaf.hlsli
 `needle_spray`, leaf_mask.hlsl, `needle_tuft` and `build_conifer` in
