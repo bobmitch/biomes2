@@ -237,6 +237,8 @@ if(BIOMES2_ENGINE)
     engine/trees/felling.cpp
     engine/foliage/foliage_renderer.cpp
     engine/foliage/trample.cpp
+    engine/foliage/undergrowth.cpp
+    engine/foliage/undergrowth_mesh.cpp
     engine/render/sky.cpp
     engine/render/fog.cpp
     engine/render/weather.cpp

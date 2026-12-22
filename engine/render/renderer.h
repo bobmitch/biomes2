@@ -26,6 +26,7 @@
 #include "engine/trees/tree_field.h"
 #include "engine/trees/tree_renderer.h"
 #include "engine/foliage/foliage_renderer.h"
+#include "engine/foliage/undergrowth.h"
 #include "engine/foliage/trample.h"
 #include "engine/render/sky.h"
 #include "engine/render/local_lights.h"
@@ -819,13 +820,21 @@ public:
     // default; --no-terrain-prepass and the Terrain tunable for A/B.
     void set_terrain_prepass(bool on) { terrain_prepass_ = on; }
     bool terrain_prepass() const { return terrain_prepass_; }
-    // Ground cover: grass, flowers, bushes. --no-foliage and G for A/B.
+    // Ground cover: the grass, and the undergrowth with it. --no-foliage and G for A/B.
     void set_foliage(bool on) { foliage_on_ = on; }
     bool foliage_on() const { return foliage_on_; }
     FoliageSettings& foliage_settings() { return foliage_settings_; }
     // Where something has stood in the ground cover (trample.h). Add this
     // frame's capsules to it; the renderer records and fades it.
     TrampleMap& trample() { return trample_; }
+    // Bushes, ferns and flowers (engine/foliage/undergrowth.h). They go with
+    // the ground cover's switch; --no-undergrowth takes them out alone.
+    Undergrowth& undergrowth() { return undergrowth_; }
+    void set_undergrowth(bool on) { undergrowth_on_ = on; }
+    bool undergrowth_on() const { return undergrowth_on_; }
+    // A blow at a bush: what Undergrowth::strike says, and once it is broken
+    // the grass comes back under it and the lights' shadows lose it.
+    Undergrowth::Blow strike_bush(uint64_t id, float damage, float push_x, float push_z);
     const FoliageRenderer& foliage() const { return foliage_; }
     // THE SWARD UNDER SOMEONE STANDING at (x, feet_y, z), for stealth:
     // FoliageRenderer::grass_at's expectation, then zero where nothing grows
@@ -834,7 +843,7 @@ public:
     // a piece standing on the ground there. Whatever the render toggle says:
     // the grass is part of the world, not of the picture.
     void grass_at(float x, float z, float feet_y, float& height_m, float& density) const;
-    bool foliage_counts(uint32_t out[5], std::string& error) {
+    bool foliage_counts(uint32_t out[4], std::string& error) {
         wait_for_gpu();
         return foliage_.read_counts(queue_.Get(), out, error);
     }
@@ -1873,6 +1882,10 @@ private:
     TreeDrawSettings tree_settings_;
     FoliageRenderer  foliage_;
     TrampleMap       trample_;
+    Undergrowth      undergrowth_;
+    bool             undergrowth_on_ = true;
+    bool undergrowth_blocked(float x, float y, float z) const;
+    bool undergrowth_drawn() const;
     FoliageSettings  foliage_settings_;
     bool foliage_on_ = true;
     std::vector<TreeGpuInstance> tree_extras_;

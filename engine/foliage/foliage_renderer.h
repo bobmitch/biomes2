@@ -1,12 +1,13 @@
 // ---------------------------------------------------------------------------
-// Ground cover: grass, flowers and bushes, generated on the GPU (foliage.hlsl).
+// Ground cover: grass, generated on the GPU (foliage.hlsl). The bushes and
+// flowers between it are the undergrowth's (undergrowth.h).
 //
 // The CPU only decides which 16 m tiles of 1 m cells are in range, keeps a
 // pool of them, and asks the GPU to bake the ones that arrived -- each
 // cell's surface height, slope and blended per-biome ground cover, from the
 // same field function the terrain is meshed from. Every frame the GPU turns
-// cached cells near the camera into blades, clump cards and bushes and draws
-// them through four indirect draws. Nothing is stored, nothing collides.
+// cached cells near the camera into blades and clump cards and draws them
+// through three indirect draws. Nothing is stored, nothing collides.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_FOLIAGE_RENDERER_H
 #define ENGINE_FOLIAGE_RENDERER_H
@@ -44,11 +45,11 @@ struct FoliageSettings {
     float prev_wind_v[4] = {0.94f, 0.33f, 4.0f, 0.4f};
     float prev_wind_drift[2] = {0.0f, 0.0f};
     // The trample map's reach in metres (trample.h kMapMetres), 0 for none.
-    // `cs_emit` reads the push there and packs it into each Blade, so blades,
-    // clump cards and bushes all get it off the one struct and the vertex
+    // `cs_emit` reads the push there and packs it into each Blade, so blades
+    // and clump cards get it off the one struct and the vertex
     // shaders need only unpack: the push is a function of the root, not of
-    // where you are up the blade. Blades and cards take the map's SLOW pair
-    // and stay laid over; bushes take the FAST one and spring back.
+    // where you are up the blade. They take the map's SLOW pair and stay laid
+    // over; the undergrowth reads the map itself.
     float trample_m = 0.0f;
     float debug = 0.0f;          // 1 tints by kind
     float blade_width = 1.4f;    // a multiplier on every blade's width (--grass-width)
@@ -134,9 +135,9 @@ public:
     size_t tiles_resident() const { return tiles_.size(); }
     size_t tiles_queued() const { return queue_.size(); }
     bool   settled() const { return queue_.empty(); }
-    // Last frame's instance counts (blades near, far, cards, bushes, overflow);
+    // Last frame's instance counts (blades near, far, cards, overflow);
     // a blocking readback for reports.
-    bool read_counts(ID3D12CommandQueue* queue, uint32_t out[5], std::string& error);
+    bool read_counts(ID3D12CommandQueue* queue, uint32_t out[4], std::string& error);
 
 private:
     struct TileKey {
@@ -155,16 +156,16 @@ private:
 
     ComPtr<ID3D12RootSignature> compute_root_, draw_root_;
     ComPtr<ID3D12PipelineState> bake_pso_, clear_pso_, emit_pso_, args_pso_;
-    ComPtr<ID3D12PipelineState> blade_pso_, card_pso_, bush_pso_;
+    ComPtr<ID3D12PipelineState> blade_pso_, card_pso_;
     // The depth prepass and the colour pass over it (foliage.hlsl's *_depth
     // and *_eq): coverage decided once, every pixel shaded once.
-    ComPtr<ID3D12PipelineState> blade_depth_pso_, card_depth_pso_, bush_depth_pso_;
-    ComPtr<ID3D12PipelineState> blade_eq_pso_, card_eq_pso_, bush_eq_pso_;
+    ComPtr<ID3D12PipelineState> blade_depth_pso_, card_depth_pso_;
+    ComPtr<ID3D12PipelineState> blade_eq_pso_, card_eq_pso_;
     bool prepass_on_ = true;
     GpuProfiler* prof_ = nullptr;
     ComPtr<ID3D12CommandSignature> cmd_sig_;
 
-    ComPtr<ID3D12Resource> pool_, lists_[4], counters_, args_, ib_, ground_;
+    ComPtr<ID3D12Resource> pool_, lists_[3], counters_, args_, ib_, ground_;
     ComPtr<ID3D12Resource> slots_up_[2], bake_up_[2], cb_[2], edit_up_[2];
     void* edit_cpu_[2] = {};
     std::function<void(int, int, float*)> bare_fn_;

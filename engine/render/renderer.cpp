@@ -183,7 +183,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            kCloudWork = kFogOpenUav + 31,
            // the whitecaps' foam (Whitecaps): SRV, UAV -- t13 in the sea's table.
            kWhiteSrv = kCloudWork + Clouds::kWorkSlots, kWhiteUav = kWhiteSrv + 1,
-           kHeapSlots = kWhiteUav + 1;
+           // the undergrowth's cards (Undergrowth): two arrays, t1 and t2 in its
+           // own table.
+           kPlantCardsSrv = kWhiteUav + 1,
+           kHeapSlots = kPlantCardsSrv + 2;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -1968,6 +1971,13 @@ void Renderer::record_shadows(const ViewConstants& view) {
             for (int k = 0; k < 2; ++k) si.grid[k] = cascades_[c].grid[k];
             trees_.record_shadow(cmd_.Get(), frame_, c, si, tree_settings_);
         }
+        // The bushes and the plants by the camera, last: they bring a root
+        // signature of their own.
+        if (c < 2 && undergrowth_drawn()) {
+            undergrowth_.record_shadow(cmd_.Get(), UINT(frame_), c == 0 ? Undergrowth::Cast::Near : Undergrowth::Cast::Mid,
+                                       cascades_[c].vp);
+            prof_.mark(cmd_.Get(), c == 0 ? "shadow c0 undergrowth" : "shadow c1 undergrowth");
+        }
     }
 
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
@@ -3637,6 +3647,8 @@ void Renderer::record_lights(const ViewConstants& view) {
             // The tree pass sets its own targets' state; put ours back.
             cmd_->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
         }
+        if (undergrowth_drawn())
+            undergrowth_.record_shadow(cmd_.Get(), UINT(frame_), Undergrowth::Cast::Light, d.vp);
         ++light_stats_.faces_drawn;
     }
     tr(light_atlas_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -4513,9 +4525,17 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     // No grass grows up through a forage plant: the bake bares its foot.
     foliage_.set_bare_fn([this](int sx0, int sz0, float* tops) {
         if (forage_on_) forage_.clear_tops(sx0, sz0, tops);
+        if (undergrowth_on_) undergrowth_.clear_tops(sx0, sz0, tops);
         build_clear_tops(sx0, sz0, tops);
     });
     startup_log().push_back(std::make_pair(std::string("phase: foliage pipelines"), startup_now_ms() - t0));
+    t0 = startup_now_ms();
+    if (!undergrowth_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kPlantCardsSrv, kTrampleSrv,
+                           "worldgen/data/archetypes.json", error))
+        return false;
+    undergrowth_.set_blocked_fn([this](float x, float y, float z) { return undergrowth_blocked(x, y, z); });
+    undergrowth_.set_world(&world_.world(), &world_.params(), &world_.table());
+    startup_log().push_back(std::make_pair("phase: " + undergrowth_.note(), startup_now_ms() - t0));
     t0 = startup_now_ms();
     if (!create_fog(error)) return false;
     startup_log().push_back(std::make_pair(std::string("phase: mist map + volumes"), startup_now_ms() - t0));
@@ -4581,6 +4601,10 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         forage_.update(view.cam_pos[0], view.cam_pos[2], settle,
                        [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
     cpu_profile().lap("streaming: mushrooms, forage");
+    if (undergrowth_on_)
+        undergrowth_.update(view.cam_pos[0], view.cam_pos[2], foliage_settings_.range(), settle,
+                            [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
+    cpu_profile().lap("streaming: bushes, ferns, flowers");
     if (settle) {
         // A still waits for every tile, the way it waits for every chunk.
         for (int i = 0; i < 4000 && !tree_field_.settled(); ++i) {
@@ -6430,6 +6454,28 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         }
         forage_.prepare(UINT(frame_), view.cam_pos, fvp, game_time_);
     }
+    if (undergrowth_drawn()) {
+        UndergrowthFrameInputs ui = {};
+        build_view_proj(view, ui.view_proj);
+        for (int k = 0; k < 3; ++k) ui.cam_pos[k] = view.cam_pos[k];
+        ui.time = view.time;
+        ui.prev_time = motion_prev_valid_ ? motion_prev_time_ : view.time;
+        for (int k = 0; k < 4; ++k) {
+            ui.wind_v[k] = foliage_settings_.wind_v[k];
+            ui.prev_wind_v[k] = foliage_settings_.prev_wind_v[k];
+        }
+        for (int k = 0; k < 2; ++k) {
+            ui.wind_drift[k] = foliage_settings_.wind_drift[k];
+            ui.prev_wind_drift[k] = foliage_settings_.prev_wind_drift[k];
+        }
+        ui.trample_m = foliage_settings_.trample_m;
+        ui.far_plane = kFarPlane;
+        ui.range = foliage_settings_.range();
+        ui.shadow_near = cascade_split0_;
+        ui.shadow_cb = shadow_cb_[frame_]->GetGPUVirtualAddress();
+        ui.heap = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        undergrowth_.prepare(UINT(frame_), ui);
+    }
     if (drops_on_ && drops_.ready() && mode_ != Mode::Wireframe) {
         float dvp[16];
         build_view_proj(view, dvp);
@@ -6824,6 +6870,13 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         foliage_.record(cmd_.Get(), frame_, fi, foliage_settings_);
         prof_.stat_end(cmd_.Get());
         prof_.mark(cmd_.Get(), "foliage");
+    }
+    if (undergrowth_drawn()) {
+        bind_shader_heaps(cmd_.Get());
+        prof_.stat_begin(cmd_.Get(), "undergrowth");
+        undergrowth_.record(cmd_.Get(), UINT(frame_));
+        prof_.stat_end(cmd_.Get());
+        prof_.mark(cmd_.Get(), "undergrowth");
     }
 
     // SPLATS (docs/adr-018 phase 4): blood laid on the finished opaque
@@ -8500,6 +8553,7 @@ bool Renderer::load_edits(const char* path, std::string& error, bool& field_mism
     const float hi[3] = {1.0e9f, 1.0e9f, 1.0e9f};
     streamer_.invalidate_box(lo, hi);
     foliage_.invalidate_all();
+    undergrowth_.invalidate_all();
     near_.invalidate_all();
     return true;
 }
@@ -8551,6 +8605,7 @@ void Renderer::dig_done(const float lo[3], const float hi[3]) {
     for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
     ++dig_serial_;
     streamer_.invalidate_box(lo, hi);
+    undergrowth_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
     near_.invalidate_box(lo, hi);
     shadows_changed(lo, hi);
@@ -8654,6 +8709,37 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
     }
 }
 
+bool Renderer::undergrowth_drawn() const {
+    return undergrowth_on_ && foliage_on_ && undergrowth_.ready() && mode_ != Mode::Wireframe;
+}
+
+// Whether a plant rooted at (x, y, z) has lost its ground: an edit reaching
+// within a metre of it, or something built standing on it. grass_at's rules.
+bool Renderer::undergrowth_blocked(float x, float y, float z) const {
+    float top = 0.0f;
+    if (edits_.brick_count() > 0 &&
+        edits_.column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= y - 1.0f)
+        return true;
+    if (!structures_) return false;
+    const float lo[3] = {x - 0.25f, -1.0e5f, z - 0.25f}, hi[3] = {x + 0.25f, 1.0e5f, z + 0.25f};
+    if (!structures_->any_in_box(lo, hi)) return false;
+    float blo = 0.0f, bhi = 0.0f;
+    structures_->column_span(x - 0.25f, z - 0.25f, 0.5f, 1, &blo, &bhi);
+    return blo < 1.0e29f && blo <= y + 1.0f;
+}
+
+Undergrowth::Blow Renderer::strike_bush(uint64_t id, float damage, float push_x, float push_z) {
+    const Undergrowth::Blow b = undergrowth_.strike(id, damage, push_x, push_z);
+    if (b.gone) {
+        const float r = b.radius + 0.5f;
+        const float lo[3] = {b.foot[0] - r, b.foot[1] - 0.5f, b.foot[2] - r};
+        const float hi[3] = {b.foot[0] + r, b.foot[1] + b.height + 0.5f, b.foot[2] + r};
+        shadows_changed(lo, hi);
+        foliage_.invalidate_box(lo, hi);
+    }
+    return b;
+}
+
 void Renderer::grass_at(float x, float z, float feet_y, float& height_m, float& density) const {
     height_m = 0.0f;
     density = 0.0f;
@@ -8725,6 +8811,7 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     // makes the schedule a queue rather than an accumulator, and what makes
     // this call load-bearing rather than an optimisation.
     if (build_lm_.ready() && structures_) build_lm_.invalidate_box(*structures_, lo, hi);
+    undergrowth_.invalidate_box(lo, hi);
     foliage_.invalidate_box(lo, hi);
 }
 
@@ -9329,6 +9416,7 @@ void Renderer::shutdown() {
     fsr_.drop();        // FSR's context, while the device is still here
     near_.shutdown();   // the flood's worker, before the world it reads
     forage_.shutdown();
+    undergrowth_.shutdown();
     tree_field_.shutdown();
     trees_.shutdown();
     ready_ = false;

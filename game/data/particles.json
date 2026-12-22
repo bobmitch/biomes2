@@ -49,7 +49,7 @@
     "         newest, so a burst always shows something."
   ],
 
-  "budget": { "total": 78300 },
+  "budget": { "total": 82500 },
 
   "kinds": [
     {
@@ -614,6 +614,48 @@
       "drag": 1.2,
       "collide": "none",
       "budget": 40
+    },
+    {
+      "_note": ["A BUSH STRUCK OR BROKEN (main.cpp strike_bush): its leaves, thrown out",
+                "of the crown and fluttering down. One row to a colour of leaf; a kind",
+                "names its own as `burst` (archetypes.json undergrowth)."],
+      "id": "bush_leaf", "layer": "ballistic", "draw": "cutout",
+      "size_m": [0.04, 0.10], "colour": [92, 132, 48], "life_s": [2.6, 5.5],
+      "emit": {"shape": "cone", "half_angle_deg": 70, "speed": [0.9, 3.4], "count": [20, 34]},
+      "forces": ["gravity", "drag", "wind", "flutter"], "drag": 3.4, "flutter": 3.2,
+      "collide": "stick", "budget": 1200
+    },
+    {
+      "_note": ["... box and laurel, small and dark."],
+      "id": "bush_leaf_dark", "layer": "ballistic", "draw": "cutout",
+      "size_m": [0.03, 0.08], "colour": [54, 88, 38], "life_s": [2.6, 5.5],
+      "emit": {"shape": "cone", "half_angle_deg": 70, "speed": [0.9, 3.4], "count": [20, 34]},
+      "forces": ["gravity", "drag", "wind", "flutter"], "drag": 3.2, "flutter": 2.8,
+      "collide": "stick", "budget": 900
+    },
+    {
+      "_note": ["... dry scrub."],
+      "id": "bush_leaf_dry", "layer": "ballistic", "draw": "cutout",
+      "size_m": [0.03, 0.08], "colour": [132, 122, 70], "life_s": [2.6, 5.5],
+      "emit": {"shape": "cone", "half_angle_deg": 70, "speed": [0.9, 3.4], "count": [20, 34]},
+      "forces": ["gravity", "drag", "wind", "flutter"], "drag": 3.8, "flutter": 3.4,
+      "collide": "stick", "budget": 600
+    },
+    {
+      "_note": ["... juniper: needles, which drop rather than drift."],
+      "id": "bush_needle", "layer": "ballistic", "draw": "cutout",
+      "size_m": [0.02, 0.05], "colour": [48, 82, 56], "life_s": [2.6, 5.5],
+      "emit": {"shape": "cone", "half_angle_deg": 70, "speed": [0.9, 3.4], "count": [24, 40]},
+      "forces": ["gravity", "drag", "wind", "flutter"], "drag": 2.2, "flutter": 1.2,
+      "collide": "stick", "budget": 900
+    },
+    {
+      "_note": ["... and the twigs it was made of."],
+      "id": "bush_twig", "layer": "ballistic", "draw": "cutout", "cut": "triangle",
+      "size_m": [0.05, 0.13], "colour": [88, 66, 44], "life_s": [2.0, 4.0],
+      "emit": {"shape": "cone", "half_angle_deg": 65, "speed": [1.4, 3.8], "count": [4, 8]},
+      "forces": ["gravity", "drag", "wind"], "drag": 1.2,
+      "collide": "bounce", "restitution": 0.2, "friction": 0.7, "budget": 500
     },
     {
       "_note": [
