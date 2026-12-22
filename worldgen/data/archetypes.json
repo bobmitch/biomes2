@@ -303,12 +303,13 @@
   "ground_look": {"variation": 1.0, "detail_fade": [350.0, 700.0], "hex": 1, "far_detail": 1.2, "far_scale": 5.3},
   "_note_rock_look": "How rock scans look on terrain (engine/render/shaders/mesh.hlsl, scan_library.h RockLook). Presentation only. hex puts the heaviest rock candidate through the hex lattice in every triplanar plane; hex_turn_deg is the most a hex turns either way (rock's streaks and beds follow gravity, so not at random; 0 offsets only). far is the share, at full distance, of the same scan at far_scale x its tile, cross-faded in from far_fade[0] to far_fade[1] metres from the camera: colour, height and normal.",
   "rock_look": {"hex": 1, "hex_turn_deg": 15.0, "far": 0.7, "far_scale": 5.0, "far_fade": [15.0, 60.0]},
-  "weather": {"period_s": 480.0, "wind_min": 0.5, "wind_max": 24.0, "veer_period_s": 900.0, "veer": 1.75, "sea_lag_s": 90.0, "fetch_km": 150.0, "peak_shift": 1.4, "swell_min": 0.25, "swell_max": 3.0, "swell_wavelength": 110.0, "swell_lag_s": 600.0, "mist_drift": 0.5, "rain_storm": [0.55, 0.9], "dry_s": 900.0, "leaf_dry_s": 300.0, "soak_s": 120.0, "puddle_s": [240.0, 600.0], "climate": {"clear": 0.6, "rain": 0.15, "thunder": 0.04}, "lightning": {"storm": [0.78, 1.0], "per_minute": 14.0, "candela": 5e10, "range_m": 6000.0, "ground_share": 0.4}},
+  "weather": {"period_s": 480.0, "wind_min": 0.5, "wind_max": 24.0, "veer_every_s": [60.0, 300.0], "veer_by_deg": [30.0, 110.0], "veer_turn_s": 40.0, "swell_veer_period_s": 2430.0, "sea_lag_s": 90.0, "fetch_km": 150.0, "peak_shift": 1.4, "swell_min": 0.25, "swell_max": 3.0, "swell_wavelength": 110.0, "swell_lag_s": 600.0, "mist_drift": 0.5, "rain_storm": [0.55, 0.9], "dry_s": 900.0, "leaf_dry_s": 300.0, "soak_s": 120.0, "puddle_s": [240.0, 600.0], "climate": {"clear": 0.6, "rain": 0.15, "thunder": 0.04}, "lightning": {"storm": [0.78, 1.0], "per_minute": 14.0, "candela": 5e10, "range_m": 6000.0, "ground_share": 0.4}},
   "sea_level": 0.0,
   "_note_placed_caves": "Placed caves (layer 7 since v19, docs/worldgen-design.md): each biome's caves.per_km2 is a GUARANTEED density -- a jittered candidate grid of 1 km / sqrt(per_km2) cells, one cave per cell, retried at up to `tries` spots. 0 or no block = none. On since generator_version 19; BIOMES_L0 caves=0 turns them off for A/B.",
   "caves": {"tries": 64, "cover": 2.0, "max_slope": 0.6, "shore": 3.0, "segment": 8.0, "wall_noise": 0.8, "wall_period": 5.0, "max_grade": 0.6},
   "biomes": [
     {
+      "climate": {"clear": 0.70, "rain": 0.10, "thunder": 0.02},
       "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
       "area_fraction": 0.14, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
       "adjacency_forbid": [], "allow_island": true,
@@ -323,6 +324,7 @@
       "caves": {"per_km2": 0.3, "mouth": [5.0, 7.0], "tunnel": [12.0, 24.0], "radius": [1.8, 2.4], "turn": 0.30, "depth": [8.0, 13.0], "chambers": 1, "chamber": [10.0, 15.0], "chamber_height": [4.0, 6.0], "sealed": 0.0}
     },
     {
+      "climate": {"clear": 0.55, "rain": 0.18, "thunder": 0.04},
       "name": "forest", "tier": 2, "map_colour": [0.24, 0.45, 0.22],
       "area_fraction": 0.18, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
@@ -337,6 +339,7 @@
       "caves": {"per_km2": 2.0, "mouth": [3.0, 4.5], "tunnel": [60.0, 150.0], "radius": [1.6, 2.2], "turn": 0.45, "depth": [15.0, 35.0], "chambers": 1, "chamber": [25.0, 40.0], "chamber_height": [9.0, 14.0], "sealed": 0.0}
     },
     {
+      "climate": {"clear": 0.35, "rain": 0.35, "thunder": 0.08},
       "name": "wetland", "tier": 3, "map_colour": [0.38, 0.40, 0.29],
       "area_fraction": 0.12, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
       "adjacency_forbid": [], "allow_island": true,
@@ -349,6 +352,7 @@
       "forage": {"sapling": 0.3, "fallen_branch": 0.5, "stone": 0.25}
     },
     {
+      "climate": {"clear": 0.45, "rain": 0.25, "thunder": 0.10},
       "name": "highland", "tier": 4, "map_colour": [0.60, 0.58, 0.48],
       "area_fraction": 0.105, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
@@ -361,6 +365,7 @@
       "forage": {"fallen_branch": 0.5, "stone": 0.5}
     },
     {
+      "climate": {"clear": 0.80, "rain": 0.05, "thunder": 0.03},
       "name": "badlands", "tier": 4, "map_colour": [0.76, 0.52, 0.33],
       "area_fraction": 0.105, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
       "adjacency_forbid": [], "allow_island": true,
@@ -372,6 +377,7 @@
       "trees": {"density": 0.08, "cover": 0.25, "species": {"scrub": 3, "snag": 1}}
     },
     {
+      "climate": {"clear": 0.50, "rain": 0.22, "thunder": 0.03},
       "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
       "area_fraction": 0.14, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
@@ -384,6 +390,7 @@
       "forage": {"fallen_branch": 0.5, "stone": 0.5}
     },
     {
+      "climate": {"clear": 0.55, "rain": 0.12, "thunder": 0.09},
       "name": "ashlands", "tier": 4, "map_colour": [0.44, 0.28, 0.24],
       "area_fraction": 0.095, "danger_band": [0.50, 1.00], "danger_preferred": 0.70,
       "adjacency_forbid": [], "allow_island": true,
@@ -394,6 +401,7 @@
       "trees": {"density": 0.08, "cover": 0.35, "species": {"snag": 1}}
     },
     {
+      "climate": {"clear": 0.45, "rain": 0.25, "thunder": 0.05},
       "name": "glacier", "tier": 5, "map_colour": [0.88, 0.92, 0.96],
       "_note": "ADR-021 decision 4 (revised 2026-12-17): THE MOUNTAIN ROW. Placed by the mountains block, not by quota: every land cell whose mean mountain lift clears its snowline. Its height is the massif's (field.h mountain_one), so its own profile is only texture -- a base of 110 m here was a plateau under every snowline. Grows conifers and its own forage over all of it, and goats spawn on it (creatures.json).",
       "area_fraction": 0.0, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
@@ -407,6 +415,7 @@
       "forage": {"fallen_branch": 0.3, "stone": 0.6}
     },
     {
+      "climate": {"clear": 0.65, "rain": 0.12, "thunder": 0.05},
       "name": "rift", "tier": 3, "map_colour": [0.70, 0.54, 0.48],
       "area_fraction": 0.115, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
       "adjacency_forbid": [], "allow_island": false,
@@ -421,6 +430,7 @@
     },
     {
       "_note": "ADR-015 decision 2. The one row placed by GEOMETRY rather than by quota: centre_radius claims every land cell whose centroid is inside r 0.12 and no other cell, and its land leaves the quota denominator before the other nine are computed. It has no area_fraction and the loader refuses one. Why not a quota: this disc is a FIXED 4.5 km2 while a seed's total land runs 84-107 km2, so its share swings plus or minus 13% around any fixed fraction, against a quota tolerance of 10% -- it would fail the check on both tails. The danger band is nearly redundant beside the claim and is kept so the table still says where this row belongs in the ordering.",
+      "climate": {"clear": 0.35, "rain": 0.30, "thunder": 0.20},
       "name": "olympus", "tier": 5, "map_colour": [0.82, 0.78, 0.64],
       "reserved": true,
       "area_fraction": 0.0, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,

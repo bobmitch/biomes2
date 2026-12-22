@@ -22,11 +22,14 @@
 //             maps it to the dial, so a share in the data IS the share of
 //             time. The wind speed is wind_min + (wind_max - wind_min) x
 //             storm^2.
-//   wind      a heading that wanders by up to ~+-100 degrees over a quarter
-//             of an hour, and gustiness that rises with the storm.
+//   wind      a heading that holds, then SHIFTS: every 1 to 5 minutes
+//             (veer_every_s, start to start) it turns by veer_by_deg, either
+//             way, over veer_turn_s. A walk, so in time it blows from
+//             anywhere. And gustiness that rises with the storm.
 //   sea_wind  the wind speed the sea is developed FOR: the wind averaged over
 //             the last sea_lag seconds, so waves build after the wind rises
-//             and lie down after it drops.
+//             and lie down after it drops. sea_dir is the heading averaged
+//             the same way: the waves come round after the wind does.
 //   swell     long waves from a storm somewhere else: its own slow heading,
 //             and a height from the storm averaged over a much longer window
 //             (swell_lag), so a swell keeps running after a gale has passed.
@@ -40,6 +43,12 @@
 //             mist's patches, the gust field) moves by this, never by
 //             wind x t: once the wind changes, wind x t jumps.
 //
+// A session starts somewhere else in that history each time (draw_start): a
+// random moment whose sky is drawn from the odds of the BIOME the player loads
+// into (a biome row's own "climate"). From there on the weather runs on, one
+// sky for the whole world, on the world's climate. Headless modes never draw:
+// their clock starts where it always did.
+//
 // Presentation only: nothing here reaches the golden hash or a save. Tuning
 // is archetypes.json's "weather" block.
 // ---------------------------------------------------------------------------
@@ -48,6 +57,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace engine {
 
@@ -55,8 +65,9 @@ struct WeatherSettings {
     float period_s = 480.0f;       // the storm noise's period
     float wind_min = 0.5f;         // m/s at storm 0
     float wind_max = 24.0f;        // m/s at storm 1
-    float veer_period_s = 900.0f;  // the heading's noise period
-    float veer = 1.75f;            // radians either side of the base heading
+    float veer_every_s[2] = {60.0f, 300.0f};  // least and most time between one shift of the wind and the next
+    float veer_by_deg[2] = {30.0f, 110.0f};   // how far a shift turns it, either way
+    float veer_turn_s = 40.0f;     // how long the turn takes (no longer than the least gap)
     float sea_lag_s = 90.0f;       // how long the wind sea takes to answer the wind
     float fetch_m = 150000.0f;     // open water the wind blows over (fetch-limited growth)
     float peak_shift = 1.4f;       // the spectrum's peak frequency times this: a younger, steeper sea
@@ -64,6 +75,7 @@ struct WeatherSettings {
     float swell_min = 0.25f;       // ...and at its smallest
     float swell_wavelength = 110.0f;
     float swell_lag_s = 600.0f;
+    float swell_veer_period_s = 2430.0f;  // the swell's own slow heading
     float mist_drift = 0.5f;       // share of the wind's speed the mist drifts at
     float rain_storm[2] = {0.55f, 0.9f};  // the storm dial where rain starts, and where it is a downpour
     float dry_s = 900.0f;          // how long rain that has stopped keeps the ground wet (e-folding)
@@ -80,12 +92,19 @@ struct WeatherSettings {
     float thunder_storm = 0.78f;
 };
 
+// Shares of time (or odds): clear, rain, and the part of rain with thunder.
+// What is left is a dry, cloudier sky.
+struct Climate {
+    float clear = 0.0f, rain = 0.0f, thunder = 0.0f;
+};
+
 struct WeatherState {
     float storm = 0.0f;          // 0..1
     float wind_dir[2] = {1, 0};  // unit, x and z, the way the air MOVES
     float wind_speed = 0.0f;     // m/s, mean at 10 m
     float gust = 0.0f;           // 0..1, how far gusts swing the speed
     float sea_wind = 0.0f;       // m/s the wind sea is developed for
+    float sea_dir[2] = {1, 0};   // unit, the heading it runs on
     float swell_dir[2] = {1, 0};
     float swell_hs = 0.0f;       // significant height, m
     float drift[2] = {0, 0};     // metres the air has moved since t = 0
@@ -106,6 +125,17 @@ public:
     bool load(const char* archetypes_path, std::string& error);
     void set_seed(uint32_t seed) { seed_ = seed; drift_t_ = 0.0; drift_[0] = drift_[1] = 0.0; }
     const WeatherSettings& settings() const { return settings_; }
+
+    enum Sky { kClear, kCloudy, kRain, kThunder };
+    Sky sky_of(float storm) const;
+    static const char* sky_name(Sky s);
+    // The odds where `n` biomes blend by `weight`. What the weights leave of
+    // 1 (the sea), and a biome with no climate of its own, is the world's.
+    Climate climate_of(const int* biome, const float* weight, int n) const;
+    int biome_climates() const { return int(biome_climate_.size()); }
+    // Moves the weather's history so that the moment `now` has a sky drawn
+    // from `c`. `random` is the caller's entropy. Returns what was drawn.
+    Sky draw_start(const Climate& c, double now, uint64_t random);
 
     // Overrides, for A/B and the window's keys. Negative means automatic.
     void set_storm(float s) { storm_fixed_ = s; wind_fixed_ = -1.0f; }
@@ -156,6 +186,8 @@ private:
     uint32_t seed_ = 0;
     float storm_fixed_ = -1.0f, wind_fixed_ = -1.0f, heading_fixed_ = -1.0f, swell_fixed_ = -1.0f;
     bool heading_set_ = false;
+    double start_ = 0.0;                  // added to every time asked about (draw_start)
+    std::vector<Climate> biome_climate_;  // by biome index, the world's where a row has none
     double drift_t_ = 0.0;
     double drift_[2] = {0.0, 0.0};
 };

@@ -11075,8 +11075,14 @@ the block added.
 - **A pure function of the seed (`field_id`) and the frame's clock**, the
   clock the waves and the swimmer use, so saves, replays and stills agree.
   The storm dial (0..1) is a slow noise (period 8 min); wind = 0.5 + 23.5 x
-  storm^2 m/s; the heading wanders +-100 degrees over 15 min. The wind sea
-  answers the wind averaged over 90 s; the swell (0.25-3 m Hs, ~110 m long,
+  storm^2 m/s; the heading HOLDS AND SHIFTS (2026-12-21): every 1-5 real
+  minutes (`veer_every_s`, start to start) it turns 30-110 degrees either way
+  (`veer_by_deg`) over 40 s (`veer_turn_s`), a walk, so it comes to blow from
+  anywhere. It was a 15-minute noise that stood nearly still for a session's
+  first minutes. `--sea-report` 4a times it. The gust cells (`wind.h`) lie on
+  the nearest of EIGHT fixed headings, cross-faded: axes turned with the wind
+  pivot kilometres away and swept the gusts over the ground at 100 m/s. The
+  wind sea answers the wind, speed and heading (`sea_dir`), averaged over 90 s; the swell (0.25-3 m Hs, ~110 m long,
   its own heading) the storm averaged over 10 min, so it outlasts a gale.
 - **THE CLIMATE IS SHARES OF TIME, not noise thresholds** (2026-12-14,
   `weather.climate`: `clear` 0.6, `rain` 0.15, `thunder` 0.04). The raw
@@ -11092,7 +11098,17 @@ the block added.
   Wind follows the dial, so the sea and the grass are calmer too -- six
   hours of four seeds: calm 58%, light 21%, moderate 11%, fresh 7%, strong
   2%, gale 2% (was 31 / 25 / 13 / 19 / 6 / 6). Still ONE dial for the whole
-  world: nothing about it is per biome yet.
+  world as it runs; only a session's OPENING weather is per biome:
+- **A session opens on weather drawn from the biome it loads into**
+  (2026-12-21; `Weather::draw_start`, `draw_start_weather` in main.cpp). A
+  biome row's `climate` (`clear`, `rain`, `thunder`; blended by `biome_mix`,
+  the sea's share the world's own) gives the odds of the first sky, and the
+  history is moved to a random moment of its first day with that sky -- so
+  launches differ, where every one used to replay the seed's weather from 0.
+  Then it runs on the world's climate. Drawn in `enter_session` and at the
+  `--no-menu` start; never for `--cam`, a snapshot or a headless mode
+  (`--session-test` apart). `startup.txt` says what was drawn; `--sea-report`
+  4c checks the odds.
 - **Drift** is the integral of the wind, cached and advanced each call.
   Anything the air CARRIES (the mist's patches, the gust field) moves by it,
   never by wind x t, which jumps as soon as the wind changes.
