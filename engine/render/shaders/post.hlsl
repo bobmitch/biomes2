@@ -96,7 +96,7 @@ Texture2D<float4> g_skyview : register(t7);   // atmosphere.hlsl: the sky round 
 Texture3D<float4> g_ap      : register(t8);   // atmosphere.hlsl: in-scatter (rgb), transmittance (a)
 Texture3D<float4> g_fog     : register(t9);   // fog.hlsl: in-scatter (rgb), transmittance (a), to each slice's far side
 Texture2D<float4> g_ssgi_view : register(t11); // cs_ssgi's output, for --post-debug 3 (UAV-bound in cs_ssgi itself)
-Texture2D<float4> g_clouds     : register(t12); // clouds.hlsl, quarter resolution: in-scatter (rgb), transmittance (a)
+Texture2D<float4> g_clouds     : register(t12); // clouds.hlsl, at its own resolution: in-scatter (rgb), transmittance (a)
 Texture2D<float>  g_cloud_dist : register(t13); // ... the cloud's distance, km
 Texture2D<float>  g_cloud_shadow : register(t14); // clouds.hlsl cs_shadow: the key light through the clouds, top-down
 Texture2D<float4> g_puddle  : register(t15); // scene_out.hlsli: standing water's sky reflection (rgb) and weight (a)

@@ -2,7 +2,8 @@
 // ---------------------------------------------------------------------------
 // Volumetric clouds (docs/adr-005-clouds-and-rain.md, phase C1;
 // shaders/clouds.hlsl). Owns the noise volumes, the weather map, the
-// quarter-resolution march and its history, and hands the post composite a
+// march (a quarter, half or all of the render size each way: set_quality) and
+// its history, and hands the post composite a
 // resolved (in-scatter, transmittance) and cloud distance at fixed heap slots.
 //
 // Presentation only: driven by weather.h, never driving it.
@@ -23,6 +24,7 @@ struct CloudSettings {
     float haze_km = 35.0f;         // e-folding of the fade into the horizon
     float detail_amount = 0.5f;    // how deep the detail erodes the edges
     float drift_factor = 2.5f;     // the wind aloft over the ground's
+    float crisp = 0.0f;            // the finer billows on a cloud's surface (clouds.hlsl cloud_density); 0 none
     float shadow_soft = 35.0f;     // m, the standard deviation of the shadows' edges beyond the sun's own disc
 };
 
@@ -59,7 +61,18 @@ public:
     bool load(const char* archetypes_path, std::string& error);
     bool init(ID3D12Device* device, ID3D12DescriptorHeap* heap, ID3D12Resource* transmittance,
               ID3D12Resource* sky_view, UINT work_slot, UINT width, UINT height, std::string& error);
+    // `width`, `height` are the RENDER size; the march's own is that over the
+    // quality's divisor. Where the card will not hold the targets it falls back
+    // to a quarter.
     bool resize(UINT width, UINT height, std::string& error);
+    // 0 a quarter of the render size each way, 1 half, 2 all of it. Takes
+    // effect at the next resize (Renderer::set_cloud_quality).
+    void set_quality(int q) { quality_ = q < 0 ? 0 : (q > 2 ? 2 : q); }
+    int  quality() const { return quality_; }
+    UINT march_width() const { return w_; }
+    UINT march_height() const { return h_; }
+    // The march's targets: raw, two histories and the result, 10 bytes a pixel each.
+    unsigned long long target_bytes() const { return 40ull * w_ * h_; }
     // Records the frame's weather map, march and resolve. The caller has the
     // renderer's heap bound and the sky-view table readable. Leaves the
     // resolved textures readable by compute.
@@ -68,6 +81,7 @@ public:
     bool ready() const { return ready_; }
     const CloudSettings& settings() const { return settings_; }
     void set_shadow_soft(float m) { settings_.shadow_soft = m; }
+    void set_crisp(float k) { settings_.crisp = k; }
     // The storm's mean coverage, type and precipitation, as last recorded.
     float coverage() const { return coverage_; }
     bool shadow_ready() const { return shadow_readable_; }
@@ -92,6 +106,7 @@ private:
     ID3D12Device* dev_ = nullptr;
     ID3D12DescriptorHeap* heap_ = nullptr;
     UINT inc_ = 0, w_ = 0, h_ = 0;
+    int  quality_ = 0;
     ComPtr<ID3D12Resource> base_, detail_, weather_, raw_, raw_dist_, hist_[2], hdist_[2], out_, out_dist_, shadow_;
     ComPtr<ID3D12Resource> tau_[2], shadow_tmp_;   // the shadow's optical depth, a history; the blur's first pass
     UINT work_ = 0;

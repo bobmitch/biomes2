@@ -8,7 +8,8 @@
 //   cs_weather       each frame: the weather map over +-map_extent metres --
 //                    coverage, cloud type, precipitation -- from the storm
 //                    dial and a 2D noise carried by the wind aloft
-//   cs_march         each frame, quarter resolution: the march through the
+//   cs_march         each frame, at a quarter, half or all of the render size
+//                    each way (clouds.h set_quality): the march through the
 //                    cloud shell, jittered per frame: (in-scatter, T), distance
 //   cs_temporal      reproject last frame's by each pixel's cloud distance,
 //                    clamp to this frame's 3x3, blend; also into `out`, the
@@ -42,7 +43,7 @@ cbuffer CloudConstants : register(b0) {
     float4 flash;       // ADR-005 C5: a lightning flash's point and luminous intensity (cd, 0 none)
     float4 shadow_hist;   // the shadow map's: texels to last frame's (x, z), this frame's share (1: no history), jitter index
     float4 shadow_axis;   // the light's heading over the ground (xy)
-    float4 shadow_blur_w; // standard deviations along and across it, m; which optical depth this frame writes (1: tau0)
+    float4 shadow_blur_w; // standard deviations along and across it, m; which optical depth this frame writes (1: tau0); clouds.crisp
 };
 #define SHADOW_STEPS 24
 
@@ -227,9 +228,16 @@ float4 weather_at(float3 p) {
     return g_weather.SampleLevel(g_clamp, uv, 0);
 }
 
-// Density 0..1 at world point p. `fine` adds the detail erosion (the march's
-// own samples); the light march leaves it out.
-float cloud_density(float3 p, float4 wx, bool fine) {
+// Density 0..1 at world point p. kDensFine adds the detail erosion (the
+// march's own samples, the light march's first two); kDensGate is the cheap
+// test for whether a fine sample is worth taking, never under it; kDensCoarse
+// is the cloud without its detail, for the light march's far taps -- NOT the
+// gate, whose crisp margin would shade every sunlit face; kDensShadow is the
+// eroded cloud without the crisp detail, for the shadow map: its few taps a
+// ray caught a different billow each frame and the ground wobbled, and the
+// map is blurred wider than a billow anyway.
+static const int kDensCoarse = 0, kDensGate = 1, kDensFine = 2, kDensShadow = 3;
+float cloud_density(float3 p, float4 wx, int what) {
     const float alt = altitude_of(p) - base_alt;
     const float top = type_top(wx.g);
     const float hf = alt / top;
@@ -255,8 +263,29 @@ float cloud_density(float3 p, float4 wx, bool fine) {
     // below shapes edges instead of deleting thin clouds whole.
     const float cov = wx.r;
     const float cut = 0.895f - 0.125f * cov - 0.08f * pow(cov, 8.0f);
-    c = saturate((c - cut) / 0.06f);
-    if (c <= 0.0f || !fine) return c;
+    // CRISP DETAIL (clouds.crisp, 0 none): the detail volume twice more, at a
+    // third and a twelfth of its tile, pushing the cloud's SURFACE in where
+    // the noise is low rather than thinning its edge, so its billows carry
+    // smaller ones. Without it the finest noise is ~25 m a texel, dozens of 4K
+    // pixels, and a march at full resolution has nothing more to draw. The
+    // surface first moves OUT by the noise's mean, coarse test and all, so the
+    // share of the sky covered holds. Gone by 24 km.
+    const float crisp = shadow_blur_w.w > 0.0f && (what == kDensGate || what == kDensFine)
+                      ? shadow_blur_w.w * (1.0f - smoothstep(8000.0f, 24000.0f, length(p - cam_pos))) : 0.0f;
+    const float over = (c - cut) / 0.06f + crisp * 0.55f;
+    c = saturate(over);
+    if (c <= 0.0f || what == kDensCoarse || what == kDensGate) return c;
+    if (crisp > 0.0f) {
+        const float3 r = float3(0.0f, time * 0.004f, 0.0f);
+        // Each turned its own way, so the small tiles do not line up.
+        const float3 q1 = float3(q.x * 0.8f - q.z * 0.6f, q.y, q.x * 0.6f + q.z * 0.8f);
+        const float3 q2 = float3(q.x * 0.6f + q.y * 0.8f, q.y * 0.6f - q.x * 0.8f, q.z);
+        const float3 d1 = g_detail.SampleLevel(g_wrap, q1 / (detail_scale / 2.7f) + r, 0).rgb;
+        const float3 d2 = g_detail.SampleLevel(g_wrap, q2 / (detail_scale / 11.3f) + r, 0).rgb;
+        const float3 w = float3(0.625f, 0.25f, 0.125f);
+        c = saturate(over - crisp * ((1.0f - dot(d1, w)) * 0.9f + (1.0f - dot(d2, w)) * 0.3f));
+        if (c <= 0.0f) return 0.0f;
+    }
     // Erode the edges: billowy below, wispy above.
     const float3 d = g_detail.SampleLevel(g_wrap, q / detail_scale + float3(0.0f, time * 0.004f, 0.0f), 0).rgb;
     const float hfn = d.r * 0.625f + d.g * 0.25f + d.b * 0.125f;
@@ -366,9 +395,9 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
     [loop] for (int s = 0; s < steps; ++s) {
         const float3 p = ro + d * t;
         const float4 wx = weather_at(p);
-        float dens = cloud_density(p, wx, false);
+        float dens = cloud_density(p, wx, kDensGate);
         if (dens > 0.0f) {
-            dens = cloud_density(p, wx, true);
+            dens = cloud_density(p, wx, kDensFine);
             if (dens > 0.0f) {
                 // Optical depth to the key light: a cone of six taps,
                 // growing, through the field without its detail.
@@ -377,7 +406,7 @@ void cs_march(uint3 id : SV_DispatchThreadID) {
                 float3 lp = p;
                 [unroll] for (int k = 0; k < 6; ++k) {
                     lp += key_dir * ls;
-                    tau += cloud_density(lp, weather_at(lp), k < 2) * ls;
+                    tau += cloud_density(lp, weather_at(lp), k < 2 ? kDensFine : kDensCoarse) * ls;
                     ls *= 1.8f;
                 }
                 tau *= sigma;
@@ -493,7 +522,7 @@ void cs_shadow(uint3 id : SV_DispatchThreadID) {
             // WITH the detail erosion, as the clouds are seen: without it the
             // faint fringe the erosion cuts away stood everywhere and cast
             // shadow over every texel of the map.
-            tau += cloud_density(p, wx, true) * dt;
+            tau += cloud_density(p, wx, kDensShadow) * dt;
         }
     }
     // No more than nothing gets through: past this a deep cloud's depth would

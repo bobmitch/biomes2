@@ -1453,6 +1453,17 @@ void Renderer::set_shadow_quality(float q) {
     }
 }
 
+// Live too, and for the same reason with the GPU idle.
+void Renderer::set_cloud_quality(float q) {
+    const int want = int(q + 0.5f);
+    if (want == clouds_.quality()) return;
+    clouds_.set_quality(want);
+    if (!device_ || !clouds_.ready()) return;   // init makes them at this quality
+    wait_for_gpu();
+    std::string ignored;
+    clouds_.resize(rw_, rh_, ignored);
+}
+
 bool Renderer::create_shadow_resources(std::string& error) {
     // Settle the level first: the members start at medium, but the level
     // decides the atlas, and BIOMES_CASCADE_RES can override the mix.
@@ -2143,6 +2154,7 @@ bool Renderer::create_fog(std::string& error) {
     wakes_.set_physics(true);   // the coarse window is what floats things (phase 4)
     if (!far_wakes_.init(device_.Get(), srv_heap_.Get(), kFarWakeSrv, kFarWakeUav, error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
+    if (crisp_set_ >= 0.0f) clouds_.set_crisp(crisp_set_);
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(), kCloudWork,
                       rw_, rh_, error)) return false;
     // Rain's table starts at the scene depth (heap [3]); the canopy map and

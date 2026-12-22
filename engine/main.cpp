@@ -8491,6 +8491,9 @@ void register_tunables() {
     choice("shadow_quality", G, "Shadow resolution",
            {"Low (64 MB)", "Medium (256 MB)", "High (256 MB)", "Very high (576 MB)", "Ultra (1024 MB)"},
            [&] { return R.shadow_quality(); }, [&](float v) { R.set_shadow_quality(v); });
+    // The clouds' march against the render size, each way.
+    choice("cloud_quality", G, "Cloud resolution", {"Low (quarter)", "Medium (half)", "High (full)"},
+           [&] { return R.cloud_quality(); }, [&](float v) { R.set_cloud_quality(v); });
     // Depth of field (Valheim's kind: the view focuses on what it looks at,
     // and what lies beyond blurs). The focus never comes nearer than the
     // first distance or goes further than the second.
@@ -8562,6 +8565,8 @@ void register_tunables() {
     toggle("clouds", W, "Clouds", [&] { return R.clouds(); }, [&](bool b) { R.set_clouds(b); });
     range("cloud_shadow_soft", W, "Cloud shadow softness", 0.0f, 150.0f, 5.0f, "m",
           [&] { return R.cloud_shadow_soft(); }, [&](float v) { R.set_cloud_shadow_soft(v); });
+    range("cloud_crisp", W, "Cloud fine detail", 0.0f, 2.0f, 0.05f, "x",
+          [&] { return R.cloud_crisp(); }, [&](float v) { R.set_cloud_crisp(v); });
     toggle("rain_drawn", W, "Rain drawn", [&] { return R.rain_on(); }, [&](bool b) { R.set_rain_on(b); });
     toggle("lightning", W, "Lightning", [&] { return R.lightning_on(); }, [&](bool b) { R.set_lightning(b); });
 
@@ -23674,6 +23679,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // Sun shadow resolution: 0 low, 1 medium, 2 high, 3 very high, 4 ultra.
             const size_t sq = c2.find("--shadow-quality ");
             if (sq != std::string::npos) g_renderer.set_shadow_quality(float(std::atof(c2.c_str() + sq + 17)));
+            // The clouds' resolution: 0 a quarter each way, 1 half, 2 full.
+            const size_t cq = c2.find("--cloud-quality ");
+            if (cq != std::string::npos) g_renderer.set_cloud_quality(float(std::atof(c2.c_str() + cq + 16)));
+            // The clouds' finer billows (archetypes.json clouds.crisp; 0 none).
+            const size_t cc = c2.find("--cloud-crisp ");
+            if (cc != std::string::npos) g_renderer.set_cloud_crisp(float(std::atof(c2.c_str() + cc + 14)));
             // The RENDER SCALE (ADR-024 phase 2): the scene drawn at this
             // share of the window's size and upscaled. 1 is the window's.
             const size_t rs = c2.find("--render-scale ");
@@ -27067,6 +27078,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // Cascade 0's far edge is the level's too, and the texels
                 // above cannot be read without it.
                 std::fprintf(f, "; cascade 0 to %.0f m\n", double(g_renderer.cascade_split0()));
+                {
+                    static const char* kCloudQ[3] = {"quarter", "half", "full"};
+                    const engine::Clouds& cl = g_renderer.cloud_layer();
+                    std::fprintf(f, "clouds: %s resolution, %u x %u, %.0f MB\n", kCloudQ[cl.quality()], cl.march_width(),
+                                 cl.march_height(), double(cl.target_bytes()) / (1024.0 * 1024.0));
+                }
                 const engine::Renderer::CrackCount& cc = g_renderer.last_cracks();
                 std::fprintf(f, "cracks below the horizon: %zu undrawn (far depth, scene targets clear); "
                                 "far depth alone %zu; of %zu pixels below it\n",
