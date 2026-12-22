@@ -8496,7 +8496,8 @@ void register_tunables() {
            [&] { return R.cloud_quality(); }, [&](float v) { R.set_cloud_quality(v); });
     // Depth of field (Valheim's kind: the view focuses on what it looks at,
     // and what lies beyond blurs). The focus never comes nearer than the
-    // first distance or goes further than the second.
+    // first distance or, on land and sea, goes further than the second (whose
+    // top is the far plane); looking at the sky focuses on the sky.
     toggle("dof", G, "Depth of field", [&] { return R.depth_of_field().on; },
            [&](bool b) { R.depth_of_field().on = b; });
     range("dof_strength", G, "Depth of field strength", 0.0f, 3.0f, 0.05f, "x",
@@ -8507,7 +8508,7 @@ void register_tunables() {
               R.depth_of_field().min_focus = v;
               if (R.depth_of_field().max_focus < v) R.depth_of_field().max_focus = v;
           });
-    range("dof_max", G, "Furthest focus", 10.0f, 3000.0f, 10.0f, "m",
+    range("dof_max", G, "Furthest focus", 10.0f, 16000.0f, 10.0f, "m",
           [&] { return R.depth_of_field().max_focus; },
           [&](float v) {
               R.depth_of_field().max_focus = v;
@@ -8518,7 +8519,7 @@ void register_tunables() {
           [&] { return R.depth_of_field().focus_time; }, [&](float v) { R.depth_of_field().focus_time = v; });
     range("dof_max_blur", "Depth of field", "Largest blur", 0.002f, 0.05f, 0.001f, "of height",
           [&] { return R.depth_of_field().max_blur; }, [&](float v) { R.depth_of_field().max_blur = v; });
-    range("dof_fixed", "Depth of field", "Fixed focus (0 auto)", 0.0f, 3000.0f, 5.0f, "m",
+    range("dof_fixed", "Depth of field", "Fixed focus (0 auto)", 0.0f, 16000.0f, 5.0f, "m",
           [&] { return R.depth_of_field().fixed_focus; }, [&](float v) { R.depth_of_field().fixed_focus = v; });
 
     // Time.

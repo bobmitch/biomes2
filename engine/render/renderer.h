@@ -982,6 +982,8 @@ public:
     // horizon by 1% of the screen's height whatever the focus; the blur goes
     // as 1 - F/d (Unity's built-in curve, Valheim's), half of it at twice the
     // focus. The radius is capped at `max_blur` of the screen's height.
+    // Looking at the sky focuses on it whatever `max_focus` is, which limits
+    // the focus on land and sea.
     struct DepthOfField {
         bool  on = true;
         float strength = 0.5f;
