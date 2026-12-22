@@ -68,14 +68,51 @@ enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
 // rig turns about the vertical through it.
 static constexpr float kRaftMastZ = 0.35f;
 
+// WHAT HULL A VESSEL IS (pieces.json shape.kind): a raft's logs, or a
+// planked ship's lines -- the HOLKAS, a Greek merchantman about ten metres
+// long and three across (HolkasLines below). Both are PieceKind::Raft to
+// everything that asks "is this a vessel": the menu, the ghost, the vessel
+// layer (engine/build/raft.h), the save. The form says how it is drawn,
+// what it collides as, and where its mast is stepped.
+enum class VesselForm { Raft, Holkas };
+
 struct VesselDef {
+    VesselForm form = VesselForm::Raft;
+    float mast_z = kRaftMastZ;    // where the mast is stepped, along the length (derived)
     float mass_kg = 1000.0f;      // with the water it drags along (added mass)
     float draft_m = 0.16f;        // the hull's bottom under the waterline (the origin)
     float seat[3] = {0.0f, 0.2f, -0.95f};   // the passenger's feet, model space
     // The four sail levels as shares of the sail's area: stowed, reefed,
     // half, full. Stowed must be 0 -- the paddle steps are the stowed sail.
     float sail_levels[4] = {0.0f, 1.0f / 3.0f, 2.0f / 3.0f, 1.0f};
-    float sail_force = 60.0f;     // N per (m/s)^2 of apparent wind, full sail, dead astern
+    // THE SPEEDS SHE MAKES ARE DESIGNED, NOT SOLVED (the speed map, raft.cpp
+    // sail_target). Full sail on her best point of sail makes sail_min_speed
+    // in the lightest air the weather blows (WeatherSettings::wind_min) and
+    // sail_max_speed in a full gale (wind_max), rising as the wind's share of
+    // that range to the power wind_curve (under 1: a breeze is worth most of
+    // a gale). Off her best point it is scaled by the POINT OF SAIL: nothing
+    // within no_go_deg of the true wind, sail_floor of the best just outside
+    // it, the best at best_deg, run_share of the way from the floor to the
+    // best dead before the wind. A sail level of `share` takes
+    // share_floor + (1 - share_floor) x share of it. The oars make
+    // paddle_speed ahead and paddle_back_speed astern.
+    //
+    // THE FORCES ONLY SAY HOW SHE GETS THERE: the sail and the oars push with
+    // exactly what her own resistance (drag_fwd, drag_lin, wave_drag) asks at
+    // the speed they make, so she reaches it, carries her way and slows as her
+    // mass and that resistance say -- and the speed itself is the number here.
+    // A sail is always worth more than the oars outside the no-go zone when
+    // sail_min_speed x sail_floor beats paddle_speed: the loader checks it.
+    float sail_min_speed = 2.0f;
+    float sail_max_speed = 3.0f;
+    float wind_curve = 0.5f;
+    float no_go_deg = 50.0f;
+    float best_deg = 115.0f;
+    float sail_floor = 0.8f;
+    float run_share = 0.6f;
+    float share_floor = 0.4f;
+    float paddle_speed = 1.5f;
+    float paddle_back_speed = 1.0f;
     // THE SAIL AS A WING (the third pass): a square sail BRACED round to
     // the wind -- the yard turned as far as `brace_deg` from the centreline
     // at the sharpest, square across when running -- trimmed to whatever
@@ -93,7 +130,7 @@ struct VesselDef {
     float fill_wind = 8.0f;       // m/s of apparent wind that fills the sail out taut
     // Derived (not data): the APPARENT wind's dead zone, brace_deg.
     float dead_deg = 45.0f;
-    float windage = 0.6f;          // N per (m/s)^2: the hull and the passenger, at any sail
+    float windage = 0.6f;          // N per (m/s)^2: the hull and the passenger, whenever the sail is not driving her
     float drag_fwd = 70.0f;       // N per (m/s)^2, fore and aft
     float drag_side = 240.0f;     // ... and abeam: the logs resist sliding sideways
     float drag_lin = 25.0f;       // N per m/s, both ways, so it comes to a stop
@@ -106,8 +143,6 @@ struct VesselDef {
     float hull_fr = 0.45f;
     float wave_drag = 25.0f;
     float hull_speed = 2.44f;     // derived (not data): hull_fr sqrt(g L)
-    float paddle_n = 195.0f;      // the rudder sculled forward
-    float paddle_back_n = 95.0f;  // ... and backward
     float max_speed = 6.0f;
     float turn_still = 0.18f;     // rad/s of turn sculling in still water
     float turn_per_ms = 0.30f;    // ... and more per m/s of way on her
@@ -132,6 +167,71 @@ struct VesselDef {
     float push_speed = 1.5f;
     float moored_tau_s = 3.0f;
     float ground_friction = 0.3f;
+    // HOW HARD IT PRESSES THE WATER (ADR-026's wakes): the head, per metre of
+    // draft, its hull's wake source presses with -- negative takes the wakes'
+    // own `hull_pressure` -- and how much white water its run stirs in. A
+    // raft is a raft-shaped pressure; a ship's is a chain along her waterline.
+    float wake_pressure = -1.0f;
+    float wake_stir = 1.0f;
+    // HOW MUCH OF THE WAKES SHE RIDES: the share of the wake field her own
+    // heave and trim read (Rafts::set_wake). A raft bobs on every ring, 1; a
+    // long hull averages them, and would otherwise squat in her own trough
+    // and trim to her own bow wave, as a linear wake makes them.
+    float wake_ride = 1.0f;
+    // HOW MUCH WATER HER BOW THROWS when it drives into a wave (bow_spray.h):
+    // a share of what the impact asks. 0 throws none.
+    float bow_spray = 1.0f;
+};
+
+// ---------------------------------------------------------------------------
+// THE HOLKAS'S LINES: one description of the hull that the mesh, the
+// colliders, the ramming points and the boarding box all read, so what is
+// drawn, what is stood on and what runs aground cannot drift apart.
+//
+// Model space as every vessel's: +z the bow, x across (-x starboard), y up,
+// the origin the waterline's middle. `s` runs -1 at the sternpost to +1 at
+// the stem; a section is swept by `t`, 0 at the keel to 1 at the sheer.
+// The form is a round-bilged, full-bodied merchantman -- the Kyrenia ship's
+// kind -- with a sheer that rises to both ends, more at the stern, a stem
+// that stands a little proud of the sheer and a sternpost that curls up and
+// forward. Every length is a share of the row's `h` (the length overall)
+// and `w` (the beam), so a longer or beamier row is the same ship drawn
+// bigger.
+// ---------------------------------------------------------------------------
+struct HolkasLines {
+    float L = 10.0f, B = 3.0f;
+    float z_stern = -4.35f, z_bow = 4.45f;   // the hull's ends, where the posts stand
+    float draft = 1.0f;          // the keel under the waterline, amidships
+    float freeboard = 0.95f;     // the sheer over the waterline, amidships
+    float floor_y = 0.2f;        // the hold's floorboards
+    float deck_y = 0.55f;        // the half-decks fore and aft
+    float z_aft_deck = -2.55f;   // the stern deck reaches forward to here
+    float z_fore_deck = 2.95f;   // ... and the foredeck back to here
+    float plank = 0.055f;        // the planking's thickness
+    float mast_z = 0.55f;        // the mast's step, just forward of amidships
+    explicit HolkasLines(float w = 3.0f, float h = 10.0f);
+    float s_of(float z) const { return z >= 0.0f ? z / z_bow : z / -z_stern; }
+    float z_of(float s) const { return s >= 0.0f ? s * z_bow : -s * z_stern; }
+    float half_breadth(float s) const;   // the plan at the sheer, metres
+    float sheer(float s) const;          // the gunwale's height over the waterline
+    float keel(float s) const;           // the keel's depth UNDER the waterline (positive down)
+    float shape(float s, float t) const; // the section: x over half_breadth, 0 keel .. 1 sheer
+    // A point of the OUTER skin at (s, t) on `side` (+1 port, -1 starboard).
+    void point(float s, float t, float side, float out[3]) const;
+    // The half breadth INSIDE the planking at height y and station z.
+    float inner_half_breadth(float z, float y) const;
+    // The section's girth amidships, keel to sheer: what a strake's width is
+    // measured against (they taper towards the ends, as real strakes do).
+    float girth() const;
+};
+
+// A HULL'S COLLIDER BOX, in model space: a centre, half extents, and a turn
+// about the vertical. A ship's deck, floor and bulwarks are several of these
+// (PieceDef::vessel_boxes); a raft's is its one hull box.
+struct VesselBox {
+    float c[3] = {0, 0, 0};
+    float h[3] = {0, 0, 0};
+    float yaw = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -562,6 +662,16 @@ struct PieceDef {
     // The DETAIL row's second scan: empty is scan_detail again. A raft's
     // rope (its detail row is bark for the logs, and rope).
     std::string scan_detail_b;
+    // A THIRD ROW, straight after the detail row (the shader reads row + 2):
+    // a ship's deck planking and its cargo's terracotta. Empty for every
+    // other piece, which claims two rows at most.
+    std::string scan_extra, scan_extra_b;
+    float scan_extra_srgb[3] = {0.45f, 0.31f, 0.18f};
+    float scan_extra_b_srgb[3] = {0.45f, 0.31f, 0.18f};
+    // A SHIP'S COLLIDERS (VesselBox), model space: its hold floor, its
+    // half-decks and its bulwarks, so the player stands IN it and the rail
+    // keeps them in. Empty for a raft, whose collider is its hull box.
+    std::vector<VesselBox> vessel_boxes;
     // A ROOF'S COVER (`cover` on the row): courses of thatch laid over the
     // plate in the DRAWN mesh only -- the plate stays the box the lighting,
     // the hull and the snaps are made of. -1 for none. `course` is how far

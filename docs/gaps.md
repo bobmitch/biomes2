@@ -328,9 +328,67 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **The raft under weight (2026-12-20)**: only the PLAYER loads and kicks
   it; a creature, a drop or a log on the deck weighs nothing. A heaving raft
   radiates no waves after the landing's one ring (a pressure that followed
-  its heave would pump its own bob, as phase 4 found with a log). The hull
-  speed's numbers (hull_fr 0.45, wave_drag 25) were set on the polar, not
-  played. [ADR-023]
+  its heave would pump its own bob, as phase 4 found with a log). [ADR-023]
+- **The speed map (2026-12-21) is not yet played**: every vessel's speeds
+  are designed numbers, and the point-of-sail curve (no-go 50 degrees, best
+  115, the run at 60% of the way up) is one shape for every vessel. The
+  sail's wing (lift, stall, brace) now only poses the yard and fills the
+  cloth, so where the yard is braced and how fast she goes are two models
+  that agree only roughly. Gusts move a vessel's speed through the map's
+  wind (0.3-2.2x the mean), capped at the gale's. [ADR-023]
+- **The holkas (2026-12-20), played and liked** -- but every number in its
+  `vessel` block was set on the polar (`--ship-test` C) and a storm beside a
+  raft (D), not at the helm. Its RECIPE is a stand-in (one wood): the real
+  one wants planking, pitch, linen and bronze, none of which exist. As the
+  raft, an EMPTY ship holds her place: standing up off the helm (Space) she
+  stops, so there is no walking her deck under way in play (the test holds
+  her way by hand), and no second hand at the helm. Her deck's colliders are
+  PUT at her pose each frame with no velocity, so a dynamic body on her deck
+  (a drop, a gib) is not carried by friction and slides off a moving ship;
+  only the player is carried (`raft_frame`). Only the player loads her.
+  The steering oars and the tillers are drawn fixed: they do not turn with
+  A / D, nor do the brails furl the sail -- the stowed sail is a bundle under
+  the yard, swapped per ladder step. The hull's lines are written TWICE
+  (HolkasLines in piece_table.cpp and `in_hull` in water.hlsl), and only the
+  four ships nearest the camera keep the sea out of their holds; an eye
+  under water inside a hold is not handled. No creature can board her and
+  no navmesh runs over her deck. Her wake numbers (`wake_pressure` 0.45,
+  `wake_stir` 0.4) were set on one measured run at 5.4 m/s, 1.4x her hull
+  speed -- a speed a real merchantman would not reach: half sail in 16 m/s of
+  wind drives her there, and `wave_drag` may want raising. Since the speed
+  map (2026-12-21) she makes 9 m/s in a gale by design; her wake was
+  remeasured there (a ~0.3 m crest astern) and she rides 0.4 of the wakes.
+  In a full gale short crests still rise over her sides OUTSIDE her plan
+  (the mask only keeps the sea out of the volume over her deck). [The holkas]
+- **The bow's spray (2026-12-21)** was tuned on stills. It passes over the deck and
+  is gone: nothing gets wet, no water runs along the planking, nothing lands on
+  a body or on the lens, and there is no sound (synthesised splashes were
+  tried and taken out as artificial; recorded ones would hang off `BowJet`).
+  A sheet knows nothing of the hull once it has left it -- what the wind
+  carries back goes through her, hidden by the depth test alone. The cards
+  are unsorted against smoke and dust, and their sun is the clouds' MEAN share,
+  not the shadow where they are (no ship, sail or headland shades them). A
+  bow shoved clean under is damped (`h > rail + 0.8`), not shown as green
+  water coming aboard. A crest nearer the eye than the sea's grid reaches is
+  still not drawn when the camera is low between waves (seen in a still).
+  Drops end at the sea's MEAN level, as every colliding particle does, so in a
+  big sea some fall on through a wave above it and show as teal specks under the
+  water. The spray writes no motion of its own (only the reactive mask), so a
+  fast sheet is a little soft under TAA. How hard a bow slams is set for the
+  holkas's lines; the raft's flat front is two guessed numbers (flare 0.45,
+  narrowing 0.55) and barely slams, at 2.8 m/s in a storm never past half
+  strength. Its lighting has been looked at under an overcast and in a calm,
+  not at night, at sunset or by a torch. [The bow's spray]
+- **One GPU hang, unexplained (2026-12-21)**: a single `--ship-test` run lost the
+  device (DXGI_ERROR_DEVICE_HUNG, 0 of the frame's 502 operations done); every
+  run since was clean, before and after the spray. The particles' request
+  buffer was then shared by both frames in flight and is not now, but nothing
+  ties the two together. [The holkas]
+- **`--smoke-test` fails two checks at seed 0's spawn** (found 2026-12-21, and
+  the same to the digit on 45feb2a): a plume's settled elements drift at 8.4
+  m/s, 30% off the gust field where each stands, against the 15% it allows. The
+  rise, the rate, the tunnel and the hut all pass. Not looked into; the spawn
+  has moved under that test since it was written. [Smoke]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the

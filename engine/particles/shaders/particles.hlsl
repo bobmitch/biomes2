@@ -54,6 +54,12 @@ struct SpawnReq {
     // `size` is the emitter's scale on the row's size_m, for the same
     // reason: one flame row serves a campfire and a torch.
     uint   kind;  float radius;  uint group;  float size;
+    // A JET (Particles::emit_jet): xyz the emitter's own velocity, which
+    // every particle starts with, and w a scale on the row's speeds; xyz half
+    // a LINE the origins are scattered along (a stretch of a ship's side), w
+    // a scale on the row's lives. A plain burst is (0, 0, 0, 1) and the same.
+    float4 vel;
+    float4 span;
 };
 
 StructuredBuffer<KindGpu>    g_kinds : register(t0);
@@ -145,7 +151,8 @@ float3 cone_dir(float3 axis, float half_angle, uint s) {
 // the kind's own ring cursor, atomically, so the request pass and the
 // on_hit pass allocate the same way and neither has to know about the
 // other. A ring is oldest-eviction, which is decision 3's rule.
-void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint group, float scale) {
+void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint group, float scale,
+               float4 jet, float4 span) {
     const KindGpu k = g_kinds[kind];
     const uint ring = max(uint(k.slice.y), 1u);
     uint slot;
@@ -161,8 +168,9 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
         const float ph = rnd(seed + 71u) * 6.2831853f;
         at += float3(rr * cos(ph), (rnd(seed + 83u) - 0.3f) * radius * 0.6f, rr * sin(ph));
     }
+    at += span.xyz * (rnd(seed + 97u) * 2.0f - 1.0f);
     p.pos = at;
-    const float sp = lerp(k.emit.z, k.emit.w, rnd(seed + 11u));
+    const float sp = lerp(k.emit.z, k.emit.w, rnd(seed + 11u)) * jet.w;
     const uint shape = uint(k.emit.x);
     float3 d;
     if (shape == 0u) {               // point: straight along the aim
@@ -183,9 +191,9 @@ void spawn_one(uint kind, float3 at, float3 dir, uint seed, float radius, uint g
     } else {                         // cone
         d = cone_dir(dir, k.emit.y, seed + 23u);
     }
-    p.vel = d * sp;
+    p.vel = d * sp + jet.xyz;
     p.size = lerp(k.size_life.x, k.size_life.y, rnd(seed + 31u)) * scale;
-    p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u));
+    p.life = lerp(k.size_life.z, k.size_life.w, rnd(seed + 47u)) * span.w;
     p.life0 = p.life;
     // The cut travels with the particle, in the kind word's spare bits,
     // and so do the light group, the opacity and the DRAW MODE
@@ -212,7 +220,7 @@ void cs_spawn(uint3 id : SV_DispatchThreadID) {
     if (n >= uint(r.dir_count.w)) return;
     spawn_one(r.kind, r.pos_seed.xyz, r.dir_count.xyz,
               asuint(r.pos_seed.w) + n * 2654435761u, r.radius, r.group,
-              r.size > 0.0f ? r.size : 1.0f);
+              r.size > 0.0f ? r.size : 1.0f, r.vel, r.span);
 }
 
 // The hit counter, cleared before anything can add to it.
@@ -237,7 +245,8 @@ void cs_hit_spawn(uint3 id : SV_DispatchThreadID) {
     // never saw, so it has no emitter group -- which is why the table
     // REFUSES a lighting kind as an on_hit target rather than letting one
     // light from a group it was never put in (particle_table.cpp).
-    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f, 0u, 1.0f);
+    spawn_one(e.kind, e.pos + e.nrm * 0.05f, e.nrm, e.seed + n * 2654435761u, 0.0f, 0u, 1.0f,
+              float4(0, 0, 0, 1), float4(0, 0, 0, 1));
 }
 
 // --- integrate --------------------------------------------------------------

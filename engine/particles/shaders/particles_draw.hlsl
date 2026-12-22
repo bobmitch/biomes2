@@ -176,7 +176,7 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // because both passes walk the whole pool and a mode neither
     // recognises falls through to the cutout branch -- which would draw
     // every wisp of smoke as an opaque alpha-tested card.
-    const bool trans = mode == PT_MODE_TRANSLUCENT;
+    const bool trans = mode == PT_MODE_TRANSLUCENT || mode == PT_MODE_SPRAY;
     const bool mine = !trans && additive == want_additive;
     // Cutout and cloud share a pass and a pipeline: both are alpha-TESTED
     // and depth-writing, and only the cut and the lighting differ, so the
@@ -256,6 +256,15 @@ VSOut vs_core(uint vid, uint iid, bool want_additive) {
     // and a star that rolls reads as a pinwheel.
     const float ca = flame || glint ? 1.0f : cos(ang), sa = flame || glint ? 0.0f : sin(ang);
     float2 cr = float2(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
+    // A WATER DROP does not tumble: it lies along its flight, drawn out by
+    // how fast it crosses the view, as an eye or a shutter has it.
+    if (!additive && !cloud && pt_cut(p.kind) == PT_CUT_DROP) {
+        const float2 v2 = float2(dot(p.vel, right), dot(p.vel, up));
+        const float vl = length(v2);
+        const float2 f = vl > 0.05f ? v2 / vl : float2(0.0f, 1.0f);
+        const float len = 1.0f + 0.28f * min(vl, 9.0f);
+        cr = float2(f.y, -f.x) * c.x * 0.8f + f * (c.y * len);
+    }
     if (flame) cr.y *= kFlameTall;
     o.world = p.pos + (right * cr.x + up * cr.y) * r;
     o.clip = mul(float4(o.world, 1.0f), view_proj);
@@ -407,7 +416,12 @@ SceneOut ps_particle(VSOut i) {
     // The shape is the KIND's (`cut` in particles.json), and it is what
     // the vertex shader's roll shows against -- a disc turning looks like
     // a disc standing still.
-    if (i.cloud.w > 0.5f) {
+    const bool drop = i.cloud.w > 1.5f;
+    if (drop) {
+        // WATER: fuller behind than ahead.
+        const float2 e = float2(i.uv.x * (1.0f + 0.25f * i.uv.y), i.uv.y);
+        if (dot(e, e) > 1.0f) discard;
+    } else if (i.cloud.w > 0.5f) {
         // A TRIANGLE: a splinter, which is what comes off wood. Three
         // half-planes of an equilateral one with its apex along the card's
         // +y, each edge half the circumradius from the middle. Narrowed
@@ -427,6 +441,18 @@ SceneOut ps_particle(VSOut i) {
     // fade and cannot resolve a blend that changes the depth order.
     if (i.fade < dither) discard;
 
+    if (drop) {
+        // It gathers light from all round it and through it, and nothing it
+        // passes in the air is a crease: no contact shadow, no AO. Lit as a
+        // chip of wood is, it flew darker than the spray it came out of.
+        const Surface sd = make_surface(i.colour, 0.6f, n, v);
+        SceneOut wo = scene_out(leaf_sun_light(sd.albedo, n, v, 0.7f, 0.6f, shadow_factor(i.world, n)),
+                                (ambient_light(sd, i.world) + local_lights(sd, i.world, i.clip) +
+                                 flash_light(sd, i.world)) * 1.45f,
+                                i.world, cam_pos, far_plane, 0.0f, 0.0f);
+        wo.motion = motion_uv(i.mv_now, i.mv_prev);
+        return wo;
+    }
     const Surface s = make_surface(i.colour, 0.8f, n, v);
     const float lam = dot(n, kSunDir);
     const float sh = lam > 0.0f ? shadow_factor(i.world, n) * saturate(lam * 10.0f) : 0.0f;

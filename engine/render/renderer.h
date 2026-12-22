@@ -48,6 +48,7 @@
 #include "engine/rocks/rock_field.h"
 #include "engine/rocks/rock_renderer.h"
 #include "engine/particles/particles.h"
+#include "engine/particles/spray_cards.h"
 #include "engine/particles/sixway.h"
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
@@ -356,6 +357,17 @@ public:
     // Wakes, ripples and splashes (ADR-026 phase 1): what presses on the
     // water this frame. Taken and cleared by the next render.
     void  set_wake_sources(const std::vector<Wakes::Source>& s) { wake_sources_ = s; }
+    // THE SEA STAYS OUT OF A SHIP: up to kHullMasks planked hulls, each its
+    // pose and its lines' numbers (build::HolkasLines); the sea draws no
+    // pixel inside one (water.hlsl `in_hull`). A raft's deck is above the
+    // water and needs none.
+    struct HullMask {
+        float pos[3] = {0, 0, 0};
+        float q[4] = {0, 0, 0, 1};
+        float beam = 3.0f, draft = 1.0f, freeboard = 0.95f, z_stern = -4.35f, z_bow = 4.45f;
+    };
+    static const int kHullMasks = 4;
+    void  set_hull_masks(const std::vector<HullMask>& m) { hull_masks_ = m; }
     // The numbers for both windows (the fine one's derived), and where the
     // fine one is centred this frame: the player (the camera if not set).
     void  set_wake_tuning(const Wakes::Tuning& t);
@@ -638,6 +650,12 @@ public:
     int                    emit_particles(const char* id, const float pos[3], const float dir[3],
                                           float radius = -1.0f, float size = 1.0f,
                                           int count = 0);
+    // ... off something moving, along a line (Particles::Jet).
+    int                    emit_jet(const char* id, const Particles::Jet& j);
+    // The share of the ground the sun reaches through these clouds, by their
+    // cover: a mean over the sky, not the shadow at a point.
+    float                  clouds_sunlit() const;
+    void                   set_spray(bool on) { particles_.set_spray(on); }
     void                   set_particles(bool on) { particles_on_ = on; }
     // The additive pass alone, for the guard's third capture.
     void                   set_particles_additive(bool on) { particles_.set_additive(on); }
@@ -1440,6 +1458,7 @@ private:
     float wake_focus_[2] = {0.0f, 0.0f};
     bool  wake_focus_set_ = false;
     std::vector<Wakes::Source> wake_sources_;
+    std::vector<HullMask> hull_masks_;
     float wakes_t_ = -1.0f;
     bool  caustics_on_ = true;
     // Volumetric clouds (ADR-005, clouds.h). F3, --no-clouds.
@@ -1526,6 +1545,7 @@ private:
     FarShadow far_;
     ScanLibrary scans_;
     ForestMap forest_;
+    SprayCards spray_cards_;   // torn water, t9 in the translucent layer's table
     FoamPattern foam_;   // the sea's foam bubbles (foam_pattern.h), t7 in its table
     bool forest_on_ = true;
     bool far_on_ = true;

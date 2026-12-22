@@ -110,6 +110,18 @@ public:
     int emit(int kind, const float pos[3], const float dir[3], float radius = -1.0f,
              float size = 1.0f, int count = 0);
     size_t queued() const { return reqs_.size(); }
+    // A JET: a burst off something MOVING, along a line, at a speed of its
+    // own -- water off a stretch of a ship's bow. The row's speeds are
+    // multiplied by `speed` (so a row meant for this gives them as shares),
+    // every particle starts with `carry`, and the origins are scattered over
+    // `span` either side of `pos`. `life` scales the row's lives.
+    struct Jet {
+        float pos[3] = {0, 0, 0}, dir[3] = {0, 1, 0};
+        float carry[3] = {0, 0, 0}, span[3] = {0, 0, 0};
+        float speed = 1.0f, life = 1.0f, radius = -1.0f, size = 1.0f;
+        int   count = 1;
+    };
+    int emit_jet(int kind, const Jet& j);
 
     // Spawn, then integrate. `world` is a GPU handle to a two-entry table
     // (the occupancy SRV, then the top-surface SRV), or {0} for no world.
@@ -172,6 +184,7 @@ public:
         float sky_sun_dir[3], sky_moon_dir[3], sun_disk[3], moon_disk[3];
         float hfog[3][4];
         float key_dir[3], key_lux[3], sky_mean[3];   // phase 3: six-way needs light
+        float key_open = 1.0f;   // the clouds' mean sunlit share (the spray pass alone)
         // THE FIRES UNDER THE PLUMES (decision 5), filled by the renderer
         // from its own light list: xyz, range, then candela. The caller
         // picks them -- this layer has no light list and wants none.
@@ -188,13 +201,25 @@ public:
     // of its own. Separate from init() because it is a separate pipeline in
     // a separate part of the frame, and because a renderer with no post
     // chain has no use for it.
-    bool init_translucent(DXGI_FORMAT target, const UINT heap_slots[6], std::string& error);
+    bool init_translucent(DXGI_FORMAT target, const UINT heap_slots[7], std::string& error);
     // Draws onto `rtv` (in RENDER_TARGET), reading `table`: the renderer's
     // heap base, with the depth copy, the sky-view table, the aerial
     // perspective and the mist at their own slots in it.
     void record_draw_translucent(ID3D12GraphicsCommandList* cmd, UINT frame,
                                  const TransFrame& f, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
                                  D3D12_GPU_DESCRIPTOR_HANDLE table);
+    // THE SPRAY PASS (bow spray): soft cards of torn water, drawn along their
+    // own velocity, in the same place and on the same root signature as the
+    // translucent pass but UNSORTED -- water is one colour, and `over` of one
+    // colour with itself comes out the same in any order. So it has no cap
+    // from the sort, and a sheet can be hundreds of cards. `rtvs` are the
+    // scene and the REACTIVE target, which it raises to its own coverage so
+    // TAA and FSR do not smear water that is gone next frame.
+    void record_draw_spray(ID3D12GraphicsCommandList* cmd, UINT frame, const TransFrame& f,
+                           const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[2], D3D12_GPU_DESCRIPTOR_HANDLE table);
+    void set_spray(bool on) { draw_spray_ = on; }
+    // As any_translucent(): could any spray still be alive.
+    bool any_spray() const { return draw_spray_ && spray_pso_ && spray_live_s_ > 0.0f; }
     void set_translucent(bool on) { draw_translucent_ = on; }
     bool translucent_ready() const { return trans_pso_ != nullptr; }
     // Whether anything translucent could still be ALIVE, which is what the
@@ -299,6 +324,8 @@ private:
         float radius;        // the emitter's own scatter; see particles.hlsl
         unsigned group;      // ...and which of its kind's light groups
         float size;          // the emitter's scale on the row's size_m
+        float vel[4];        // the jet's: carried velocity, scale on speed
+        float span[4];       // ... half its line, scale on life
     };
     std::vector<Req> reqs_;
 
@@ -317,7 +344,10 @@ private:
     // The translucent pass's own (above): its root signature is not the
     // terrain's, because it draws after the composite.
     ComPtr<ID3D12RootSignature> trans_root_;
-    ComPtr<ID3D12PipelineState> trans_pso_;
+    ComPtr<ID3D12PipelineState> trans_pso_, spray_pso_;
+    bool  draw_spray_ = true;
+    float spray_live_s_ = 0.0f;
+    void  fill_trans_cb(UINT frame, const TransFrame& f);
     ComPtr<ID3D12Resource> trans_cb_[kFrames];
     // One per frame in flight: the GPU copies out of it while the frame
     // runs, which is the mesher's brick-staging gotcha exactly.
@@ -343,7 +373,10 @@ private:
     bool any_translucent_ = false;
     bool trans_always_ = false;   // BIOMES_TRANS_ALWAYS: hold the pass open
     float trans_live_s_ = 0.0f;   // how long a translucent element could still live
-    ComPtr<ID3D12Resource> kinds_, reqs_buf_, pool_, readback_;
+    ComPtr<ID3D12Resource> kinds_, pool_, readback_;
+    // One a frame in flight: the GPU reads a frame's requests while the next
+    // frame's are being written (CLAUDE.md's brick staging, again).
+    ComPtr<ID3D12Resource> reqs_buf_[kFrames];
     ComPtr<ID3D12Resource> cursor_buf_, hits_;
     ComPtr<ID3D12PipelineState> group_pso_;
     ComPtr<ID3D12Resource> groups_, groups_rb_[kFrames];

@@ -90,6 +90,11 @@ public:
         water_ = water; wind_ = wind; solid_ = solid; ground_ = ground;
     }
     bool ready() const { return table_ && water_ && wind_ && solid_; }
+    // THE WAKES' SHARE OF THE WATER (ADR-026): the height the wake field adds
+    // at a point, already in the water function's answer. A vessel's own fit
+    // takes back (1 - wake_ride) of it. Unset, every vessel rides it whole.
+    using WakeFn = std::function<float(float x, float z)>;
+    void set_wake(const WakeFn& w) { wake_ = w; }
     // The lowest ground that counts as DRY to step onto: still water plus
     // the beach's run-up (the swash), set by the caller as the sea changes.
     void set_dry_level(float y) { dry_level_ = y; }
@@ -154,17 +159,29 @@ public:
     // The nearest raft whose hull a ray from `o` along unit `d` meets
     // within `maxd`: its id and the distance; 0 for none.
     uint32_t ray(const float o[3], const float d[3], float maxd, float& t) const;
+    // IS A POINT IN A SHIP'S HOLD: inside a planked hull's lines (HolkasLines)
+    // and under its sheer, so the sea is outside it. A raft has no hold.
+    bool in_hold(const float p[3]) const;
     // How far a point is from a raft's hull box.
     float hull_distance(const Raft& r, const float p[3]) const;
     // Where to step off: the nearest DRY ground within `leave_m` of the
     // hull, with room to stand. False if there is none.
     bool step_off_point(const Raft& r, float out[3]) const;
 
+    // THE SPEED MAP (VesselDef's speeds): what full sail times `share` makes
+    // in a true wind of `wind` m/s from `from_deg` off the bow (0 ahead, 180
+    // astern); 0 in the no-go zone. The weather's range sets what the
+    // lightest air and a full gale are (set_wind_range, from WeatherSettings).
+    static float sail_target(const VesselDef& V, float wind, float from_deg, float share);
+    static void set_wind_range(float lo, float hi) { s_wind_lo = lo; s_wind_hi = hi; }
+    // HER RESISTANCE along the bow at v (signed): what the sail and the oars
+    // push with at the speed they make.
+    static float resistance(const VesselDef& V, float v);
     // THE SPEED SHE SETTLES TO, fore and aft, in a wind of `wind` m/s coming
     // FROM `from_rad` off the bow (0 dead ahead, either side the same) with
-    // `share` of the sail set: the step's own sail, windage and drag, solved
-    // for no net force (leeway and the turn left out). Negative is drifting
-    // astern. The gauge's polar ring is drawn from it.
+    // `share` of the sail set: the speed map, or -- in the no-go zone, or
+    // with the sail stowed -- what the windage drifts her at. Negative is
+    // drifting astern. The gauge's polar ring is drawn from it.
     static float steady_speed(const VesselDef& V, float wind, float from_rad, float share);
     // THE SAIL AS A WING: lift and drag at `alpha_deg` of attack.
     static void sail_coef(const VesselDef& V, float alpha_deg, float& cl, float& cd);
@@ -184,8 +201,10 @@ private:
     void step_one(Raft& r, float dt);
     int  count_aground(const Raft& r, float water_mid) const;
 
+    static float s_wind_lo, s_wind_hi;
     const PieceTable* table_ = nullptr;
     WaterFn water_;
+    WakeFn wake_;
     WindFn wind_;
     SolidFn solid_;
     GroundFn ground_;

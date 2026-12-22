@@ -414,6 +414,11 @@ public:
     static uint64_t wave_key(uint32_t kind, uint32_t id) { return (uint64_t(kind) << 32) | id; }
     using WaveFn = std::function<bool(float x, float z, uint64_t self, float& h, float& dhdx, float& dhdz)>;
     void set_wave_fn(WaveFn fn) { wave_fn_ = std::move(fn); }
+    // A HULL KEEPS THE SEA OUT: true where a point is inside a ship's hold
+    // (build::Rafts::in_hold), so a body standing on her floorboards in a
+    // swell higher than they are is dry, not wading. Unset, no ships.
+    using DryFn = std::function<bool(float x, float y, float z)>;
+    void set_dry_fn(DryFn fn) { dry_fn_ = std::move(fn); }
 
     // The sea. Set every frame, because time and sea state move.
     void set_sea(const SeaParams& s) { sea_ = s; }
@@ -554,6 +559,7 @@ private:
     SeaParams sea_;
     std::function<float(float, float)> column_height_;
     WaveFn wave_fn_;
+    DryFn dry_fn_;
     // What floats (ADR-026 phase 0).
     void float_bodies(float dt);
     void note_water(const WaterEvent& e);

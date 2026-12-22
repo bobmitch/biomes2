@@ -46,11 +46,13 @@
 #define PT_MODE_FLAME       3u   // drawn in the ADDITIVE pass, shaped as a flame
 #define PT_MODE_TRANSLUCENT 4u
 #define PT_MODE_GLINT       5u   // drawn in the ADDITIVE pass: a pick-up cue (ADR-019)
+#define PT_MODE_SPRAY       6u   // soft cards of torn water in a pass of their own (bow spray)
 #define PT_HIT_SPENT_BIT 0x80000000u
 #define PT_KIND_MASK  0x0000ffffu
 #define PT_CUT_SHIFT  16u
 #define PT_CUT_DISC      0u
 #define PT_CUT_TRIANGLE  1u
+#define PT_CUT_DROP      2u
 #define PT_GROUP_SHIFT 19u
 #define PT_GROUP_MASK  7u
 #define PT_OPACITY_SHIFT 22u
