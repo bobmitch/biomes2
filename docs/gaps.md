@@ -3781,3 +3781,21 @@ threw nothing in 1 run of those 12.
   the running game).
 - **No more than 47 bodies are drawn at once**, creatures first, so a great many
   thrown things beside a full herd would lose the last of them (their light stays).
+
+## Pockets round the start (v52, built 2026-12-23; what is left)
+
+- **They are scenery.** creatures.json spawns only in meadows, forest and
+  glacier, so a wetland, rift or badlands pocket near the start holds nothing
+  that would send a player round it. DEFERRED on purpose (2026-12-23): the
+  first biomes' creatures and behaviours come first, and what playing the
+  early game shows decides what these want.
+- **Not played.** The strengths were chosen on 200 seeds' numbers and maps.
+- **`--build-test` has four reds at seed 0's new start** (the ear in the hut,
+  25f, 26c, 31c), all green on v51's. Seeds 1 and 2 fail the same checks under
+  v51 and v52 alike, so it is the site and not the world: 25f and 31c are
+  already logged above as scene-dependent. The ear's "9 m outside" stands in
+  the cut pad with a bank round it (56% of its rays come back).
+- **Four tests chose their ground by luck** and were mended for it: the boss
+  killed from 60 m (a clear bearing), W12's ragdolls (the levellest way), the
+  raft's strait (one it can be launched from) and the diver (timed once the
+  last stroke's way is off).

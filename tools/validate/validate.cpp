@@ -54,6 +54,9 @@ struct SeedResult {
     int   worst_quota_biome = -1; // ... and which row it was, and which way
     float worst_quota_signed = 0.0f;
     float spearman = 0.0f;
+    // v52: the mix round the START, over land cells within 2 km of it: their
+    // land, the calmest biome's share of it, and that of tiers 3 and up.
+    double start_land = 0.0, start_calm = 0.0, start_far = 0.0;
     int   missing_biomes = 0;
     int   relaxed = 0, overflow = 0;
     int   adj_violations = 0;   // against the authored adjacency_forbid rules
@@ -240,6 +243,17 @@ static SeedResult eval_seed(uint64_t world_seed,
 
     // --- metrics ---
     const size_t nb = table.size();
+    if (w.spawn_valid) {
+        for (int i = 0; i < n; ++i) {
+            if (biome[i] < 0) continue;
+            const float dx = cells[i].cx - w.spawn.x, dz = cells[i].cz - w.spawn.z;
+            if (dx * dx + dz * dz > 2000.0f * 2000.0f) continue;
+            out.start_land += cells[i].land_area;
+            if (biome[i] == w.spawn.biome) out.start_calm += cells[i].land_area;
+            // Not the mountain row: it is placed by geometry, not by danger.
+            else if (table[biome[i]].has_quota() && table[biome[i]].tier >= 3) out.start_far += cells[i].land_area;
+        }
+    }
     std::vector<double> got(nb, 0.0), mean_na(nb, 0.0);
     std::vector<int> count(nb, 0);
     double total_land = 0.0;
@@ -2035,6 +2049,8 @@ struct Summary {
     float mean_patch_cells = 0, mean_patch_km2 = 0;
     float mean_relaxed = 0, mean_overflow = 0;
     float mean_candidates = 0;
+    double start_land = 0, start_calm = 0, start_far = 0;
+    int    start_far_seeds = 0;    // seeds with any tier 3+ cell within 2 km
 };
 
 static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& table, const AssignParams& ap) {
@@ -2356,6 +2372,8 @@ static Summary run(int nseeds, const WorldParams& wp, const ArchetypeTable& tabl
             sm.worst_quota_signed = r.worst_quota_signed;
         }
         sm.max_quota_err = std::max(sm.max_quota_err, r.max_quota_err);
+        sm.start_land += r.start_land; sm.start_calm += r.start_calm; sm.start_far += r.start_far;
+        if (r.start_far > 0.0) ++sm.start_far_seeds;
         sm.mean_spearman += r.spearman;
         sm.min_spearman = std::min(sm.min_spearman, r.spearman);
         sm.max_spearman = std::max(sm.max_spearman, r.spearman);
@@ -3246,6 +3264,9 @@ int main(int argc, char** argv) {
             closeup = true;
             closeup_seed = std::strtoull(argv[++i], nullptr, 10);
         }
+        else if (!std::strcmp(argv[i], "--danger-centre") && i + 1 < argc) wp.danger_centre_boost = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--danger-band") && i + 1 < argc) wp.danger_band = static_cast<float>(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--danger-band-feat") && i + 1 < argc) wp.danger_band_freq = 1.0f / static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--danger-feat") && i + 1 < argc) wp.danger_freq = 1.0f / static_cast<float>(std::atof(argv[++i]));
         // The islandness lever. Land fraction sits just above the percolation
         // threshold at the shipping 0.17, which is why every seed is a single
@@ -4369,6 +4390,10 @@ int main(int argc, char** argv) {
                       "(a reading since v18: a bare islet is an allowed start)",
                       s.min_home_cells, s.home_failures, kHomeMinCells);
         std::printf("  %-18s %-6s %s\n", "home landmass", "n/a", d);
+        std::snprintf(d, sizeof(d), "within 2 km of the spawn the calmest biome holds %.0f%% of the land, tiers 3 and up %.1f%%; %d of %d seeds have some of those",
+                      s.start_land > 0.0 ? 100.0 * s.start_calm / s.start_land : 0.0,
+                      s.start_land > 0.0 ? 100.0 * s.start_far / s.start_land : 0.0, s.start_far_seeds, nseeds);
+        std::printf("  %-18s %-6s %s\n", "start mix", "n/a", d);
         std::snprintf(d, sizeof(d), "%d seeds with a biome unreachable by sea", s.boat_failures);
         line("boat connect", s.boat_failures == 0, d);
         // ADR-015 decision 3. Closure is the acceptance test, and the profile

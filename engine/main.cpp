@@ -15339,7 +15339,21 @@ int run_wildlife_test() {
         g_combat.clear();
         corpses_clear();
         float a[3];
-        const bool ok = spot(9.0f, 0.9f, a);
+        // The LEVELLEST way out of sixteen, along the throw: a body thrown
+        // uphill rolls back past where it fell, and which way is uphill is the
+        // seed's business (v52's start put the old fixed bearing on a slope).
+        bool ok = false;
+        float best = 1.0e9f;
+        for (int k = 0; k < 16; ++k) {
+            float c[3];
+            if (!spot(9.0f, 0.9f + float(k) * 0.39269908f, c)) continue;
+            const float vx = (c[0] - player[0]) / 9.0f, vz = (c[2] - player[2]) / 9.0f;
+            const float rise = (wg.height(c[0] + vx * 3.0f, c[2] + vz * 3.0f) -
+                                wg.height(c[0] - vx * 3.0f, c[2] - vz * 3.0f)) / 6.0f;
+            if (k == 0) std::fprintf(f, "      the ground along the throw rises %.2f on the first bearing\n", rise);
+            if (std::fabs(rise) < best) { best = std::fabs(rise); std::memcpy(a, c, sizeof a); ok = true; }
+        }
+        std::fprintf(f, "      ... and %.2f on the levellest, taken\n", best);
         check(ok, "W12 a spot 9 m out");
         const int kinds[3] = {sheep, mouf, mimic};
         const char* names[3] = {"amalthea", "goat", "mimic"};
@@ -21212,9 +21226,12 @@ int run_boss_test() {
     const int gift = g_items.find("naiads_breath"), trophy = g_items.find("satyr_horns");
     auto held = [&](int it) { return it >= 0 && g_surv.held(g_items[it].id); };
     auto kill_from = [&](uint32_t id, float stand_m, int& swings) -> bool {
-        // The player's own blow (swing_at_creature), from stand_m off along
-        // x, with a tool long enough to reach: what is tested is who is
-        // NEAR when he dies, not the axe's reach.
+        // The player's own blow (swing_at_creature), from stand_m off on the
+        // first of sixteen bearings with a clear line to him -- the shrine
+        // stands wherever this seed put it, and along +x alone v52's stood
+        // behind a rise -- with a tool long enough to reach: what is tested
+        // is who is NEAR when he dies, not the axe's reach.
+        int bearing = 0;
         engine::player::ToolStats t;
         t.damage = 40.0f;
         t.reach_m = stand_m + 6.0f;
@@ -21222,13 +21239,20 @@ int run_boss_test() {
         for (int k = 0; k < 200; ++k) {
             const engine::mobs::Mob* m = g_creatures.find_live(id);
             if (!m) return true;
-            stand_at(m->pos[0] + stand_m, m->pos[2]);
+            const float ang = float(bearing) * 0.39269908f;
+            stand_at(m->pos[0] + stand_m * std::cos(ang), m->pos[2] + stand_m * std::sin(ang));
             const float eye[3] = {g_feet[0], g_feet[1] + 1.5f, g_feet[2]};
             const float tgt[3] = {m->pos[0], m->pos[1] + 1.2f, m->pos[2]};
             float d[3] = {tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]};
             const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             for (float& c : d) c /= l;
-            if (!swing_at_creature(eye, d, t)) return false;
+            if (!swing_at_creature(eye, d, t)) {
+                if (++bearing >= 16) {
+                    std::fprintf(f, "      no clear line to him from %.0f m on any of 16 bearings\n", stand_m);
+                    return false;
+                }
+                continue;
+            }
             ++swings;
         }
         return g_creatures.find_live(id) == nullptr;
@@ -41449,6 +41473,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // --- the STRAIT: from the spawn, along every 5 degrees, the first
         // water and the land beyond it. The shortest crossing of 150-650 m
         // with deep water through its middle and land behind both shores.
+        // How far out from shore point `a`, heading `u`, a raft first floats:
+        // 0.9 m of water over the REAL ground under its middle and corners.
+        auto launch_r = [&](const float* a, const float* u) {
+            for (float r = 2.0f; r < 80.0f; r += 0.5f) {
+                const float x = a[0] + u[0] * r, z = a[1] + u[1] * r;
+                const float pts[5][2] = {{0, 0}, {-1.1f, -1.6f}, {1.1f, -1.6f}, {-1.1f, 1.6f}, {1.1f, 1.6f}};
+                bool ok = true;
+                for (const auto& q : pts)
+                    if (g_renderer.ground_below(x + q[0] * u[1] + q[1] * u[0], z - q[0] * u[0] + q[1] * u[1], sea + 2.0f) >
+                        sea - 0.9f) ok = false;
+                if (ok) return r;
+            }
+            return 80.0f;
+        };
         struct Strait { float a[2], b[2], u[2], len; bool ok; };
         Strait best = {};
         best.len = 1e30f;
@@ -41498,6 +41536,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              double(len), int(deep), int(land));
             if (!deep || len < 150.0f || len > 650.0f) continue;
             if (!land || len >= best.len) continue;
+            // ... and floating a raft within 9 m of its near shore: the
+            // bench stands 4 m behind it with a reach of 20 m, and a long
+            // shoal (38 m on v52's nearest strait) is no place to launch.
+            if (launch_r(a, u) > 9.0f) continue;
             best = Strait{{a[0], a[1]}, {b[0], b[1]}, {u[0], u[1]}, len, true};
         }
         std::snprintf(buf, sizeof buf, "a strait near the spawn: %.0f m of water from (%.0f, %.0f) to (%.0f, %.0f), heading (%.2f, %.2f)",
@@ -41512,15 +41554,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // Where the raft is launched: the first point out from the shore with
         // 0.9 m of water under its middle and four corners.
         float P[3] = {best.a[0], sea, best.a[1]};
-        for (float r = 2.0f; r < 80.0f; r += 0.5f) {
-            const float x = best.a[0] + U[0] * r, z = best.a[1] + U[1] * r;
-            bool ok = true;
-            const float cy = std::cos(yaw_m), sy = std::sin(yaw_m);
-            const float pts[5][2] = {{0, 0}, {-1.1f, -1.6f}, {1.1f, -1.6f}, {-1.1f, 1.6f}, {1.1f, 1.6f}};
-            for (const auto& q : pts)
-                if (g_renderer.ground_below(x + q[0] * cy + q[1] * sy, z - q[0] * sy + q[1] * cy, sea + 2.0f) > sea - 0.9f) ok = false;
-            if (ok) { P[0] = x; P[2] = z; break; }
-        }
+        if (const float r = launch_r(best.a, U); r < 80.0f) { P[0] = best.a[0] + U[0] * r; P[2] = best.a[1] + U[1] * r; }
         const float off_shore = std::sqrt((P[0] - best.a[0]) * (P[0] - best.a[0]) + (P[2] - best.a[1]) * (P[2] - best.a[1]));
         std::fprintf(f, "   the launch: (%.1f, %.1f), %.1f m off the shore, 0.9 m of water under it\n", P[0], P[2], off_shore);
 
@@ -41920,6 +41954,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             const engine::build::Raft* r = g_rafts.find(raft_id);
             check(r != nullptr, "the launched raft is still there");
+            if (!r) return finish();   // everything below is aboard it
             if (r) {
                 // Wading at its stern, looking at it.
                 put_player(r->pos[0] - fw[0] * 2.4f, r->pos[2] - fw[1] * 2.4f);
@@ -42556,8 +42591,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 while (!bottomed() && t - t0 < 40.0) step(false, -1.0f);
                 d.down = t - t0;
                 d.reached = bottomed();
-                const float y0 = g_feet[1];
+                float y0 = g_feet[1];
                 t0 = t;
+                // Half a second for the last stroke's way to come off (it
+                // carries a diver ~15 cm): what is asked is whether one with
+                // no input HOLDS, not how it stops.
+                while (t - t0 < 0.5) step(false, 0.0f);
+                y0 = g_feet[1];
                 while (t - t0 < hold || (until_out && S.breath() > 0.0f && t - t0 < 200.0)) {
                     step(false, 0.0f);
                     if (d.out_after < 0.0 && S.breath() <= 0.0f) d.out_after = t - t0;

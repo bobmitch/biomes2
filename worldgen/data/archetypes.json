@@ -331,7 +331,7 @@
     {
       "climate": {"clear": 0.70, "rain": 0.10, "thunder": 0.02},
       "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
-      "area_fraction": 0.14, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
+      "area_fraction": 0.11, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.65,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [8.0, 120.0],
@@ -363,7 +363,7 @@
     {
       "climate": {"clear": 0.35, "rain": 0.35, "thunder": 0.08},
       "name": "wetland", "tier": 3, "map_colour": [0.38, 0.40, 0.29],
-      "area_fraction": 0.12, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
+      "area_fraction": 0.13, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 3.0, "amplitude": 8.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.45, "ridge_blend": 0.00, "flatness": 1.80, "detail": 2.8, "flats": 0.3,
       "overhang_strength": 0.00, "cave_density": 0.00, "cave_depth_band": [6.0, 60.0],
@@ -377,7 +377,7 @@
     {
       "climate": {"clear": 0.45, "rain": 0.25, "thunder": 0.10},
       "name": "highland", "tier": 4, "map_colour": [0.60, 0.58, 0.48],
-      "area_fraction": 0.105, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
+      "area_fraction": 0.115, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
       "overhang_strength": 0.20, "strata_m": 2.50, "cave_density": 0.00, "cave_depth_band": [20.0, 260.0],
@@ -391,7 +391,7 @@
     {
       "climate": {"clear": 0.80, "rain": 0.05, "thunder": 0.03},
       "name": "badlands", "tier": 4, "map_colour": [0.76, 0.52, 0.33],
-      "area_fraction": 0.105, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
+      "area_fraction": 0.115, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 45.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.2, "gain": 0.48, "ridge_blend": 0.55, "flatness": 1.10,
       "overhang_strength": 0.45, "cave_density": 0.00, "cave_depth_band": [12.0, 180.0],
@@ -404,7 +404,7 @@
     {
       "climate": {"clear": 0.50, "rain": 0.22, "thunder": 0.03},
       "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
-      "area_fraction": 0.14, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
+      "area_fraction": 0.11, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
       "overhang_strength": 0.15, "cave_density": 0.00, "cave_depth_band": [10.0, 150.0],
@@ -418,7 +418,7 @@
     {
       "climate": {"clear": 0.55, "rain": 0.12, "thunder": 0.09},
       "name": "ashlands", "tier": 4, "map_colour": [0.44, 0.28, 0.24],
-      "area_fraction": 0.095, "danger_band": [0.50, 1.00], "danger_preferred": 0.70,
+      "area_fraction": 0.11, "danger_band": [0.50, 1.00], "danger_preferred": 0.70,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 35.0, "amplitude": 85.0, "octaves": 5, "lacunarity": 2.3, "gain": 0.55, "ridge_blend": 0.80, "flatness": 0.95,
       "overhang_strength": 0.55, "cave_density": 0.00, "cave_depth_band": [15.0, 220.0],
@@ -444,7 +444,7 @@
     {
       "climate": {"clear": 0.65, "rain": 0.12, "thunder": 0.05},
       "name": "rift", "tier": 3, "map_colour": [0.70, 0.54, 0.48],
-      "area_fraction": 0.115, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
+      "area_fraction": 0.13, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
       "_terrace": "ADR-021 phase 6d: the karst's TERRACES -- treads step_m apart, joined by risers that are `riser` of a step wide (field.h layer4_terrace), widening with the voxel so LODs agree. overhang_strength 0.70 -> 0.25 with them: at 0.70 layer 6 heaped up to 21 m of 3D lumps (overhang_scale 30), twice a tread's height, and the steps did not read; at 0.25 (7.5 m) the risers keep undercut karst ledges over treads that still read as treads.",

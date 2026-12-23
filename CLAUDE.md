@@ -83,7 +83,7 @@ massif into the reserved `olympus` at the final boss is not built (gaps.md).
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
-(370, 38.8, 331) since v51). `validate --river-water` is phase 0's reading.
+(129, 44.7, 328) since v52). `validate --river-water` is phase 0's reading.
 **v51 is a more ARCHIPELAGIC layer 0** (after ADR-022 was played: "too
 landmassy"): the centre's regime bias 1.5 -> 0.3 with the FINE noise given
 back over the centre (`regime_fine_centre` 0.4), so the start's land breaks
@@ -98,6 +98,20 @@ keys, 0 being v50's world; `validate` now reads `BIOMES_L0` too. A seed
 with no valley is a reading, not a failure (6 in 200: valleys need a
 landmass big enough to drain). **There is no boat**, and a swim is ~8 s of
 stamina: see gaps.md.
+**v52 puts POCKETS AND BANDS of the next rings round the start** ("too
+predominantly meadows": 63-86% of the land within 2 km of it was, and the
+nearest tier 3 ground a median 2.7 km off). Biomes are placed by DANGER
+alone, and its wobble (typically 0.15) could not lift the centre to the 0.24
+where tier 3 begins. So the field takes more wobble (`danger_centre_boost`
+0.30) and winding bands (`danger_band` 0.30, where a second noise crosses
+zero) over the CENTRE alone (field.h `layer1_centre`, gone by r 5 km: the
+same noise everywhere mixes the outer rings and fails the radial order), and
+the quotas moved: meadows and taiga 0.14 -> 0.11, the rest to tiers 3 and 4.
+Over 200 seeds the calmest biome holds 47% within 2 km, tiers 3 and up 9%, on
+196 seeds (`validate`'s `start mix` reading); radial order's worst 0.79 ->
+0.83. `--danger-centre 0 --danger-band 0` (and `BIOMES_L0`) with the old
+quotas is v51 bit for bit. **Pockets are empty of creatures**: only meadows,
+forest and glacier have spawn rules (gaps.md).
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
