@@ -1,0 +1,29 @@
+<rml>
+<!--
+  The map's ping in the play view (middle click on the map): an icon standing
+  at the place with its distance under it, seen through whatever is in the
+  way, and an arrow at the edge of the screen while the place is off it.
+  game/scripts/ping.lua places it. Takes no mouse, as the HUD takes none.
+-->
+<head>
+	<title>Ping</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body { width: 100%; height: 100%; pointer-events: none; }
+		div { pointer-events: none; }
+		@keyframes ping { from { transform: scale(0.85); } to { transform: scale(1.15); } }
+		#at { position: absolute; width: 34dp; height: 34dp; }
+		#beat { width: 34dp; height: 34dp; animation: 0.5s sine-in-out infinite alternate ping; }
+		#icon { width: 34dp; height: 34dp; }
+		#dist {
+			position: absolute; width: 100dp; text-align: center;
+			font-size: 15dp; color: #c8f6ff;
+			font-effect: outline(1dp #000000c0);
+		}
+	</style>
+</head>
+<body>
+	<div id="at"><div id="beat"><img id="icon" src="icon:map.ping"/></div></div>
+	<div id="dist"></div>
+</body>
+</rml>

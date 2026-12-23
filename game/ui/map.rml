@@ -51,13 +51,38 @@
 		   them still pans and pins. */
 		#marks { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; }
 		#marks div { pointer-events: none; }
-		.mk { position: absolute; width: 26dp; height: 26dp; }
+		.mk { position: absolute; width: 26dp; height: 26dp; margin: -13dp 0 0 -13dp; }
 		.mk img { position: absolute; left: 0; top: 0; width: 26dp; height: 26dp; }
+		/* A label's own box: laid out in the icon's, its backing was cut to
+		   the icon's width behind the words. */
+		.mk .name { position: absolute; left: 28dp; top: 3dp; width: 420dp; }
 		.mk span {
-			position: absolute; left: 28dp; top: 3dp; white-space: nowrap;
+			display: inline-block; white-space: nowrap;
 			font-size: 13dp; color: #ffffff; padding: 1dp 5dp;
 			background-color: #0c1016b0; border-radius: 3dp;
 		}
+		/* The ping (middle click) breathes, so it is found among the marks. */
+		@keyframes ping { from { transform: scale(0.8); } to { transform: scale(1.25); } }
+		.ping { z-index: 1; animation: 0.5s sine-in-out infinite alternate ping; }
+		/* The marker editor (right click), placed beside its marker by map.lua. */
+		#edit {
+			position: absolute; display: none;
+			width: 270dp; padding: 10dp;
+			background-color: #0c1016f0;
+			border: 1dp #ffffff40; border-radius: 4dp;
+		}
+		#edit input.text { width: 256dp; }
+		#edit-icons { margin: 8dp 0 2dp 0; }
+		.ik {
+			display: inline-block; width: 34dp; height: 34dp; padding: 4dp;
+			margin: 0 5dp 5dp 0;
+			border: 1dp #ffffff20; border-radius: 4dp; background-color: #ffffff0c;
+		}
+		.ik img { width: 34dp; height: 34dp; }
+		.ik:hover { background-color: #ffffff2e; }
+		.ik-on { border-color: #f0c860; background-color: #f0c86038; }
+		#edit-kind { font-size: 13dp; color: #b9c2cf; margin-bottom: 6dp; }
+		#edit button.danger { color: #ffb0a0; }
 		#north {
 			position: absolute;
 			right: 22dp; top: 60dp;
@@ -69,13 +94,21 @@
 <body onmousescroll="map.wheel(event)" onmousedown="map.down(event)" onmousemove="map.move(event)"
       onmouseup="map.up(event)">
 	<div id="marks"></div>
+	<div id="edit" onmousedown="event:StopPropagation()" onmousescroll="event:StopPropagation()">
+		<input type="text" class="text" id="edit-name" maxlength="40" onchange="map.edit_typed(event)"/>
+		<div id="edit-icons"></div>
+		<div id="edit-kind"></div>
+		<button class="small" onclick="map.edit_save()">Save</button>
+		<button class="small" onclick="map.edit_cancel()">Cancel</button>
+		<button class="small danger" onclick="map.edit_delete()">Delete</button>
+	</div>
 	<div id="bar">
 		<h1>Map</h1>
 		<div id="where"></div>
 		<button class="small" onclick="map.centre()">Centre on me</button>
 	</div>
 	<div id="north">N</div>
-	<div id="hint">M or Esc: close &#183; wheel: zoom &#183; drag: pan &#183; right click: pin / unpin</div>
+	<div id="hint">M or Esc: close &#183; wheel: zoom &#183; drag: pan &#183; right click: add / edit a marker &#183; middle click: ping</div>
 	<div id="scale"></div>
 </body>
 </rml>

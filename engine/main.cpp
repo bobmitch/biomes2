@@ -6126,6 +6126,37 @@ std::vector<engine::ui::CreatureView> creature_views() {
     return out;
 }
 
+// Where the ground at (x, z) stands in the play view, for the map's ping:
+// creature_views' projection, a body's height over the ground (or the sea).
+// Off screen, and behind the camera above all, the answer is pushed well past
+// the edge on the side to TURN to, so a line to it from the middle is the way.
+engine::ui::ViewPoint view_point(float x, float z) {
+    engine::ui::ViewPoint p;
+    const float h = float(g_renderer.height());
+    const float aspect = h > 0.0f ? float(g_renderer.width()) / h : 1.0f;
+    const float th = 0.5773503f;   // tan of half the 60 degree vertical field
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float y = (std::max)(g_renderer.world().height(x, z), g_renderer.world().table().sea_level) + 1.5f;
+    const float d[3] = {x - g_camera.x, y - g_camera.y, z - g_camera.z};
+    const float df = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+    float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (th * aspect);
+    float ny = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / th;
+    if (df > 0.3f) {
+        nx /= df;
+        ny /= df;
+        p.on = std::fabs(nx) <= 1.0f && std::fabs(ny) <= 1.0f;
+    } else {
+        // Behind: turning is what helps, so it is left or right, never up.
+        nx = nx < 0.0f ? -10.0f : 10.0f;
+        ny = 0.0f;
+    }
+    p.sx = 0.5f + 0.5f * nx;
+    p.sy = 0.5f - 0.5f * ny;
+    p.dist = std::hypot(x - (g_walk ? g_feet[0] : g_camera.x), z - (g_walk ? g_feet[2] : g_camera.z));
+    return p;
+}
+
 // The swing's IMPACT: the moment in the animation where the head meets the
 // wood. Aimed from where the player stands and looks NOW, not from where
 // they were when the button went down, so a turn away mid-swing is a miss
@@ -9884,6 +9915,7 @@ void setup_map_host() {
         ensure_explored();
         m.spans = g_map_tuning.minimap_spans_m;
         m.span = g_map_tuning.minimap_span;
+        m.ping_s = g_map_tuning.ping_s;
         return m;
     };
     g_host.map_show = [](const engine::ui::MapShow& s) {
@@ -9912,7 +9944,7 @@ void setup_map_host() {
             v.site = m.site;
             v.x = m.pos[0];
             v.z = m.pos[2];
-            v.label = m.label;
+            v.label = m.label == "-" ? std::string() : m.label;   // "-" is the save's word for none
             v.kind = m.kind;
             v.mine = m.by == engine::player::Survival::MarkBy::Player;
             out.push_back(v);
@@ -9922,12 +9954,24 @@ void setup_map_host() {
     g_host.map_pin = [](float x, float z) -> uint32_t {
         if (!g_surv_ok) return 0;
         const uint32_t fid = g_renderer.world().field_id();
-        int n = 1;
-        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
-            if (m.by == engine::player::Survival::MarkBy::Player) ++n;
         const float p[3] = {x, g_renderer.world().height(x, z), z};
-        return g_surv.add_mark(fid, p, "Pin " + std::to_string(n), "pin", engine::player::Survival::MarkBy::Player, 0);
+        return g_surv.add_mark(fid, p, "", g_map_tuning.pin_kinds[0].kind, engine::player::Survival::MarkBy::Player, 0);
     };
+    g_host.map_edit = [](uint32_t id, const std::string& label, const std::string& kind) {
+        if (!g_surv_ok) return false;
+        const uint32_t fid = g_renderer.world().field_id();
+        // A pin kind, or the icon it already has (a discovered site's).
+        bool known = false;
+        for (const engine::map::MapTuning::PinKind& p : g_map_tuning.pin_kinds) known = known || p.kind == kind;
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(fid)) known = known || (m.id == id && m.kind == kind);
+        return known && g_surv.edit_player_mark(fid, id, label, kind);
+    };
+    g_host.map_pin_kinds = [] {
+        std::vector<engine::ui::MapPinKindView> out;
+        for (const engine::map::MapTuning::PinKind& p : g_map_tuning.pin_kinds) out.push_back({p.kind, p.name});
+        return out;
+    };
+    g_host.view_point = [](float x, float z) { return view_point(x, z); };
     g_host.map_unpin = [](uint32_t id) {
         return g_surv_ok && g_surv.remove_player_mark(g_renderer.world().field_id(), id);
     };
@@ -22484,6 +22528,156 @@ int run_map_test(HWND hwnd) {
             for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
             check(!g_map_draw.mini_shown(), "the inventory hides it");
             g_ui.run("inventory.close()");
+
+            // --- F. the marker editor and the ping, by the window's own messages --
+            std::fprintf(f, "\nF. the marker editor and the ping (real mouse and keyboard messages)\n");
+            {
+                using Mark = engine::player::Survival::MapMark;
+                const uint32_t fid = wg.field_id();
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                const float kx = float(cr.right - cr.left) / float((std::max)(1u, g_renderer.width()));
+                const float ky = float(cr.bottom - cr.top) / float((std::max)(1u, g_renderer.height()));
+                auto tick = [&](float s) { for (int k = 0; k < 2; ++k) g_ui.update(0.5f * s); };
+                auto press = [&](UINT down, UINT up, float sx, float sy) {
+                    const LPARAM at = MAKELPARAM(WORD(int(sx * kx + 0.5f)), WORD(int(sy * ky + 0.5f)));
+                    g_ui.on_message(hwnd, WM_MOUSEMOVE, 0, at, false);
+                    g_ui.on_message(hwnd, down, 0, at, false);
+                    g_ui.on_message(hwnd, up, 0, at, false);
+                    tick(0.02f);
+                };
+                auto key = [&](WPARAM vk, wchar_t c) {
+                    const bool took = g_ui.on_message(hwnd, WM_KEYDOWN, vk, 0, false);
+                    if (c) g_ui.on_message(hwnd, WM_CHAR, c, 0, false);
+                    g_ui.on_message(hwnd, WM_KEYUP, vk, 0, false);
+                    tick(0.02f);
+                    return took;
+                };
+                auto type = [&](const char* t) {
+                    bool all = true;
+                    for (; *t; ++t) all = key(WPARAM(std::toupper(*t)), wchar_t(*t)) && all;
+                    return all;
+                };
+                auto newest = [&]() { const std::vector<Mark> m = g_surv.marks(fid); return m.empty() ? Mark() : m.back(); };
+                auto count = [&]() { return g_surv.marks(fid).size(); };
+                g_ui.run("map.open()");
+                tick(0.1f);
+                const float W = float(g_renderer.width()), H = float(g_renderer.height());
+                const size_t n0 = count();
+                const float px = 0.3f * W, py = 0.6f * H;
+                press(WM_RBUTTONDOWN, WM_RBUTTONUP, px, py);
+                check(count() == n0 + 1 && newest().kind == "pin" && g_ui.typing(),
+                      "right click puts a marker down and its name field has the keyboard");
+                // M, J and 1 are the map's, the journal's and the hotbar's keys.
+                // Every OTHER mark's element is tagged first, to see that naming
+                // this one leaves them alone (rebuilt, they flickered).
+                const std::string others = "local n = 0 for _, m in ipairs(engine.map_marks()) do if m.id ~= " +
+                                           std::to_string(newest().id) +
+                                           " then for _, d in ipairs(rmlui.contexts['main'].documents) do "
+                                           "local e = d:GetElementById('mk' .. m.id) if e then n = n + 1 ";
+                const bool tagged = g_ui.run(others + "e:SetAttribute('probe', '1') end end end end assert(n > 0)");
+                const bool took = type("Mimic jam 1");
+                check(took && newest().label == "Mimic jam 1" && g_map_draw.shown() && g_ui.typing(),
+                      "typed: \"" + newest().label + "\", and M, J and 1 did nothing else");
+                g_ui.run("for _, d in ipairs(rmlui.contexts['main'].documents) do local e = d:GetElementById('edit-icons') "
+                         "if e then e.child_nodes[5]:Click() end end");
+                tick(0.02f);
+                check(newest().kind == "cave" && g_ui.typing(), "the fifth icon clicked: " + newest().kind);
+                check(tagged && g_ui.run(others + "assert(e:GetAttribute('probe') == '1') end end end end assert(n > 0)"),
+                      "and no other marker's element was rebuilt meanwhile");
+                check(g_renderer.capture(v, "build/map_edit.bmp", err), "build/map_edit.bmp " + err);
+                key(VK_RETURN, L'\r');
+                const Mark cave = newest();
+                check(!g_ui.typing() && g_map_draw.shown() && cave.label == "Mimic jam 1" && cave.kind == "cave",
+                      "Enter keeps it and closes the box");
+                float mx, my;
+                mp::world_to_screen(g_map_draw.resolved(), cave.pos[0], cave.pos[2], mx, my);
+                press(WM_RBUTTONDOWN, WM_RBUTTONUP, mx, my);
+                type("zz");
+                const std::string during = newest().label;
+                key(VK_ESCAPE, 0);
+                check(count() == n0 + 1 && during == "zz" && newest().label == "Mimic jam 1" && g_map_draw.shown(),
+                      "right click on it edits it (\"" + during + "\"), and Escape puts the name back with the map still open");
+                press(WM_RBUTTONDOWN, WM_RBUTTONUP, 0.7f * W, 0.6f * H);
+                const size_t with = count();
+                key(VK_ESCAPE, 0);
+                check(with == n0 + 2 && count() == n0 + 1, "Escape on a new marker leaves none");
+                // Only their own, only kinds on offer.
+                const float at[3] = {0.0f, 0.0f, 0.0f};
+                const uint32_t script = g_surv.add_mark(fid, at, "a reveal", "shrine");
+                check(!g_host.map_edit(script, "mine", "pin") && !g_host.map_edit(cave.id, "x", "no_such_icon"),
+                      "a script's mark and an unknown icon are refused");
+                // The save: a full field of two-byte letters, and an unnamed one.
+                std::string wide;
+                for (int k = 0; k < 40; ++k) wide += "\xC3\xA9";
+                const uint32_t bare = g_host.map_pin(10.0f, 10.0f);
+                g_host.map_edit(cave.id, wide, "boat");
+                std::string e;
+                const bool io = save_character("build/map_test_save/marks.txt", e) &&
+                                load_character("build/map_test_save/marks.txt", e);
+                bool back = false, none = false;
+                for (const engine::ui::MapMarkView& m : g_host.map_marks()) {
+                    back = back || (m.id == cave.id && m.label == wide && m.kind == "boat");
+                    none = none || (m.id == bare && m.label.empty() && m.kind == "pin");
+                }
+                check(io && back && none, "40 accented letters, the icon and an unnamed marker come back through a save " + e);
+                g_host.map_edit(cave.id, "Mimic jam 1", "cave");
+                tick(0.02f);
+                press(WM_RBUTTONDOWN, WM_RBUTTONUP, mx, my);
+                g_ui.run("map.edit_delete()");
+                bool gone = true;
+                for (const Mark& m : g_surv.marks(fid)) gone = gone && m.id != cave.id;
+                check(gone && !g_ui.typing(), "Delete takes it off the map");
+
+                // THE PING. East of the camera, which faces east: ahead.
+                float cx0, cy0;
+                mp::world_to_screen(g_map_draw.resolved(), g_camera.x + 120.0f, g_camera.z, cx0, cy0);
+                press(WM_MBUTTONDOWN, WM_MBUTTONUP, cx0, cy0);
+                for (int k = 0; k < 40; ++k) g_ui.update(0.5f);   // 20 s spent reading the map
+                g_ui.run("map.close()");
+                g_ui.update(0.1f);
+                g_ui.update(0.1f);
+                const float yaw0 = g_camera.yaw;
+                auto cyan = [&](const char* path, float fx, float fy, float r) {
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    int w = 0, h = 0, hits = 0;
+                    std::vector<uint8_t> px2;
+                    if (!g_renderer.capture(v, path, err) || !read_bmp24(path, w, h, px2)) return -1;
+                    for (int y = (std::max)(0, int(fy - r)); y < (std::min)(h, int(fy + r)); ++y)
+                        for (int x = (std::max)(0, int(fx - r)); x < (std::min)(w, int(fx + r)); ++x) {
+                            const uint8_t* c = &px2[(size_t(y) * w + x) * 3];
+                            hits += c[0] < 130 && c[1] > 200 && c[2] > 220;
+                        }
+                    return hits;
+                };
+                const engine::ui::ViewPoint ahead = g_host.view_point(g_camera.x + 120.0f, g_camera.z);
+                const int c1 = cyan("build/map_ping.bmp", ahead.sx * W, ahead.sy * H, 0.03f * H);
+                check(ahead.on && std::fabs(ahead.sx - 0.5f) < 0.02f && c1 > 40,
+                      num("20 s on the map spent none of its time; ahead at (%.2f, %.2f), %.0f m, %.0f px of it",
+                          ahead.sx, ahead.sy, ahead.dist, double(c1)));
+                const mp::MapView mm = g_map_draw.mini();
+                float qx, qy;
+                mp::world_to_screen(mm, g_camera.x + 120.0f, g_camera.z, qx, qy);
+                const int c2 = cyan("build/map_ping.bmp", qx, qy, 12.0f);
+                check(c2 > 10, num("and on the minimap at (%.0f, %.0f): %.0f px", qx, qy, double(c2)));
+                // Turned to the LEFT (+yaw, CLAUDE.md), it is off to the right.
+                g_camera.yaw = yaw0 + 1.5707963f;
+                tick(0.02f);
+                const engine::ui::ViewPoint side = g_host.view_point(g_camera.x + 120.0f, g_camera.z);
+                // On ping.lua's ellipse (0.44 of the view), toward the place.
+                const float ek = 0.44f / std::hypot(side.sx - 0.5f, side.sy - 0.5f);
+                const int c3 = cyan("build/map_ping_edge.bmp", (0.5f + (side.sx - 0.5f) * ek) * W,
+                                    (0.5f + (side.sy - 0.5f) * ek) * H, 0.03f * H);
+                check(!side.on && side.sx > 1.0f && c3 > 20,
+                      num("turned a quarter left it is an arrow at the right edge: %.0f px (sx %.1f)", double(c3), side.sx));
+                g_camera.yaw = yaw0 + 3.0f;
+                const engine::ui::ViewPoint behind = g_host.view_point(g_camera.x + 120.0f, g_camera.z);
+                check(!behind.on && (behind.sx < 0.0f || behind.sx > 1.0f), num("behind, it points to a side (sx %.1f)", behind.sx));
+                g_camera.yaw = yaw0;
+                for (int k = 0; k < 32; ++k) g_ui.update(0.5f);
+                const int c4 = cyan("build/map_ping_gone.bmp", ahead.sx * W, ahead.sy * H, 0.03f * H);
+                check(c4 >= 0 && c4 < c1 / 10, num("and it goes after its %.0f s in view (%.0f px left)", g_map_tuning.ping_s, double(c4)));
+            }
             g_renderer.flush();
             g_renderer.set_overlay(nullptr);
             g_ui.shutdown();
@@ -45256,7 +45450,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_jump_was_down = space_key;
             // Ctrl dives. Space is both jump and swim-up, so the way out of
             // the water is the key you would already be pressing.
-            const float swim = keys && (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? -1.0f : 0.0f;
+            const float swim = keys && !g_ui.typing() && (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? -1.0f : 0.0f;
             // ABOARD A RAFT (ADR-023) the keys are the raft's: A/D the
             // tiller, W/S the ladder. The body sits.
             if (raft_aboard()) {

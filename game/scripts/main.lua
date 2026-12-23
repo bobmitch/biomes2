@@ -23,6 +23,7 @@ require("craft")        -- before the inventory: its document holds the craft li
 require("inventory")
 require("journal")
 require("build")        -- the hammer's menu: what is PLACED, never made
+require("ping")         -- the map's ping, in the play view
 require("map")          -- M: the full map (ADR-016)
 require("menu")
 require("mainmenu")     -- what a window opens on: characters, worlds, play
@@ -56,6 +57,12 @@ function game.on_key(name)
 	if loading.is_open() then return true end
 	-- Asleep, nothing is the player's to do: the engine wakes them.
 	if sleep.is_open() then return true end
+	-- Naming a marker: Escape leaves the box, and no key does anything else.
+	-- The mouse buttons are the map's still.
+	if map.editing() and name ~= "rmb" and name ~= "mmb" then
+		if name == "escape" then map.edit_cancel() end
+		return true
+	end
 	if name == "escape" then
 		if map.is_open() then map.close()
 		elseif build.is_open() then build.close()
@@ -145,10 +152,12 @@ function game.on_update(dt)
 	-- The HUD would draw over the map's chrome; the map has the player.
 	hud.update(front or menu.is_open() or map.is_open())
 	dialogue.update(front or menu.is_open() or map.is_open())
+	ping.update(dt, not (front or menu.is_open() or map.is_open()))
 end
 
 -- First, so the menu and the panel draw over it.
 hud.init(ctx)
+ping.init(ctx)
 inventory.init(ctx)
 journal.init(ctx)
 build.init(ctx)
