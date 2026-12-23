@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "engine/build/build_renderer.h"
+#include "engine/build/thatch.h"
 #include "engine/render/scene_targets.h"
 #include "engine/render/shader_compile.h"
 
@@ -353,6 +354,10 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
     UINT n = 0, cam_total = 0;
     dropped_ = 0;
     const std::vector<Placed>& placed = s.pieces();
+    if (straw_gen_ != s.generation() || straw_.size() != placed.size()) {
+        find_straw_masks(*table_, placed, straw_);
+        straw_gen_ = s.generation();
+    }
     // Grouped by model, so each type is one draw. The LAST model is the
     // marker bar, which belongs to no piece type and is filled below.
     for (uint32_t m = 0; m < uint32_t(table_->size()); ++m) {
@@ -363,7 +368,8 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
                                                                            std::fabs(d.hi[k])));
         radius *= 1.74f;
         defer_.clear();
-        for (const Placed& q : placed) {
+        for (size_t pi = 0; pi < placed.size(); ++pi) {
+            const Placed& q = placed[pi];
             if (q.type != m) continue;
             const float dx = q.pos[0] - cam[0], dz = q.pos[2] - cam[2];
             if (dx * dx + dz * dz > (kDrawDist + radius) * (kDrawDist + radius)) continue;
@@ -379,6 +385,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int k = 0; k < 4; ++k) g.rot[k] = q.rot[k];
             for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
             g.look = piece_look(d);
+            g.straw = float(straw_[pi]);
             // A scanned type says which row of the scan table it wears.
             g.mode = 0.0f;
             if (scans_on_ && m < scan_rows_.size() && scan_rows_[m] >= 0)
@@ -482,6 +489,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         // wall faces is a thing to decide BEFORE putting it down, and a
         // flat green slab says nothing about it.
         g.look = piece_look((*table_)[ghost->type]);
+        g.straw = float(straw_groups((*table_)[ghost->type], ~0u));   // alone, until it is placed
         g.mode = ghost->ok ? 1.0f : 2.0f;
         // NO CACHE, and it has to be said: a zeroed struct means the tile
         // at the atlas's own origin, which belongs to some real piece.

@@ -138,7 +138,7 @@
     },
     {
       "id": "wood_roof_1x1",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof 1x1",
       "category": "roofs",
@@ -153,7 +153,7 @@
     },
     {
       "id": "wood_roof_2x2",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof 2x2",
       "category": "roofs",
@@ -168,7 +168,7 @@
     },
     {
       "id": "wood_roof_2x2x1",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof 2x2 shallow",
       "category": "roofs",
@@ -244,7 +244,7 @@
     },
     {
       "id": "wood_roof_cap_2x2",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof cap 2x2",
       "category": "roofs",
@@ -261,7 +261,7 @@
     },
     {
       "id": "wood_roof_cap_2x2x1",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof cap 2x2 shallow",
       "category": "roofs",
@@ -278,7 +278,7 @@
     },
     {
       "id": "wood_roof_ocorner_2x2",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof outer corner 2x2",
       "category": "roofs",
@@ -294,7 +294,7 @@
     },
     {
       "id": "wood_roof_icorner_2x2",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof inner corner 2x2",
       "category": "roofs",
@@ -310,7 +310,7 @@
     },
     {
       "id": "wood_roof_ocorner_2x2x1",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof outer corner 2x2 shallow",
       "category": "roofs",
@@ -326,7 +326,7 @@
     },
     {
       "id": "wood_roof_icorner_2x2x1",
-      "cover": {"material": "thatch", "course": 0.26, "thickness": 0.16},
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
       "material": "wood",
       "name": "Wood roof inner corner 2x2 shallow",
       "category": "roofs",
@@ -339,6 +339,86 @@
       },
       "colour": "#6b4527",
       "health": 320
+    },
+    {
+      "id": "wood_roof_1x1x05",
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
+      "material": "wood",
+      "name": "Wood roof 1x1 shallow",
+      "category": "roofs",
+      "_note": "The shallow pitch by the metre: what fills an odd metre of a shallow run.",
+      "shape": {
+        "kind": "roof_45",
+        "w": 1.0,
+        "h": 1.0,
+        "rise": 0.5,
+        "thickness": 0.12
+      },
+      "colour": "#6b4527",
+      "health": 200
+    },
+    {
+      "id": "wood_roof_ocorner_1x1",
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
+      "material": "wood",
+      "name": "Wood roof outer corner 1x1",
+      "category": "roofs",
+      "_note": "A metre of hip. Four of them, turned a quarter round each, are the little pyramid that closes a hipped roof whose sides stop two metres apart, as a ridge cap closes a straight one.",
+      "shape": {
+        "kind": "roof_ocorner",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
+      "colour": "#6b4527",
+      "health": 200
+    },
+    {
+      "id": "wood_roof_icorner_1x1",
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
+      "material": "wood",
+      "name": "Wood roof inner corner 1x1",
+      "category": "roofs",
+      "shape": {
+        "kind": "roof_icorner",
+        "w": 1.0,
+        "h": 1.0,
+        "thickness": 0.12
+      },
+      "colour": "#6b4527",
+      "health": 200
+    },
+    {
+      "id": "wood_roof_ocorner_1x1x05",
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
+      "material": "wood",
+      "name": "Wood roof outer corner 1x1 shallow",
+      "category": "roofs",
+      "shape": {
+        "kind": "roof_ocorner",
+        "w": 1.0,
+        "h": 1.0,
+        "rise": 0.5,
+        "thickness": 0.12
+      },
+      "colour": "#6b4527",
+      "health": 200
+    },
+    {
+      "id": "wood_roof_icorner_1x1x05",
+      "cover": {"material": "thatch", "course": 0.36, "thickness": 0.2},
+      "material": "wood",
+      "name": "Wood roof inner corner 1x1 shallow",
+      "category": "roofs",
+      "shape": {
+        "kind": "roof_icorner",
+        "w": 1.0,
+        "h": 1.0,
+        "rise": 0.5,
+        "thickness": 0.12
+      },
+      "colour": "#6b4527",
+      "health": 200
     },
     {
       "id": "wood_stair_2x2x1",

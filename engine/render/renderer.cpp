@@ -2987,7 +2987,11 @@ std::vector<Particles::FlameCard> Renderer::build_flame_cards(const ViewConstant
         // A candle's flame is slim, 3:1; a torch's broad, 2:1, and it rises
         // out of its burning head rather than standing on it.
         const bool wick = lm < 60.0f;
-        const float width = 0.012f * std::pow(lm / 13.0f, 0.85f) * (wick ? 1.0f : 1.4f);
+        // BIGGER BY DAY, by the same measure of day the card's shader takes: a
+        // candle's 1.2 cm flame is a few pixels against a sunlit room.
+        const float day = (std::min)(1.0f, std::log((std::max)(fire_gain(), 1.0f)) / 9.0f);
+        const float width = 0.012f * std::pow(lm / 13.0f, 0.85f) * (wick ? 1.0f : 1.4f) *
+                            (1.0f + (wick ? 0.45f : 0.15f) * day);
         const float height = (wick ? 2.8f : 2.1f) * width;
         card(L.pos[0], L.pos[1] - (wick ? 0.4f : 0.55f) * height, L.pos[2], width, height, lean, L.id,
              wick ? 14.0f : 7.0f, wick ? 1.0f : 0.0f);

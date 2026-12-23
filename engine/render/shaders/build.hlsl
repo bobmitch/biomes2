@@ -47,7 +47,7 @@ struct BuildInst {
     // extents in `tint`): one root SRV, one struct, nowhere else to put a
     // value.
     float3 emit; float lm;
-    float3 prev_pos; float prev_pad;   // last frame (motion vectors): a placed piece's is its own
+    float3 prev_pos; float straw;   // `straw`: which groups a covered roof shows; last frame (motion vectors): a placed piece's is its own
     float4 prev_rot;
 };
 StructuredBuffer<BuildInst> g_build : register(t0);
@@ -105,7 +105,9 @@ struct VSOut {
     // Where this piece starts in its scan, from where it stands: a run of
     // identical walls must not repeat one photograph panel by panel.
     nointerpolation float2 uvoff : TEXCOORD11;
-    nointerpolation float3 ltan : TEXCOORD12;    // a round stick's axis, model space
+    // A round stick's axis, model space (one value a tube) -- or, on STRAW,
+    // its occlusion, its tuft's tone and its group (thatch.cpp).
+    float3 ltan : TEXCOORD12;
     float2 uv : TEXCOORD13;                       // the explicit texture coordinate
     float4 mv_now  : TEXCOORD14;                  // motion vectors (motion.hlsli)
     float4 mv_prev : TEXCOORD15;
@@ -114,6 +116,14 @@ struct VSOut {
 float3 qrot_build(float4 q, float3 v) {
     const float3 t = 2.0f * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
+}
+
+// THATCH SHOWS AN EAVE, A VERGE AND A RIDGE ONLY WHERE THE ROOF ENDS
+// (thatch.h): those vertices carry a group, and an instance whose edge another
+// roof carries on from collapses them to a point outside the view.
+bool straw_hidden(float mat, float group, float mask) {
+    if (!((mat > 3.5f && mat < 4.5f) || (mat > 5.5f && mat < 7.5f))) return false;
+    return ((uint(mask + 0.5f) >> uint(group + 0.5f)) & 1u) == 0u;
 }
 
 VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
@@ -125,6 +135,7 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.world = b.pos + qrot_build(b.rot, p);
     o.nrm = qrot_build(b.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
+    if (straw_hidden(v.mat, v.tan.z, b.straw)) o.clip = float4(2.0f, 2.0f, 2.0f, 1.0f);
     o.mv_now = motion_clip_now(o.world - cam_pos);
     o.mv_prev = motion_clip_prev(b.prev_pos + qrot_build(b.prev_rot, p) - cam_pos);
     o.tint = b.tint;
@@ -152,17 +163,20 @@ struct ShadowOut {
     float3 local : TEXCOORD0;
     nointerpolation float3 lnrm : TEXCOORD1;
     nointerpolation float  look : TEXCOORD2;
-    float mat : TEXCOORD3;      // the thatch fringe's cut, as in the colour pass
+    float mat : TEXCOORD3;
+    float2 uv : TEXCOORD4;      // a card of straw's, cut as in the colour pass
 };
 
 ShadowOut vs_build_shadow(VSIn v, uint iid : SV_InstanceID) {
     const BuildInst b = g_build[iid];
     ShadowOut o;
     o.clip = mul(float4(b.pos + qrot_build(b.rot, v.pos), 1.0f), view_proj);
+    if (straw_hidden(v.mat, v.tan.z, b.straw)) o.clip = float4(2.0f, 2.0f, 2.0f, 1.0f);
     o.local = v.pos;
     o.lnrm = v.nrm;
     o.look = b.look;
     o.mat = v.mat;
+    o.uv = v.uv;
     return o;
 }
 
@@ -206,26 +220,48 @@ bool in_opening(float kind, float3 shape, float3 local, float3 lnrm) {
     return abs(local.x) < shape.x * 0.5f && abs(local.y - shape.z) < shape.y * 0.5f;
 }
 
-// THE THATCH'S FRINGE: a strand per cell across the card, each its own
-// length from a hash, kept where the pixel is above its strand's tip. A
-// cell is never under about a pixel and a half wide -- the rain's rule --
-// so the strands thicken with distance instead of aliasing into a shimmer,
-// and the card reads as a ragged edge rather than a row of sparks.
-bool fringe_cut(float mat, float3 local, float3 dl) {
-    if (mat < 5.5f || mat > 7.5f) return false;   // 8 and up is a spit's meat
-    const float v = saturate((mat - 6.0f) / 0.99f);
-    const float cell = max(0.007f, 1.5f * max(dl.x, dl.z));
-    const float c = floor(local.x / cell);
-    const float len = 0.35f + 0.65f * frac(sin(c * 12.9898f + 3.1f) * 43758.5453f);
-    return v > len;
+// A CARD OF LOOSE STRAW (thatch.cpp, `mat` 6), cut into strands: three sets
+// of them crossing at slight angles, each strand with its own length, place
+// and taper, so a card's end is ragged and its body is a tangle rather than a
+// comb. `uv.x` is the card's number plus how far across it, `uv.y` how far
+// down it. A strand is never under about a pixel and a half wide -- the
+// rain's rule -- so far off they thicken instead of shimmering. False where
+// there is no straw; `shade` tells the strands apart, `roll` is where across
+// its strand the pixel lies.
+static const float kCardWide = 0.125f, kCardLong = 0.15f;   // about a card's size, m
+float straw_hash(float2 c) { return frac(sin(dot(c, float2(41.31f, 289.17f))) * 43758.5453f); }
+bool straw_strands(float2 uv, float2 fw, out float shade, out float roll) {
+    shade = 0.5f; roll = 0.0f;
+    const float px = fw.x * kCardWide;
+    const float cell = max(0.0062f, 1.4f * px);
+    const float edge = abs(frac(uv.x) - 0.5f) * 2.0f;        // 1 at the card's sides
+    [unroll] for (int j = 0; j < 3; ++j) {
+        const float x = uv.x * kCardWide + uv.y * kCardLong * (float(j) * 0.17f - 0.15f) + float(j) * 0.0021f;
+        const float c = floor(x / cell);
+        const float h1 = straw_hash(float2(c, float(j) + 1.0f)), h2 = straw_hash(float2(c, float(j) + 7.0f));
+        const float ln = (0.42f + 0.58f * h1) * (1.0f - 0.55f * edge * edge * edge);
+        const float f = frac(x / cell) - 0.5f - (h2 - 0.5f) * 0.3f;
+        const float wide = 0.40f * (1.0f - 0.65f * smoothstep(0.55f, 1.0f, uv.y / ln));
+        // It starts raggedly too, or a card's top edge is a ruled line.
+        if (uv.y < ln && uv.y > 0.30f * straw_hash(float2(c, float(j) + 13.0f)) && abs(f) < wide) {
+            shade = h2;
+            roll = f / wide;
+            return true;
+        }
+    }
+    return false;
+}
+bool straw_cut(float mat, float2 uv, float2 fw) {
+    if (mat < 5.5f || mat > 6.5f) return false;
+    float a, b;
+    return !straw_strands(uv, fw, a, b);
 }
 
 void ps_build_shadow(ShadowOut i) {
     float3 shape;
     const float skind = piece_kind(i.look, shape);
     if (in_opening(skind, shape, i.local, i.lnrm)) discard;
-    const float3 dl = abs(fwidth(i.local)) + 1e-6f;
-    if (fringe_cut(i.mat, i.local, dl)) discard;
+    if (straw_cut(i.mat, i.uv, fwidth(i.uv))) discard;
     // A spit's meat casts nothing: an empty slot would cast a lump that is
     // not there, and the shadow pass has no instance state to ask.
     // BOTH ENDS OF THE RANGE: open-ended, this threw away every material
@@ -746,43 +782,6 @@ BuildScan build_scan(float kind, float mat, float3 shape, float row, float3 p, f
     return o;
 }
 
-// --- A THATCHED ROOF'S COVER AND RAFTERS (mat 4 and 5) -------------------
-// Thatch wears its row's PRIMARY scan, the straw retinted to the cover
-// material's colour, with the strands running DOWN every face: the
-// direction is world-down projected into the face's own plane, which is
-// down the slope on a course's top, straight down its butt and down the
-// sides between bundles, with no pitch to pass in. The butts are the
-// straw's cut ends and sit in their own shadow, so they are darker.
-// Without a scan the straw is a plain streaked colour.
-void thatch_look(float row, float3 p, float3 lg, float3 dlx, float3 dly, float2 off, float3 dl,
-                 out float3 albedo, out float rough, out float3 n, out float ao) {
-    const float3 down = float3(0.0f, -1.0f, 0.0f);
-    float3 tv = down - dot(down, lg) * lg;
-    tv = dot(tv, tv) > 1e-6f ? normalize(tv) : float3(0.0f, 0.0f, 1.0f);
-    const float3 tu = normalize(cross(lg, tv));
-    n = lg; ao = 1.0f; rough = 0.9f;
-    albedo = float3(0.30f, 0.23f, 0.11f) *
-             (0.75f + 0.5f * fire_noise(float3(dot(p, tu) * 60.0f, dot(p, tv) * 3.0f, 0.0f)));
-    if (row >= 0.0f) {
-        const ScanMaterial sm = g_scan_mat[uint(row)];
-        if (sm.ground_layer >= 0.0f) {
-            const float k = sm.ground_inv_tile;
-            const float2 uv = float2(dot(p, tu), dot(p, tv)) * k + off;
-            const float2 gx = float2(dot(dlx, tu), dot(dlx, tv)) * k;
-            const float2 gy = float2(dot(dly, tu), dot(dly, tv)) * k;
-            const float4 a = g_scan_a.SampleGrad(g_scan_samp, float3(uv, sm.ground_layer), gx, gy);
-            const float4 b = g_scan_b.SampleGrad(g_scan_samp, float3(uv, sm.ground_layer), gx, gy);
-            const float2 tn = b.xy * 2.0f - 1.0f;
-            n = normalize(tu * tn.x - tv * tn.y + lg * sqrt(saturate(1.0f - dot(tn, tn))));
-            albedo = a.rgb * sm.ground_tint;
-            rough = b.z;
-            ao = b.w;
-        }
-    }
-    // The butts: cut ends, facing down the slope, in their own shade.
-    if (lg.y < 0.25f) albedo *= 0.85f;
-}
-
 // A RAFTER IN THE TIMBER SCAN: the row straight after the type's own
 // (renderer.cpp's init_builds claims it there), grain ALONG the pole as a
 // post's runs up it. A pole is round, and a uv wrapped round it needs an
@@ -891,6 +890,40 @@ float3 face_eye(float3 n, float3 v, bool two_sided) {
     return normalize(n - v * (d - 0.02f));
 }
 
+// THE STRAW ITSELF (thatch.cpp): the mattress and its cards, in the cover's
+// scan by an explicit uv that runs down the straw over every edge and round
+// every roll. On top of the photograph: a tuft's own tone, weather -- greyer
+// and browner in patches a metre or two across, set in the WORLD so a row of
+// identical pieces does not repeat -- and the dark under a course.
+void straw_look(VSOut i, bool loose, float2 fuv, float2 duvx, float2 duvy, float3 dlx, float3 dly,
+                out float3 albedo, out float rough, out float3 n, out float ao) {
+    const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+    const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+    const float occ = saturate(i.ltan.x), tone = i.ltan.y;
+    const float2 k = loose ? float2(kCardWide, kCardLong) : float2(1.0f, 1.0f);
+    albedo = float3(0.30f, 0.23f, 0.11f) * (0.75f + 0.5f * fire_noise(float3(i.uv.x * k.x * 60.0f, i.uv.y * k.y * 3.0f, 0.0f)));
+    rough = 0.9f; ao = 1.0f;
+    float3 sn = nl;
+    if (i.mode < -0.5f)
+        uv_scan(-i.mode - 1.0f, false, i.uv * k + i.uvoff, 1.0f, duvx * k, duvy * k, nl, dlx, dly, albedo, rough, sn, ao);
+    if (loose) {
+        float shade, roll;
+        straw_strands(i.uv, fuv, shade, roll);
+        // Loose straw is the newest and driest: paler towards its ends.
+        albedo *= (0.80f + 0.50f * shade) * lerp(0.98f, 1.22f, saturate(i.uv.y));
+        ao = lerp(ao, 1.0f, 0.5f);
+    }
+    const float w1 = fire_noise(i.world * 0.55f), w2 = fire_noise(i.world * float3(2.3f, 1.1f, 2.3f) + 11.0f);
+    const float weather = smoothstep(0.35f, 0.85f, 0.65f * w1 + 0.35f * w2);
+    const float lum = dot(albedo, float3(0.3f, 0.6f, 0.1f));
+    albedo = lerp(albedo, lum * float3(0.92f, 0.84f, 0.70f), 0.55f * weather) * (1.0f - 0.16f * weather);
+    albedo *= 1.0f + 0.18f * tone;
+    // In the crease under a course even the sun arrives through straw.
+    albedo *= lerp(0.6f, 1.0f, occ);
+    ao *= occ;
+    n = normalize(qrot_build(i.qrot, sn));
+}
+
 SceneOut build_pixel(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     // UNCONDITIONALLY, before any branch: a derivative in non-uniform
@@ -908,7 +941,8 @@ SceneOut build_pixel(VSOut i) {
     float3 shape;
     const float kind = piece_kind(i.look, shape);
     if (in_opening(kind, shape, i.local, i.lnrm)) discard;
-    if (fringe_cut(i.mat, i.local, dl)) discard;
+    const float2 fuv = abs(duvx) + abs(duvy);
+    if (straw_cut(i.mat, i.uv, fuv)) discard;
     float3 n = normalize(i.nrm);
     if (dot(n, v) < 0.0f) n = -n;
     if (i.mode > 2.5f) {
@@ -973,7 +1007,7 @@ SceneOut build_pixel(VSOut i) {
     // A CAMPFIRE'S stones, logs and embers: their own look and their own
     // smooth normal, and the same light as every other piece.
     if (i.mat > 0.5f) {
-        const bool card = i.mat > 5.5f && i.mat < 7.5f;
+        const bool card = i.mat > 5.5f && i.mat < 6.5f;
         float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
@@ -1038,15 +1072,14 @@ SceneOut build_pixel(VSOut i) {
             meat = lerp(meat, fat * lerp(1.0f, 0.45f, done), smoothstep(0.72f, 0.86f, n) * (1.0f - burn));
             falb = lerp(meat, float3(0.025f, 0.022f, 0.02f), burn);
             frough = lerp(lerp(0.35f, 0.55f, done), 0.9f, burn);   // raw is wet, a roast glistens, char is dull
+        } else if (i.mat > 6.5f) {
+            // A HAZEL ROD, pinning the ridge.
+            const float g = fire_noise(float3(i.uv.y * 22.0f, i.uv.x * 160.0f, 0.0f));
+            falb = float3(0.16f, 0.10f, 0.055f) * (0.6f + 0.8f * g);
+            frough = 0.75f;
         } else if (i.mat > 5.5f) {
-            // THE FRINGE: the straw's cut ends, darker towards the tips,
-            // which are in the shade of the course they hang from.
-            const float fv = saturate((i.mat - 6.0f) / 0.99f);
-            const float3 lg2 = normalize(i.lnrm);
-            float3 tn;
-            thatch_look(i.mode < -0.5f ? -i.mode - 1.0f : -1.0f, i.local, lg2, dlx, dly, i.uvoff, dl,
-                        falb, frough, tn, fao);
-            falb *= lerp(1.0f, 0.8f, fv);
+            straw_look(i, true, fuv, duvx, duvy, dlx, dly, falb, frough, fn, fao);
+            fn = face_eye(fn, v, true);
         } else if (i.mat > 4.5f) {
             // A RAFTER: a round pole up the slope in the timber scan a post
             // and a beam wear (rafter_scan); without the packs, plain timber
@@ -1081,13 +1114,8 @@ SceneOut build_pixel(VSOut i) {
                 }
             }
         } else if (i.mat > 3.5f) {
-            // THATCH: the cover's straw, flat-faced bundles, so its own
-            // face normal frames the scan.
-            const float3 lg2 = normalize(i.lnrm);
-            float3 tn;
-            thatch_look(i.mode < -0.5f ? -i.mode - 1.0f : -1.0f, i.local, lg2, dlx, dly, i.uvoff, dl,
-                        falb, frough, tn, fao);
-            fn = face_eye(normalize(qrot_build(i.qrot, tn)), v, card);
+            straw_look(i, false, fuv, duvx, duvy, dlx, dly, falb, frough, fn, fao);
+            fn = face_eye(fn, v, false);
         } else if (i.mat > 3.15f) {
             // A HIDE stretched on a tanning rack (`mat` 3.3, build_rack):
             // pale rawhide, mottled -- its own colour rather than the

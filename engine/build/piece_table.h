@@ -423,7 +423,7 @@ static constexpr float kBraceBite = 0.01f;    // and how far it sinks IN, so no
 // ordinary grain path for a look of their own; a rail is wood like the
 // wall under it and wants that path, only with its grain ALONG itself and
 // without the sheathing's studs painted over it. Negative is what says so
-// in one compare and leaves `i.mat > 0.5f` and `fringe_cut` untouched.
+// in one compare and leaves `i.mat > 0.5f` and `straw_cut` untouched.
 static constexpr float kMatBrace = -1.0f;
 
 // ---------------------------------------------------------------------------
@@ -675,14 +675,27 @@ struct PieceDef {
     // half-decks and its bulwarks, so the player stands IN it and the rail
     // keeps them in. Empty for a raft, whose collider is its hull box.
     std::vector<VesselBox> vessel_boxes;
-    // A ROOF'S COVER (`cover` on the row): courses of thatch laid over the
-    // plate in the DRAWN mesh only -- the plate stays the box the lighting,
+    // A ROOF'S COVER (`cover` on the row): thatch laid over the plate in the
+    // DRAWN mesh only -- the plate stays the box the lighting,
     // the hull and the snaps are made of. -1 for none. `course` is how far
     // apart the courses' lower edges are along the slope (the exposure) and
-    // `thickness` how far each stands proud of the one under it.
+    // `thickness` how deep the straw is at its thickest.
     int   cover = -1;
-    float cover_course = 0.28f;
-    float cover_thickness = 0.12f;
+    float cover_course = 0.36f;
+    float cover_thickness = 0.20f;
+    // WHERE A COVERED ROOF ENDS, AND WHAT IT SHOWS THERE (thatch.h). Its
+    // edges, model space, `n` the plane's up normal and `points` a mark a
+    // metre for finding what carries it on; and the vertex GROUPS of its
+    // straw: a group is drawn when every edge in `all`, and any in `any`, is
+    // open. Group 0 is always drawn.
+    struct RoofEdge {
+        enum Kind { Eave, Ridge, Side };
+        float a[3], b[3], n[3];
+        int kind, points;
+    };
+    struct StrawGroup { uint32_t all, any; };
+    std::vector<RoofEdge> roof_edges;
+    std::vector<StrawGroup> straw_groups;
 
     // The model's own axis-aligned bounds, origin at the middle of its
     // FOOT (so a wall stands on y 0 and a floor lies at y 0).
@@ -786,6 +799,9 @@ struct PieceDef {
     // axis all the way round, so the pixel shader cannot recover which way
     // the grain runs from the normal alone -- and a scan wrapped round a
     // rafter needs exactly that.
+    //
+    // STRAW (thatch.cpp) has no axis: its `tan` is its occlusion, its tuft's
+    // tone and its group (StrawGroup).
     //
     // `uv` is an EXPLICIT texture coordinate in metres, written by the mesh
     // builders (around and along a tube, across a sheet, planar on a box's

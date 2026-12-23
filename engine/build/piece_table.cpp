@@ -1,4 +1,5 @@
 #include "engine/build/piece_table.h"
+#include "engine/build/thatch.h"
 #include "worldgen/assign/json_lite.h"
 
 #include <algorithm>
@@ -885,15 +886,11 @@ void build_braces(PieceDef& d) {
 }
 
 // --- A THATCHED ROOF, DRAWN -----------------------------------------------
-// The plate as it is (boards underneath, its rims), then COURSES of thatch
-// laid over it from the eave up, each a row of bundles whose lower edge --
-// the butt -- stands `cover_thickness` proud and whose upper end tapers onto
-// the plate under the next course, which is what gives a real thatch its
-// stepped layers. The bundles are cut at random widths and their butts set
-// a few centimetres up or down the slope, so the edge is ragged and the
-// rows are staggered; the first course hangs a little past the eave. Under
-// the plate, round RAFTERS run up the slope on the 1 m lattice, so two roofs
-// side by side keep a pole every metre.
+// The plate as it is (boards underneath, its rims), then a mattress of straw
+// over it with an eave, a verge and a ridge wherever the roof really ends
+// (thatch.h has the whole of that). Under the plate, round RAFTERS run up the
+// slope on the 1 m lattice, so two roofs side by side keep a pole every
+// metre.
 //
 // All of it is in a SLOPE'S OWN FRAME: `a` along the eave, `s` up the slope
 // from it and `q` proud of the plate, so the pitch is a parameter here as it
@@ -924,119 +921,32 @@ struct Clip {
     }
 };
 
-void lay_thatch(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, FireRng& rng,
-                const Slope& sl, const Clip& cl, float e, float tc) {
-    const float overhang = 0.14f;
-    const float tail_q = 0.012f;
-    const float under[3] = {-sl.N[0], -sl.N[1], -sl.N[2]};
-    // A BUNDLE'S PROFILE along the slope, in (s, q) -- how far up from its
-    // butt, how far proud of the plate -- swept across its width with its
-    // middle CROWNED higher than its edges. The butt is a rounded nose: the
-    // straw is tucked in at the bottom, bulges, and rolls over onto the top,
-    // which is what reads as a bundle rather than a sawn slab.
-    struct Pt { float s, q; };
-    for (int k = 0;; ++k) {
-        const float sb = -overhang + float(k) * e;
-        if (sb > sl.slen - 0.4f * e) break;
-        // The widest this course gets anywhere along it: bundles are laid
-        // across that, and each corner is clamped into the slope on its own
-        // row. On a straight roof both ends are the edges, as they were.
-        const float s_lo = sb - 0.05f, s_hi = sb + 1.3f * e;
-        const float x0 = (std::min)(cl.lo(s_lo), cl.lo(s_hi));
-        const float x1 = (std::max)(cl.hi(s_lo), cl.hi(s_hi));
-        float xa = x0;
-        while (xa < x1 - 1e-4f) {
-            float xb = xa + rng.in(0.18f, 0.34f);
-            if (xb > x1 - 0.09f) xb = x1;
-            const float s_b = sb + rng.in(-0.022f, 0.022f);
-            // The taper is short enough that the course below is still low
-            // where this one's butt stands: at 2.6 courses long the step
-            // showed four centimetres of its sixteen and read as shingles.
-            const float s_t = (std::min)(sl.slen, s_b + 1.3f * e);
-            const float th = tc * rng.in(0.9f, 1.1f);
-            const Pt prof[5] = {{s_b + 0.03f, 0.0f},
-                                {s_b - 0.012f, 0.45f * th},
-                                {s_b + 0.02f, 0.88f * th},
-                                {s_b + 0.13f, th},
-                                {s_t, tail_q}};
-            const float xm = 0.5f * (xa + xb);
-            const float xs[3] = {xa, xm, xb};
-            // Barely crowned: a course is one band with a wavy edge, not a
-            // row of tiles -- at 0.72 at the edges it read as scales.
-            const float crown[3] = {0.93f, 1.0f, 0.93f};
-            float pt[3][5][3];
-            float xr[3][5];
-            for (int c = 0; c < 3; ++c)
-                for (int r = 0; r < 5; ++r) {
-                    xr[c][r] = cl.clamp(xs[c], prof[r].s);
-                    sl.at(xr[c][r], prof[r].s, r == 4 ? prof[r].q : prof[r].q * crown[c], pt[c][r]);
-                }
-            for (int r = 0; r < 4; ++r) {
-                // Outward is the profile's own normal, (-dq, ds) in (s, q).
-                const float ds = prof[r + 1].s - prof[r].s, dq = prof[r + 1].q - prof[r].q;
-                float out[3];
-                for (int kk = 0; kk < 3; ++kk) out[kk] = sl.U[kk] * -dq + sl.N[kk] * ds;
-                for (int c = 0; c < 2; ++c)
-                    add_quad_out(v, idx, pt[c][r], pt[c + 1][r], pt[c + 1][r + 1], pt[c][r + 1], out, 4.0f);
-            }
-            // The two sides, down to the plate, where a bundle stands
-            // proud of the one beside it.
-            for (int c = 0; c < 3; c += 2) {
-                float out[3];
-                for (int kk = 0; kk < 3; ++kk) out[kk] = c == 0 ? -sl.A[kk] : sl.A[kk];
-                for (int r = 0; r < 4; ++r) {
-                    float b0[3], b1[3];
-                    sl.at(xr[c][r], prof[r].s, 0.0f, b0);
-                    sl.at(xr[c][r + 1], prof[r + 1].s, 0.0f, b1);
-                    add_quad_out(v, idx, pt[c][r], pt[c][r + 1], b1, b0, out, 4.0f);
-                }
-            }
-            // THE FRINGE: the straw's ends sticking out past the butt, a card
-            // cut into strands of their own lengths in the pixel shader (mat
-            // 6, and the fraction of mat is how far out along the card: 6 at
-            // its root, 6.99 at its tip). Both windings, since it is seen
-            // from above and below.
-            {
-                const float hang = 0.065f + 0.02f * rng.next();
-                float f0[3], f1[3], g0[3], g1[3];
-                // From the roll at the top of the butt, sticking OUT down the
-                // slope over the course below and drooping a little: hung
-                // straight down it was buried in that course.
-                const float sf = prof[2].s, sg = prof[2].s - hang - 0.03f;
-                sl.at(cl.clamp(xa, sf), sf, 0.85f * th, f0);
-                sl.at(cl.clamp(xb, sf), sf, 0.85f * th, f1);
-                sl.at(cl.clamp(xa, sg), sg, 0.85f * th - 0.35f * hang, g0);
-                sl.at(cl.clamp(xb, sg), sg, 0.85f * th - 0.35f * hang, g1);
-                const float ds_out[3] = {-sl.U[0], -sl.U[1], -sl.U[2]};
-                const float us_out[3] = {sl.U[0], sl.U[1], sl.U[2]};
-                const size_t first = v.size();
-                add_quad_out(v, idx, f0, f1, g1, g0, ds_out, 6.0f);
-                add_quad_out(v, idx, f0, f1, g1, g0, us_out, 6.0f);
-                // The corners are f0 f1 g1 g0 in that order in each quad:
-                // the tip pair is the last two.
-                for (size_t q = first; q + 3 < v.size(); q += 4) {
-                    v[q + 2].mat = 6.99f;
-                    v[q + 3].mat = 6.99f;
-                    // Lit as the slope is: the card lies almost along it, and
-                    // lit as facing down the slope it came out nearly black.
-                    for (size_t c = 0; c < 4; ++c)
-                        for (int kk = 0; kk < 3; ++kk) v[q + c].nrm[kk] = sl.N[kk];
-                }
-            }
-            // The underside shows only where it hangs past the eave.
-            if (k == 0) {
-                float b0[3], b1[3], t0[3], t1[3];
-                // Only past the eave: further up it would lie on the plate.
-                const float s_u = (std::min)(s_t, 0.0f);
-                sl.at(cl.clamp(xa, prof[0].s), prof[0].s, 0.0f, b0);
-                sl.at(cl.clamp(xb, prof[0].s), prof[0].s, 0.0f, b1);
-                sl.at(cl.clamp(xa, s_u), s_u, 0.0f, t0);
-                sl.at(cl.clamp(xb, s_u), s_u, 0.0f, t1);
-                add_quad_out(v, idx, b0, b1, t1, t0, under, 4.0f);
-            }
-            xa = xb;
-        }
+ThatchPlane straw_plane(const Slope& sl, const Clip& c, bool lo_edge, bool hi_edge) {
+    ThatchPlane p = {};
+    for (int k = 0; k < 3; ++k) { p.o[k] = sl.o[k]; p.A[k] = sl.A[k]; p.U[k] = sl.U[k]; p.N[k] = sl.N[k]; }
+    p.slen = sl.slen;
+    p.lo0 = c.lo0; p.lo1 = c.lo1; p.hi0 = c.hi0; p.hi1 = c.hi1;
+    p.lo_edge = lo_edge; p.hi_edge = hi_edge;
+    p.eave = p.lo = p.hi = p.eave_lo = p.eave_hi = -1;
+    return p;
+}
+
+// An edge of a covered roof, and which bit of an instance's open edges it is.
+void roof_edge(PieceDef& d, int kind, const float a[3], const float b[3], const float n[3]) {
+    PieceDef::RoofEdge e = {};
+    float plan = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        e.a[k] = a[k]; e.b[k] = b[k]; e.n[k] = n[k];
+        if (k != 1) plan += (b[k] - a[k]) * (b[k] - a[k]);
     }
+    e.kind = kind;
+    e.points = (std::max)(1, int(std::sqrt(plan) + 0.5f));
+    d.roof_edges.push_back(e);
+}
+
+ThatchLook straw_look(const PieceDef& d, float slen, uint32_t salt) {
+    return {d.cover_course, d.cover_thickness,
+            0x2545F491u ^ uint32_t(d.w * 1000.0f) * 2654435761u ^ uint32_t(slen * 1000.0f) * 40503u ^ salt};
 }
 
 // THE RAFTERS: round poles up the slope on the 1 m lattice from `a0`, half
@@ -1074,16 +984,23 @@ void build_thatch(PieceDef& d) {
     const float slen = std::sqrt(rise * rise + d.h * d.h);
     Slope sl = {{0.0f, 0.0f, -0.5f * d.h}, {1.0f, 0.0f, 0.0f},
                 {0.0f, rise / slen, d.h / slen}, {0.0f, d.h / slen, -rise / slen}, slen};
-    // The same bundles on every roof of a size, different between sizes.
-    FireRng rng;
-    rng.s ^= uint32_t(d.w * 1000.0f) * 2654435761u ^ uint32_t(slen * 1000.0f) * 40503u;
-    // Past the eave, and a little past each side: a covered roof's straw
-    // hangs over its own edges, and where two roofs meet side by side the
-    // overlap is one more layer, as it is on a real roof.
-    const float side = 0.04f;
-    const float x0 = -0.5f * d.w - side, x1 = 0.5f * d.w + side;
+    const float wx0 = -0.5f * d.w, wx1 = 0.5f * d.w, z0 = -0.5f * d.h, z1 = 0.5f * d.h;
+    const float side = 0.04f, x0 = wx0 - side, x1 = wx1 + side;
     const Clip cl = {x0, 0.0f, x1, 0.0f};
-    lay_thatch(v, idx, rng, sl, cl, d.cover_course, d.cover_thickness);
+    // Its edges, a bit each: 0 the eave, 1 the ridge, 2 and 3 the sides.
+    const float e0[3] = {wx0, 0.0f, z0}, e1[3] = {wx1, 0.0f, z0}, r0[3] = {wx0, rise, z1}, r1[3] = {wx1, rise, z1};
+    roof_edge(d, PieceDef::RoofEdge::Eave, e0, e1, sl.N);
+    roof_edge(d, PieceDef::RoofEdge::Ridge, r0, r1, sl.N);
+    roof_edge(d, PieceDef::RoofEdge::Side, e0, r0, sl.N);
+    roof_edge(d, PieceDef::RoofEdge::Side, e1, r1, sl.N);
+    d.straw_groups = {{0, 0}, {1, 0}, {2, 0}, {4, 0}, {8, 0}, {5, 0}, {9, 0}, {6, 0}, {10, 0}};
+    const ThatchLook look = straw_look(d, slen, 0u);
+    ThatchPlane p = straw_plane(sl, Clip{wx0, 0.0f, wx1, 0.0f}, true, true);
+    p.eave = 1; p.lo = 3; p.hi = 4; p.eave_lo = 5; p.eave_hi = 6;
+    thatch_plane(d, p, look);
+    const ThatchWrap w = {{r0[0], r0[1], r0[2]}, {1, 0, 0}, {sl.N[0], sl.N[1], sl.N[2]}, {0, 1, 0},
+                          d.w, 2, 7, 8, kThatchVerge, kThatchVerge, true, true};
+    thatch_wrap(d, w, look);
     lay_rafters(v, idx, sl, cl, x0, x1, d.thickness);
 }
 
@@ -1263,24 +1180,35 @@ void build_cap(PieceDef& d) {
     d.gi_parts.push_back(plate_part(sA, x0, x1, 0.0f, sl, t, drop, 1.0f, 0.0f));
     d.gi_parts.push_back(plate_part(sB, x0, x1, 0.0f, sl, t, drop, -1.0f, 0.0f));
     if (d.cover >= 0) {
-        FireRng rng;
-        rng.s ^= uint32_t(w * 1000.0f) * 2654435761u ^ uint32_t(sl * 1000.0f) * 40503u ^ 0x9E3779B9u;
         const float side = 0.04f;
         const Clip cl = {x0 - side, 0.0f, x1 + side, 0.0f};
-        lay_thatch(d.draw_verts, d.draw_idx, rng, sA, cl, d.cover_course, d.cover_thickness);
-        lay_thatch(d.draw_verts, d.draw_idx, rng, sB, cl, d.cover_course, d.cover_thickness);
         lay_rafters(d.draw_verts, d.draw_idx, sA, cl, x0 - side, x1 + side, t);
         lay_rafters(d.draw_verts, d.draw_idx, sB, cl, x0 - side, x1 + side, t);
-        // THE RIDGE ROLL: the two slopes' last courses taper onto the plate
-        // at the peak and leave a seam there, which a roll of straw laid
-        // along it covers -- as on a real thatch.
-        const float tc = d.cover_thickness;
-        // BEDDED INTO THE STRAW, not sat on it: lifted 0.4 tc on a radius of
-        // 0.8 tc it left a shadowed slit under it either side, which from
-        // above read as a gap along the ridge.
-        const float a[3] = {x0 - side, r + 0.1f * tc, 0.0f};
-        const float b[3] = {x1 + side, r + 0.1f * tc, 0.0f};
-        add_log(d.draw_verts, d.draw_idx, a, b, 1.0f * tc, 4.0f, 16);
+        // Its edges: 0, 1 the two eaves; 2, 3 the first slope's sides at x0
+        // and x1; 4, 5 the second's. The ridge is always its own.
+        const float a0[3] = {x0, 0.0f, -hd}, a1[3] = {x1, 0.0f, -hd}, b0[3] = {x0, 0.0f, hd}, b1[3] = {x1, 0.0f, hd};
+        const float p0[3] = {x0, r, 0.0f}, p1[3] = {x1, r, 0.0f};
+        roof_edge(d, PieceDef::RoofEdge::Eave, a0, a1, nA);
+        roof_edge(d, PieceDef::RoofEdge::Eave, b0, b1, nB);
+        roof_edge(d, PieceDef::RoofEdge::Side, a0, p0, nA);
+        roof_edge(d, PieceDef::RoofEdge::Side, a1, p1, nA);
+        roof_edge(d, PieceDef::RoofEdge::Side, b0, p0, nB);
+        roof_edge(d, PieceDef::RoofEdge::Side, b1, p1, nB);
+        d.straw_groups = {{0, 0}, {1, 0}, {2, 0}, {4, 0}, {8, 0}, {16, 0}, {32, 0}, {5, 0}, {9, 0}, {18, 0}, {34, 0}};
+        const Clip in = {x0, 0.0f, x1, 0.0f};
+        const ThatchLook lA = straw_look(d, sl, 0x9E3779B9u), lB = straw_look(d, sl, 0x7F4A7C15u);
+        ThatchPlane pA = straw_plane(sA, in, true, true), pB = straw_plane(sB, in, true, true);
+        pA.eave = 1; pA.lo = 3; pA.hi = 4; pA.eave_lo = 7; pA.eave_hi = 8;
+        // The second slope's own `a` runs the other way: its low end is x1.
+        pB.eave = 2; pB.lo = 6; pB.hi = 5; pB.eave_lo = 10; pB.eave_hi = 9;
+        thatch_plane(d, pA, lA);
+        thatch_plane(d, pB, lB);
+        const ThatchWrap wA = {{x0, r, 0.0f}, {1, 0, 0}, {nA[0], nA[1], nA[2]}, {0, 1, 0},
+                               w, 0, 3, 4, kThatchVerge, kThatchVerge, true, false};
+        const ThatchWrap wB = {{x0, r, 0.0f}, {1, 0, 0}, {nB[0], nB[1], nB[2]}, {0, 1, 0},
+                               w, 0, 5, 6, kThatchVerge, kThatchVerge, true, false};
+        thatch_wrap(d, wA, lA);
+        thatch_wrap(d, wB, lB);
     }
 }
 
@@ -1400,19 +1328,8 @@ void build_corner(PieceDef& d, bool hip) {
         d.gi_parts.push_back(plate_part(sU, lz, hz, s0, s1, t, drop, 0.0f, -1.0f));
     }
     if (d.cover >= 0) {
-        FireRng rng;
-        rng.s ^= uint32_t(L * 1000.0f) * 2654435761u ^ uint32_t(sl * 1000.0f) * 40503u ^
-                 (hip ? 0x51ED270Bu : 0x2C1B3C6Du);
-        const float tc = d.cover_thickness;
-        // A HIP's courses stop AT the diagonal and a roll covers the seam; a
-        // VALLEY's run a few centimetres PAST it, where each plane's straw
-        // sinks under the other's -- the two sweep together, which is how a
-        // valley is thatched.
-        const float m = 0.06f;
-        const Clip cV = hip ? Clip{x0, k, x1 + side, 0.0f} : Clip{x0 - side, 0.0f, x0 + m, k};
-        const Clip cU = hip ? Clip{z0, k, z1 + side, 0.0f} : Clip{z0 - side, 0.0f, z0 + m, k};
-        lay_thatch(d.draw_verts, d.draw_idx, rng, sV, cV, d.cover_course, tc);
-        lay_thatch(d.draw_verts, d.draw_idx, rng, sU, cU, d.cover_course, tc);
+        const Clip cV = hip ? Clip{x0, k, x1 + side, 0.0f} : Clip{x0 - side, 0.0f, x0, k};
+        const Clip cU = hip ? Clip{z0, k, z1 + side, 0.0f} : Clip{z0 - side, 0.0f, z0, k};
         lay_rafters(d.draw_verts, d.draw_idx, sV, cV, x0 - side, x1 + side, t);
         lay_rafters(d.draw_verts, d.draw_idx, sU, cU, z0 - side, z1 + side, t);
         // THE DIAGONAL'S OWN RAFTER, under the crease.
@@ -1420,17 +1337,63 @@ void build_corner(PieceDef& d, bool hip) {
             const float a[3] = {x0, -drop - 0.04f, z0}, b[3] = {x1, r - drop - 0.04f, z1};
             add_log(d.draw_verts, d.draw_idx, a, b, 0.07f, 5.0f);
         }
-        // THE HIP ROLL: a roll of straw down the hip line, from past the
-        // eave corner to the apex, lifted along the two planes' bisector.
+        const float q00[3] = {x0, 0.0f, z0}, q10[3] = {x1, hip ? 0.0f : r, z0}, q01[3] = {x0, hip ? 0.0f : r, z1},
+                    q11[3] = {x1, r, z1};
+        const ThatchLook lV = straw_look(d, sl, hip ? 0x51ED270Bu : 0x2C1B3C6Du);
+        const ThatchLook lU = straw_look(d, sl, hip ? 0x1B873593u : 0xCC9E2D51u);
         if (hip) {
-            float bis[3] = {nV[0] + nU[0], nV[1] + nU[1], nV[2] + nU[2]};
-            const float bl = std::sqrt(bis[0] * bis[0] + bis[1] * bis[1] + bis[2] * bis[2]);
-            // Bedded in, as the ridge cap's roll is.
-            for (int kk = 0; kk < 3; ++kk) bis[kk] *= 0.15f * tc / bl;
-            const float ve = -0.14f / sl;
-            const float a[3] = {x0 + L * ve + bis[0], r * ve + bis[1], z0 + L * ve + bis[2]};
-            const float b[3] = {x1 + bis[0], r + bis[1], z1 + bis[2]};
-            add_log(d.draw_verts, d.draw_idx, a, b, 1.0f * tc, 4.0f, 16);
+            // Edges: 0, 1 the two eaves; 2, 3 the sides beside the apex.
+            roof_edge(d, PieceDef::RoofEdge::Eave, q00, q10, nV);
+            roof_edge(d, PieceDef::RoofEdge::Eave, q00, q01, nU);
+            roof_edge(d, PieceDef::RoofEdge::Side, q10, q11, nV);
+            roof_edge(d, PieceDef::RoofEdge::Side, q01, q11, nU);
+            d.straw_groups = {{0, 0}, {1, 0}, {2, 0}, {4, 0}, {8, 0}, {5, 0}, {10, 0}, {0, 3}};
+            ThatchPlane pV = straw_plane(sV, Clip{x0, k, x1, 0.0f}, false, true);
+            ThatchPlane pU = straw_plane(sU, Clip{z0, k, z1, 0.0f}, false, true);
+            pV.eave = 1; pV.hi = 3; pV.eave_hi = 5;
+            pU.eave = 2; pU.hi = 4; pU.eave_hi = 6;
+            thatch_plane(d, pV, lV);
+            thatch_plane(d, pU, lU);
+            // THE HIP WRAP: a ridge's, down the diagonal, a half on each
+            // plane -- and carried on over the eave's corner where there is
+            // one. It runs a little past the apex, where a pyramid's four
+            // meet and would leave a hole.
+            float D[3] = {L, r, L}, B[3] = {nV[0] + nU[0], nV[1] + nU[1], nV[2] + nU[2]};
+            const float dl = std::sqrt(2.0f * L * L + r * r);
+            const float bl = std::sqrt(B[0] * B[0] + B[1] * B[1] + B[2] * B[2]);
+            for (int kk = 0; kk < 3; ++kk) { D[kk] /= dl; B[kk] /= bl; }
+            const float ex = 0.92f * kThatchEave * dl / sl;
+            for (int h = 0; h < 2; ++h) {
+                const float* n = h ? nU : nV;
+                const ThatchWrap main = {{x0, 0.0f, z0}, {D[0], D[1], D[2]}, {n[0], n[1], n[2]}, {B[0], B[1], B[2]},
+                                         dl, 0, -1, 0, 0.0f, 0.07f, true, false};
+                const ThatchWrap over = {{x0 - D[0] * ex, -D[1] * ex, z0 - D[2] * ex}, {D[0], D[1], D[2]},
+                                         {n[0], n[1], n[2]}, {B[0], B[1], B[2]},
+                                         ex, 7, 7, -1, 0.09f, 0.0f, false, false, true};
+                thatch_wrap(d, main, h ? lU : lV);
+                thatch_wrap(d, over, h ? lU : lV);
+            }
+        } else {
+            // Edges: 0, 1 the two ridges; 2, 3 the sides at the low corner.
+            roof_edge(d, PieceDef::RoofEdge::Ridge, q01, q11, nV);
+            roof_edge(d, PieceDef::RoofEdge::Ridge, q10, q11, nU);
+            roof_edge(d, PieceDef::RoofEdge::Side, q00, q01, nV);
+            roof_edge(d, PieceDef::RoofEdge::Side, q00, q10, nU);
+            d.straw_groups = {{0, 0}, {1, 0}, {2, 0}, {4, 0}, {8, 0}, {5, 0}, {10, 0}};
+            // Each plane runs a little past the diagonal and sinks under the
+            // other: the two sweep together, which is how a valley is laid.
+            const float m = 0.07f;
+            ThatchPlane pV = straw_plane(sV, Clip{x0, 0.0f, x0 + m, k}, true, false);
+            ThatchPlane pU = straw_plane(sU, Clip{z0, 0.0f, z0 + m, k}, true, false);
+            pV.lo = 3; pU.lo = 4;
+            thatch_plane(d, pV, lV);
+            thatch_plane(d, pU, lU);
+            const ThatchWrap wV = {{x0, r, z1}, {1, 0, 0}, {nV[0], nV[1], nV[2]}, {0, 1, 0},
+                                   L, 1, 5, -1, kThatchVerge, 0.0f, true, true};
+            const ThatchWrap wU = {{x1, r, z0}, {0, 0, 1}, {nU[0], nU[1], nU[2]}, {0, 1, 0},
+                                   L, 2, 6, -1, kThatchVerge, 0.0f, true, true};
+            thatch_wrap(d, wV, lV);
+            thatch_wrap(d, wU, lU);
         }
     }
 }

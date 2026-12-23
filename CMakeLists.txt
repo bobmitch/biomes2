@@ -275,6 +275,7 @@ if(BIOMES2_ENGINE)
     engine/render/splats.cpp
     engine/render/fsr.cpp
     engine/build/piece_table.cpp
+    engine/build/thatch.cpp
     engine/build/build_bvh.cpp
     engine/build/structures.cpp
     engine/build/prefabs.cpp

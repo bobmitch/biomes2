@@ -145,7 +145,14 @@ SceneOut ps_flame_card(VSOut i) {
     const float e = fc_fbm(float2(x * lerp(2.6f, 3.4f, rough) + s * 5.0f, y * lerp(lerp(3.6f, 4.8f, rough), 3.2f, big) - t * lerp(4.2f, 5.5f, rough)));
     const float thr = lerp(-0.25f, lerp(lerp(0.62f, 0.78f, rough), 0.7f, big), pow(saturate(y), lerp(lerp(1.6f, 1.15f, rough), 1.5f, big)));
     body *= smoothstep(thr, thr + 0.2f, e);
-    if (body <= 1e-3f) discard;
+    // `day`: 0 at night, 1 at noon, by the gain fire_glow follows the eye
+    // with. A SMALL flame by day also wears a HALO: a candle's is already as
+    // bright as the target holds and is a few pixels wide, so more nits
+    // cannot make it seen -- the glare round it can.
+    const float day = saturate(log(max(l_fire.x, 1.0f)) / 9.0f);
+    const float hr = saturate(1.0f - length(float2(i.uv.x / 1.45f, (i.uv.y - 0.42f) / (i.uv.y < 0.42f ? 0.48f : 0.86f))));
+    const float halo = day * (1.0f - big) * hr * hr;
+    if (body <= 1e-3f && halo <= 1e-3f) discard;
     // Heat: hottest low in the middle. A torch's core is cooler -- orange,
     // white-yellow only deep inside -- or the whole flame clips to white.
     const float heat = saturate(body * (1.0f - 0.55f * saturate(y)) * (1.0f - 0.4f * saturate(d)) * lerp(lerp(1.15f, 0.92f, rough), 1.0f, big));
@@ -156,17 +163,28 @@ SceneOut ps_flame_card(VSOut i) {
     // A small flame's foot burns blue (a candle's), faint.
     const float blue = wick * exp(-max(y, 0.0f) / 0.09f) * (1.0f - heat) * 0.8f;
     col = lerp(col, float3(0.25f, 0.4f, 1.0f), saturate(blue));
-    const float nits = i.k.z * pow(heat, lerp(1.5f, 0.85f, big)) * (1.0f + 0.25f * blue);
+    // BY DAY A FLAME IS A SOLID BRIGHT THING, not a tint over the meadow.
+    // fire_glow follows the eye into daylight only to the power 0.9, which
+    // left a noon campfire two stops over the scene where a night one is
+    // nearly four, and its opacity was tuned over dark ground: the grass
+    // showed through an orange veil. `day` puts back what the power took, lifts the cooler orange body
+    // towards the core, and closes the flame up. The LIGHT it casts is
+    // untouched.
+    const float curve = lerp(lerp(1.5f, 0.85f, big), lerp(0.7f, 0.5f, big), day);
+    // Kept yellow: at noon's exposure the tonemap takes a pale core to cream.
+    col = lerp(col, col * float3(1.0f, 0.80f, 0.48f), 0.7f * day * big);
+    const float nits = i.k.z * pow(heat, curve) * (1.0f + 0.25f * blue) * lerp(1.0f, lerp(1.5f, 3.0f, big), day);
     // OPACITY (premultiplied: the blend keeps 1 - a of what is behind). A
     // purely additive flame read as a pale, see-through wisp over lit
     // ground; a real one hides what is behind its body. Only where it is
     // hot enough to be bright -- a dim red edge that hid the ground would
     // darken it, a smoky fringe -- and most for a campfire's, whose body is
     // thickest.
-    const float a = saturate(body) * saturate(heat * 2.0f) * lerp(lerp(0.35f, 0.55f, rough), 0.75f, big);
+    const float a = lerp(saturate(body) * saturate(heat * 2.0f) * lerp(lerp(0.35f, 0.55f, rough), 0.75f, big),
+                         saturate(body * 1.6f) * saturate(heat * 3.5f) * 0.96f, day);
     SceneOut o;
     o.direct = float4(0.0f, 0.0f, 0.0f, a);
-    o.ambient = float4(fire_glow(col * nits), a);
+    o.ambient = float4(fire_glow(col * nits + float3(1.0f, 0.50f, 0.14f) * (0.055f * i.k.z * halo)), a);
     o.puddle = float4(0.0f, 0.0f, 0.0f, a);
     o.motion = float2(kMotionStatic, 0.0f);
     // An upscaler must not accumulate it (ADR-024 phase 4): it changes
