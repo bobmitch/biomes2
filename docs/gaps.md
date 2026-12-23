@@ -1928,8 +1928,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **A drop at rest cannot be kicked again**: once settled it has no body
   (haunches and fleeces have no collider at all), so walking into it does
   nothing -- only a burst's blast (`Drops::shove`) re-throws it.
-- **The touch catch is silent and instant**: no animation, no sound (there
-  is none), only the HUD line.
 
 ## Future design: NPC simulation by distance (nothing built)
 
@@ -3336,8 +3334,11 @@ that stands outside the ring at a fixed bearing would be the cheap version.
   stopped using: `(id * 2654435761) ^ (tick * 40503)` sweeps only a seventh
   of its range a second. Harmless at two blobs a frame; a slow emitter
   built on it is bursty for seconds at a time.
-- **Pick-up reach has no pull**: a drop inside the radius vanishes into the
-  bag. Valheim's items fly to the player; that is presentation.
+- **The pull has not been PLAYED** (2026-12-23): the flight's time, lift and
+  shrink (items.json `drops.pull_*`) and the glass tick's level and pitch are
+  first guesses, the sound chosen by its file's name and measured loudness,
+  not by ear. A drop flies through walls, as reach has always taken it
+  through them.
 - **A player-DROPPED item** (no such feature yet) would be swept straight
   back up. It needs a "dropped by the player, not until they walk away"
   flag on the drop when dropping exists.

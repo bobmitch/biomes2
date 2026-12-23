@@ -74,6 +74,12 @@
     "settle_s": 0.4,
     "air_max_s": 8.0,
     "catch_grace_s": 0.2,
+    "_note_pull": "A drop picked up -- by reach, E, a catch, or a thrown weapon come back to -- FLIES to the player and goes into the bag as it reaches the middle of them: pull_s + pull_s_per_m a metre, at most pull_max_s, rising pull_lift_m on the way and drawn down to pull_shrink of its size. No room by then, and it falls beside them.",
+    "pull_s": 0.2,
+    "pull_s_per_m": 0.06,
+    "pull_max_s": 0.6,
+    "pull_lift_m": 0.25,
+    "pull_shrink": 0.4,
     "float_kg_m3": {
       "_note": "ADR-026 phase 0: what each drop SHAPE is made of, over its drawn hull, for the sea. Under buoyancy.water_kg_m3 floats, over it sinks. A drop's mass is nominal, so its density has to be said here. A bundle's hull holds air between the logs.",
       "bundle": 600,

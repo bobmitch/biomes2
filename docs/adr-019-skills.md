@@ -172,6 +172,11 @@ particle, scaled to the eye so it reads by day and night without lighting
 anything), so a thing lost in the grass or down a hole can be found. Built
 2026-12-13; see CLAUDE.md's Skills section.
 
+**It flies to them** (2026-12-23): what qualifies sets off for the player, with
+no body, and is in the bag when it reaches the middle of them. Room is asked
+for as it sets off and again as it arrives; with none by then it falls beside
+them. E, the touch catch and a thrown weapon coming back go the same way.
+
 It reports "Picked up: 3 Wood" as E does, and trains the skill. E still
 works on a drop out of reach.
 

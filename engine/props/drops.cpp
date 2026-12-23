@@ -726,7 +726,7 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     const float m2 = tune_.merge_m * tune_.merge_m;
     for (Drop& d : d_) {
         if (shape != Shape::Bundle) break;   // a branch is one stick, never a pile
-        if (d.going || d.item != item || d.shape != Shape::Bundle) continue;
+        if (d.going || d.pulled || d.item != item || d.shape != Shape::Bundle) continue;
         const float dx = d.pos[0] - pos[0], dy = d.pos[1] - pos[1], dz = d.pos[2] - pos[2];
         if (dx * dx + dy * dy + dz * dz > m2) continue;
         d.count += count;
@@ -1123,7 +1123,7 @@ int Drops::shove(const float c[3], float radius, float speed, float lift) {
     if (!physics_ || radius <= 0.0f) return 0;
     int n = 0;
     for (Drop& d : d_) {
-        if (d.flying || d.going || d.shape == Shape::Grave || d.shape == Shape::Held) continue;
+        if (d.flying || d.going || d.pulled || d.shape == Shape::Grave || d.shape == Shape::Held) continue;
         float dir[3] = {d.pos[0] - c[0], d.pos[1] - c[1], d.pos[2] - c[2]};
         const float dist = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
         if (dist > radius) continue;
@@ -1173,7 +1173,7 @@ void Drops::settle(size_t i) {
         for (size_t j = 0; j < d_.size(); ++j) {
             if (j == i) continue;
             Drop& o = d_[j];
-            if (o.going || o.flying || o.gib || o.item != d.item || o.shape != d.shape) continue;
+            if (o.going || o.flying || o.pulled || o.gib || o.item != d.item || o.shape != d.shape) continue;
             const float dx = o.pos[0] - d.pos[0], dy = o.pos[1] - d.pos[1], dz = o.pos[2] - d.pos[2];
             if (dx * dx + dy * dy + dz * dz > m2) continue;
             o.count += d.count;
@@ -1254,8 +1254,124 @@ void Drops::within(const float a[3], const float b[3], float body_r, float reach
     }
 }
 
+void Drops::set_middle(Drop& d, const float c[3]) const {
+    float m[3];
+    centre_of(d, m);
+    for (int k = 0; k < 3; ++k) d.pos[k] += c[k] - m[k];
+}
+
+uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by) {
+    size_t i = 0;
+    while (i < d_.size() && d_[i].id != id) ++i;
+    if (i == d_.size() || !reachable(d_[i])) return 0;
+    if (want > 0 && want < d_[i].count) {
+        // Part of a pile: that much of it goes, and the pile stays a pile.
+        Drop part = d_[i];
+        part.id = next_id_++;
+        part.count = want;
+        part.body = 0;
+        d_[i].count -= want;
+        d_.push_back(part);
+        i = d_.size() - 1;
+    }
+    Drop& d = d_[i];
+    if (d.body && physics_) physics_->remove_body(d.body);
+    d.body = 0;
+    d.flying = d.point = d.stuck = d.swept = d.grounded = false;
+    d.pulled = true;
+    d.by = by;
+    d.pull_t = 0.0f;
+    centre_of(d, d.pull_from);
+    float s = 0.0f;
+    for (int k = 0; k < 3; ++k) s += (target[k] - d.pull_from[k]) * (target[k] - d.pull_from[k]);
+    d.pull_s = (std::min)(tune_.pull_max_s, tune_.pull_s + tune_.pull_s_per_m * std::sqrt(s));
+    return d.id;
+}
+
+void Drops::pulls(float dt, const float target[3], std::vector<Arrival>& out) {
+    out.clear();
+    for (size_t i = 0; i < d_.size(); ++i) {
+        Drop& d = d_[i];
+        if (!d.pulled) continue;
+        float s = 0.0f;
+        for (int k = 0; k < 3; ++k) s += (target[k] - d.pull_from[k]) * (target[k] - d.pull_from[k]);
+        if (s > kPullLost * kPullLost) { let_fall(d.id); continue; }
+        d.pull_t += dt;
+        const float u = (std::min)(1.0f, d.pull_t / d.pull_s);
+        const float e = u * u;                                    // from rest, faster all the way
+        float c[3];
+        for (int k = 0; k < 3; ++k) c[k] = d.pull_from[k] + (target[k] - d.pull_from[k]) * e;
+        c[1] += tune_.pull_lift_m * 4.0f * u * (1.0f - u);        // up off the ground, and in
+        for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        set_middle(d, c);
+        // Smaller over the last of it, or a heap of logs swallows the body.
+        d.shrink = 1.0f - (1.0f - tune_.pull_shrink) * e;
+        if (u < 1.0f) continue;
+        Arrival a;
+        a.id = d.id;
+        a.item = d.item;
+        a.count = d.count;
+        a.by = d.by;
+        a.held = d.shape == Shape::Held;
+        out.push_back(a);
+    }
+}
+
+void Drops::let_fall(uint32_t id, const float* target, float body_r) {
+    for (Drop& d : d_) {
+        if (d.id != id || !d.pulled) continue;
+        d.pulled = false;
+        float vel[3] = {0, 0, 0};
+        const float spin[3] = {(hash01(d.id * 7u) - 0.5f) * 5.0f, 0.0f, (hash01(d.id * 7u + 2u) - 0.5f) * 5.0f};
+        if (target) {
+            // It is INSIDE the player: put down beside them, back the way it
+            // came, or the first way round from there with nothing in it.
+            const float out = body_r + extent_of(d) + 0.1f;
+            float bx = d.pull_from[0] - target[0], bz = d.pull_from[2] - target[2];
+            const float l = std::sqrt(bx * bx + bz * bz);
+            if (l > 1e-3f) { bx /= l; bz /= l; } else { bx = 1.0f; bz = 0.0f; }
+            float c[3] = {target[0], target[1], target[2]};
+            for (int k = 0; k < 8; ++k) {
+                static const float cs[8] = {1.0f, 0.7071f, 0.7071f, 0.0f, 0.0f, -0.7071f, -0.7071f, -1.0f};
+                static const float sn[8] = {0.0f, 0.7071f, -0.7071f, 1.0f, -1.0f, 0.7071f, -0.7071f, 0.0f};
+                const float x = bx * cs[k] - bz * sn[k], z = bx * sn[k] + bz * cs[k];
+                const float dir[3] = {x, 0.0f, z};
+                if (physics_ && physics_->static_sweep(target, dir, out, 0.15f) >= 0.0f) continue;
+                c[0] = target[0] + x * out;
+                c[2] = target[2] + z * out;
+                vel[0] = x * 0.8f;
+                vel[1] = 0.6f;
+                vel[2] = z * 0.8f;
+                break;
+            }
+            set_middle(d, c);
+        }
+        for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        come_loose(d, vel, spin);
+        if (!d.body) {                   // no physics: set down, as throw_out does
+            if (ground_) d.pos[1] = ground_(d.pos[0], d.pos[2], d.pos[1] + 1.0f);
+            add_body(d);
+        }
+        return;
+    }
+}
+
+void Drops::let_all_fall() {
+    for (size_t i = 0; i < d_.size(); ++i)
+        if (d_[i].pulled) let_fall(d_[i].id);
+}
+
+size_t Drops::pulling() const {
+    size_t n = 0;
+    for (const Drop& d : d_) if (d.pulled) ++n;
+    return n;
+}
+
 void Drops::update(float dt, double game_s) {
-    for (Drop& d : d_) d.pop = (std::min)(1.0f, d.pop + dt / kPopS);
+    for (Drop& d : d_) {
+        d.pop = (std::min)(1.0f, d.pop + dt / kPopS);
+        if (!d.pulled) d.shrink = (std::min)(1.0f, d.shrink + dt / 0.15f);   // let fall: its own size again
+    }
     // Thrown drops first: pose from physics, then whether they are in the
     // air, still, or done flying.
     if (physics_) {
@@ -1365,7 +1481,7 @@ void Drops::update(float dt, double game_s) {
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
-        if (!d.going && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at) d.going = true;
+        if (!d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at) d.going = true;
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
             if (d.fade <= 0.0f) {
@@ -1400,7 +1516,7 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
     bool found = false;
     float best = 1e30f;
     for (const Drop& d : d_) {
-        if (d.going || d.gib) continue;
+        if (d.going || d.gib || d.pulled) continue;
         // Its middle: the pose is on the ground and the heap is about a
         // quarter of its own length tall; a branch lies flat, a stick long.
         const bool br = d.shape == Shape::Branch;
@@ -1482,7 +1598,7 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
             {
                 const float t = d.pop;
                 const float e = 1.0f - (1.0f - t) * (1.0f - t);
-                g.scale = scale_for(d) * (0.8f + 0.2f * e + 0.09f * std::sin(3.14159265f * e));
+                g.scale = scale_for(d) * (0.8f + 0.2f * e + 0.09f * std::sin(3.14159265f * e)) * d.shrink;
             }
             for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
             const float* t = d.own_tint ? d.tint : tint_of(d.item);
@@ -1554,7 +1670,8 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         std::fwrite(&d.spawn_s, 8, 1, f);
         const uint8_t shape = uint8_t(d.shape);
         std::fwrite(&shape, 1, 1, f);
-        const uint8_t flags = uint8_t((d.flying ? 1u : 0u) | (d.lit ? 2u : 0u) | (d.stuck ? 4u : 0u));   // 2: a thrown torch, burning; 4: a spear, stuck in
+        // On its way into the bag, it is not in it: it loads falling.
+        const uint8_t flags = uint8_t((d.flying || d.pulled ? 1u : 0u) | (d.lit ? 2u : 0u) | (d.stuck ? 4u : 0u));   // 2: a thrown torch, burning; 4: a spear, stuck in
         std::fwrite(&flags, 1, 1, f);
         if (d.shape == Shape::Grave) {
             const uint32_t olen = uint32_t(d.owner.size());
