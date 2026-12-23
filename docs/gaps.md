@@ -3809,3 +3809,17 @@ threw nothing in 1 run of those 12.
   player through a doorway its drawn body could not fit.
 - **`--mimic-test` 5 is red at seed 0's v52 start**: one slope placement lies
   past the mimic's sight range. Green on seed 1; it is the ground there.
+
+## Tests red on seed 0's v52 start, and it is not the loading (2026-12-23)
+
+Run with the world fully loaded first (`load_world_for_test`) and without, the
+same checks fail, most with the same numbers:
+
+- **`--smoke-test`**: the plume does not reach open air above the ground.
+- **`--ship-test`**: her wake trims her 4.2 degrees (limit 4), and no slam hard
+  enough to photograph (0.74).
+- **`--fell-chain`**: its burst count.
+- `--build-test` (four), `--mimic-test` 5 and `--fell` phase 8 are logged above.
+
+The loading screen covers entering a game. F9 in a running session loads the
+world under the player with no screen.

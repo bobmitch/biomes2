@@ -1,0 +1,26 @@
+<rml>
+<!--
+  The loading screen (game/scripts/loading.lua): black from the moment a game
+  is entered until the world has streamed in round the player and they are
+  standing in it, then faded off by the engine.
+-->
+<head>
+	<title>Loading</title>
+	<link type="text/rcss" href="common.rcss"/>
+	<style>
+		body {
+			width: 100%;
+			height: 100%;
+			display: flex;
+			flex-direction: column;
+			justify-content: center;
+			align-items: center;
+			background-color: #000000;
+		}
+		#what { font-size: 24dp; letter-spacing: 4dp; color: #9aa3b0; }
+	</style>
+</head>
+<body>
+	<div id="what">Loading</div>
+</body>
+</rml>

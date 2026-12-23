@@ -240,7 +240,8 @@ name in the script, so a later tier's pick also counts.
 
 | visit | raised by | says |
 | --- | --- | --- |
-| `first_morning` | a character's first session in a world (a new event, `on_session_start(player, fresh)`) | read the stone by the spawn |
+| `first_morning` | a character's first session in a world (a new event, `on_session_start(player, fresh)`) | "an old friend of an old friend": find wood, build a shelter, stay warm, back when you're rested (until 2026-12-23: read the stone by the spawn) |
+| `rested` | `on_slept`, a character's first night in their bed, once `first_morning` is heard (2026-12-23) | where the satyrs leave their offerings; marks the shrine |
 | `after_satyr` | `on_creature_killed` for the satyr lord, to every player the Gift went to | make a pick from the horns at a workbench |
 | `hermit` | `on_item_received` for the first pick a player holds | an old man in the dark woods knows where the copper is; marks the hut |
 
@@ -475,3 +476,22 @@ Played through and working. Three things changed:
 - **He stands beside his fire, not in it**: the prefab's mark is 3.2 m from
   the fire (was 1.8 m off at an angle that his 3 m amble walked into the
   fire), and he ambles 1.2 m. `--guide-test` E asserts 2.5-4.5 m.
+
+## The shrine waits on a night's sleep (2026-12-23)
+
+The stone by the spawn marked the satyr shrine in the first minute, so the
+first day was spent following a mark. Now nothing at the spawn says where it
+is:
+
+- **The stone is a landmark**: no prompt, no pin (`oracle_tablet` in
+  sites.json). The `read` verb and `reveals` stay for later tiers' tablets.
+- **The first visit names nobody and marks nothing**: wood, a shelter, warmth,
+  and that he will be back. He does not say whose eagle he is.
+- **The first night slept** in a claimed bed raises `on_slept(player)`
+  (`sleep_now`), kept as `slept` in player_state; the `rested` visit follows
+  in the morning, once they are out under the sky, and hearing it marks the
+  nearest shrine. Slept before hearing the first visit: that one comes first,
+  then this. Someone who has held the shrine's trophy is not sent.
+- **A shrine found on foot is still pinned** at 100 m, as any site is.
+- Guard: `--guide-test` G3b, through `try_sleep` and `sleep_frame`;
+  `--boss-test` B that the stone does nothing.

@@ -126,6 +126,24 @@ public:
     // with `spin`. The same points the drop is drawn from, so what
     // collides is what is seen. Bouncier than a log and lightly damped:
     // a joint of meat flung out of a sheep should skip and tumble.
+    // A dynamic body of several convex HULLS, each of its own density: a
+    // thrown torch, whose thin haft and heavy head meet the ground apart and
+    // whose middle is up near the head. The densities say how the mass is
+    // spread; `mass` is what it comes to. `friction` is what it finds on the
+    // GROUND: the terrain's bodies carry Jolt's default (kTerrainFriction),
+    // and two frictions combine as the root of their product, so 0.8 asked
+    // of a body alone was 0.4 underfoot.
+    struct HullPart { std::vector<float> pts; float density = 600.0f; };
+    static constexpr float kTerrainFriction = 0.2f;
+    uint32_t add_compound(const std::vector<HullPart>& parts, const float pos[3], const float rot[4], float mass,
+                          const float vel[3], const float spin[3], float friction, float bounce);
+    // The same shape kept to be SWEPT, before there is a body: its middle from
+    // `from` at turn `rot` along dir for len metres; how far to the first
+    // static thing, -1 for none. `slot` from an earlier keep is made again.
+    int   keep_sweep_shape(const std::vector<HullPart>& parts, int slot);
+    float shape_sweep(int slot, const float from[3], const float rot[4], const float dir[3], float len) const;
+    // Where such a body's middle (its centre of mass) is; false if no hull holds.
+    static bool compound_middle(const std::vector<HullPart>& parts, float out[3]);
     uint32_t add_convex(const float* pts, unsigned n, const float pos[3], const float rot[4],
                         float mass, const float vel[3], const float spin[3]);
     // Rocks (layer 9): a static mesh shape built once per model, in the
@@ -251,6 +269,17 @@ public:
         float    point[3] = {0, 0, 0};   // where, in world metres
     };
     const std::vector<Touch>& touches() const { return touches_; }
+    // The same bodies, by what they were really IN CONTACT with over the last
+    // step: touches() says when a contact BEGAN, so a thing lying or sliding
+    // on the ground is in it once and never again. `on_ground`: something
+    // under it (an upward normal) that is terrain, not a trunk or a rock.
+    bool in_contact(uint32_t handle) const { return contact_now_.count(handle) != 0; }
+    bool on_ground(uint32_t handle) const {
+        const auto it = contact_now_.find(handle);
+        return it != contact_now_.end() && it->second;
+    }
+    // The contact listener's way in: `up` is the normal's share up, off h1 onto h2.
+    void note_contact_now(uint32_t h1, uint32_t h2, float up);
     // The contact listener's way in. Not for callers.
     bool watching_contacts() const { return watching_.load(std::memory_order_relaxed) != 0; }
     void note_contact(uint32_t h1, uint32_t h2, const float point[3]);
@@ -560,6 +589,7 @@ private:
     std::atomic<int>      watching_{0};   // read by every contact, on any thread
     mutable std::mutex    touch_mu_;      // Jolt calls back from its job threads
     std::vector<Touch>    touches_;
+    std::unordered_map<uint32_t, bool> contact_now_;   // watched body -> on the ground
     std::vector<uint32_t> touched_;   // loose props in contact last frame
     std::unordered_map<uint32_t, float> bump_cd_;   // handle -> seconds until it may be bumped again
     float     bump_transfer_ = 1.0f;

@@ -87,6 +87,7 @@ public:
     void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
                         const JPH::ContactManifold& m, JPH::ContactSettings&) override {
         if (!world_->watching_contacts()) return;
+        now(b1, b2, m);
         // A SPECULATIVE contact (negative depth) is Jolt looking ahead: the
         // surfaces have not met and the step may not even change a velocity.
         // A canopy that broke off a few centimetres short of the ground
@@ -97,7 +98,18 @@ public:
         world_->note_contact(b1.GetID().GetIndexAndSequenceNumber(),
                              b2.GetID().GetIndexAndSequenceNumber(), wp);
     }
+    void OnContactPersisted(const JPH::Body& b1, const JPH::Body& b2,
+                            const JPH::ContactManifold& m, JPH::ContactSettings&) override {
+        if (world_->watching_contacts()) now(b1, b2, m);
+    }
 private:
+    // In contact this step. A body at rest hovers within Jolt's slop, so a
+    // gap of a few millimetres is contact; more is only looking ahead.
+    void now(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold& m) {
+        if (m.mPenetrationDepth < -0.005f) return;
+        world_->note_contact_now(b1.GetID().GetIndexAndSequenceNumber(), b2.GetID().GetIndexAndSequenceNumber(),
+                                 m.mWorldSpaceNormal.GetY());
+    }
     PhysicsWorld* world_;
 };
 
@@ -121,6 +133,7 @@ struct PhysicsWorld::Impl {
     // The player and every creature collide with each other.
     JPH::CharacterVsCharacterCollisionSimple cvc;
     std::vector<JPH::RefConst<JPH::Shape>> prop_shapes;   // add_prop_mesh
+    std::vector<JPH::RefConst<JPH::Shape>> sweep_shapes;  // keep_sweep_shape
     std::unique_ptr<ContactRecorder> contacts;
     std::unordered_map<uint32_t, JPH::Ref<JPH::Ragdoll> > ragdolls;   // add_ragdoll
     uint32_t next_ragdoll = 1;
@@ -628,6 +641,86 @@ uint32_t PhysicsWorld::add_convex(const float* pts, unsigned n, const float pos[
     return h;
 }
 
+namespace {
+JPH::ShapeRefC compound_shape(const std::vector<PhysicsWorld::HullPart>& parts) {
+    JPH::StaticCompoundShapeSettings cs;
+    int n = 0;
+    for (const PhysicsWorld::HullPart& p : parts) {
+        if (p.pts.size() < 12) continue;
+        JPH::Array<JPH::Vec3> hull;
+        for (size_t i = 0; i + 2 < p.pts.size(); i += 3) hull.push_back(JPH::Vec3(p.pts[i], p.pts[i + 1], p.pts[i + 2]));
+        // A haft is 3 cm thick: its corners are rounded by millimetres.
+        JPH::ConvexHullShapeSettings hs(hull, 0.004f);
+        hs.mDensity = p.density;
+        const JPH::ShapeSettings::ShapeResult r = hs.Create();
+        if (r.HasError()) continue;
+        cs.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), r.Get());
+        ++n;
+    }
+    if (!n) return JPH::ShapeRefC();
+    const JPH::ShapeSettings::ShapeResult r = cs.Create();
+    return r.HasError() ? JPH::ShapeRefC() : r.Get();
+}
+}  // namespace
+
+int PhysicsWorld::keep_sweep_shape(const std::vector<HullPart>& parts, int slot) {
+    if (!impl_) return -1;
+    const JPH::ShapeRefC s = compound_shape(parts);
+    if (!s) return -1;
+    std::vector<JPH::RefConst<JPH::Shape>>& v = impl_->sweep_shapes;
+    if (slot < 0 || size_t(slot) >= v.size()) { v.push_back(s); return int(v.size()) - 1; }
+    v[size_t(slot)] = s;
+    return slot;
+}
+
+float PhysicsWorld::shape_sweep(int slot, const float from[3], const float rot[4], const float dir[3], float len) const {
+    if (!impl_ || slot < 0 || size_t(slot) >= impl_->sweep_shapes.size()) return -1.0f;
+    const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(
+        impl_->sweep_shapes[size_t(slot)], JPH::Vec3::sReplicate(1.0f),
+        JPH::RMat44::sRotationTranslation(JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
+                                          JPH::RVec3(from[0], from[1], from[2])),
+        JPH::Vec3(dir[0], dir[1], dir[2]) * len);
+    JPH::ShapeCastSettings ss;
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> col;
+    struct OnlyStatic : public JPH::BodyFilter {
+        bool ShouldCollideLocked(const JPH::Body& b) const override { return b.IsStatic(); }
+    } filter;
+    impl_->system.GetNarrowPhaseQuery().CastShape(cast, ss, JPH::RVec3(from[0], from[1], from[2]), col, {}, {}, filter);
+    return col.HadHit() ? col.mHit.mFraction * len : -1.0f;
+}
+
+bool PhysicsWorld::compound_middle(const std::vector<HullPart>& parts, float out[3]) {
+    const JPH::ShapeRefC s = compound_shape(parts);
+    if (!s) return false;
+    const JPH::Vec3 c = s->GetCenterOfMass();
+    out[0] = c.GetX(); out[1] = c.GetY(); out[2] = c.GetZ();
+    return true;
+}
+
+uint32_t PhysicsWorld::add_compound(const std::vector<HullPart>& parts, const float pos[3], const float rot[4],
+                                    float mass, const float vel[3], const float spin[3], float friction, float bounce) {
+    if (!impl_) return 0;
+    const JPH::ShapeRefC s = compound_shape(parts);
+    if (!s) return 0;
+    JPH::BodyCreationSettings bcs(s, JPH::RVec3(pos[0], pos[1], pos[2]),
+                                  JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
+                                  JPH::EMotionType::Dynamic, Layers::MOVING);
+    bcs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    bcs.mMassPropertiesOverride.mMass = mass > 0.05f ? mass : 0.05f;
+    bcs.mFriction = friction * friction / kTerrainFriction;
+    bcs.mRestitution = bounce;
+    bcs.mLinearDamping = bcs.mAngularDamping = 0.0f;
+    bcs.mMotionQuality = JPH::EMotionQuality::LinearCast;
+    bcs.mLinearVelocity = JPH::Vec3(vel[0], vel[1], vel[2]);
+    bcs.mAngularVelocity = JPH::Vec3(spin[0], spin[1], spin[2]);
+    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(bcs, JPH::EActivation::Activate);
+    if (id.IsInvalid()) return 0;
+    const uint32_t h = id.GetIndexAndSequenceNumber();
+    props_[h] = id;
+    ++dynamic_props_;
+    return h;
+}
+
 uint32_t PhysicsWorld::add_ragdoll(const RagdollPart* parts, int n, float density, const float vel[3]) {
     if (!impl_ || !parts || n < 1) return 0;
     JPH::Ref<JPH::RagdollSettings> rs = new JPH::RagdollSettings();
@@ -925,6 +1018,18 @@ void PhysicsWorld::note_contact(uint32_t h1, uint32_t h2, const float point[3]) 
         t.prop = props_.count(other) != 0;
         for (int k = 0; k < 3; ++k) t.point[k] = point[k];
         touches_.push_back(t);
+    }
+}
+
+void PhysicsWorld::note_contact_now(uint32_t h1, uint32_t h2, float up) {
+    std::lock_guard<std::mutex> lock(touch_mu_);
+    for (int side = 0; side < 2; ++side) {
+        const uint32_t me = side ? h2 : h1, other = side ? h1 : h2;
+        if (std::find(contact_watch_.begin(), contact_watch_.end(), me) == contact_watch_.end()) continue;
+        // The normal runs from h1 to h2, so what holds h2 up points up along it.
+        const bool ground = (side ? up : -up) > 0.5f && props_.count(other) == 0;
+        bool& g = contact_now_[me];
+        g = g || ground;
     }
 }
 
@@ -1267,9 +1372,10 @@ void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
     // The static bodies still need the broadphase kept current as chunks come
     // and go. A falling log is the one dynamic body; two collision steps at
     // the 50 ms clamp keep a toppling trunk from tunnelling a heightfield.
-    if (watching_.load(std::memory_order_relaxed) != 0 || !touches_.empty()) {
+    if (watching_.load(std::memory_order_relaxed) != 0 || !touches_.empty() || !contact_now_.empty()) {
         std::lock_guard<std::mutex> lock(touch_mu_);
         touches_.clear();
+        contact_now_.clear();
     }
     float_bodies(dt);
     impl_->system.Update(dt, dt > 0.02f ? 2 : 1, &impl_->temp, impl_->jobs.get());

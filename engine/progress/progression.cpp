@@ -680,6 +680,12 @@ void Progression::session_start(int player) {
     call(1, "on_session_start");
 }
 
+void Progression::slept(int player) {
+    if (!push_hook("on_slept")) return;
+    lua_pushinteger(L_, player);
+    call(1, "on_slept");
+}
+
 void Progression::guide_done(const std::string& id, int player) {
     if (!push_hook("on_guide_done")) return;
     lua_pushstring(L_, id.c_str());

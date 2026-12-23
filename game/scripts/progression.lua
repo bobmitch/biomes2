@@ -12,8 +12,9 @@
 -- Lord there; his death gives the Gift and the trophy to every player within
 -- the shrine's gift_radius_m, and -- the FIRST time in a world -- Zeus'
 -- bolt bores the breach through the ring at the point nearest the shrine.
--- The oracle tablet at the spawn marks the nearest shrine on the reader's
--- map. Every number is data: sites.meaning(kind) is that kind's whole row in
+-- Nothing at the spawn says where a shrine is: the eagle marks the nearest
+-- one the morning after the character's first night in a bed (on_slept).
+-- Every number is data: sites.meaning(kind) is that kind's whole row in
 -- game/data/sites.json (boss, gift, trophy, gift_radius_m, breach, reveals).
 
 local P = {}
@@ -32,7 +33,27 @@ end
 
 -- What a visit puts on the map when it is heard: a site kind, marked at the
 -- nearest of its kind to the player.
-local GUIDE_MARKS = {hermit = "hermit_hut"}
+local GUIDE_MARKS = {hermit = "hermit_hut", rested = "satyr_shrine"}
+
+-- THE SHRINE IS EARNED BY A NIGHT'S SLEEP. The first visit only says to
+-- build, keep warm and rest; where the satyrs leave their offerings is told
+-- by the second, the morning after this character first sleeps in this
+-- world -- so the first day is spent looking about rather than following a
+-- mark. Both must have happened, in either order: someone who sleeps before
+-- hearing the first visit hears that one first. Nobody who has already
+-- killed the shrine's boss is sent to it.
+local function ask_rested(player)
+  if not player_state.get(player, "slept") then return end
+  if not player_state.get(player, "guide.done.first_morning") then return end
+  local m = sites.meaning(GUIDE_MARKS.rested) or {}
+  if m.trophy and held(player, m.trophy) then return end
+  ask_guide(player, "rested")
+end
+
+function P.on_slept(player)
+  player_state.set(player, "slept", true)
+  ask_rested(player)
+end
 
 -- One word per key, so a key is `prefix.part.part`.
 local function bump(key)
@@ -115,8 +136,9 @@ function P.on_tablet_read(site, player)
   world_state.set(key, true)
   local meaning = sites.meaning(site.kind) or {}
   -- An oracle tablet (decision 7) marks the NEAREST site of the kind it
-  -- names that this player has not got on their map. The tier-1 tablet
-  -- stands at the spawn and names the satyr shrine.
+  -- names that this player has not got on their map. None does today: the
+  -- stone at the spawn named the satyr shrine until the eagle took that over
+  -- (on_slept); later tiers' tablets will.
   if meaning.reveals then
     local s = sites.reveal(meaning.reveals, {player = player, pick = "nearest", from = site})
     if s then
@@ -276,6 +298,7 @@ end
 function P.on_guide_done(id, player)
   player_state.set(player, "guide.pending." .. id, nil)
   player_state.set(player, "guide.done." .. id, true)
+  if id == "first_morning" then ask_rested(player) end
   local kind = GUIDE_MARKS[id]
   if kind then
     local at = player_pos(player)

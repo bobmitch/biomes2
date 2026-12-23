@@ -10,6 +10,7 @@
   "_note_visits": "Each visit progression.lua may ask for (guide.visit), the conversation it is (dialogue.json's), whether he may come in the dark (night), and how long after it is asked he comes at the earliest (delay_s). What a visit DOES when heard -- a mark on the map -- is the script's (on_guide_done).",
   "visits": {
     "first_morning": {"conversation": "eagle_first_morning", "night": false, "delay_s": 25.0},
+    "rested": {"conversation": "eagle_rested", "night": false, "delay_s": 5.0},
     "after_satyr": {"conversation": "eagle_after_satyr", "night": true, "delay_s": 8.0},
     "hermit": {"conversation": "eagle_hermit", "night": false, "delay_s": 6.0}
   },
