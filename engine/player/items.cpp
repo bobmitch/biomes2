@@ -185,6 +185,51 @@ void parse_held(const jsonlite::Value& v, const std::string& id, HeldShape& h) {
     }
 }
 
+// An item's `throw` block (docs/adr-027), a closed set of keys as `held` is.
+void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t) {
+    const std::string who = id + ": throw";
+    held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "stamina", "mass_kg",
+                       "float_kg_m3", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
+                       "auto_pickup", "damage_by_speed"});
+    t.has = true;
+    auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
+    if (v.has("speed_ms")) {
+        const jsonlite::Array& a = v.array("speed_ms");
+        if (a.size() != 2) throw std::runtime_error(who + ": speed_ms is [weakest, hardest]");
+        t.speed_min = float(a[0].num);
+        t.speed_max = float(a[1].num);
+    }
+    num("charge_s", t.charge_s);
+    num("loft_deg", t.loft_deg);
+    num("spin_rad_s", t.spin);
+    num("damage", t.damage);
+    num("stamina", t.stamina);
+    num("mass_kg", t.mass_kg);
+    num("float_kg_m3", t.float_kg_m3);
+    num("anim_s", t.anim_s);
+    num("quick", t.quick);
+    num("recover_s", t.recover_s);
+    if (v.has("auto_pickup")) t.auto_pickup = v.boolean("auto_pickup");
+    if (v.has("damage_by_speed")) t.damage_by_speed = v.boolean("damage_by_speed");
+    if (v.has("flight")) {
+        const std::string fl = v.string("flight");
+        if (fl != "tumble" && fl != "point") throw std::runtime_error(who + ": flight is tumble or point");
+        t.point = fl == "point";
+    }
+    if (v.has("arc")) t.arc = v.boolean("arc");
+    if (v.has("use_skill")) t.use_skill = v.string("use_skill");
+    if (v.has("anim")) t.anim = v.string("anim");
+    if (t.speed_min <= 0.0f || t.speed_max < t.speed_min || t.speed_max > 80.0f)
+        throw std::runtime_error(who + ": speed_ms is 0 < weakest <= hardest <= 80");
+    if (t.quick != 0.0f && (t.quick > 1.0f || t.quick * t.speed_max < t.speed_min))
+        throw std::runtime_error(who + ": quick is 0, or a share of the hardest speed no slower than the weakest");
+    if (t.recover_s < 0.0f) throw std::runtime_error(who + ": recover_s >= 0");
+    if (t.charge_s < 0.0f || t.loft_deg < 0.0f || t.loft_deg > 45.0f || t.damage < 0.0f || t.stamina < 0.0f)
+        throw std::runtime_error(who + ": charge_s, damage and stamina >= 0, loft_deg 0..45");
+    if (t.mass_kg < 0.05f || t.mass_kg > 50.0f || t.float_kg_m3 < 10.0f || t.float_kg_m3 > 20000.0f)
+        throw std::runtime_error(who + ": mass_kg 0.05..50, float_kg_m3 10..20000");
+}
+
 }  // namespace
 
 const char* held_head_name(int head) {
@@ -471,6 +516,13 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
             }
             if (e.has("held")) parse_held(e.at("held"), d.id, d.held);
+            if (e.has("throw")) {
+                // It flies and lies as its own held mesh, so it must have one,
+                // and be a thing the hand can hold.
+                if (d.kind != ItemKind::Tool || !d.held.has)
+                    throw std::runtime_error(d.id + ": only a tool with a `held` block can be thrown");
+                parse_throw(e.at("throw"), d.id, d.thrown);
+            }
             if (e.has("clue")) {
                 const jsonlite::Value& c = e.at("clue");
                 d.clue_kind = c.string("kind");

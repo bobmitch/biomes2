@@ -53,7 +53,7 @@ struct BuildGpu {
     // reason: one root SRV, one struct.
     float tint[3];
     // 0 built, 1 the ghost it may go, 2 the ghost it may not,
-    // 3 the chosen joint, 4 one of the target's other edges.
+    // 3 the chosen joint, 4 one of the target's other edges, 5 a throw's arc.
     float mode;
     // WHAT IT GIVES OFF, linear nits (ADR-010 decision 7, phase 6). The
     // probe volume lights the ROOM from this; the draw adds it here, so

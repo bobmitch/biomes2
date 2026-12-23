@@ -56,7 +56,7 @@
                  {"effect": "crit_chance", "from": 50, "start": 0.05, "end": 0.20, "name": "critical hits"},
                  {"effect": "crit_mult", "from": 50, "start": 2.0, "end": 2.0}]},
 
-    {"_note": "Weapon USES: the swing's stamina. `thrown` is trained by nothing until something is thrown, so it is hidden while it is at zero."},
+    {"_note": "Weapon USES: the swing's stamina. `thrown` is trained by a thrown item hitting a creature (items.json `throw`), and hidden while it is at zero."},
     {"id": "one_handed", "name": "One-handed", "group": "uses",
      "description": "Swinging a one-handed weapon costs less stamina.",
      "effects": [{"effect": "stamina_mult", "at0": 1.0, "at100": 0.6}]},

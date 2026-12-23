@@ -519,7 +519,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             g.tint[0] = r;
             g.tint[1] = r;
             g.tint[2] = r;
-            g.mode = ghost->mark_chosen[e] ? 3.0f : 4.0f;
+            g.mode = ghost->arc ? 5.0f : (ghost->mark_chosen[e] ? 3.0f : 4.0f);
             g.lm = -1.0f;
             for (int k = 0; k < 3; ++k) g.prev_pos[k] = g.pos[k];
             g.prev_rot[3] = 1.0f;

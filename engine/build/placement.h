@@ -114,6 +114,9 @@ struct Ghost {
     int   marks = 0;
     float mark_p[kMaxMarks][3] = {};
     bool  mark_chosen[kMaxMarks] = {};
+    // The marks are a THROW'S ARC (docs/adr-027), near white: it is read over
+    // torchlit grass, where the chosen joint's amber disappears.
+    bool  arc = false;
 };
 
 struct Aim {

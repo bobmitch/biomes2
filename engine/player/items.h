@@ -162,6 +162,37 @@ struct HeldShape {
     float hold_weight = 1.0f;
 };
 
+// THROWN (items.json `throw`, docs/adr-027): what an item does when it is
+// thrown from the hand rather than used. Any item in the hand may have one.
+// The numbers are the physics world's: its gravity is 22 m/s^2, so a speed
+// carries less than half as far here as it would on Earth.
+struct ThrowStats {
+    bool  has = false;
+    float speed_min = 7.0f, speed_max = 22.0f;   // m/s, by the charge
+    float charge_s = 0.9f;       // from the weakest throw to the hardest
+    float loft_deg = 12.0f;      // raised above the view line, so a level look still carries
+    float spin = 9.0f;           // end over end, rad/s
+    float damage = 1.0f;         // to the first creature it meets in the air
+    float stamina = 5.0f;
+    float mass_kg = 0.7f;
+    float float_kg_m3 = 600.0f;  // under 1000 it floats
+    // Whether the arc is drawn while aiming. Off for a weapon whose drop is
+    // the skill of it (a bow).
+    bool  arc = true;
+    // POINT first along its path, sticking in what it meets, instead of
+    // tumbling end over end (a spear; `flight`: "point").
+    bool  point = false;
+    // LEFT CLICK, without aiming, throws at this share of speed_max; 0: a click
+    // without aiming does whatever the tool does.
+    float quick = 0.0f;
+    float recover_s = 0.4f;      // before the next throw
+    bool  auto_pickup = false;   // taken back by coming near it, not only with E
+    bool  damage_by_speed = false;   // `damage` is at speed_max, in proportion to the speed it HITS at
+    std::string use_skill;       // trained by a hit, and its stamina (skills.json)
+    std::string anim = "Punch_Cross";
+    float anim_s = 0.0f;
+};
+
 struct ItemDef {
     std::string id;            // stable: saves and the forage table name items by it
     std::string name;
@@ -182,6 +213,7 @@ struct ItemDef {
     ToolStats tool;
     WearStats wear;
     HeldShape held;
+    ThrowStats thrown;
     std::vector<IconShape> icon;
     // A CLUE (ADR-016 decision 3): holding it reveals a site of `clue_kind`
     // on the map, picked by `clue_pick` -- "seeded" (by the world and this

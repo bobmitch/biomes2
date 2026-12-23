@@ -1,0 +1,90 @@
+# ADR-027: throwing what is in the hand
+
+2026-12-22. The torch (phase 1) and the spear (phase 2) are built, not yet
+played. The bow is decided here and not built.
+
+## The controls
+
+**Hold the right mouse button to aim, left click to throw, let go of the right
+button to put the arm down.** The strength builds over the item's `charge_s` and
+stays at full; the wheel sets it by hand from then on, because a strength that
+only climbs can be overshot and then only cancelled. Aiming, the player faces the
+view, cannot sprint, and the camera eases out over the right shoulder -- from
+straight behind, the arc runs up the player's own back and cannot be read.
+
+Right mouse was free for this: the hammer's menu and the jackhammer's fill are
+the only other things on it, and neither can be thrown.
+
+## Decisions
+
+1. **What a throw is worth is a row, not code** (items.json `throw`: speeds,
+   charge, loft, spin, damage, stamina, mass, density, `arc`, skill, clip). Any
+   tool with a `held` mesh can have one. A typo is refused.
+2. **A thing thrown is one more DROP** (`Drops::Shape::Held`), so physics,
+   floating, saving and E are the drop layer's. It is the player's own, and so
+   unlike loot: it never merges, never despawns, is never caught. **E takes it**
+   (and coming near it, for a row that says `auto_pickup`), and it goes back into the hand it left if
+   that is empty. With another of the same in the bag, that one comes to hand IN
+   THE SLOT THE FIRST WAS THROWN FROM, so the hotkey goes on working and the hotbar
+   marks it; fetched into an empty hand, a thing returns to that slot too.
+3. **The arc shown is the arc flown.** The body has no drag until it first
+   touches something, and the arc is stepped as physics steps it, ended by a ball
+   swept along it (a thin ray slid past slopes and trunks that half a metre of
+   tumbling torch clips: up to 4 m out).
+4. **The blow is spent on the flight it was thrown on**, once, at the first
+   creature. It goes through `strike_creature`, so it bleeds, is remembered, and
+   turns the creature on the thrower like any other. The torch does 1.
+5. **A burning torch carries its light** (`thrown_lights`): the torch's own 200
+   lm, flames and sparks, a shadow, out of the surface cache because it moves.
+   Water puts it out; picked up, it burns again.
+6. **What it lay on can go** -- dug, taken down, sailed away -- and it falls.
+
+## The spear (phase 2)
+
+- **Left click throws it at 75% of its hardest speed**, no aiming (`quick`);
+  right mouse aims it as the torch is aimed, up to all of it. **Its thrust moved
+  to MIDDLE click**, since one button cannot be both. The quick throw shows no
+  arc, so it is aimed at the point under the crosshair and not beside it by a
+  shoulder's width, a little high: level at about five metres, dropping after.
+- **It flies POINT FIRST and STICKS** (`flight`: `point`). In the air it has no
+  body: it goes along its exact path and its point is swept, from the head on
+  the first frame, so nothing at arm's length is passed through. It sticks in
+  whatever that meets, skids off anything met at under twelve degrees, and the
+  sea takes its way off it and floats it.
+- **Damage goes with the speed it HITS at** (`damage_by_speed`): 40 at the
+  hardest throw, 30 at the quick one, 15 at the weakest, times the spears skill;
+  thrown from a height it does more, to half as much again. A thrust does 24.
+- **Taken back by coming near** (`auto_pickup`): within a metre of the body, or
+  pick-up reach if that is further, into an empty hand. The torch has no such
+  key, on purpose: it is left lying to see by. E takes either.
+- **It cannot be lost up a tree**: stuck where its middle is over 2.6 m from the
+  ground, it works loose after three seconds. What it is stuck in going (dug,
+  felled, taken down) drops it too.
+- From a creature it falls to the ground; it does not stay in it. One that did
+  would leave with a fleeing sheep, and freeze and be saved with it.
+
+## What else this should carry
+
+- **The bow: the same aim, no arc** (`"arc": false`), because reading the drop is
+  the skill, as Valheim has it. The row and the aim carry over; four things do
+  not. Ammunition (what leaves the bag is not what is in the hand). Convergence:
+  with no arc the crosshair must mean something, so an arrow leaves the bow aimed
+  at the point under it. A draw that shows: a pose, and a crosshair that closes,
+  since the arc is what shows the strength now. And letting go of ONE button to
+  loose, rather than a click, is worth trying in play. Arrows are also many and
+  small: they should be simulated as rays, not bodies, and become drops only
+  where they land.
+- **Later rows with no new code**: a stone (a lure or a cheap ranged blow), a
+  firepot once something can burn.
+- **Creatures and a thrown thing**: it makes no noise they hear and they do not
+  mind the flame. A torch as a lure, or as a thing beasts keep away from, is the
+  most promising idea here and belongs to the perception layer (ADR-007).
+
+## The guard
+
+`--throw-test` (`build/throw_test.txt`, exit code = failures; stills
+`throw_arc.bmp`, `throw_torch.bmp`, `throw_close.bmp`). Twelve throws at three
+strengths land within 0.74 m of the arc's end. **A contact is not reported when it
+begins as a speculative one**, so a fast glancing bounce went unseen and the thing
+flew on armed to its second: a thrown thing's knock is read from its velocity too
+(`Drops::update`).

@@ -25,6 +25,7 @@
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 
@@ -149,7 +150,7 @@ bool PhysicsWorld::init(std::string& error) {
     // room for what B6 and B7 add.
     impl_->system.Init(4096, 0, 8192, 2048,
                        impl_->bp_layers, impl_->obj_vs_bp, impl_->obj_pair);
-    impl_->system.SetGravity(JPH::Vec3(0.0f, -22.0f, 0.0f));
+    impl_->system.SetGravity(JPH::Vec3(0.0f, -kGravity, 0.0f));
     impl_->contacts.reset(new ContactRecorder(this));
     impl_->system.SetContactListener(impl_->contacts.get());
 
@@ -1063,6 +1064,36 @@ float PhysicsWorld::static_ray(const float from[3], const float dir[3], float le
     if (nn.Dot(JPH::Vec3(dir[0], dir[1], dir[2])) > 0.0f) nn = -nn;
     n[0] = nn.GetX(); n[1] = nn.GetY(); n[2] = nn.GetZ();
     return col.mHit.mFraction * len;
+}
+
+float PhysicsWorld::point_ray(const float a[3], const float b[3], float n[3]) const {
+    n[0] = n[1] = n[2] = 0.0f;
+    float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (l < 1e-5f) return -1.0f;
+    for (float& x : d) x /= l;
+    int prop = 0;
+    const float any = probe_ray(a, d, l, prop);
+    const float fixed = static_ray(a, d, l, n);
+    if (fixed >= 0.0f && (any < 0.0f || fixed <= any + 1e-3f)) return fixed;
+    n[0] = n[1] = n[2] = 0.0f;
+    return any;
+}
+
+float PhysicsWorld::static_sweep(const float from[3], const float dir[3], float len, float r) const {
+    if (!impl_) return -1.0f;
+    JPH::SphereShape ball(r);
+    ball.SetEmbedded();
+    const JPH::RShapeCast cast(&ball, JPH::Vec3::sReplicate(1.0f),
+                               JPH::RMat44::sTranslation(JPH::RVec3(from[0], from[1], from[2])),
+                               JPH::Vec3(dir[0], dir[1], dir[2]) * len);
+    JPH::ShapeCastSettings ss;
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> col;
+    struct OnlyStatic : public JPH::BodyFilter {
+        bool ShouldCollideLocked(const JPH::Body& b) const override { return b.IsStatic(); }
+    } filter;
+    impl_->system.GetNarrowPhaseQuery().CastShape(cast, ss, JPH::RVec3(from[0], from[1], from[2]), col, {}, {}, filter);
+    return col.HadHit() ? col.mHit.mFraction * len : -1.0f;
 }
 
 void PhysicsWorld::character_contacts(int& total, int& props) const {
