@@ -11,9 +11,16 @@ void body_capsule(Size s, float& radius, float& height) {
     switch (s) {
         case Size::Small: radius = 0.3f; height = 0.8f; break;
         case Size::Large: radius = 0.6f; height = 2.4f; break;
+        case Size::Giant: radius = 0.7f; height = 5.1f; break;
         case Size::Human:
         default: radius = 0.4f; height = 1.8f; break;
     }
+}
+
+float strike_height(Size s) {
+    float r = 0.4f, h = 1.8f;
+    body_capsule(s, r, h);
+    return s == Size::Giant ? 1.2f : h * 0.5f;
 }
 
 int creature_hit_shapes(const CreatureKind& K, const Mob& m, float scale, const QuadAnimator* pose,
@@ -91,10 +98,9 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                     if (o.id == s.target) { v = &o; break; }
                 float vd = -1.0f;
                 if (v && v->kind >= 0 && size_t(v->kind) < table_->kinds.size()) {
-                    float ar = 0.4f, ah = 1.8f, vr = 0.4f, vh = 1.8f;
-                    body_capsule(K.size, ar, ah);
+                    float vr = 0.4f, vh = 1.8f;
                     body_capsule(table_->kinds[size_t(v->kind)].size, vr, vh);
-                    const float to[3] = {v->pos[0] - m.pos[0], (v->pos[1] + vh * 0.5f) - (m.pos[1] + ah * 0.5f),
+                    const float to[3] = {v->pos[0] - m.pos[0], (v->pos[1] + vh * 0.5f) - (m.pos[1] + strike_height(K.size)),
                                          v->pos[2] - m.pos[2]};
                     const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
                     const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
@@ -108,9 +114,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                     if (hit) vd = d;
                 }
                 if (build_) {
-                    float br2 = 0.4f, bh2 = 1.8f;
-                    body_capsule(K.size, br2, bh2);
-                    const float from[3] = {m.pos[0], m.pos[1] + bh2 * 0.5f, m.pos[2]};
+                    const float from[3] = {m.pos[0], m.pos[1] + strike_height(K.size), m.pos[2]};
                     const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                     if (build_(from, dir, K.attack.reach_m, dmg, vd)) {
                         ++landed_;
@@ -132,11 +136,9 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 continue;
             }
             if (p.present) {
-                // Chest to chest: its own is half its body's height.
-                float br = 0.4f, bh = 1.8f;
-                body_capsule(K.size, br, bh);
+                // Chest to chest (strike_height).
                 const float to[3] = {p.feet[0] - m.pos[0],
-                                     (p.feet[1] + p.chest) - (m.pos[1] + bh * 0.5f),
+                                     (p.feet[1] + p.chest) - (m.pos[1] + strike_height(K.size)),
                                      p.feet[2] - m.pos[2]};
                 const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
                 const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
@@ -152,9 +154,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
             // piece nearer than they are takes the blow instead -- one
             // swing, one target, which is the axe's rule turned round.
             if (build_) {
-                float br2 = 0.4f, bh2 = 1.8f;
-                body_capsule(K.size, br2, bh2);
-                const float from[3] = {m.pos[0], m.pos[1] + bh2 * 0.5f, m.pos[2]};
+                const float from[3] = {m.pos[0], m.pos[1] + strike_height(K.size), m.pos[2]};
                 const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                 if (build_(from, dir, K.attack.reach_m, dmg,
                            lands ? player_d : -1.0f)) {

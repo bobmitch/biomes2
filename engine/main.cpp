@@ -5017,6 +5017,7 @@ void publish_creatures(float dt, const float from[3]) {
                 // A starred one is drawn a little bigger (ADR-017 decision 1);
                 // its physics capsule is still the size class's.
                 it->second.set_scale(g_anim.scale() * K.scale * g_creature_table.level(m.stars).scale);
+                it->second.set_tempo(K.tempo);
                 in.dt += float(m.id % 97u) * 0.031f;
             }
             it->second.update(in);
@@ -5094,7 +5095,13 @@ void publish_creatures(float dt, const float from[3]) {
     }
     for (const uint32_t id : g_combat.take_started()) {
         const auto a = g_mob_anim.find(id);
-        if (a != g_mob_anim.end()) a->second.trigger_action();
+        if (a != g_mob_anim.end()) {
+            // A slow body plays the clip's FIRST strike alone: at half time
+            // the second it holds would be a whole swing that hits nothing.
+            const engine::mobs::Mob* m = g_creatures.find_live(id);
+            const bool slow = m && g_creature_table.kinds[size_t(m->kind)].tempo < 1.0f;
+            a->second.trigger_action(nullptr, slow ? 0.78f : 0.0f);
+        }
         const auto q = g_mob_quad.find(id);
         if (q != g_mob_quad.end()) {
             const engine::mobs::Mob* m = g_creatures.find_live(id);
@@ -9033,6 +9040,8 @@ void register_tunables() {
     toggle("light_shadows", G, "Torch and fire shadows", [&] { return R.light_shadows(); },
            [&](bool b) { R.set_light_shadows(b); });
     toggle("ao", G, "Ambient occlusion", [&] { return R.ao(); }, [&](bool b) { R.set_ao(b); });
+    range("ao_strength", G, "Ambient occlusion strength", 0.25f, 4.0f, 0.05f, "x",
+          [&] { return R.ao_strength(); }, [&](float v) { R.set_ao_strength(v); });
     toggle("contact", G, "Contact shadows", [&] { return R.contact(); }, [&](bool b) { R.set_contact(b); });
     toggle("taa", G, "Temporal anti-aliasing", [&] { return R.taa(); }, [&](bool b) { R.set_taa(b); });
     toggle("pom", G, "Parallax occlusion", [&] { return R.pom(); }, [&](bool b) { R.set_pom(b); });
@@ -15339,7 +15348,21 @@ int run_wildlife_test() {
         g_combat.clear();
         corpses_clear();
         float a[3];
-        const bool ok = spot(9.0f, 0.9f, a);
+        // The LEVELLEST way out of sixteen, along the throw: a body thrown
+        // uphill rolls back past where it fell, and which way is uphill is the
+        // seed's business (v52's start put the old fixed bearing on a slope).
+        bool ok = false;
+        float best = 1.0e9f;
+        for (int k = 0; k < 16; ++k) {
+            float c[3];
+            if (!spot(9.0f, 0.9f + float(k) * 0.39269908f, c)) continue;
+            const float vx = (c[0] - player[0]) / 9.0f, vz = (c[2] - player[2]) / 9.0f;
+            const float rise = (wg.height(c[0] + vx * 3.0f, c[2] + vz * 3.0f) -
+                                wg.height(c[0] - vx * 3.0f, c[2] - vz * 3.0f)) / 6.0f;
+            if (k == 0) std::fprintf(f, "      the ground along the throw rises %.2f on the first bearing\n", rise);
+            if (std::fabs(rise) < best) { best = std::fabs(rise); std::memcpy(a, c, sizeof a); ok = true; }
+        }
+        std::fprintf(f, "      ... and %.2f on the levellest, taken\n", best);
         check(ok, "W12 a spot 9 m out");
         const int kinds[3] = {sheep, mouf, mimic};
         const char* names[3] = {"amalthea", "goat", "mimic"};
@@ -16118,6 +16141,168 @@ int run_wildlife_test() {
             crouch = false;
         }
         C.clear();
+        g_surv.new_game(12.0f);
+    }
+
+    // ---- W16. the cyclops: three times the size, half the time ----------------
+    // Fast enough to be a threat and slow enough to run from: it sees the
+    // player, comes up and lands a blow; its walk takes half the mimic's
+    // steps; its body is struck where it is drawn; and it dies and falls.
+    std::fprintf(f, "\nW16. the cyclops\n");
+    {
+        C.clear();
+        g_combat.clear();
+        corpses_clear();
+        g_surv.new_game(12.0f);
+        const int cyc = T.find("cyclops");
+        check(cyc >= 0, "W16 creatures.json has a cyclops");
+        float at[3];
+        const bool ok = cyc >= 0 && spot(14.0f, 0.4f, at);
+        check(ok, "W16 a clear spot 14 m out");
+        if (ok) {
+            const engine::mobs::CreatureKind& K = T.kinds[size_t(cyc)];
+            const engine::mobs::CreatureKind& MK = T.kinds[size_t(mimic)];
+            bool forest = false;
+            for (const engine::mobs::SpawnRule& r : T.spawns) forest = forest || (r.kind == cyc && r.biome_name == "forest");
+            check(forest && K.scale == 3.0f * MK.scale, "W16 it spawns in the forest, at three times the mimic's size");
+            // Steps a second, each at its own walk, on the shipping clips.
+            auto cadence = [&](const engine::mobs::CreatureKind& k) {
+                engine::CharacterAnimator A;
+                A.bind(&g_renderer.character().model(), g_anim.clips() ? &g_anim_lib : nullptr);
+                A.set_scale(g_anim.scale() * k.scale);
+                A.set_tempo(k.tempo);
+                engine::LocomotionInput in;
+                in.dt = 1.0f / 60.0f;
+                in.speed = k.walk_speed;
+                in.grounded = true;
+                float total = 0.0f, last = A.phase();
+                for (int i = 0; i < 600; ++i) {
+                    A.update(in);
+                    float d = A.phase() - last;
+                    if (d < 0.0f) d += 1.0f;
+                    total += d;
+                    last = A.phase();
+                }
+                return 2.0f * total / 10.0f;
+            };
+            const float cm = cadence(MK), cc = cadence(K);
+            std::snprintf(buf, sizeof buf, "W16 its walk takes %.2f steps a second against the mimic's %.2f (%.2fx; half is "
+                          "the lumber), its swings play at %.2fx", cc, cm, cc / cm, K.tempo);
+            check(cc / cm > 0.45f && cc / cm < 0.55f && K.tempo == 0.5f, buf);
+            const uint32_t id = C.spawn_at(cyc, at, facing(at, player), noon, 0);
+            present = true;
+            speed = 5.0f;
+            const float hp0 = g_surv.health();
+            const float took = run(20.0f, [&] { return g_surv.health() < hp0 - 1.0f; });
+            const Mob* m = C.find_live(id);
+            std::snprintf(buf, sizeof buf, "W16 it saw the player, came the 14 m and landed a blow in %.1f s: health %.0f -> "
+                          "%.0f, from %.1f m", took, hp0, g_surv.health(), m ? flat_dist(m->pos, player) : -1.0f);
+            check(m && g_surv.health() < hp0 - 1.0f && flat_dist(m->pos, player) > 2.0f, buf);
+            check(K.run_speed < 5.0f, "W16 a jog (5 m/s) outruns it");
+            if (m) {
+                // Where it is struck: a blow aimed at its chest, 3.4 m up.
+                engine::QuadHitCapsule c[3];
+                engine::mobs::creature_hit_shapes(K, *m, K.scale, nullptr, c);
+                const float tall = g_anim.scale() * 1.84f * K.scale;
+                std::snprintf(buf, sizeof buf, "W16 its body for blows is %.1f m tall, drawn %.1f", c[0].b[1] + c[0].r - m->pos[1], tall);
+                check(std::fabs(c[0].b[1] + c[0].r - m->pos[1] - tall) < 0.3f, buf);
+                // A still of the two of them, from the side.
+                present = false;
+                run(0.4f, nullptr);
+                m = C.find_live(id);
+                if (m) {
+                    const float mx = 0.5f * (m->pos[0] + player[0]), mz = 0.5f * (m->pos[2] + player[2]);
+                    const float a = facing(player, m->pos) + 1.2f;
+                    g_camera.x = mx + std::sin(a) * 9.0f;
+                    g_camera.z = mz + std::cos(a) * 9.0f;
+                    g_camera.y = (std::max)(m->pos[1], g_renderer.ground_below(g_camera.x, g_camera.z, m->pos[1] + 12.0f)) + 2.2f;
+                    g_camera.yaw = std::atan2(mx - g_camera.x, mz - g_camera.z);
+                    g_camera.pitch = 0.02f;
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                    std::string e2;
+                    check(g_renderer.capture(v, "build/cyclops.bmp", e2), "W16 build/cyclops.bmp " + e2);
+                    const float hit[3] = {m->pos[0], m->pos[1] + 2.0f, m->pos[2]};
+                    const float dx = m->pos[0] - player[0], dz = m->pos[2] - player[2];
+                    const float dl = (std::max)(0.01f, std::sqrt(dx * dx + dz * dz));
+                    LastBlow lb = {{hit[0], hit[1], hit[2]}, {dx / dl, 0.0f, dz / dl}, wall_s()};
+                    g_last_blow[id] = lb;
+                    const float gy = m->pos[1];
+                    creature_died(id);
+                    float low = 1e9f, mass = g_corpses.empty() ? 0.0f : g_corpses[0].mass, top = 0.0f;
+                    bool burst = false;
+                    for (int i = 0; i < 60 * 20 && !burst; ++i) {
+                        g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                        step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                        tsim += 1.0f / 60.0f;
+                        drops_frame(1.0f / 60.0f);
+                        if (g_corpses.empty()) { burst = true; break; }
+                        if (g_corpses[0].rest_t >= 0.0f) low = (std::min)(low, g_corpses[0].rest_low);
+                        top = (std::max)(top, g_corpses[0].centre[1] - gy);
+                    }
+                    int hides = 0;
+                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                        if (d.item == "wool" || d.item == "raw_mutton") hides += d.count;
+                    std::snprintf(buf, sizeof buf, "W16 killed, it falls (%.0f kg), comes to rest above the ground (lowest part "
+                                  "%.2f m), bursts and leaves %d things", mass, low, hides);
+                    check(burst && mass > 200.0f && low > -0.15f && low < 5.0f && hides >= 2, buf);
+                }
+            }
+        }
+        // It SPAWNS: a day in the nearest wood, its trees streamed in, by its
+        // own rule and nothing else's word for it.
+        C.clear();
+        g_combat.clear();
+        const int fb = cyc >= 0 ? T.kinds[size_t(cyc)].home : -1;
+        float wood[3] = {0, 0, 0};
+        bool found = false;
+        for (float r = 100.0f; r < 4000.0f && !found; r += 50.0f)
+            for (int k = 0; k < 32 && !found; ++k) {
+                const float a = float(k) * 0.19634954f;
+                const float x = player[0] + std::cos(a) * r, z = player[2] + std::sin(a) * r;
+                bool all = fb >= 0;
+                for (int q = 0; q < 9 && all; ++q) {
+                    const float qx = x + float(q % 3 - 1) * 70.0f, qz = z + float(q / 3 - 1) * 70.0f;
+                    all = wg.height(qx, qz) > 2.0f && biome_weight_at(qx, qz, fb) > 0.7f;
+                }
+                if (all) { wood[0] = x; wood[1] = wg.height(x, z); wood[2] = z; found = true; }
+            }
+        check(found, "W16 a wood 140 m across within 4 km");
+        if (found) {
+            g_camera.x = wood[0]; g_camera.y = wood[1] + 1.6f; g_camera.z = wood[2];
+            for (int i = 0; i < 60 || (i < 600 && !g_renderer.tree_field().settled()); ++i) {
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                g_renderer.render(v);
+                Sleep(1);
+            }
+            const engine::mobs::SpawnEnv env = creature_env(g_camera, g_res_w / g_res_h);
+            std::unordered_map<uint32_t, bool> known;
+            int n = 0, most = 0, bad = 0;
+            double now = 6.0 * 3600.0, first = -1.0;
+            for (int step = 0; step < 24 * 60; ++step) {
+                now += 60.0;
+                C.update(now, wood, env);
+                int live = 0;
+                for (const Mob& m : C.live()) {
+                    if (m.kind != cyc) continue;
+                    ++live;
+                    if (known.count(m.id)) continue;
+                    known[m.id] = true;
+                    ++n;
+                    if (first < 0.0) first = now - 6.0 * 3600.0;
+                    if (flat_dist(m.pos, wood) < 45.0f || trees_within(m.pos[0], m.pos[2], 2.5f) ||
+                        biome_weight_at(m.pos[0], m.pos[2], fb) < 0.6f) ++bad;
+                }
+                most = (std::max)(most, live);
+            }
+            std::snprintf(buf, sizeof buf, "W16 a day in the wood at (%.0f, %.0f), %.0f m from here: %d spawned, the first after "
+                          "%.1f game hours, %d at once (cap 1), %d on ground its rule refuses", wood[0], wood[2],
+                          flat_dist(wood, player), n, first / 3600.0, most, bad);
+            check(n >= 1 && most == 1 && bad == 0, buf);
+        }
+        C.clear();
+        corpses_clear();
         g_surv.new_game(12.0f);
     }
 
@@ -21212,9 +21397,12 @@ int run_boss_test() {
     const int gift = g_items.find("naiads_breath"), trophy = g_items.find("satyr_horns");
     auto held = [&](int it) { return it >= 0 && g_surv.held(g_items[it].id); };
     auto kill_from = [&](uint32_t id, float stand_m, int& swings) -> bool {
-        // The player's own blow (swing_at_creature), from stand_m off along
-        // x, with a tool long enough to reach: what is tested is who is
-        // NEAR when he dies, not the axe's reach.
+        // The player's own blow (swing_at_creature), from stand_m off on the
+        // first of sixteen bearings with a clear line to him -- the shrine
+        // stands wherever this seed put it, and along +x alone v52's stood
+        // behind a rise -- with a tool long enough to reach: what is tested
+        // is who is NEAR when he dies, not the axe's reach.
+        int bearing = 0;
         engine::player::ToolStats t;
         t.damage = 40.0f;
         t.reach_m = stand_m + 6.0f;
@@ -21222,13 +21410,20 @@ int run_boss_test() {
         for (int k = 0; k < 200; ++k) {
             const engine::mobs::Mob* m = g_creatures.find_live(id);
             if (!m) return true;
-            stand_at(m->pos[0] + stand_m, m->pos[2]);
+            const float ang = float(bearing) * 0.39269908f;
+            stand_at(m->pos[0] + stand_m * std::cos(ang), m->pos[2] + stand_m * std::sin(ang));
             const float eye[3] = {g_feet[0], g_feet[1] + 1.5f, g_feet[2]};
             const float tgt[3] = {m->pos[0], m->pos[1] + 1.2f, m->pos[2]};
             float d[3] = {tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]};
             const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             for (float& c : d) c /= l;
-            if (!swing_at_creature(eye, d, t)) return false;
+            if (!swing_at_creature(eye, d, t)) {
+                if (++bearing >= 16) {
+                    std::fprintf(f, "      no clear line to him from %.0f m on any of 16 bearings\n", stand_m);
+                    return false;
+                }
+                continue;
+            }
             ++swings;
         }
         return g_creatures.find_live(id) == nullptr;
@@ -25302,6 +25497,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (c2.find("--no-far-shadow") != std::string::npos) g_renderer.set_far_shadow(false);
         if (c2.find("--no-pom") != std::string::npos) g_renderer.set_pom(false);
         {
+            const size_t as = c2.find("--ao-strength ");   // ambient occlusion's strength; 1 as computed
+            if (as != std::string::npos) g_renderer.set_ao_strength(float(std::atof(c2.c_str() + as + 14)));
             const size_t pd = c2.find("--pom-depth ");   // the parallax depth multiplier
             if (pd != std::string::npos) g_renderer.set_pom_depth(float(std::atof(c2.c_str() + pd + 12)));
         }
@@ -25751,6 +25948,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (f == 72)
                         for (const auto& sa : still_actions) {
                             const auto q = g_mob_quad.find(sa.first);
+                            const auto h = g_mob_anim.find(sa.first);
+                            if (h != g_mob_anim.end() && sa.second == 3) h->second.trigger_action(nullptr, 0.78f);
                             if (q != g_mob_quad.end()) {
                                 if (sa.second == 3) q->second.trigger_action(0.6f);
                                 else q->second.die();
@@ -41449,6 +41648,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // --- the STRAIT: from the spawn, along every 5 degrees, the first
         // water and the land beyond it. The shortest crossing of 150-650 m
         // with deep water through its middle and land behind both shores.
+        // How far out from shore point `a`, heading `u`, a raft first floats:
+        // 0.9 m of water over the REAL ground under its middle and corners.
+        auto launch_r = [&](const float* a, const float* u) {
+            for (float r = 2.0f; r < 80.0f; r += 0.5f) {
+                const float x = a[0] + u[0] * r, z = a[1] + u[1] * r;
+                const float pts[5][2] = {{0, 0}, {-1.1f, -1.6f}, {1.1f, -1.6f}, {-1.1f, 1.6f}, {1.1f, 1.6f}};
+                bool ok = true;
+                for (const auto& q : pts)
+                    if (g_renderer.ground_below(x + q[0] * u[1] + q[1] * u[0], z - q[0] * u[0] + q[1] * u[1], sea + 2.0f) >
+                        sea - 0.9f) ok = false;
+                if (ok) return r;
+            }
+            return 80.0f;
+        };
         struct Strait { float a[2], b[2], u[2], len; bool ok; };
         Strait best = {};
         best.len = 1e30f;
@@ -41498,6 +41711,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                              double(len), int(deep), int(land));
             if (!deep || len < 150.0f || len > 650.0f) continue;
             if (!land || len >= best.len) continue;
+            // ... and floating a raft within 9 m of its near shore: the
+            // bench stands 4 m behind it with a reach of 20 m, and a long
+            // shoal (38 m on v52's nearest strait) is no place to launch.
+            if (launch_r(a, u) > 9.0f) continue;
             best = Strait{{a[0], a[1]}, {b[0], b[1]}, {u[0], u[1]}, len, true};
         }
         std::snprintf(buf, sizeof buf, "a strait near the spawn: %.0f m of water from (%.0f, %.0f) to (%.0f, %.0f), heading (%.2f, %.2f)",
@@ -41512,15 +41729,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // Where the raft is launched: the first point out from the shore with
         // 0.9 m of water under its middle and four corners.
         float P[3] = {best.a[0], sea, best.a[1]};
-        for (float r = 2.0f; r < 80.0f; r += 0.5f) {
-            const float x = best.a[0] + U[0] * r, z = best.a[1] + U[1] * r;
-            bool ok = true;
-            const float cy = std::cos(yaw_m), sy = std::sin(yaw_m);
-            const float pts[5][2] = {{0, 0}, {-1.1f, -1.6f}, {1.1f, -1.6f}, {-1.1f, 1.6f}, {1.1f, 1.6f}};
-            for (const auto& q : pts)
-                if (g_renderer.ground_below(x + q[0] * cy + q[1] * sy, z - q[0] * sy + q[1] * cy, sea + 2.0f) > sea - 0.9f) ok = false;
-            if (ok) { P[0] = x; P[2] = z; break; }
-        }
+        if (const float r = launch_r(best.a, U); r < 80.0f) { P[0] = best.a[0] + U[0] * r; P[2] = best.a[1] + U[1] * r; }
         const float off_shore = std::sqrt((P[0] - best.a[0]) * (P[0] - best.a[0]) + (P[2] - best.a[1]) * (P[2] - best.a[1]));
         std::fprintf(f, "   the launch: (%.1f, %.1f), %.1f m off the shore, 0.9 m of water under it\n", P[0], P[2], off_shore);
 
@@ -41920,6 +42129,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             const engine::build::Raft* r = g_rafts.find(raft_id);
             check(r != nullptr, "the launched raft is still there");
+            if (!r) return finish();   // everything below is aboard it
             if (r) {
                 // Wading at its stern, looking at it.
                 put_player(r->pos[0] - fw[0] * 2.4f, r->pos[2] - fw[1] * 2.4f);
@@ -42556,8 +42766,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 while (!bottomed() && t - t0 < 40.0) step(false, -1.0f);
                 d.down = t - t0;
                 d.reached = bottomed();
-                const float y0 = g_feet[1];
+                float y0 = g_feet[1];
                 t0 = t;
+                // Half a second for the last stroke's way to come off (it
+                // carries a diver ~15 cm): what is asked is whether one with
+                // no input HOLDS, not how it stops.
+                while (t - t0 < 0.5) step(false, 0.0f);
+                y0 = g_feet[1];
                 while (t - t0 < hold || (until_out && S.breath() > 0.0f && t - t0 < 200.0)) {
                     step(false, 0.0f);
                     if (d.out_after < 0.0 && S.breath() <= 0.0f) d.out_after = t - t0;

@@ -451,6 +451,33 @@ WG_FN float layer1_danger(float x, float z, float r, float w, float freq, int oc
     return wg_saturate(t * t + wobble);
 }
 
+// v52: the CENTRE's own share of the wobble, added to an outward danger field
+// (invert 0) so that pockets and bands of the next rings reach the calm middle.
+// The radial term is near 0 there and the wobble's typical swing is 0.15
+// against the 0.24 the third ring's biomes start at, so without this nothing
+// but the calmest two or three is ever placed within 2 km of the start.
+//
+// Two parts, both gone by (r / r_land)^2 = fade, so the outer rings keep
+// their order -- the same noise everywhere mixes those instead:
+//  - `boost` more of layer1_danger's OWN noise: its pockets, deeper;
+//  - `band`, raised along the lines where a second noise crosses zero, which
+//    are long and winding: strips a route has to cross or go round. `bw` is
+//    that noise's value at a strip's edge.
+// Unsaturated: layer1_danger's caller adds it inside the saturate.
+WG_FN float layer1_centre(float x, float z, float r, float boost, float freq, int octaves, uint seed,
+                          float band, float band_freq, float bw, float fade, float r_land) {
+    const float t = r / r_land;
+    const float keep = 1.0f - wg_smoothstep(0.0f, fade, t * t);
+    if (keep <= 0.0f) return 0.0f;
+    float d = 0.0f;
+    if (boost != 0.0f) d = boost * fbm(x * freq, z * freq, octaves, 2.0f, 0.5f, seed);
+    if (band != 0.0f) {
+        const float n = fbm(x * band_freq, z * band_freq, 2, 2.0f, 0.5f, seed + 991u);
+        d = d + band * (1.0f - wg_smoothstep(0.0f, bw, abs(n)));
+    }
+    return d * keep;
+}
+
 // --- ADR-015 decision 3: the wall ------------------------------------------
 //
 // One closed ring at r_wall, over land and sea alike. It is written as a lift

@@ -226,6 +226,9 @@ int apply_param_spec(WorldParams& p, const char* spec) {
         else if (k == "danger_w") p.danger_w = v;
         else if (k == "caves") p.placed_caves = v != 0.0f;
         else if (k == "danger_feat") p.danger_freq = 1.0f / size;
+        else if (k == "danger_centre_boost") p.danger_centre_boost = v;
+        else if (k == "danger_band") p.danger_band = v;
+        else if (k == "danger_band_feat") p.danger_band_freq = 1.0f / size;
         else if (k == "land_cell_share") p.land_cell_share = v;
         else if (k == "sites") p.sites = v != 0.0f;
         else if (k == "wall_noise") p.wall_noise = v != 0.0f;

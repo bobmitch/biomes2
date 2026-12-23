@@ -83,7 +83,7 @@ massif into the reserved `olympus` at the final boss is not built (gaps.md).
 The v23-v30 entries below describe the ring and
 the rim start, which are not in the world any more; their coordinates are
 stale again -- take a `--cam` from `build/startup.txt` (seed 0 spawns at
-(370, 38.8, 331) since v51). `validate --river-water` is phase 0's reading.
+(129, 44.7, 328) since v52). `validate --river-water` is phase 0's reading.
 **v51 is a more ARCHIPELAGIC layer 0** (after ADR-022 was played: "too
 landmassy"): the centre's regime bias 1.5 -> 0.3 with the FINE noise given
 back over the centre (`regime_fine_centre` 0.4), so the start's land breaks
@@ -98,6 +98,20 @@ keys, 0 being v50's world; `validate` now reads `BIOMES_L0` too. A seed
 with no valley is a reading, not a failure (6 in 200: valleys need a
 landmass big enough to drain). **There is no boat**, and a swim is ~8 s of
 stamina: see gaps.md.
+**v52 puts POCKETS AND BANDS of the next rings round the start** ("too
+predominantly meadows": 63-86% of the land within 2 km of it was, and the
+nearest tier 3 ground a median 2.7 km off). Biomes are placed by DANGER
+alone, and its wobble (typically 0.15) could not lift the centre to the 0.24
+where tier 3 begins. So the field takes more wobble (`danger_centre_boost`
+0.30) and winding bands (`danger_band` 0.30, where a second noise crosses
+zero) over the CENTRE alone (field.h `layer1_centre`, gone by r 5 km: the
+same noise everywhere mixes the outer rings and fails the radial order), and
+the quotas moved: meadows and taiga 0.14 -> 0.11, the rest to tiers 3 and 4.
+Over 200 seeds the calmest biome holds 47% within 2 km, tiers 3 and up 9%, on
+196 seeds (`validate`'s `start mix` reading); radial order's worst 0.79 ->
+0.83. `--danger-centre 0 --danger-band 0` (and `BIOMES_L0`) with the old
+quotas is v51 bit for bit. **Pockets are empty of creatures**: only meadows,
+forest and glacier have spawn rules (gaps.md).
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
@@ -7960,6 +7974,15 @@ behaviour scripts): every phase of the ADR.**
   blow, no part centre under the ground, all gone after; +0.09 ms of
   physics for three falling. Stills `build/ragdoll_falling.bmp`,
   `ragdoll_rest.bmp`.
+- **THE CYCLOPS** (2026-12-23) is a PLACEHOLDER in the forest: the mimic's
+  mesh and script at `scale` 3 and `tempo` 0.5. `tempo` is how fast a body's
+  clips play and how fast it turns; the GAIT is not in it (feet keep to the
+  ground), so its walk speed (1.55) is what makes it half the mimic's steps.
+  Size class `giant` (r 0.7, h 5.1, eyes 4.6 m) is where it is struck and sees
+  from; its own blow is struck from 1.2 m up (`strike_height`), and the `dist`
+  its script hears is from there too -- from its eyes, it had to stand on the
+  player to be in reach. Physics and the navmesh still walk it in the player's
+  capsule. `--wildlife-test` W16, `build/cyclops.bmp`.
 - **Then it BURSTS** (docs/adr-018 phase 3, 2026-12-12). 0.6 s after
   coming to rest its torso parts swell to 1.25x over 1.5 s with every part
   twitching (a 3 x 3 per part in `ragdoll_skin`; nothing physical moves),
@@ -8812,6 +8835,11 @@ blend); the exposure meter; then exposure, a light contrast-adaptive
 sharpen and AgX into the back buffer. Y / O / J toggle TAA, AO and contact
 shadows. A still renders 16 frames so TAA converges. Cost: ~0.3 ms a frame
 at ground level, 0.09 of it the effects.
+
+**AO has a strength** (Graphics, "Ambient occlusion strength", 0.25-4, 2 by
+default since 2026-12-23, saved; `--ao-strength <k>`): a power on the openness
+in the composite, 1 being as computed. It darkens the AMBIENT alone, so it
+shows in shade and corners and hardly at all in the sun.
 
 **The contact march must not find its own surface.** It started 2 cm
 along the light, so on any slope a low sun grazes it hugged the surface

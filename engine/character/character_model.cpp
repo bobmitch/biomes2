@@ -741,7 +741,8 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     const AnimLibrary& L = *lib_;
     const float dt = in.dt, v = in.speed;
     const bool airborne = !in.grounded && !in.swimming;
-    idle_t_ += dt;
+    const float ct = dt * tempo_;   // the clips' own time
+    idle_t_ += ct;
     // A clip's speed is the model's at its own size; drawn smaller, the same
     // stride covers less ground (set_scale).
     auto spd = [&](int c, float d) {
@@ -789,14 +790,14 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     }
     // The air: the jump's loop from the moment the feet leave.
     if (airborne && !was_air_) air_t_ = 0.0f;
-    if (airborne) air_t_ += dt;
+    if (airborne) air_t_ += ct;
     if (c_air_ >= 0 && air_ > 0.001f) { sample(c_air_, air_t_, A); pose_blend(P, A, air_, nullptr, true); }
     // The landing, after a real fall: played out, faded by speed (a run
     // lands into its stride).
     if (was_air_ && !airborne && in.grounded && air_t_ > 0.35f) land_t_ = 0.0f;
     was_air_ = airborne;
     if (land_t_ >= 0.0f && c_land_ >= 0) {
-        land_t_ += dt;
+        land_t_ += ct;
         const float d = L.clips[size_t(c_land_)].duration;
         if (land_t_ >= d || airborne) {
             land_t_ = -1.0f;
@@ -807,7 +808,7 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     }
     // Swimming: treading water to the stroke by speed.
     if (swim_ > 0.001f && (c_swim_idle_ >= 0 || c_swim_fwd_ >= 0)) {
-        swim_t_ += dt;
+        swim_t_ += ct;
         const int a = c_swim_idle_ >= 0 ? c_swim_idle_ : c_swim_fwd_;
         sample(a, swim_t_, A);
         if (c_swim_fwd_ >= 0) {
@@ -840,7 +841,7 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     // tool's (trigger_action), cut short where it holds more than one strike.
     const int act = action_clip_ >= 0 ? action_clip_ : c_action_;
     if (action_t_ >= 0.0f && act >= 0) {
-        action_t_ += dt;
+        action_t_ += ct;
         float d = L.clips[size_t(act)].duration;
         if (action_len_ > 0.0f && action_len_ < d) d = action_len_;
         const float out = d > 0.4f ? d - 0.3f : d * 0.25f;

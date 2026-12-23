@@ -266,6 +266,9 @@ bool same_layer0(const WorldParams& a, const WorldParams& b) {
 bool params_modified() {
     return g.wp.danger_w != g.shipping.danger_w ||
            g.wp.danger_freq != g.shipping.danger_freq ||
+           g.wp.danger_centre_boost != g.shipping.danger_centre_boost ||
+           g.wp.danger_band != g.shipping.danger_band ||
+           g.wp.danger_band_freq != g.shipping.danger_band_freq ||
            g.wp.land_offset != g.shipping.land_offset ||
            !same_layer0(g.wp, g.shipping);
 }
@@ -1448,6 +1451,8 @@ std::string l0_env() {
                         p.danger_w, 1.0 / p.danger_freq, p.land_offset, p.centre_floor,
                         1.0 / p.regime_freq, p.regime_mean, p.regime_amp,
                         p.fine_weight, p.fine_regime, 1.0 / p.fine_freq);
+    e += fmt(",danger_centre_boost=%.2f,danger_band=%.2f,danger_band_feat=%.0f",
+             p.danger_centre_boost, p.danger_band, 1.0 / p.danger_band_freq);
     if (p.regime_draw)
         e += fmt(",regime_draw=1,regime_size_lo=%.0f,regime_size_hi=%.0f,regime_mean_lo=%.4f,"
                  "regime_mean_hi=%.4f,regime_amp_lo=%.4f,regime_amp_hi=%.4f",
@@ -1474,6 +1479,8 @@ std::string validate_command() {
                         p.danger_w, 1.0 / p.danger_freq, p.land_offset,
                         p.centre_floor, 1.0 / p.regime_freq, p.regime_mean, p.regime_amp,
                         p.fine_weight, p.fine_regime, 1.0 / p.fine_freq);
+    v += fmt(" --danger-centre %.2f --danger-band %.2f --danger-band-feat %.0f",
+             p.danger_centre_boost, p.danger_band, 1.0 / p.danger_band_freq);
     if (p.regime_draw)
         v += fmt(" --regime-draw --regime-feat-range %.0f %.0f --regime-mean-range %.4f %.4f "
                  "--regime-amp-range %.4f %.4f",

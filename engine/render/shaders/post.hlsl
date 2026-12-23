@@ -83,6 +83,8 @@ cbuffer PostConstants : register(b0) {
     // follows the upscale -- the meter, depth of field, ps_final -- is this.
     uint   out_w;     uint out_h;
     float2 out_inv;
+    float  ao_strength;   // a power on the AO: 1 as computed, more is darker
+    float3 pad_ao;
 };
 
 Texture2D<float>  g_depth   : register(t0);
@@ -611,7 +613,7 @@ void composite(uint3 id, bool night) {
     }
     const float3 P = world_at(uv, z);
     const float aow = saturate(g_ambient[p].a);
-    const float ao = (flags & 2u) != 0u ? lerp(1.0f, ao_upsample(p, z), aow) : 1.0f;
+    const float ao = (flags & 2u) != 0u ? pow(max(lerp(1.0f, ao_upsample(p, z), aow), 1e-3f), ao_strength) : 1.0f;
     const float cmask = g_direct[p].a;
     const float cs = ((flags & 4u) != 0u && cmask > 0.01f && dot(dir, dir) > 1e-6f)
                    ? lerp(1.0f, contact_shadow(p, z, P), 0.7f * saturate(cmask)) : 1.0f;   // never fully black: sky light still reaches a crease

@@ -754,7 +754,17 @@ namespace worldgen {
 //      re-solved to 27% (was 29.4%). 48.7 landmasses a seed (38.9), the
 //      start's holding 20% of land (28%). And the hermit's hut 600-3000 m out
 //      (was 1000-4000), still in forest.
-static const int kGeneratorVersion = 51;
+//  52  POCKETS AND BANDS of the next rings in the start's own ring ("too
+//      predominantly meadows"): 63-86% of the land within 2 km of the start
+//      was the calmest biome, and the nearest third-ring ground a median
+//      2.7 km off. The danger field gets more wobble and winding bands over
+//      the centre alone (field.h layer1_centre: boost 0.30, band 0.30, gone
+//      by the middle rings), and the quotas move: meadows 0.14 -> 0.11, taiga
+//      0.14 -> 0.11 (a sixth of its land was placed out of its band, at the
+//      rim), the six to wetland, rift, highland, badlands and ashlands. The
+//      world before it is danger_centre_boost=0,danger_band=0 with the old
+//      quotas.
+static const int kGeneratorVersion = 52;
 
 }  // namespace worldgen
 

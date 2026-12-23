@@ -42,6 +42,10 @@ namespace mobs {
 // A body, for physics and a creature's reach: a vertical capsule on the
 // feet, by size class (the navmesh's agents).
 void body_capsule(Size s, float& radius, float& height);
+// How high over its feet its blow is struck from: its middle, but a giant
+// swings DOWN at what stands before it -- from its own middle (2.6 m) its
+// reach would go on the height, and a wall would pass under the blow.
+float strike_height(Size s);
 
 // A creature as a SWING finds it: a quadruped's barrel, neck and head along
 // its spine (posed by `pose` when it is drawn, its rest pose otherwise, at

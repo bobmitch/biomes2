@@ -160,6 +160,9 @@ public:
     // or the feet skate.
     void  set_scale(float s) { scale_ = s > 0.05f ? s : 1.0f; }
     float scale() const { return scale_; }
+    // HOW FAST ITS CLIPS PLAY: idling, swinging, the air, a landing, treading
+    // water. Not the gait, which keeps the feet to the ground they cover.
+    void  set_tempo(float k) { tempo_ = k > 0.05f ? k : 1.0f; }
 
     // THE GRIP SOCKET (ADR-025): a frame in hand_r's own space worked out
     // once from this model's fist (Idle_Loop's first frame) -- origin the
@@ -204,7 +207,7 @@ private:
     float idle_t_ = 0.0f, air_t_ = 0.0f, land_t_ = -1.0f, swim_t_ = 0.0f, swim_phase_ = 0.0f;
     float action_t_ = -1.0f, torch_ = 0.0f;
     float crouch_ = 0.0f, crouch_phase_ = 0.0f;
-    float scale_ = 1.0f;
+    float scale_ = 1.0f, tempo_ = 1.0f;
     bool  was_air_ = false;
     bool  pelvis_t_on_ = false;
     float pelvis_t_[3] = {0, 0, 0};

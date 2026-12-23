@@ -280,6 +280,14 @@ struct WorldParams {
     float danger_w          = 0.60f;      // the feel parameter; see tools/validate/README.md
     float danger_freq       = 1.0f / 2000.0f;
     int   danger_octaves    = 3;
+    // v52: more wobble, and winding bands of danger, over the CENTRE alone
+    // (field.h layer1_centre), so pockets of the next rings reach the start.
+    // boost 0 and band 0 are v51's field.
+    float danger_centre_boost = 0.30f;    // added to danger_w at the centre
+    float danger_band       = 0.30f;      // danger along a band's middle
+    float danger_band_freq  = 1.0f / 2500.0f;
+    float danger_band_width = 0.12f;      // of the band noise's own value
+    float danger_centre_fade = 0.35f;     // (r/r_land)^2 where both are gone: r 5 km
     // ADR-015 decision 1: danger runs INWARD, D = 1 - (r / r_land)^2 + wobble.
     // Off is the old world, bit for bit, and is what --no-invert compares
     // against.
@@ -393,8 +401,17 @@ static inline float r_land_norm(const WorldParams& wp) {
 }
 
 static inline float layer1_danger(float x, float z, float r, const WorldParams& wp, uint32_t seed) {
-    return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed,
-                           wp.danger_invert ? 1 : 0, r_land_norm(wp));
+    const bool centre = !wp.danger_invert && (wp.danger_centre_boost != 0.0f || wp.danger_band != 0.0f);
+    if (!centre)
+        return ::layer1_danger(x, z, r, wp.danger_w, wp.danger_freq, wp.danger_octaves, seed,
+                               wp.danger_invert ? 1 : 0, r_land_norm(wp));
+    const float rl = r_land_norm(wp);
+    const float t = r / rl;
+    const float wobble = wp.danger_w * fbm(x * wp.danger_freq, z * wp.danger_freq, wp.danger_octaves, 2.0f, 0.5f, seed);
+    const float add = layer1_centre(x, z, r, wp.danger_centre_boost, wp.danger_freq, wp.danger_octaves, seed,
+                                    wp.danger_band, wp.danger_band_freq, wp.danger_band_width,
+                                    wp.danger_centre_fade, rl);
+    return wg_saturate(t * t + wobble + add);
 }
 
 // ADR-015 decision 3. The land area outside radius r, as a share of all of

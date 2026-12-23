@@ -1018,6 +1018,7 @@ Starting points, not measurements. Every budget row is a number to instrument an
 | Boundary warp amplitude | \~1.3 km | Roughly one cell radius; the parameter that makes cells read as coastlines |
 | Danger noise weight `w` | 0.60 | The most important feel parameter in the generator. 0.15–0.25 was the first guess and reads as a dartboard; see `tools/validate/README.md` §5 |
 | Danger feature size | 2 km | Smaller than the original 3–6 km. Fragments the assignment on its own; the layer-3 repair pass is what makes it read as zones rather than noise |
+| Centre boost, bands (v52) | 0.30, 0.30 | Extra danger over the centre alone, gone by (r / r_land)^2 = 0.35: `layer1_centre`. The boost deepens `w`'s own pockets; the bands follow a 2.5 km noise's zero lines |
 | Patch repair passes | 4 | Converges by 4. Without it, `w` and patch size are the same knob |
 | Continent fBm | 4–6 octaves, 2–8 km base | Simplex family, never classic Perlin |
 | Land fraction | 32% mean | A distribution, not a target: seeds run 28–38%. The harness asserts the mean within ±2 and each seed inside 26–45%. The spread is the point — the archipelagos are its low tail |

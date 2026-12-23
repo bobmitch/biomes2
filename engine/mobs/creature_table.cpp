@@ -24,6 +24,7 @@ Size parse_size(const std::string& s) {
     if (s == "small") return Size::Small;
     if (s == "human") return Size::Human;
     if (s == "large") return Size::Large;
+    if (s == "giant") return Size::Giant;
     throw std::runtime_error("size '" + s + "': small, human or large");
 }
 
@@ -228,6 +229,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             num("health", k.health);
             num("scale", k.scale);
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
+            num("tempo", k.tempo);
+            if (k.tempo < 0.1f || k.tempo > 4.0f) throw std::runtime_error(k.id + ": tempo must be in [0.1, 4]");
             num("walk_speed", k.walk_speed);
             num("run_speed", k.run_speed);
             num("hear_range_m", k.hear_range_m);
