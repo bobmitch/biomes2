@@ -52,8 +52,9 @@
      "db": 78, "volume": 0.8, "pitch": [0.85, 1.05], "min_m": 2, "max_m": 60, "voices": 3},
 
     {"_note": "Things in hand and things built."},
-    {"id": "pickup", "files": ["kenney/rpg/handleSmallLeather.ogg", "kenney/rpg/handleSmallLeather2.ogg", "kenney/rpg/cloth1.ogg"],
-     "volume": 0.55, "pitch": [0.95, 1.1], "spatial": false, "cooldown_s": 0.05, "voices": 3},
+    {"id": "pickup", "files": ["kenney/impact/impactGlass_light_000.ogg", "kenney/impact/impactGlass_light_001.ogg", "kenney/impact/impactGlass_light_002.ogg", "kenney/impact/impactGlass_light_003.ogg", "kenney/impact/impactGlass_light_004.ogg"],
+     "_note": "Something going into the bag: a small bright tick, as it ARRIVES (a drop flies to the player first). Quiet: these files are ~15 dB louder than the leather they replaced.",
+     "volume": 0.16, "pitch": [1.3, 1.5], "spatial": false, "cooldown_s": 0.05, "voices": 4},
     {"id": "craft", "files": ["kenney/impact/impactGeneric_light_000.ogg", "kenney/impact/impactGeneric_light_001.ogg", "kenney/impact/impactGeneric_light_002.ogg", "kenney/impact/impactGeneric_light_003.ogg", "kenney/impact/impactGeneric_light_004.ogg"],
      "volume": 0.6, "spatial": false, "voices": 2},
     {"id": "build_place", "files": ["kenney/impact/impactWood_medium_000.ogg", "kenney/impact/impactWood_medium_001.ogg", "kenney/impact/impactWood_medium_002.ogg", "kenney/impact/impactWood_medium_003.ogg", "kenney/impact/impactWood_medium_004.ogg"],

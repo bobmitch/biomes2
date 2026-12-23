@@ -407,6 +407,15 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("settle_s", d.settle_s);
             num("air_max_s", d.air_max_s);
             num("catch_grace_s", d.catch_grace_s);
+            num("pull_s", d.pull_s);
+            num("pull_s_per_m", d.pull_s_per_m);
+            num("pull_max_s", d.pull_max_s);
+            num("pull_lift_m", d.pull_lift_m);
+            num("pull_shrink", d.pull_shrink);
+            if (d.pull_s <= 0.0f || d.pull_s_per_m < 0.0f || d.pull_max_s < d.pull_s || d.pull_lift_m < 0.0f ||
+                d.pull_shrink <= 0.0f || d.pull_shrink > 1.0f)
+                throw std::runtime_error("drops: pull_s > 0, pull_s_per_m and pull_lift_m >= 0, pull_max_s >= pull_s, "
+                                         "0 < pull_shrink <= 1");
             if (p.has("max_thrown")) d.max_thrown = int(p.number("max_thrown"));
             if (d.merge_m < 0.0f || d.despawn_days <= 0.0f || d.size <= 0.02f || d.fade_s <= 0.0f)
                 throw std::runtime_error("drops: merge_m >= 0, despawn_days, size and fade_s > 0");

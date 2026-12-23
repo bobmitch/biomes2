@@ -358,6 +358,12 @@ struct DropTuning {
     float settle_s = 0.4f;       // ... for this long has come to rest
     float air_max_s = 8.0f;      // ... and none flies longer
     float catch_grace_s = 0.2f;  // touch catch ignores a drop this young
+    // THE PULL: a drop picked up flies to the player and is theirs when it
+    // gets there. Its flight lasts pull_s + pull_s_per_m a metre, at most
+    // pull_max_s, rises pull_lift_m on the way and ends at pull_shrink of its size.
+    float pull_s = 0.2f, pull_s_per_m = 0.06f, pull_max_s = 0.6f;
+    float pull_lift_m = 0.25f;
+    float pull_shrink = 0.4f;
     // What each drop SHAPE is made of, for the sea (ADR-026 phase 0): kg/m^3
     // over its drawn hull, by Drops::Shape's index (bundle, branch, haunch,
     // fleece, gib_meat, gib_bone, gib_fleece, grave, lump, gib_pebble). A

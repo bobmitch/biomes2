@@ -109,6 +109,10 @@ public:
     // headstone (1.07 m) stands clear of a meadow 60 cm deep.
     static constexpr float kGraveScale = 1.25f;
 
+    // What sent a drop on its way to the player: what is said and trained
+    // when it arrives is the caller's, by this.
+    enum class PullBy : uint8_t { Reach = 0, Key = 1, Catch = 2, Thrown = 3 };
+
     struct Drop {
         uint32_t id = 0;
         std::string item;             // an id in game/data/items.json
@@ -160,6 +164,14 @@ public:
         bool  point = false, swept = false, stuck = false;
         float tip0[3] = {0, 0, 0}, tip[3] = {0, 0, 0};
         int   unheld = 0;             // looks in a row that found nothing under it
+        // ON ITS WAY INTO THE BAG (pull): no body, nothing collides with it,
+        // and nothing else in this layer sees it -- it cannot be aimed at,
+        // merged into, caught, shoved or despawned until it arrives.
+        bool  pulled = false;
+        PullBy by = PullBy::Reach;
+        float pull_t = 0.0f, pull_s = 0.0f;          // seconds in, and in all
+        float pull_from[3] = {0, 0, 0};              // its middle as it set off
+        float shrink = 1.0f;          // drawn at this share of its size
     };
     // Still on the flight it was thrown on: nothing touched yet.
     static bool untouched(const Drop& d) { return d.flying && d.free_t >= 1e8f; }
@@ -290,8 +302,27 @@ public:
     void cues(const float from[3], float reach, size_t max, std::vector<Cue>& out) const;
     // Every drop within's rule would take, wherever it is.
     static bool reachable(const Drop& d) {
-        return !d.going && !d.gib && d.shape != Shape::Grave && !d.item.empty() && d.count > 0;
+        return !d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && !d.item.empty() && d.count > 0;
     }
+    // THE PULL: a drop picked up FLIES to the player and goes into the bag
+    // when it reaches the middle of them. `want` of it (<= 0: all) sets off
+    // and the rest stays lying; its collider goes at once. Returns the id of
+    // what is flying, 0 if it cannot. The path is from where it lay to where
+    // the player is NOW, by its share of a fixed time, so it starts gently,
+    // speeds up, and arrives however fast they run.
+    uint32_t pull(uint32_t id, int want, const float target[3], PullBy by);
+    struct Arrival { uint32_t id = 0; std::string item; int count = 0; PullBy by = PullBy::Reach; bool held = false; };
+    // Moves every one towards `target`; those that got there are in `out`,
+    // still in the list: the caller takes them, or lets them fall. One left
+    // over kPullLost behind (the player was moved, not running) falls where
+    // it is.
+    void pulls(float dt, const float target[3], std::vector<Arrival>& out);
+    static constexpr float kPullLost = 15.0f;
+    // It FALLS after all, a real body again: from where it is, or put down
+    // just clear of a body of radius `body_r` standing at `target`.
+    void let_fall(uint32_t id, const float* target = nullptr, float body_r = 0.0f);
+    void let_all_fall();
+    size_t pulling() const;
     size_t flying() const;
     void clear();
 
@@ -347,6 +378,7 @@ private:
     void build_grave(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_lump(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
+    void set_middle(Drop& d, const float c[3]) const;   // moves it so its middle is at `c`
     const float* tint_of(const std::string& item) const;
     float scale_of(Shape s) const;
     float radius_of(Shape s) const;      // about its middle, metres

@@ -2011,7 +2011,37 @@ void toggle_walk() {
 // the player goes into the bag. On foot only, and not past the bag's room
 // -- a drop the player cannot hold bounces off them like anything else.
 // Its own function so --combat-test drives what the window drives.
+bool bare_handed();
+bool equip_from_bag(int item);
 uint64_t g_caught = 0;   // drops caught by touch this session (the reports)
+
+// THE PULL: everything picked up off the ground FLIES to the player, through
+// anything, and goes into the bag as it reaches the middle of them. The bag is
+// asked twice: as it sets off, with what is already on its way counted in, so
+// two things never set off for one place; and as it arrives, since a craft or a
+// berry can have filled it meanwhile -- then it falls beside them, a body again.
+void pull_target(float t[3]) {
+    if (g_walk) {
+        t[0] = g_feet[0]; t[1] = g_feet[1] + 0.55f * g_physics.character_body_height(); t[2] = g_feet[2];
+    } else {
+        t[0] = g_camera.x; t[1] = g_camera.y - 0.5f; t[2] = g_camera.z;
+    }
+}
+int room_past_pulls(int item) {
+    engine::player::Inventory bag = g_surv.inventory();
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (!d.pulled) continue;
+        const int it = g_items.find(d.item);
+        if (it >= 0) bag.add(it, d.count);
+    }
+    return bag.room_for(item);
+}
+// Sets it off, `want` of it (0: all). False if it could not.
+bool pull_drop(uint32_t id, int want, engine::Drops::PullBy by) {
+    float t[3];
+    pull_target(t);
+    return g_renderer.drops().pull(id, want, t, by) != 0;
+}
 void drops_catch() {
     if (!g_walk || !g_surv_ok || !g_renderer.drops().ready()) return;
     const float r = g_physics.character_radius();
@@ -2023,15 +2053,19 @@ void drops_catch() {
     for (const engine::Drops::Catch& c : got) {
         const int item = g_items.find(c.item);
         if (item < 0) continue;
-        const int room = g_surv.inventory().room_for(item);
-        if (room < c.count) continue;
-        const int n = g_renderer.drops().take(c.id, c.count);
-        if (n <= 0) continue;
-        g_surv.give(item, n);
-        ++g_caught;
-        hud_say("Caught: " + (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name);
-        train_pickup();
+        if (room_past_pulls(item) < c.count) continue;
+        pull_drop(c.id, 0, engine::Drops::PullBy::Catch);
     }
+}
+
+void drops_pulls(float dt);
+void hand_light_sync();
+// Everything on its way, all the way there: for a test that presses E and does
+// not run frames of its own. Seconds it took.
+float finish_pulls() {
+    float s = 0.0f;
+    for (; g_renderer.drops().pulling() > 0 && s < 2.0f; s += 1.0f / 60.0f) drops_pulls(1.0f / 60.0f);
+    return s;
 }
 
 // PICK-UP REACH (docs/adr-019-skills.md decision 7): every drop lying
@@ -2093,13 +2127,42 @@ void drops_reach() {
     for (const engine::Drops::Catch& c : got) {
         const int item = g_items.find(c.item);
         if (item < 0) continue;
-        if (g_surv.inventory().room_for(item) < c.count) continue;
-        const int n = g_renderer.drops().take(c.id, c.count);
+        if (room_past_pulls(item) < c.count) continue;
+        pull_drop(c.id, 0, engine::Drops::PullBy::Reach);
+    }
+}
+
+// A frame of everything on its way: moved, and what arrived put in the bag.
+void drops_pulls(float dt) {
+    using By = engine::Drops::PullBy;
+    engine::Drops& D = g_renderer.drops();
+    if (!D.ready() || !g_surv_ok || D.pulling() == 0) return;
+    float t[3];
+    pull_target(t);
+    static std::vector<engine::Drops::Arrival> got;
+    D.pulls(dt, t, got);
+    for (const engine::Drops::Arrival& a : got) {
+        const int item = g_items.find(a.item);
+        const int room = item >= 0 ? g_surv.inventory().room_for(item) : 0;
+        const int n = room > 0 ? D.take(a.id, (std::min)(room, a.count)) : 0;
+        if (n < a.count) {
+            D.let_fall(a.id, t, g_physics.character_radius());
+            hud_say("Your inventory is full");
+        }
         if (n <= 0) continue;
         g_surv.give(item, n);
-        ++g_reached;
-        hud_say("Picked up: " + (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name);
-        train_pickup();
+        const std::string what = (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name;
+        if (a.by == By::Key) hud_say("+" + std::to_string(n) + " " + g_items[item].name);
+        else hud_say((a.by == By::Catch ? "Caught: " : "Picked up: ") + what);
+        if (a.by == By::Catch) ++g_caught;
+        if (a.by == By::Reach) ++g_reached;
+        if (a.by == By::Thrown) sound("pickup", nullptr);   // not a gathering: throwing and fetching trains nothing
+        else train_pickup();
+        // What they threw goes back into the hand it left, if that is empty.
+        if (a.held && bare_handed()) {
+            equip_from_bag(item);
+            hand_light_sync();       // a torch: its light in the hand the frame it stops being its own
+        }
     }
 }
 
@@ -2489,6 +2552,7 @@ void drops_frame(float dt) {
     }
     g_felling.clear_dropped();
     g_renderer.drops().update(dt, g_renderer.game_time());
+    drops_pulls(dt);
     drops_catch();
     drops_reach();
     drops_cue_frame(dt);
@@ -3784,15 +3848,9 @@ void pick_up() {
         // below: a headless mode with the item table loaded can pick a
         // bundle up, which is what lets --fell drive THIS function rather
         // than stand in for it.
-        const int room = g_surv_ok ? g_surv.inventory().room_for(item) : 0;
+        const int room = g_surv_ok ? room_past_pulls(item) : 0;
         if (room <= 0) { hud_say("Your inventory is full"); return; }
-        const int n = g_renderer.drops().take(dp.id, room);
-        if (n <= 0) return;
-        const int left = g_surv_ok ? g_surv.give(item, n) : 0;
-        hud_say("+" + std::to_string(n - left) + " " + g_items[item].name);
-        train_pickup();
-        // What they threw goes back into the hand it left, if that is empty.
-        if (dp.held && left == 0 && bare_handed()) equip_from_bag(item);
+        pull_drop(dp.id, room, engine::Drops::PullBy::Key);   // in the bag when it gets there (drops_pulls)
         return;
     }
     engine::TreeFelling::Pick wp;
@@ -4691,7 +4749,7 @@ void stamp_trample() {
         close_by.clear();
         for (size_t i = 0; i < dl.size(); ++i) {
             const engine::Drops::Drop& d = dl[i];
-            if (d.going || d.gib || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
+            if (d.going || d.gib || d.pulled || d.shape == engine::Drops::Shape::Bundle) continue;   // a heap of logs shows
             const bool grave = d.shape == engine::Drops::Shape::Grave;
             float d2 = 0.0f;
             if (from) {
@@ -5114,7 +5172,7 @@ void publish_creatures(float dt, const float from[3]) {
                 const float e[3] = {col == 0 ? 1.0f : 0.0f, col == 1 ? 1.0f : 0.0f, col == 2 ? 1.0f : 0.0f};
                 float w[3];
                 engine::build::piece_dir(d.rot, e, w);
-                bones.push_back(w[row]);
+                bones.push_back(w[row] * d.shrink);
             }
         tints.insert(tints.end(), 3, 1.0f);
         models.push_back(mi);
@@ -7652,7 +7710,7 @@ void thrown_reach() {
                                                                           engine::player::Effect::RadiusM) : 0.0f);
     std::vector<std::pair<uint32_t, int> > got;
     for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
-        if (d.shape != engine::Drops::Shape::Held || d.going || engine::Drops::untouched(d)) continue;
+        if (d.shape != engine::Drops::Shape::Held || d.going || d.pulled || engine::Drops::untouched(d)) continue;
         const int it = g_items.find(d.item);
         if (it < 0 || !g_items[it].thrown.auto_pickup) continue;
         const float along[3] = {0.0f, g_renderer.drops().held_reach(d.item), 0.0f}, back[3] = {0.0f, -along[1], 0.0f};
@@ -7662,11 +7720,7 @@ void thrown_reach() {
         if (engine::Drops::path_distance(p, q, a, b) - r <= near_m) got.push_back(std::make_pair(d.id, it));
     }
     for (const auto& g : got) {
-        if (g_surv.inventory().room_for(g.second) < 1 || g_renderer.drops().take(g.first, 1) < 1) continue;
-        g_surv.give(g.second, 1);
-        hud_say("Picked up: " + g_items[g.second].name);
-        sound("pickup", nullptr);     // not a gathering: throwing and fetching trains nothing
-        if (bare_handed()) equip_from_bag(g.second);
+        if (room_past_pulls(g.second) >= 1) pull_drop(g.first, 0, engine::Drops::PullBy::Thrown);
     }
 }
 
@@ -7683,7 +7737,7 @@ void thrown_frame(float dt) {
     static std::vector<engine::Drops::Drop> held;
     held.clear();
     for (const engine::Drops::Drop& d : D.drops())
-        if (d.shape == engine::Drops::Shape::Held && !d.going) held.push_back(d);
+        if (d.shape == engine::Drops::Shape::Held && !d.going && !d.pulled) held.push_back(d);
     for (const engine::Drops::Drop& d : held) {
         const int it = g_items.find(d.item);
         if (it < 0) continue;
@@ -8488,6 +8542,7 @@ void die_and_wake() {
     const double now = g_surv.game_seconds();
     g_last_death_grave = false;
     if (g_renderer.drops().ready()) {
+        g_renderer.drops().let_all_fall();      // what was on its way to them lies where they died
         std::vector<std::pair<std::string, int> > stuff = g_surv.strip_inventory();
         if (!stuff.empty()) {
             g_renderer.drops().add_grave(g_char_name, stuff, g_feet, now);
@@ -13093,7 +13148,10 @@ int run_throw_test() {
         update_prompt();
         const std::string said = g_prompt;
         pick_up();
-        tick();
+        const engine::Drops::Drop* fl = find(last);
+        check(fl && fl->pulled && !fl->body && g_surv.inventory().count_of(torch) == 0,
+              "B3 E sends it on its way: no body, and not in the bag yet");
+        for (int i = 0; i < 60 && find(last); ++i) tick();
         std::fprintf(f, "      the torch at (%.2f %.2f %.2f), the feet (%.2f %.2f %.2f), the camera (%.2f %.2f %.2f)\n", at[0], at[1],
                      at[2], g_feet[0], g_feet[1], g_feet[2], g_camera.x, g_camera.y, g_camera.z);
         check(said == "[E] Pick up the torch", "B3 the prompt, from the third-person camera: " + said);
@@ -14611,6 +14669,7 @@ int run_combat_test() {
             g_camera.forward(fwd0);
             const int bag5 = mutton_in_bag();
             pick_up();
+            finish_pulls();
             bool still = false;
             for (const engine::Drops::Drop& d : DR.drops()) still = still || d.id == eid;
             std::snprintf(buf, sizeof buf,
@@ -16268,10 +16327,12 @@ int run_wildlife_test() {
             const int w0 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
             g_surv.skills().set(pick, 0);
             drops_reach();
+            finish_pulls();
             const int w1 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
             const size_t left1 = g_renderer.drops().drops().size();
             g_surv.skills().set(pick, 100);
             drops_reach();
+            finish_pulls();
             const int w2 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
             const size_t left2 = g_renderer.drops().drops().size();
             std::snprintf(buf, sizeof buf, "W14 pick-up reach: at 0 (%.1f m) wool %d -> %d with %zu drops left; at 100 (%.1f m) -> %d, %zu left "
@@ -16282,6 +16343,132 @@ int run_wildlife_test() {
             check(wool >= 0 && w1 == w0 + 2 && left1 == 2 && w2 == w0 + 5 && left2 == 1 && g_renderer.drops().graves() == 1, buf);
             check(xp(pick) > 0.0, "W14 a stack swept up trains pick-up reach");
             g_renderer.drops().clear();
+
+            // THE PULL: what is picked up FLIES to the player and is theirs
+            // when it gets there; the bag asked as it sets off and as it lands.
+            {
+                engine::Drops& D = g_renderer.drops();
+                const float h = 1.0f / 60.0f;
+                const int stone = g_items.find("stone");
+                auto one = [&](uint32_t id) -> const engine::Drops::Drop* {
+                    for (const engine::Drops::Drop& d : D.drops()) if (d.id == id) return &d;
+                    return nullptr;
+                };
+                auto fill_bag = [&](int but) {      // every slot but this many holds a full stack of stone
+                    g_surv.inventory().clear();
+                    for (int i = 0; i < engine::player::Inventory::kSlots - but; ++i)
+                        g_surv.inventory().add_at(i, stone, g_items[stone].stack);
+                };
+                auto put = [&](const char* item, int n, float m) {
+                    const float at[3] = {player[0] + fx * m, player[1] + 0.5f, player[2] + fz * m};
+                    return D.add(item, n, at, g_surv.game_seconds());
+                };
+                g_surv.inventory().clear();
+                g_surv.skills().set(pick, 100);
+                // It moves off with the reach, solid to nothing, silent, and
+                // only gets closer; in the bag, and heard, as it arrives --
+                // and with the player RUNNING from it at 8 m/s, no later.
+                for (int run = 0; run < 2; ++run) {
+                    const uint32_t id = put("wood", 2, 3.0f);
+                    const bool had_body = one(id) && one(id)->body != 0;
+                    const int wood = g_items.find("wood");
+                    const int b0 = g_surv.inventory().count_of(wood);
+                    const uint32_t heard0 = sound_posts("pickup");
+                    drops_reach();
+                    const engine::Drops::Drop* d = one(id);
+                    const bool off = d && d->pulled && !d->body && g_surv.inventory().count_of(wood) == b0 &&
+                                     sound_posts("pickup") == heard0;
+                    float secs = 0.0f, prev = 1e9f, last_gap = 0.0f;
+                    bool closing = true;
+                    while (one(id) && secs < 2.0f) {
+                        if (run) { g_feet[0] -= fx * 8.0f * h; g_feet[2] -= fz * 8.0f * h; }
+                        drops_pulls(h);
+                        secs += h;
+                        if (const engine::Drops::Drop* q = one(id)) {
+                            float t[3];
+                            pull_target(t);
+                            last_gap = std::sqrt((q->pos[0] - t[0]) * (q->pos[0] - t[0]) + (q->pos[2] - t[2]) * (q->pos[2] - t[2]));
+                            closing = closing && (run || last_gap <= prev + 1e-4f);
+                            prev = last_gap;
+                        }
+                    }
+                    std::snprintf(buf, sizeof buf, "W14 the pull%s: 2 wood 3 m off sets off (%d, its collider %d -> gone), %.2f s, %.2f m from the "
+                                  "middle the frame before it is in the bag (+%d), heard %u time(s) then",
+                                  run ? ", running from it" : "", int(off), int(had_body), secs, last_gap,
+                                  g_surv.inventory().count_of(wood) - b0, sound_posts("pickup") - heard0);
+                    check(off && had_body && closing && secs > 0.15f && secs < 0.65f && last_gap < 0.7f &&
+                              g_surv.inventory().count_of(wood) == b0 + 2 && sound_posts("pickup") == heard0 + 1, buf);
+                    g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
+                }
+                D.clear();
+                // A full bag: nothing sets off.
+                fill_bag(0);
+                put("wool", 1, 2.0f);
+                drops_reach();
+                check(D.pulling() == 0 && D.drops().size() == 1, "W14 a full bag: it does not set off");
+                D.clear();
+                // One slot left and two kinds lying there: one sets off, not both.
+                fill_bag(1);
+                put("wool", 1, 2.0f);
+                put("wood", 1, 3.5f);
+                drops_reach();
+                check(D.pulling() == 1 && D.drops().size() == 2, "W14 one slot left, two kinds: only one sets off for it");
+                D.clear();
+                // THE BAG FILLS ON THE WAY: it falls beside them, a body again,
+                // comes to rest on the ground, and stays there.
+                fill_bag(1);
+                g_physics.place_character(player[0], player[1] + 0.05f, player[2]);
+                const uint32_t id = put("wool", 3, 3.0f);
+                drops_reach();
+                const bool set_off = one(id) && one(id)->pulled;
+                for (int i = 0; i < 6; ++i) drops_pulls(h);
+                fill_bag(0);
+                const uint32_t heard = sound_posts("pickup");
+                while (D.pulling() > 0) drops_pulls(h);
+                const engine::Drops::Drop* d = one(id);
+                const bool falls = d && d->flying && d->body && d->count == 3 && !d->pulled;
+                const float off_axis = d ? std::hypot(d->pos[0] - g_feet[0], d->pos[2] - g_feet[2]) : 0.0f;
+                const float y0 = d ? d->pos[1] : 0.0f;
+                const float f0[2] = {g_feet[0], g_feet[2]};
+                for (int i = 0; i < 480 && D.flying() > 0; ++i) {
+                    step_window_physics(h, tsim, 0.0f, 0.0f, false, 0.0f);
+                    tsim += h;
+                    g_physics.character_position(g_feet);
+                    drops_frame(h);
+                }
+                d = one(id);
+                const float gy = d ? g_renderer.ground_below(d->pos[0], d->pos[2], y0 + 1.0f) : 0.0f;
+                std::snprintf(buf, sizeof buf, "W14 the bag fills on the way (%d): it falls (%d) from %.2f m off the body's axis, %.2f m up, and lies "
+                              "%.2f m over the ground, 3 of 3; the player moved %.2f m",
+                              int(set_off), int(falls), off_axis, y0 - player[1], d ? d->pos[1] - gy : -9.0f,
+                              std::hypot(g_feet[0] - f0[0], g_feet[2] - f0[1]));
+                check(set_off && falls && off_axis > g_physics.character_radius() && d && !d->flying && d->count == 3 &&
+                          std::fabs(d->pos[1] - gy) < 0.4f && y0 > d->pos[1] + 0.3f && sound_posts("pickup") == heard, buf);
+                // Room for some: that much goes in and the rest falls.
+                D.clear();
+                fill_bag(1);
+                const int wool_at = engine::player::Inventory::kSlots - 1;
+                const uint32_t part = put("wool", 3, 3.0f);
+                drops_reach();
+                g_surv.inventory().add_at(wool_at, wool, g_items[wool].stack - 1);
+                finish_pulls();
+                check(one(part) && one(part)->count == 2 && one(part)->flying && g_surv.inventory().at(wool_at).count == g_items[wool].stack,
+                      "W14 room for one of three by then: one goes in, two fall");
+                // A save with one on its way keeps it, falling.
+                D.clear();
+                g_surv.inventory().clear();
+                put("wool", 3, 3.0f);
+                drops_reach();
+                drops_pulls(h);
+                std::string err;
+                bool mis = false;
+                const bool ok = D.pulling() == 1 && D.save("build/pull_drops.bin", 0x28u, err) &&
+                                (D.clear(), D.load("build/pull_drops.bin", 0x28u, err, mis));
+                check(ok && D.pulling() == 0 && D.flying() == 1 && D.drops()[0].count == 3, "W14 saved on its way, it loads falling " + err);
+                std::remove("build/pull_drops.bin");
+                D.clear();
+                g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
+            }
 
             // WALKED INTO: a wood bundle -- which has a SOLID collider -- 1.4 m
             // ahead, and the character walked at it through the window's own
@@ -22883,6 +23070,7 @@ int run_bush_test() {
         if (!got.empty()) {
             look_at(got[0].pos[0], got[0].pos[1], got[0].pos[2], 1.2f, 1.3f);
             pick_up();
+            finish_pulls();
             check(g_surv.inventory().count_of(wood) == 1, num("E picks it up: %.0f wood", g_surv.inventory().count_of(wood)));
         }
         const int axe = g_items.find("axe");
@@ -23547,6 +23735,7 @@ int run_survival_test(HWND hwnd) {
         for (const engine::Drops::Drop& d : sticks) {
             look_at(d.pos[0], d.pos[1], d.pos[2], 1.2f, 1.2f);
             pick_up();
+            finish_pulls();
         }
         check(g_surv.inventory().count_of(wood) == on_ground && on_ground > 0,
               num("E picks them up one at a time: %.0f wood in the bag", g_surv.inventory().count_of(wood)));
@@ -39839,6 +40028,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     update_prompt();
                     if (prompt_seen.empty()) prompt_seen = g_prompt;
                     pick_up();
+                    finish_pulls();
                     const int after_pick = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
                     wood_taken = after_pick - before_pick;
                 }

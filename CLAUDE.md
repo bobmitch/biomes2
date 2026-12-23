@@ -7444,6 +7444,19 @@ built, not yet played.**
   another layer, and `Drops::within` leaves out graves, gibs and what is
   fading. A player DROPPING something from the bag would need a flag the day
   that exists.
+- **WHAT IS PICKED UP FLIES TO THE PLAYER** (2026-12-23, not yet played;
+  `Drops::pull` / `pulls` / `let_fall`, `drops_pulls` in main.cpp): reach, E on
+  a drop, the touch catch and a thrown weapon coming back all only SEND it off,
+  and it goes into the bag -- message, sound, XP, the hand it left -- when it
+  reaches the middle of them. In flight it has no body and the rest of the layer
+  does not see it; its path is a share of a FIXED time (items.json `drops.pull_*`,
+  0.25-0.55 s) from where it lay to where the player is now, so running from it
+  changes nothing. The bag is asked twice: as it sets off, counting what is
+  already on its way (`room_past_pulls`), and as it lands -- full by then, it is
+  a body again put down just clear of the player and falls. Saved in flight, it
+  loads falling. Graves and forage are still instant. **A test that presses E on
+  a drop and runs no frames calls `finish_pulls()`.** W14 is the guard. The
+  `pickup` sound is a quiet glass tick, for everything that goes into the bag.
 - **THE PICK-UP CUE** (`drops_cue_frame`, particles.json `pickup_glint`):
   pale motes rising about a metre off every drop reach would take, so a thing
   lost in the grass or down a hole can be found. A sixth draw mode, `glint`
