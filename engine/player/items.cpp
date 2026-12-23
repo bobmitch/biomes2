@@ -189,7 +189,7 @@ void parse_held(const jsonlite::Value& v, const std::string& id, HeldShape& h) {
 void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t) {
     const std::string who = id + ": throw";
     held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "stamina", "mass_kg",
-                       "float_kg_m3", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
+                       "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
                        "auto_pickup", "damage_by_speed"});
     t.has = true;
     auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
@@ -206,6 +206,8 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     num("stamina", t.stamina);
     num("mass_kg", t.mass_kg);
     num("float_kg_m3", t.float_kg_m3);
+    num("friction", t.friction);
+    num("bounce", t.bounce);
     num("anim_s", t.anim_s);
     num("quick", t.quick);
     num("recover_s", t.recover_s);
@@ -228,6 +230,8 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
         throw std::runtime_error(who + ": charge_s, damage and stamina >= 0, loft_deg 0..45");
     if (t.mass_kg < 0.05f || t.mass_kg > 50.0f || t.float_kg_m3 < 10.0f || t.float_kg_m3 > 20000.0f)
         throw std::runtime_error(who + ": mass_kg 0.05..50, float_kg_m3 10..20000");
+    if (t.friction < 0.0f || t.friction > 1.5f || t.bounce < 0.0f || t.bounce > 1.0f)
+        throw std::runtime_error(who + ": friction 0..1.5, bounce 0..1");
 }
 
 }  // namespace

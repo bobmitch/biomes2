@@ -142,6 +142,20 @@ bool  g_want_snapshot = false;
 std::string g_snapshot_dir;          // --snapshot: the folder being reproduced
 int   g_snap_walk_frames = -1;       // frames until the snapshot's character is placed
 float g_snap_feet[3] = {0, 0, 0};
+// THE LOADING SCREEN (loading_frame): up from the first frame a player is
+// waiting to be put down until the world has streamed in round them and they
+// stand in it; then it fades with the controls already theirs.
+struct LoadingState {
+    enum Phase { None, World, Landing, Fading };
+    Phase phase = None;
+    float t = 0.0f;         // wall seconds into the phase
+    int steady = 0;         // frames running the phase's own test has held
+    float dark = 0.0f;      // 0..1, what the screen shows
+} g_loading;
+// The world is still coming in: the game stands still.
+bool loading_world() { return g_snap_walk_frames >= 0 || g_loading.phase == LoadingState::World; }
+// Nothing the player presses reaches the game.
+bool loading_blocks() { return loading_world() || g_loading.phase == LoadingState::Landing; }
 float g_snap_cam_dist = -1.0f;
 char  g_tree_msg[160] = "";
 // Digging (right mouse): a sphere carved where the screen centre meets the
@@ -4698,6 +4712,21 @@ void stamp_trample() {
             const float r = d.shape == engine::Drops::Shape::Branch ? 0.3f
                           : d.shape == engine::Drops::Shape::Grave  ? 1.6f
                                                                     : 0.7f;
+            // NOTHING IN THE AIR PRESSES IT: thrown, a thing leaves a mark where
+            // physics has it on the ground, and a narrow trail where it slides.
+            // Every one of these was pressing every frame of its flight, so a
+            // throw mowed a path under its arc.
+            if (d.flying) {
+                if (d.grounded)
+                    tm.add(d.prev[0], d.prev[2], d.pos[0], d.pos[2], (std::min)(r, 0.3f), engine::TrampleMap::kMaxLean);
+                continue;
+            }
+            // Stuck in something: only if that is the ground, and there.
+            if (d.stuck) {
+                if (d.tip[1] < g_renderer.ground_below(d.tip[0], d.tip[2], d.tip[1] + 0.5f) + 0.2f)
+                    tm.add(d.tip[0], d.tip[2], d.tip[0], d.tip[2], 0.3f, engine::TrampleMap::kMaxLean);
+                continue;
+            }
             tm.add(d.pos[0], d.pos[2], d.pos[0], d.pos[2], r, engine::TrampleMap::kMaxLean);
         }
     }
@@ -4756,7 +4785,7 @@ void stamp_trample() {
                 // Settled (no longer flying) or fading: lying still, so it
                 // presses nothing. In the air: nothing under it to press.
                 if (!d.gib || d.going || !d.flying) continue;
-                if (d.free_t >= engine::Drops::kAirborneGap) continue;
+                if (!d.grounded) continue;
                 const float mx = d.pos[0] - d.prev[0], mz = d.pos[2] - d.prev[2];
                 if (mx * mx + mz * mz < 0.004f * 0.004f) continue;   // still: at rest on the ground
                 float d2;
@@ -5273,18 +5302,44 @@ void build_thrown_models() {
         float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
         for (const engine::CharacterVertex& v : m.vertices)
             for (int k = 0; k < 3; ++k) { lo[k] = (std::min)(lo[k], v.pos[k]); hi[k] = (std::max)(hi[k], v.pos[k]); }
+        // THE BODY is the thing's own shape: the haft, a six-sided stick (a
+        // round one never stops rolling: felling.h's logs), and the head, the
+        // hull of what stands out of it, each as heavy as what it is made of.
+        // So it lands on its head or its butt, turns about where its weight
+        // is, and lies as it would. One hull round the lot was a smooth cone.
+        const engine::player::HeldShape& H = d.held;
+        auto density = [](int mat) {
+            switch (mat) {
+                case engine::player::kMatStone: return 2600.0f;
+                case engine::player::kMatCopper: case engine::player::kMatMetal: return 8500.0f;
+                case engine::player::kMatHorn: return 1300.0f;
+                case engine::player::kMatLeather: case engine::player::kMatEmbers: return 900.0f;   // bound, pitch-soaked
+                default: return 650.0f;
+            }
+        };
+        std::vector<engine::PhysicsWorld::HullPart> hulls(2);
+        hulls[0].density = density(H.haft.material);
+        for (int n = 0; n < 12; ++n) {
+            const float a = float(n % 6) * 1.0471976f, r = n < 6 ? H.radius_m : H.radius_m * H.taper;
+            hulls[0].pts.insert(hulls[0].pts.end(), {r * std::cos(a), n < 6 ? -H.butt_m : H.length_m, r * std::sin(a)});
+        }
+        hulls[1].density = density(H.head_part.material);
+        for (const engine::CharacterVertex& v : m.vertices)
+            if (v.pos[1] > H.length_m + 0.001f || std::hypot(v.pos[0], v.pos[2]) > 1.6f * H.radius_m)
+                hulls[1].pts.insert(hulls[1].pts.end(), v.pos, v.pos + 3);
+        if (hulls[1].pts.size() < 12) hulls.pop_back();
+        // The drop's pose is of its centre of mass, which is what flies the arc.
         float* mid = &g_thrown_mid[size_t(i) * 3];
-        for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (lo[k] + hi[k]);
-        std::vector<float> pts;
-        const size_t step = (std::max)(size_t(1), m.vertices.size() / 128);
-        for (size_t n = 0; n < m.vertices.size(); ++n) {
-            engine::CharacterVertex& v = m.vertices[n];
+        if (!engine::PhysicsWorld::compound_middle(hulls, mid))
+            for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (lo[k] + hi[k]);
+        for (engine::PhysicsWorld::HullPart& p : hulls)
+            for (size_t n = 0; n < p.pts.size(); ++n) p.pts[n] -= mid[n % 3];
+        for (engine::CharacterVertex& v : m.vertices) {
             for (int k = 0; k < 3; ++k) v.pos[k] -= mid[k];
             for (int k = 0; k < 4; ++k) { v.joints[k] = 0; v.weights[k] = k == 0 ? 255 : 0; }
-            if (n % step == 0) pts.insert(pts.end(), v.pos, v.pos + 3);
         }
-        g_renderer.drops().set_held_body(d.id, pts, d.thrown.mass_kg, d.thrown.float_kg_m3,
-                                          0.5f * (hi[1] - lo[1]));
+        g_renderer.drops().set_held_body(d.id, hulls, d.thrown.mass_kg, d.thrown.float_kg_m3, hi[1] - mid[1],
+                                         d.thrown.friction, d.thrown.bounce);
         if (!g_renderer.character().can_draw()) continue;
         std::string err;
         g_thrown_models[size_t(i)] = g_renderer.character().add_model(m, err);
@@ -7348,10 +7403,21 @@ bool thrown_meets(const float a[3], const float b[3], float pad, uint32_t& id, f
 }
 
 // THE ARC of a throw from `from` at `vel`: where it goes until it first meets
-// something solid, a creature, or the water. The last point is the end. With a
+// something solid, a creature, or the water. The last point is the end. What is
+// swept is the thing in hand, turning as the throw will turn it. With a
 // `reach`, that of the POINT of a thing flying point first, swept from the head
 // on its first step as the throw's is.
-const float kThrownSweepR = 0.2f;
+// The turn a throw leaves the hand at, and its spin (world, rad/s): end over
+// end, forwards. throw_release and the arc both ask here.
+void throw_turn(const engine::player::ThrowStats& t, float rot[4], float spin[3]) {
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float yaw = g_camera.yaw;
+    rot[0] = rot[2] = 0.0f;
+    rot[1] = std::sin(yaw * 0.5f);
+    rot[3] = std::cos(yaw * 0.5f);
+    for (int k = 0; k < 3; ++k) spin[k] = -right[k] * t.spin;
+}
 struct ThrowArc { std::vector<float> p; float end[3] = {0, 0, 0}; bool landed = false; uint32_t creature = 0; };
 void throw_arc(const float from[3], const float vel[3], ThrowArc& out, float reach = 0.0f) {
     out = ThrowArc();
@@ -7360,6 +7426,10 @@ void throw_arc(const float from[3], const float vel[3], ThrowArc& out, float rea
     if (reach > 0.0f) chop_origin(p);
     out.p.insert(out.p.end(), p, p + 3);
     const engine::SeaParams& sea = g_physics.sea();
+    const int item = throwable_in_hand();
+    float rot0[4] = {0, 0, 0, 1}, spin[3] = {0, 0, 0};
+    if (item >= 0) throw_turn(g_items[item].thrown, rot0, spin);
+    const float rate = std::sqrt(spin[0] * spin[0] + spin[1] * spin[1] + spin[2] * spin[2]);
     for (int i = 0; i < 120 && !out.landed; ++i) {   // four seconds, two physics steps a ray
         float q[3] = {p[0], p[1], p[2]};
         if (reach > 0.0f) {
@@ -7372,10 +7442,21 @@ void throw_arc(const float from[3], const float vel[3], ThrowArc& out, float rea
         const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         if (l < 1e-5f) break;
         for (float& x : d) x /= l;
-        // A BALL, not a line: half a metre of torch turning end over end
-        // clips a trunk or a shallow slope a line slides past, metres early.
-        float n[3];
-        const float hit = reach > 0.0f ? g_physics.point_ray(p, q, n) : g_physics.static_sweep(p, d, l, kThrownSweepR);
+        // ITS OWN SHAPE, turned as it will be half way through this step: a
+        // line slid past slopes that half a metre of tumbling torch clips, and
+        // a 20 cm ball ended the arc on trunks it goes by, since end over end
+        // it is long up and down and 3 cm across.
+        float n[3], hit;
+        if (reach > 0.0f) hit = g_physics.point_ray(p, q, n);
+        else {
+            const float half = 0.5f * rate * (float(i) + 0.5f) / 30.0f, s = rate > 0.0f ? std::sin(half) / rate : 0.0f;
+            const float a[4] = {spin[0] * s, spin[1] * s, spin[2] * s, std::cos(half)};
+            const float r[4] = {a[3] * rot0[0] + a[0] * rot0[3] + a[1] * rot0[2] - a[2] * rot0[1],
+                                a[3] * rot0[1] - a[0] * rot0[2] + a[1] * rot0[3] + a[2] * rot0[0],
+                                a[3] * rot0[2] + a[0] * rot0[1] - a[1] * rot0[0] + a[2] * rot0[3],
+                                a[3] * rot0[3] - a[0] * rot0[0] - a[1] * rot0[1] - a[2] * rot0[2]};
+            hit = item >= 0 ? g_renderer.drops().held_sweep(g_items[item].id, p, r, d, l) : -1.0f;
+        }
         if (hit >= 0.0f) {
             for (int k = 0; k < 3; ++k) q[k] = p[k] + d[k] * hit;
             out.landed = true;
@@ -7443,12 +7524,9 @@ uint32_t throw_release(bool quick = false) {
         hud_say("Too tired to throw");
         return 0;
     }
-    float from[3], vel[3], fwd[3], right[3], up[3];
+    float from[3], vel[3], rot[4], spin[3];
     throw_launch(t, quick ? engine::player::charge_for(t, t.quick) : g_throw.charge(), from, vel, quick);
-    g_camera.basis(fwd, right, up);
-    const float yaw = g_camera.yaw;
-    const float rot[4] = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
-    const float spin[3] = {-right[0] * t.spin, -right[1] * t.spin, -right[2] * t.spin};   // end over end, forwards
+    throw_turn(t, rot, spin);
     float head[3];
     chop_origin(head);
     engine::Drops& D = g_renderer.drops();
@@ -7467,7 +7545,7 @@ uint32_t throw_release(bool quick = false) {
     hand_light_sync();
     g_throw.cancel();
     if (g_walk) {
-        g_char_yaw = yaw;
+        g_char_yaw = g_camera.yaw;
         g_anim.trigger_action(t.anim.c_str(), t.anim_s);
     }
     sound("throw", from);
@@ -7707,6 +7785,10 @@ void survival_frame(float dt, bool moving, bool sprinting) {
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_ui.ready() && g_ui.on_message(hwnd, msg, wp, lp, g_captured)) return 0;
+    // Behind the loading screen a click may take the mouse and nothing else.
+    if (loading_blocks() && ((msg == WM_LBUTTONDOWN && g_captured) || msg == WM_RBUTTONDOWN ||
+                             msg == WM_MBUTTONDOWN || msg == WM_MOUSEWHEEL))
+        return 0;
     switch (msg) {
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) {
@@ -8538,6 +8620,7 @@ void sleep_now() {
     g_renderer.set_game_time(g_surv.game_seconds());
     g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Milestone,
                          "You slept until morning", std::string(), false);
+    if (g_progress_ok) g_progress.slept(1);   // what a first night earns is the script's (ADR-022)
 }
 
 // A frame of a sleep, on the wall clock (the game is paused).
@@ -8562,6 +8645,99 @@ void sleep_frame(float wall_dt) {
             g_paused = g_sleep.was_paused;
             hud_say("You wake rested");
         }
+    }
+}
+
+// Has everything a player can touch or see from the camera streamed in? The
+// clipmap meshed to its edge, the collision meshes physics is owed (dug
+// ground, overhangs) read back, and the trees, rocks and forage placed. The
+// last heights reach physics a frame or two after their chunk is meshed, so
+// callers ask for it to hold for kWorldSteady frames running. Not the
+// navmesh: seconds of work, and only creatures walk on it.
+constexpr int kWorldSteady = 8;
+bool world_streamed() {
+    const engine::FrameStats st = g_renderer.stats();
+    return st.pending == 0 && st.mesh_backlog == 0 &&
+           (!g_renderer.trees_on() || g_renderer.tree_field().settled()) && g_renderer.rock_field().settled();
+}
+
+// THE SAME WAIT FOR A TEST. A mode that starts at the spawn begins in a world
+// that is there: terrain and its colliders, trees, rocks, and the navmesh
+// (which a player need not wait for and a creature test does). Each used to
+// count its own warm-up frames, and a count is not a wait -- with vsync off
+// ninety of them are over before the workers have placed a tree. Rendered
+// with no body, so nobody falls through ground that has not arrived; the
+// camera is put back. A mode that then moves somewhere else waits there
+// itself. BIOMES_TEST_COLD=1 skips it: the A/B for "was it the loading".
+void load_world_for_test() {
+    if (std::getenv("BIOMES_TEST_COLD")) return;
+    const engine::Camera was = g_camera;
+    const bool vs = g_renderer.vsync();
+    g_renderer.set_vsync(false);
+    g_camera.x = g_spawn.x;
+    g_camera.y = g_spawn.ground + 1.7f;
+    g_camera.z = g_spawn.z;
+    const double t0 = engine::startup_now_ms();
+    int steady = 0, frames = 0;
+    while (steady < kWorldSteady && engine::startup_now_ms() - t0 < 60000.0) {
+        MSG m = {};
+        while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+        sync_physics_terrain();
+        engine::ViewConstants v = {};
+        fill_view(g_camera, float(g_res_w), float(g_res_h), 0.0f, v);
+        g_renderer.render(v);
+        if (g_nav_ok) g_nav.update(g_spawn.x, g_spawn.z, kNavRadius);
+        steady = world_streamed() && (!g_nav_ok || g_nav.settled()) ? steady + 1 : 0;
+        ++frames;
+    }
+    sync_physics_terrain();   // the last frame's: each chunk's heights are handed over once
+    g_camera = was;
+    g_renderer.set_vsync(vs);
+    if (FILE* f = std::fopen("build/startup.txt", "a")) {
+        std::fprintf(f, "           test world loaded round the spawn: %d frames, %.1f s%s\n", frames,
+                     (engine::startup_now_ms() - t0) * 0.001, steady < kWorldSteady ? " -- GAVE UP WAITING" : "");
+        std::fclose(f);
+    }
+}
+
+// A frame of the loading screen, on the wall clock. Setting
+// g_snap_walk_frames asks for one (a session entered, a snapshot, --no-menu).
+constexpr float kLoadWorldMax = 30.0f;    // never hold someone out for ever: a pool that cannot fill
+constexpr float kLoadLandMax = 2.0f;      // spawned in the air, on a boat: let them go
+constexpr float kLoadFade = 0.9f;
+void loading_frame(float wall_dt) {
+    LoadingState& L = g_loading;
+    auto enter = [&](LoadingState::Phase p) { L.phase = p; L.t = 0.0f; L.steady = 0; };
+    if (g_snap_walk_frames >= 0 && L.phase != LoadingState::World) {
+        enter(LoadingState::World);
+        L.dark = 1.0f;
+        return;
+    }
+    if (L.phase == LoadingState::None) return;
+    L.t += wall_dt;
+    if (L.phase == LoadingState::World) {
+        L.dark = 1.0f;
+        L.steady = world_streamed() ? L.steady + 1 : 0;
+        if (L.steady < kWorldSteady && L.t < kLoadWorldMax) return;
+        if (FILE* f = std::fopen("build/startup.txt", "a")) {
+            std::fprintf(f, "           loading screen: the world round the player in %.1f s%s\n", L.t,
+                         L.steady < kWorldSteady ? " -- GAVE UP WAITING" : "");
+            std::fclose(f);
+        }
+        g_snap_walk_frames = -1;
+        g_walk = true;
+        g_physics.place_character(g_snap_feet[0], g_snap_feet[1] + 0.2f, g_snap_feet[2]);
+        g_char_yaw = g_camera.yaw;
+        g_have_prev_feet = false;
+        if (g_snap_cam_dist >= 0.0f) g_cam_dist = g_snap_cam_dist;
+        enter(LoadingState::Landing);
+    } else if (L.phase == LoadingState::Landing) {
+        const bool stands = g_physics.character_supported() || g_physics.medium() == engine::Medium::Swimming;
+        L.steady = stands ? L.steady + 1 : 0;
+        if (L.steady >= 5 || L.t >= kLoadLandMax) enter(LoadingState::Fading);
+    } else {
+        L.dark = (std::max)(0.0f, 1.0f - L.t / kLoadFade);
+        if (L.t >= kLoadFade) { L.dark = 0.0f; enter(LoadingState::None); }
     }
 }
 
@@ -9851,6 +10027,7 @@ void setup_ui(HWND hwnd) {
             p.death_bed = g_last_death_bed;
             p.sleep = g_sleep.dark;
             p.sleep_day = g_sleep.day;
+            p.loading = g_loading.dark;
             for (const engine::player::ActiveFood& f : g_surv.foods()) {
                 engine::ui::FoodView v;
                 v.id = g_items[f.item].id;
@@ -12784,7 +12961,58 @@ int run_throw_test() {
         std::snprintf(buf, sizeof buf, "B1 %d of %d throws landed, at worst %.2f m from the arc's end; the furthest %.1f m, "
                                        "the hard ones %.1f times the weak", landed, tried, worst, furthest,
                       weak > 0.0f ? hard / weak : 0.0f);
-        check(tried >= 9 && landed == tried && worst < 0.9f && hard > 1.5f * weak, buf);
+        check(tried >= 9 && landed == tried && worst < 0.3f && hard > 1.5f * weak, buf);
+    }
+
+    // B1b. The grass is pressed where physics has it on the ground, and nowhere
+    // along its flight; and it does not slide far.
+    {
+        engine::TrampleMap& tm = g_renderer.trample();
+        auto stamps = [&] { tm.clear_stamps(); stamp_trample(); const size_t n = tm.stamp_count(); tm.clear_stamps(); return n; };
+        int air = 0, air_pressed = 0, ground = 0, ground_pressed = 0;
+        float slid = 0.0f, slid_most = 0.0f;
+        int n = 0;
+        for (int k = 0; k < 4; ++k) {
+            D.clear();
+            equip_item("torch");
+            g_camera.yaw = float(k) * 1.5707963f + 0.4f;
+            g_camera.pitch = 0.1f;
+            for (int i = 0; i < 120; ++i) tick();      // the breath back
+            hold(0.6f);
+            if (k == 0) {
+                float from[3], vel[3];
+                throw_launch(g_items[torch].thrown, 1.0f, from, vel);
+                ThrowArc a;
+                const double t0 = engine::startup_now_ms();
+                for (int i = 0; i < 50; ++i) throw_arc(from, vel, a);
+                std::fprintf(f, "      an arc takes %.3f ms (%zu steps)\n", (engine::startup_now_ms() - t0) / 50.0, a.p.size() / 3 - 1);
+            }
+            const size_t base = stamps();
+            const uint32_t id = throw_release();
+            float at[3] = {0, 0, 0};
+            bool down = false;
+            for (int i = 0; i < 900 && D.flying() > 0; ++i) {
+                tick();
+                const engine::Drops::Drop* d = find(id);
+                if (!d || !d->flying) break;
+                const bool pressed = stamps() > base;
+                if (d->grounded) { ++ground; ground_pressed += pressed; } else { ++air; air_pressed += pressed; }
+                if (d->grounded && !down) { down = true; for (int q = 0; q < 3; ++q) at[q] = d->pos[q]; }
+            }
+            const engine::Drops::Drop* d = find(id);
+            if (!d || !down) continue;
+            const float s = std::hypot(d->pos[0] - at[0], d->pos[2] - at[2]);
+            std::fprintf(f, "      yaw %.2f: %.2f m along the ground from where it came down\n", g_camera.yaw, s);
+            slid += s;
+            slid_most = (std::max)(slid_most, s);
+            ++n;
+            last = id;
+        }
+        std::snprintf(buf, sizeof buf, "B1 the grass: pressed on %d of %d frames in the air and %d of %d on the ground", air_pressed, air,
+                      ground_pressed, ground);
+        check(air > 40 && air_pressed == 0 && ground > 0 && ground_pressed == ground, buf);
+        std::snprintf(buf, sizeof buf, "B1 having come down, it goes %.2f m on average, %.2f at most", n ? slid / float(n) : 0.0f, slid_most);
+        check(n >= 3 && slid_most < 5.0f, buf);
     }
 
     // B2. The hand is empty, the light went with it and is no longer carried.
@@ -20400,7 +20628,7 @@ int run_craft_test() {
 }
 
 // --boss-test (ADR-015 phase 6): the tier-1 loop end to end, through the
-// window's own paths -- E at the tablet and the shrine, the player's own
+// window's own paths -- E at the stone and the shrine, the player's own
 // swing -- on the shipping data and script. build/boss_test.txt, exit code =
 // failures. The phase's own bar: "a scripted kill grants the Gift to players
 // in radius and not outside it, and writes the breach once".
@@ -21005,7 +21233,7 @@ int run_guide_test() {
     // --- G. the visits (phase 4): through guide_frame, E and the script -------
     std::fprintf(f, "\nG. Aetos Dios's visits, on simulated time (1/30 s a step)\n");
     {
-        check(g_guide_ok && g_guide_table.size() == 3, "guide.json loads: 3 visits " + g_guide_table_err);
+        check(g_guide_ok && g_guide_table.size() == 4, "guide.json loads: 4 visits " + g_guide_table_err);
         {
             const std::string gp = root + "/guide_fixture.json";
             std::string why;
@@ -21103,6 +21331,59 @@ int run_guide_test() {
               num("heard to its end (%.0f presses): the promise is kept, and he takes off", presses));
         const float t_gone = run(40.0f, [&] { return !g_guide.visible(); });
         check(t_gone > 0.0f && g_guide_bodies.empty(), num("... and is gone %.0f s later", t_gone));
+
+        // G3b. THE SHRINE WAITS ON A NIGHT'S SLEEP. The first visit marks
+        // nothing and promises nothing; the first sleep in a bed of their own
+        // -- driven as E on it drives it -- brings him back in the morning,
+        // and hearing him marks the nearest satyr shrine.
+        {
+            const engine::progress::SiteInfo* near_shrine = nearest_site("satyr_shrine", g_feet[0], g_feet[2]);
+            auto shrine_marks = [&] {
+                int n = 0;
+                for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
+                    if (near_shrine && m.site == near_shrine->id && m.kind == "shrine") ++n;
+                return n;
+            };
+            g_progress.session_start(1);
+            check(near_shrine && shrine_marks() == 0 && !g_guide.queued("rested") && !pstate("guide.pending.rested"),
+                  "awake, no shrine is marked and no second visit is promised, a new session or not");
+            const int bt = g_pieces.find("bed");
+            const float bp[3] = {g_feet[0] + 3.0f, g_feet[1], g_feet[2]};
+            const float q[4] = {0, 0, 0, 1};
+            const uint32_t bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_surv.game_seconds()) : 0;
+            if (const engine::build::Placed* pl = g_structures.find(bed_id)) g_surv.set_bed(fid, pl->pos);
+            const double secs0 = g_surv.game_seconds(), skip0 = g_clock_skip;
+            const bool paused0 = g_paused;
+            auto night = [&](double day) {
+                g_paused = false;
+                g_surv.set_game_seconds(day * 86400.0 + 22.0 * 3600.0);
+                g_renderer.set_time_of_day(g_surv.hour());
+                const bool slept = try_sleep(bed_id);
+                for (int k = 0; k < 1000 && sleeping(); ++k) sleep_frame(1.0f / 30.0f);
+                return slept && !sleeping();
+            };
+            const bool slept = night(3.0);
+            check(slept && g_guide.queued("rested") && pstate("guide.pending.rested") && shrine_marks() == 0,
+                  num("the first night slept (it is %.1f h): he is promised, and nothing is marked yet", g_surv.hour()));
+            const float t_r = run(150.0f, perched);
+            std::string said_r;
+            check(t_r > 0.0f && t_r < 120.0f && landed_ok(said_r),
+                  num("he is down %.0f s after they wake: ", t_r) + said_r);
+            pick_up();
+            const bool right = talk_open() && g_talk.id == "eagle_rested";
+            for (int k = 0; talk_open() && k < 20; ++k) pick_up();
+            guide_frame(dt);
+            check(right && pstate("guide.done.rested") && shrine_marks() == 1,
+                  "heard, the nearest satyr shrine is on the map, once");
+            run(40.0f, [&] { return !g_guide.visible(); });
+            check(night(4.0) && !g_guide.queued("rested"), "a second night brings nobody");
+            g_structures.remove(bed_id);
+            build_world_changed();
+            g_surv.set_game_seconds(secs0);
+            g_renderer.set_time_of_day(12.0f);
+            g_clock_skip = skip0;
+            g_paused = paused0;
+        }
 
         // G4. The pick: the hermit's visit. Ignored within follow_m he waits;
         // further, he follows and lands beside the player again.
@@ -21340,8 +21621,8 @@ int run_boss_test() {
         check(r >= 0 && g_surv.known(r), "the offering's (temporary) recipe is known once wood and strawberries are held");
     }
 
-    // --- B. the tablet at the spawn -----------------------------------------
-    std::fprintf(f, "\nB. the oracle tablet\n");
+    // --- B. the stone at the spawn: a landmark that tells nobody anything ----
+    std::fprintf(f, "\nB. the stone at the spawn\n");
     int tablets = 0;
     const engine::progress::SiteInfo* tablet = nullptr;
     for (const engine::progress::SiteInfo& si : g_site_info)
@@ -21357,12 +21638,12 @@ int run_boss_test() {
         const std::string prompt = g_prompt;
         pick_up();
         g_captured = was;
-        const engine::progress::SiteInfo* want = nearest_site("satyr_shrine", tablet->x, tablet->z);
         bool marked = false;
         for (const engine::player::Survival::MapMark& m : g_surv.marks(fid))
-            if (want && m.site == want->id && m.kind == "shrine") marked = true;
-        check(prompt.find("Read the tablet") != std::string::npos, "the prompt there: " + prompt);
-        check(marked, "reading it marks the NEAREST satyr shrine on the map, with its icon");
+            if (m.kind == "shrine") marked = true;
+        check(prompt.empty() && !marked,
+              "E does nothing there and no shrine is marked: the eagle tells of it, after a night's sleep (--guide-test G3b) '" +
+                  prompt + "'");
     }
 
     // --- C. the summon --------------------------------------------------------
@@ -21398,7 +21679,7 @@ int run_boss_test() {
     auto held = [&](int it) { return it >= 0 && g_surv.held(g_items[it].id); };
     auto kill_from = [&](uint32_t id, float stand_m, int& swings) -> bool {
         // The player's own blow (swing_at_creature), from stand_m off on the
-        // first of sixteen bearings with a clear line to him -- the shrine
+        // first of 64 bearings with a clear line to him -- the shrine
         // stands wherever this seed put it, and along +x alone v52's stood
         // behind a rise -- with a tool long enough to reach: what is tested
         // is who is NEAR when he dies, not the axe's reach.
@@ -21410,7 +21691,7 @@ int run_boss_test() {
         for (int k = 0; k < 200; ++k) {
             const engine::mobs::Mob* m = g_creatures.find_live(id);
             if (!m) return true;
-            const float ang = float(bearing) * 0.39269908f;
+            const float ang = float(bearing) * 0.09817477f;
             stand_at(m->pos[0] + stand_m * std::cos(ang), m->pos[2] + stand_m * std::sin(ang));
             const float eye[3] = {g_feet[0], g_feet[1] + 1.5f, g_feet[2]};
             const float tgt[3] = {m->pos[0], m->pos[1] + 1.2f, m->pos[2]};
@@ -21418,8 +21699,8 @@ int run_boss_test() {
             const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             for (float& c : d) c /= l;
             if (!swing_at_creature(eye, d, t)) {
-                if (++bearing >= 16) {
-                    std::fprintf(f, "      no clear line to him from %.0f m on any of 16 bearings\n", stand_m);
+                if (++bearing >= 64) {
+                    std::fprintf(f, "      no clear line to him from %.0f m on any of 64 bearings\n", stand_m);
                     return false;
                 }
                 continue;
@@ -24522,6 +24803,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));   // until the first frame is presented
     wc.lpszClassName = "biomes2_engine";
     RegisterClassA(&wc);
 
@@ -24662,6 +24944,35 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 m.generator == worldgen::kGeneratorVersion)
                 engine::WorldGpu::world_seed = m.seed;
         }
+    }
+
+    // PLAY: the window is up, black, from the start, where it will stay -- the
+    // seconds of building a world used to pass with nothing on the screen at
+    // all, and "play another world" (a new process) dropped the player onto
+    // their desktop. Over the whole monitor if that is what the saved settings
+    // will ask for, so it does not jump when they are applied. Nothing pumps
+    // messages until the loop, so Windows is told not to grey it over.
+    if (!headless) {
+        DisableProcessWindowsGhosting();
+        if (!res_given) {
+            std::string saved;
+            if (FILE* sf = std::fopen("build/settings.lua", "r")) {
+                char line[512];
+                while (std::fgets(line, sizeof line, sf)) saved += line;
+                std::fclose(sf);
+            }
+            if (saved.find("mode = \"borderless\"") != std::string::npos) {
+                MONITORINFO mi = {};
+                mi.cbSize = sizeof mi;
+                GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+                const RECT& m = mi.rcMonitor;
+                SetWindowLongPtrA(hwnd, GWL_STYLE, LONG_PTR(WS_POPUP));
+                SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                             SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+            }
+        }
+        ShowWindow(hwnd, show == SW_HIDE ? SW_SHOWNORMAL : show);
+        UpdateWindow(hwnd);
     }
 
     // --craft-test wants no device, no physics and no world: it is the item
@@ -29417,7 +29728,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // already returned above this line, so there is no caller for whom hidden
     // is the right answer.
     //
-    // This is NOT why a window takes a while to appear. Startup compiles the
+    // (A window for PLAY has been up, black, since before the renderer: see
+    // DisableProcessWindowsGhosting above.) Startup compiles the
     // field shaders (unless cached -- see shader_compile.h) and builds the
     // whole seed before the first frame: ~1 s warm, ~8 s cold, with
     // build/startup.txt saying where it went. During a cold start the process
@@ -29425,6 +29737,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // No SetForegroundWindow: grabbing focus seconds after launch would
     // interrupt whatever the user moved on to.
     ShowWindow(hwnd, show == SW_HIDE ? SW_SHOWNORMAL : show);
+
+    // The gameplay tests start in a world that has finished loading. Not the
+    // modes that measure loading itself (--flight, --tab-test) or that time
+    // or photograph a scene of their own.
+    if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
+        nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || smoke_mode ||
+        progress_mode || boss_mode || guide_mode || session_mode || fell_mode)
+        load_world_for_test();
 
     // The three holes both runs use. Fixed so the two processes agree
     // without passing anything but the measurement.
@@ -43733,7 +44053,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const engine::Drops::Drop* d = find(th[k].id);
                 if (!d) { check(false, std::string(th[k].what) + ": still in the world"); continue; }
                 const float s = surface(d->pos[0], d->pos[2], d->pos[1]);
-                const float ground = bed;
+                // The bed they lie on: layer 6 lifts the real one off the 2.5D height
+                // (1.2 m of it at v52's site), and that is what physics has.
+                const float ground = g_renderer.ground_below(d->pos[0], d->pos[2], sea);
                 std::fprintf(f, "  %-12s %.2f m off the surface, %.2f m over the bed, %s, sank at %.2f m/s at most\n",
                              th[k].what, double(d->pos[1] - s), double(d->pos[1] - ground),
                              d->flying ? "a body (afloat or in the water)" : "settled", double(sink[k]));
@@ -43898,8 +44220,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             float sp[3], sr[4];
             bool sa = true;
             g_physics.body_pose(sinker, sp, sr, sa);
-            std::fprintf(f, "\nthe mutant (no buoyancy): a trunk %.2f m over the bed after 6 s\n", double(sp[1] - bed));
-            check(sp[1] < bed + 0.6f, fmt("with buoyancy off the same trunk goes to the bottom (%.2f m over the bed)", sp[1] - bed));
+            const float under = g_renderer.ground_below(sp[0], sp[2], sea);
+            std::fprintf(f, "\nthe mutant (no buoyancy): a trunk %.2f m over the bed after 6 s\n", double(sp[1] - under));
+            check(sp[1] < under + 0.6f, fmt("with buoyancy off the same trunk goes to the bottom (%.2f m over the bed)", sp[1] - under));
             g_physics.set_buoyancy(b0);
             g_physics.remove_body(sinker);
 
@@ -44847,7 +45170,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         if (dt > 0.1) dt = 0.1;   // a breakpoint must not teleport the camera
         // The UI runs on the wall clock; the game's clock stops while paused.
         const double wall_dt = dt;
-        if (g_paused) dt = 0.0;
+        if (g_paused || loading_world()) dt = 0.0;
         t += static_cast<float>(dt);
         // A night slept (sleep_now): the weather's clock jumps with it.
         if (g_clock_skip > 0.0) {
@@ -44864,7 +45187,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         if (w < 1.0f || h < 1.0f) continue;
 
         bool walk_moving = false, walk_sprinting = false;
-        if (g_paused) {
+        if (g_paused || loading_world()) {
             // Still hand physics what streamed in: the events are this
             // frame's only (see step_window_physics).
             sync_physics_terrain();
@@ -44873,7 +45196,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // follows the camera, so this is also what keeps chunks loading
             // around the character rather than around a detached viewpoint.
             float mx = 0.0f, mz = 0.0f;
-            if (g_captured && GetForegroundWindow() == hwnd) {
+            const bool keys = !loading_blocks();
+            if (keys && g_captured && GetForegroundWindow() == hwnd) {
                 if (GetAsyncKeyState('W') & 0x8000) mz += 1.0f;
                 if (GetAsyncKeyState('S') & 0x8000) mz -= 1.0f;
                 if (GetAsyncKeyState('D') & 0x8000) mx += 1.0f;
@@ -44904,7 +45228,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (ml > 1.0f) { mx /= ml; mz /= ml; }
             const float vx = (sy * mz - cy * mx) * sp;
             const float vz = (cy * mz + sy * mx) * sp;
-            const bool space_key = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0 && g_captured;
+            const bool space_key = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0 && g_captured && keys;
             // ABOARD A RAFT (ADR-023), Space stops piloting and stands the
             // player up on the deck -- and is not also a jump.
             const bool seated_now = raft_aboard() != nullptr;
@@ -44932,11 +45256,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_jump_was_down = space_key;
             // Ctrl dives. Space is both jump and swim-up, so the way out of
             // the water is the key you would already be pressing.
-            const float swim = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? -1.0f : 0.0f;
+            const float swim = keys && (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? -1.0f : 0.0f;
             // ABOARD A RAFT (ADR-023) the keys are the raft's: A/D the
             // tiller, W/S the ladder. The body sits.
             if (raft_aboard()) {
-                raft_controls(g_captured && GetForegroundWindow() == hwnd);
+                raft_controls(keys && g_captured && GetForegroundWindow() == hwnd);
                 walk_moving = walk_sprinting = false;
             }
             // What the player is asking to walk: a raft they walk or swim
@@ -44965,16 +45289,17 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             ScreenToClient(hwnd, &p);
             const float dx = static_cast<float>(p.x - c.x);
             const float dy = static_cast<float>(p.y - c.y);
+            const bool look = !loading_blocks();   // still recentred, or the view would jump when it ends
             if (dx != 0.0f || dy != 0.0f) {
                 // Minus dx: increasing yaw turns forward toward +x, and the
                 // view's right vector at yaw 0 is -x (Camera::basis), so +yaw
                 // turns LEFT on screen. Mouse right must decrease it.
-                g_camera.look(-dx * 0.0030f, -dy * 0.0030f);
+                if (look) g_camera.look(-dx * 0.0030f, -dy * 0.0030f);
                 POINT back = c;
                 ClientToScreen(hwnd, &back);
                 SetCursorPos(back.x, back.y);
             }
-            if (!g_walk) g_camera.update(static_cast<float>(dt));
+            if (!g_walk && look) g_camera.update(static_cast<float>(dt));
         }
         survival_frame(float(dt), walk_moving, walk_sprinting);
         sleep_frame(float(wall_dt));   // a night in a claimed bed: the game is paused, so on the wall clock
@@ -45149,15 +45474,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         audio_frame();
         nav_frame();
         cpu.lap("navmesh");
-        creatures_frame(float(dt), g_paused, w / h);
+        creatures_frame(float(dt), g_paused || loading_world(), w / h);
         cpu.lap("creatures (spawn, minds, move, combat)");
-        if (g_snap_walk_frames >= 0 && --g_snap_walk_frames < 0) {
-            g_walk = true;
-            g_physics.place_character(g_snap_feet[0], g_snap_feet[1] + 0.2f, g_snap_feet[2]);
-            g_char_yaw = g_camera.yaw;
-            g_have_prev_feet = false;
-            if (g_snap_cam_dist >= 0.0f) g_cam_dist = g_snap_cam_dist;
-        }
+        loading_frame(float(wall_dt));
         if (g_want_snapshot) {
             g_want_snapshot = false;
             engine::ViewConstants sv = {};

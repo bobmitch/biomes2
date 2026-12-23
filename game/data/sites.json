@@ -41,10 +41,9 @@
       "tier": 5
     },
     "oracle_tablet": {
-      "name": "Oracle tablet", "map_icon": "tablet",
+      "name": "Old stone",
       "tier": 1,
-      "reveals": "satyr_shrine",
-      "interact": {"verb": "read", "prompt": "Read the tablet"}
+      "_note": "The stone by the spawn. It was READ, and marked the satyr shrine, in the first minute; the eagle marks the shrine now, the morning after a first night's sleep (progression.lua on_slept), so this is a landmark that does nothing and is not pinned. A later tablet that tells something wants `interact` {verb: read} and `reveals` (a site kind)."
     },
     "barrow": {
       "name": "Barrow",

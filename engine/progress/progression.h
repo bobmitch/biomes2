@@ -26,6 +26,8 @@
 //   on_session_start(player)                 a session began in this world (the
 //                                            menu's Play or Continue): what is
 //                                            owed this character here
+//   on_slept(player)                         a night slept in their own bed, raised
+//                                            as the clock reaches the morning
 //   on_guide_done(id, player)                one of Aetos Dios's visits was heard
 //                                            to its end (ADR-022 decision 9)
 //   on_dialogue_done(id, player, ev)         a conversation was heard to its LAST
@@ -206,6 +208,7 @@ public:
     void npc_talk(const std::string& kind, uint32_t id, int player, const float pos[3]);
     void dialogue_done(const std::string& id, int player, uint32_t creature, const float pos[3]);
     void session_start(int player);
+    void slept(int player);
     void guide_done(const std::string& id, int player);
     // dialogue.json, for dialogue.npc / dialogue.exists; may be null.
     void set_dialogue(const DialogueTable* d) { dialogue_ = d; }

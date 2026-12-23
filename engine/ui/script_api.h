@@ -185,6 +185,9 @@ struct PlayerView {
     // the engine fades it down and up), and the day they wake on.
     float sleep = 0.0f;
     int sleep_day = 0;
+    // LOADING: how dark the loading screen is (1 until the world has streamed
+    // in round the player and they are standing in it, then faded to 0).
+    float loading = 0.0f;
     // BREATH (seconds left, and the most there can be) and the CAPABILITIES
     // held (ADR-015 decision 0): what Gifts this character carries.
     float breath = 0.0f, max_breath = 0.0f;

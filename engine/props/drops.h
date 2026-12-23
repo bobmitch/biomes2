@@ -30,6 +30,7 @@
 #ifndef ENGINE_PROPS_DROPS_H
 #define ENGINE_PROPS_DROPS_H
 
+#include "engine/physics/physics_world.h"
 #include "engine/player/items.h"
 
 #include <array>
@@ -124,6 +125,9 @@ public:
         float air_t = 0.0f;           // seconds since thrown
         float still_t = 0.0f;         // ... under settle_speed this long
         float free_t = 1e9f;          // ... touching nothing this long
+        // On the GROUND this frame, as physics has it (a thing flying is not,
+        // nor one against a trunk): what presses the grass.
+        bool  grounded = false;
         float prev[3] = {0, 0, 0};    // last frame's pos: the catch is swept
         // A GIB (ADR-018): its own size and colour, and a life in seconds.
         bool  gib = false;
@@ -196,11 +200,15 @@ public:
     // A still never ticks update(): show every bundle as it ends up.
     void finish_pops() { for (Drop& d : d_) d.pop = 1.0f; }
     Shape shape_of(const std::string& item) const;
-    // What a HELD item is to physics: its mesh's points about the middle the
-    // drop's pose is of, its mass, and its density for the sea.
+    // What a HELD item is to physics: its hulls about the middle the drop's
+    // pose is of (its centre of mass), its mass, its density for the sea, and
+    // how it lands.
     // `reach`: from its middle to its point (+Y of the mesh).
-    void set_held_body(const std::string& item, const std::vector<float>& pts, float mass, float kg_m3, float reach);
+    void set_held_body(const std::string& item, const std::vector<PhysicsWorld::HullPart>& hulls, float mass, float kg_m3,
+                       float reach, float friction, float bounce);
     float held_reach(const std::string& item) const;
+    // Its shape swept through the world (PhysicsWorld::shape_sweep): the arc's.
+    float held_sweep(const std::string& item, const float from[3], const float rot[4], const float dir[3], float len);
     // THROWS it point first from `pos`, the point swept from `hand` on the
     // first frame, so a wall at arm's length is not passed through.
     uint32_t throw_point(const std::string& item, const float hand[3], const float pos[3], const float vel[3], double game_s);
@@ -325,7 +333,11 @@ private:
     struct Vertex { float pos[3]; float nrm[3]; float mat; float uv[2]; float ax[3]; };
     struct Tint { std::string item; float rgb[3]; };
     struct ShapeOf { std::string item; Shape shape; };
-    struct HeldBody { std::vector<float> pts; float mass = 1.0f, kg_m3 = 600.0f, reach = 0.0f; };
+    struct HeldBody {
+        std::vector<PhysicsWorld::HullPart> hulls;
+        float mass = 1.0f, kg_m3 = 600.0f, reach = 0.0f, friction = 0.65f, bounce = 0.12f;
+        int   sweep = -1;    // PhysicsWorld::keep_sweep_shape's
+    };
 
     void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);

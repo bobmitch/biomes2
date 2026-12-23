@@ -815,12 +815,25 @@ size_t Drops::graves() const {
     return n;
 }
 
-void Drops::set_held_body(const std::string& item, const std::vector<float>& pts, float mass, float kg_m3, float reach) {
+void Drops::set_held_body(const std::string& item, const std::vector<PhysicsWorld::HullPart>& hulls, float mass,
+                          float kg_m3, float reach, float friction, float bounce) {
     HeldBody& h = held_[item];
-    h.pts = pts;
+    h.hulls = hulls;
+    h.friction = friction;
+    h.bounce = bounce;
     h.mass = mass;
     h.kg_m3 = kg_m3;
     h.reach = reach;
+    if (physics_) h.sweep = physics_->keep_sweep_shape(hulls, h.sweep);
+}
+
+float Drops::held_sweep(const std::string& item, const float from[3], const float rot[4], const float dir[3],
+                        float len) {
+    const auto h = held_.find(item);
+    if (h == held_.end() || !physics_) return -1.0f;
+    // The items are read before there is a physics world: made when first asked for.
+    if (h->second.sweep < 0) h->second.sweep = physics_->keep_sweep_shape(h->second.hulls, -1);
+    return physics_->shape_sweep(h->second.sweep, from, rot, dir, len);
 }
 
 float Drops::held_reach(const std::string& item) const {
@@ -870,8 +883,7 @@ void Drops::come_loose(Drop& d, const float vel[3], const float spin[3]) {
     d.flying = true;
     d.air_t = d.still_t = d.free_t = 0.0f;   // it falls: the throw is over
     add_flying_body(d, vel, spin);
-    if (d.body) physics_->set_body_damping(d.body, 0.35f, 2.2f);
-    else d.flying = false;
+    if (!d.body) d.flying = false;
 }
 
 // A frame of a thing flying point first: exactly along its path, its point
@@ -991,9 +1003,9 @@ void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
     if (!physics_ || d.body) return;
     if (d.shape == Shape::Held) {
         const auto h = held_.find(d.item);
-        if (h == held_.end() || h->second.pts.size() < 12) return;
-        d.body = physics_->add_convex(h->second.pts.data(), unsigned(h->second.pts.size() / 3), d.pos, d.rot,
-                                      h->second.mass, vel, spin);
+        if (h == held_.end() || h->second.hulls.empty()) return;
+        d.body = physics_->add_compound(h->second.hulls, d.pos, d.rot, h->second.mass, vel, spin, h->second.friction,
+                                        h->second.bounce);
         if (!d.body) return;
         physics_->watch_contacts(d.body, true);
         physics_->set_float_density(d.body, h->second.kg_m3);
@@ -1266,6 +1278,8 @@ void Drops::update(float dt, double game_s) {
             bool touched = false;
             for (const PhysicsWorld::Touch& t : touch)
                 if (t.body == d.body) { touched = true; break; }
+            d.grounded = physics_->on_ground(d.body);
+            if (d.shape == Shape::Held) touched = touched || physics_->in_contact(d.body);
             // Its velocity as well: physics reports a contact as it BEGINS and
             // leaves out a speculative one, so a fast glancing bounce was
             // never reported and the thing flew on "untouched" to its second.
@@ -1278,9 +1292,10 @@ void Drops::update(float dt, double game_s) {
                           v[1] > d.fly_v[1] + 0.25f;
                 for (int k = 0; k < 3; ++k) d.fly_v[k] = v[k];
             }
-            // A thrown thing's first knock: from here it is a stick on the
-            // ground, which the drag of soil and grass stops rolling.
-            if (touched && d.shape == Shape::Held) physics_->set_body_damping(d.body, 0.35f, 2.2f);
+            // Lying or sliding in the grass a stick is dragged at, which stops
+            // it rolling; in the air, before a bounce or after it, it is not.
+            if (d.shape == Shape::Held)
+                physics_->set_body_damping(d.body, d.grounded ? 0.35f : 0.0f, d.grounded ? 2.2f : 0.0f);
             d.free_t = touched ? 0.0f : d.free_t + dt;
             float lin[3] = {0, 0, 0}, ang[3] = {0, 0, 0};
             physics_->body_velocity(d.body, lin, ang);

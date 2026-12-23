@@ -176,6 +176,8 @@ struct ThrowStats {
     float stamina = 5.0f;
     float mass_kg = 0.7f;
     float float_kg_m3 = 600.0f;  // under 1000 it floats
+    float friction = 0.65f;      // on the ground: wood on turf (1 stops dead, 0.2 is ice)
+    float bounce = 0.12f;        // 0 none, 1 all of it
     // Whether the arc is drawn while aiming. Off for a weapon whose drop is
     // the skill of it (a bow).
     bool  arc = true;

@@ -25,9 +25,18 @@
     "eagle_first_morning": {
       "speaker": "Aetos Dios",
       "lines": [
-        "Be still. I am Aetos Dios, the eagle of Zeus, and the Father of the gods has his eye on you.",
-        "Beside the place you woke stands an old stone, cut by those who came before you. Read it.",
-        "It will show you where the satyrs leave their offerings. Go there when you are ready, and go armed."
+        "Easy, now. I am an old friend of an old friend. That will do for today.",
+        "Find wood. There are branches lying under the trees, and the saplings break easily.",
+        "Build a shelter before the light goes, put a bed in it, and stay warm.",
+        "I'll be back when you're rested."
+      ]
+    },
+    "eagle_rested": {
+      "speaker": "Aetos Dios",
+      "lines": [
+        "You slept. Good. I said I would be back.",
+        "There is a place where the satyrs leave their offerings. I have marked it on your map.",
+        "Go there when you are ready, and go armed."
       ]
     },
     "eagle_after_satyr": {

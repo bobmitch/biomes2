@@ -127,7 +127,11 @@ a site's `needs.near_river_m`. `validate --site-list <seed>` also lists the
 ten valleys nearest the spawn.
 
 **ADR-022 (`docs/adr-022-guide-and-hermit.md`, 2026-12-19)** adds Aetos
-Dios, the eagle who guides, and the hermit who marks the copper. Phases 1
+Dios, the eagle who guides, and the hermit who marks the copper. **Since
+2026-12-23 the satyr shrine is marked by the eagle's `rested` visit, the morning
+after a character's FIRST NIGHT'S SLEEP (`on_slept`)**, not by the stone at the
+spawn, which does nothing; the first visit only says to find wood, build and
+rest. Phases 1
 (talking, `player_state`, `rocks.nearest`, the hermit's rules) and 2 (his
 hut, a v50 layer 11 site 600-3000 m from the spawn since v51, put up from WORLD-OWNED
 pieces), 3 (the eagle's procedural body and animator) and 4 (his visits,
@@ -269,7 +273,9 @@ go cancels. An item's `throw` row in items.json is all it takes
 drawn as its held mesh by the character renderer, that never merges or despawns
 -- E takes it, back into an empty hand. A burning torch carries
 its light and the water puts it out; it does 1 damage. The arc shown is the arc
-flown (no drag until it touches; a ball swept along it). `--throw-test` is the
+flown (its own turning shape swept along it: within 9 cm). It lands as a compound
+of haft and head, and a drop presses the grass only while physics has it on the
+GROUND (`Drop::grounded`). `--throw-test` is the
 guard. **Phase 2, the SPEAR, is built**: LEFT CLICK is a quick throw at 75% of its
 hardest speed (middle click the thrust), it flies point first with no body
 (`Drops::fly_point`), sticks in, does damage by the speed it hits at, and is taken
@@ -2138,6 +2144,19 @@ is the guard.
     <fieldid> x y z yaw` in its file) and a session starts there; a new
     character starts at the spawn, at the WORLD'S hour --
     `Survival::new_character`, where `new_game` also sets the clock.
+- **THE LOADING SCREEN** (2026-12-23; `loading_frame`, `world_streamed` in
+  main.cpp, `game/ui/loading.rml`). The window is up and BLACK before the
+  renderer starts. A player waiting to be put down (`g_snap_walk_frames` >= 0:
+  a session entered, a snapshot, `--no-menu`) is behind it until the clipmap,
+  the collision meshes, the trees and the rocks have been in for 8 frames
+  running, then until they stand or swim; the game's clock and every input are
+  held, and it fades once the controls are theirs. It was a count of 90 frames,
+  with the camera free. 3.4 s at seed 0; it gives up after 30 s and says so in
+  startup.txt.
+- **THE GAMEPLAY TESTS WAIT THE SAME WAY** (`load_world_for_test`: that and the
+  navmesh, round the spawn). A test that moves elsewhere waits there itself.
+  `BIOMES_TEST_COLD=1` skips it. No test that was red went green by it; one was
+  green only because the trees had not arrived (`--boss-test`'s kill from 60 m).
 - **Which side a thing is on is one question: the PERSON or the PLACE.**
   The held set is the person's (recipe discovery is derived from every
   item ever held, so a character who has held bronze knows bronze
@@ -2208,7 +2227,8 @@ is the guard.
 - **PHASE 6, THE TIER-1 LOOP, IS BUILT** (2026-12-10, v31; ADR-015 has the
   four decisions it rests on). The ORACLE TABLET is a layer 11 site
   anchored 12-80 m from the spawn, with its own `tablet_stone`; reading it
-  marks the nearest satyr shrine (`sites.json` `reveals`). An offering at
+  marked the nearest satyr shrine until 2026-12-23 (the eagle does now, after a
+  first night's sleep: ADR-022). An offering at
   a shrine summons its `boss` there; his death hands the shrine's `gift`
   and `trophy` to every player within `gift_radius_m` and -- once a world
   -- **bores the breach**: `edit.breach(pos)` (`bore_breach` in main.cpp),

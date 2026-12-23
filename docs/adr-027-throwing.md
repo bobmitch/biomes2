@@ -28,9 +28,10 @@ the only other things on it, and neither can be thrown.
    THE SLOT THE FIRST WAS THROWN FROM, so the hotkey goes on working and the hotbar
    marks it; fetched into an empty hand, a thing returns to that slot too.
 3. **The arc shown is the arc flown.** The body has no drag until it first
-   touches something, and the arc is stepped as physics steps it, ended by a ball
-   swept along it (a thin ray slid past slopes and trunks that half a metre of
-   tumbling torch clips: up to 4 m out).
+   touches something, and the arc is stepped as physics steps it, ended by
+   the thing's own shape swept along it, turning as it will turn (a thin ray slid
+   past slopes that half a metre of tumbling torch clips; a 20 cm ball ended the
+   arc on a trunk the torch goes by, 17 m short: end over end it is 3 cm across).
 4. **The blow is spent on the flight it was thrown on**, once, at the first
    creature. It goes through `strike_creature`, so it bleeds, is remembered, and
    turns the creature on the thrower like any other. The torch does 1.
@@ -84,7 +85,26 @@ the only other things on it, and neither can be thrown.
 
 `--throw-test` (`build/throw_test.txt`, exit code = failures; stills
 `throw_arc.bmp`, `throw_torch.bmp`, `throw_close.bmp`). Twelve throws at three
-strengths land within 0.74 m of the arc's end. **A contact is not reported when it
+strengths land within 0.09 m of the arc's end (0.74 before 2026-12-23). **A contact is not reported when it
 begins as a speculative one**, so a fast glancing bounce went unseen and the thing
 flew on armed to its second: a thrown thing's knock is read from its velocity too
 (`Drops::update`).
+
+## How it lands (2026-12-23)
+
+- **The body is the thing's own shape** (`build_thrown_models`,
+  `PhysicsWorld::add_compound`): the haft a six-sided stick, the head the hull of
+  what stands out of it, each as dense as its material. One hull round the lot
+  was a smooth cone. The drop's pose is of the CENTRE OF MASS, which is what
+  flies the arc.
+- **`friction` is what it finds on the ground** (0.65, wood on turf; `bounce`
+  0.12). Terrain bodies carry Jolt's default 0.2 and two frictions combine as the
+  root of their product, so 0.8 asked of a body alone was 0.4 underfoot. Logs and
+  loot still are: they were tuned that way. A torch at strength 0.6 goes 0.2 to
+  3.7 m along the ground (the last down a slope); drag acts on it only there.
+- **Only the ground presses the grass** (`Drop::grounded`,
+  `PhysicsWorld::on_ground`): every loose drop had pressed it every frame of its
+  flight, so a throw mowed a path under its arc. A trail where it slides, a disc
+  where it lies, a spear where its point is in the ground, nothing in the air or
+  against a trunk. `touches()` says when a contact BEGAN; `on_ground` that there
+  is one. Kill loot and gore chunks go by it too. `--throw-test` B1.
