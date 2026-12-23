@@ -70,6 +70,11 @@ struct Placed {
     // current). Unused by everything else.
     double burns_until = 0.0;
     bool out = false;
+    // PUT OUT BY RAIN: the unburnt fuel is still in it, held as it was at
+    // `doused_at` (game time), until somebody lights it again. Saved.
+    bool doused = false;
+    double doused_at = 0.0;
+    float soak = 0.0f;       // 0..1, how far the rain has got; not saved
     // A COOKING piece (PieceDef::cooks, a spit, ADR-017 decision 6): per
     // slot the cook rule on it (-1 empty) and the seconds of play it has
     // cooked for -- over a LIT fire only, so a spit over a dead fire holds
@@ -117,6 +122,16 @@ public:
     // Puts up to `n` units in, as many as fit under the piece's max (whole
     // units); returns how many it took. Lights it again if it was out.
     int add_fuel(uint32_t id, double now, int n);
+    // Rain puts a fire out, its fuel kept; false if it was not burning (or is
+    // the world's, which never goes out). And lights a doused one again:
+    // false if it was not doused.
+    bool douse(uint32_t id, double now);
+    bool relight(uint32_t id, double now);
+    // One frame of rain on an exposed fire: `k` of the way to going out.
+    // True once it is soaked through. k <= 0 dries it.
+    bool soak_fire(uint32_t id, float k);
+    // Is a burning source of heat (PieceDef::heat_m) in reach of this point?
+    bool warm_at(const float p[3]) const;
     // Brings every fuelled piece's `out` up to `now`; true if any changed.
     bool tick_fuel(double now);
     uint64_t fuel_generation() const { return fuel_gen_; }

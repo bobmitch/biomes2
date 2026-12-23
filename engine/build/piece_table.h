@@ -334,6 +334,18 @@ struct StationDef {
     std::string name;          // what a recipe's `station` names
     int   level = 1;
     float radius_m = 50.0f;
+    // Used only under cover (engine/build/cover.h). USED, never "built
+    // near": the walls and roof that cover a workbench need one in reach.
+    bool  needs_cover = false;
+};
+
+// What counts as covered, and what rain does to a fire that is not
+// (pieces.json `cover`; the measurement is engine/build/cover.h's).
+struct CoverRule {
+    float reach_m = 20.0f;   // how far off a wall or a roof still counts
+    float walls = 0.7f;      // the share of the horizon that must be closed
+    float rock_m = 5.0f;     // how near terrain must be to count as a wall
+    float douse_s = 15.0f;   // seconds of play full rain takes to put a fire out
 };
 
 // THE FINE CASCADE'S PITCH, as the occluder rule above measures against.
@@ -584,6 +596,9 @@ struct PieceDef {
     int   fuel_start = 0, fuel_max = 0;
     float fuel_per_day = 1.0f;
     bool  fuelled() const { return fuel_max > 0; }
+    // HEAT: how far off it keeps a sleeper warm while it burns (0: gives
+    // none). A bed is slept in only within some piece's reach.
+    float heat_m = 0.0f;
     // A BED (pieces.json `"bed": true`): E on it makes it where its owner
     // wakes after a death, in this world. The record is the CHARACTER's
     // (Survival::set_bed, keyed by the field id); whether the bed still
@@ -876,6 +891,7 @@ public:
     // Every scan set any piece wears, once each: what the renderer has to
     // load before the pieces themselves are known to it.
     std::vector<std::string> scan_names() const;
+    const CoverRule& cover() const { return cover_; }
 
 private:
     void build_geometry(PieceDef& d);
@@ -886,6 +902,7 @@ private:
     static void build_lightmap(PieceDef& d);
     std::vector<PieceDef> p_;
     std::vector<MaterialDef> m_;
+    CoverRule cover_;
 };
 
 }  // namespace build

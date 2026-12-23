@@ -4102,6 +4102,30 @@ Valheim's rules, deliberately (`engine/player/`, data in
   **F10**, a system key: `WM_SYSKEYDOWN`): click takes a stack, click again
   places it (merge or swap), Shift + click splits into an empty slot, right
   click uses. The game runs on behind it.
+- **COVER AND WARMTH** (2026-12-23, not yet played; Valheim's early nudges to
+  build). One rule, `engine/build/cover.{h,cpp}` (`cover_of` in main.cpp),
+  numbers in pieces.json's `cover` block: a ROOF (4 of 5 rays up) and `walls`
+  (0.7) of the horizon closed, by 24 rays against the build BVH within 20 m. A
+  share of the circle, not "three of four sides", so it does not turn with the
+  piece: three walls of a room are 75%, a corner at most 65%. Edited terrain
+  counts too, within `rock_m` (5) to the side, or 20 m under a rock roof: a cave
+  or a dugout is cover. Remembered per piece until a piece or the ground
+  changes.
+  - **The WORKBENCH is used only under cover** (a station's `needs_cover`; the
+    furnace and tanning rack do not ask). It gates E and what is made there,
+    NEVER building within its reach: its own roof and walls need it. The prompt
+    says what is missing; its cover coming down while in use closes it.
+  - **RAIN PUTS OUT AN UNCOVERED FIRE** (`fires_rain_frame`) in `douse_s` (15) s
+    of play at full rain, longer in a drizzle; a dry spell starts it over. Its
+    unburnt wood is HELD (`Placed::doused`, `doused_at`; structures.bin
+    BUILD005) and E lights it again for nothing, but not in the rain. The
+    world's own fires are exempt. It asks `Renderer::rain_falling`, the weather's
+    rain and not what is drawn.
+  - **A BED wants COVER and HEAT** to be slept in, not to be claimed: the same
+    cover rule (`cover_wants`), then a burning piece with `heat_m` (the
+    campfire's 10 m) in reach, else "It is too cold to sleep".
+  - Guards: `--build-test` 1b, `--survival-test` B4, `--wildlife-test` W10b,
+    `--session-test` C.
 - **CLOTHING: armour bought with stamina** (2026-12-13). items.json kind
   `wear` with a `wear` block -- `slot` head / chest / legs, `armor`,
   `stamina_cost` (a share). Worn things stay in the bag, marked as the
@@ -4733,7 +4757,8 @@ nearest the crosshair and the way to pick another is to point at it.
   the player AND of where the piece would go, or someone at the edge of
   the ring builds twenty metres further out. The workbench itself needs
   none, which is how anyone gets a first one.
-- **A STATION IS USED, NOT STOOD NEAR** (2026-12-13). E on any piece with a
+- **A STATION IS USED, NOT STOOD NEAR** (2026-12-13; the workbench only UNDER
+  COVER since 2026-12-23: see "COVER AND WARMTH"). E on any piece with a
   `station` block (`aim_station`, prompt "[E] Use the workbench") sets
   `Survival::set_at_station` and opens the inventory on it
   (`inventory.open_station()`); an ITEM recipe with a station is made only

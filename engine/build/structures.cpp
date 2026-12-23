@@ -953,6 +953,7 @@ bool Structures::set_world_owned(uint32_t id) {
     if (it == at_.end()) return false;
     Placed& q = p_[it->second];
     q.world = true;
+    q.doused = false;
     if ((*table_)[q.type].fuelled() && q.out) { q.out = false; ++fuel_gen_; }
     return true;
 }
@@ -969,7 +970,7 @@ float Structures::fuel_left(uint32_t id, double now) const {
     const PieceDef& d = (*table_)[q.type];
     if (!d.fuelled()) return 0.0f;
     if (q.world) return float(d.fuel_max);   // the world's fire never burns down
-    const double left = (q.burns_until - now) / kFuelDay * double(d.fuel_per_day);
+    const double left = (q.burns_until - (q.doused ? q.doused_at : now)) / kFuelDay * double(d.fuel_per_day);
     return left > 0.0 ? float(left) : 0.0f;
 }
 
@@ -984,16 +985,59 @@ int Structures::add_fuel(uint32_t id, double now, int n) {
     const float room = float(d.fuel_max) - fuel_left(id, now);
     const int take = (std::min)(n, int(std::floor(room + 1e-4f)));
     if (take <= 0) return 0;
+    relight(id, now);   // feeding a doused fire lights it
     q.burns_until = (std::max)(q.burns_until, now) + double(take) / double(d.fuel_per_day) * kFuelDay;
     if (q.out) { q.out = false; ++fuel_gen_; }
     return take;
+}
+
+bool Structures::douse(uint32_t id, double now) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return false;
+    Placed& q = p_[it->second];
+    if (!(*table_)[q.type].fuelled() || q.world || q.doused || now >= q.burns_until) return false;
+    q.doused = true;
+    q.doused_at = now;
+    q.soak = 0.0f;
+    if (!q.out) { q.out = true; ++fuel_gen_; }
+    return true;
+}
+
+bool Structures::relight(uint32_t id, double now) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return false;
+    Placed& q = p_[it->second];
+    if (!q.doused) return false;
+    q.burns_until += now - q.doused_at;   // it burns on from where it stopped
+    q.doused = false;
+    q.soak = 0.0f;
+    if (q.out) { q.out = false; ++fuel_gen_; }
+    return true;
+}
+
+bool Structures::soak_fire(uint32_t id, float k) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return false;
+    Placed& q = p_[it->second];
+    q.soak = k > 0.0f ? q.soak + k : 0.0f;
+    return q.soak >= 1.0f;
+}
+
+bool Structures::warm_at(const float p[3]) const {
+    for (const Placed& q : p_) {
+        const PieceDef& d = (*table_)[q.type];
+        if (d.heat_m <= 0.0f || (d.fuelled() && q.out)) continue;
+        const float dx = q.pos[0] - p[0], dy = q.pos[1] - p[1], dz = q.pos[2] - p[2];
+        if (dx * dx + dy * dy + dz * dz <= d.heat_m * d.heat_m) return true;
+    }
+    return false;
 }
 
 bool Structures::tick_fuel(double now) {
     bool changed = false;
     for (Placed& q : p_) {
         if (!(*table_)[q.type].fuelled()) continue;
-        const bool out = !q.world && now >= q.burns_until;
+        const bool out = !q.world && (q.doused || now >= q.burns_until);
         if (out != q.out) { q.out = out; changed = true; }
     }
     if (changed) ++fuel_gen_;
@@ -1094,9 +1138,9 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
     if (!f) { error = std::string("cannot write ") + path; return false; }
     // 002 added the fuel's burns_until after `grounded`; 003 what a spit
     // has on it (per slot its RAW item's id, by name, and the seconds it
-    // has cooked); 004 a flags byte after it (bit 0: the world's, ADR-022).
-    // 001, 002 and 003 still load.
-    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '4'};
+    // has cooked); 004 a flags byte after it (bit 0: the world's, ADR-022);
+    // 005 when rain put it out (bit 1: doused). 001 to 004 still load.
+    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '5'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     const uint32_t n = uint32_t(p_.size());
@@ -1123,8 +1167,9 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
             if (rl) std::fwrite(raw.data(), 1, rl, f);
             std::fwrite(&q.cook_t[k], 4, 1, f);
         }
-        const uint8_t flags = q.world ? 1 : 0;
+        const uint8_t flags = uint8_t((q.world ? 1 : 0) | (q.doused ? 2 : 0));
         std::fwrite(&flags, 1, 1, f);
+        std::fwrite(&q.doused_at, 8, 1, f);
     }
     std::fclose(f);
     return true;
@@ -1138,7 +1183,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
     uint64_t id = 0;
     uint32_t n = 0;
     const bool v1 = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "BUILD001", 8) == 0;
-    const bool v4 = std::memcmp(magic, "BUILD004", 8) == 0;
+    const bool v5 = std::memcmp(magic, "BUILD005", 8) == 0;
+    const bool v4 = v5 || std::memcmp(magic, "BUILD004", 8) == 0;
     const bool v3 = v4 || std::memcmp(magic, "BUILD003", 8) == 0;
     if (!v1 && !v3 && std::memcmp(magic, "BUILD002", 8) != 0) {
         std::fclose(f);
@@ -1187,6 +1233,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         if (!cook_ok) break;
         uint8_t flags = 0;
         if (v4 && std::fread(&flags, 1, 1, f) != 1) break;
+        double doused_at = 0.0;
+        if (v5 && std::fread(&doused_at, 8, 1, f) != 1) break;
         const int type = table_->find(pid);
         if (type < 0) continue;      // a piece the table no longer has
         const uint32_t made = place(type, pos, rot, placed);
@@ -1207,6 +1255,9 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
                 p_[it->second].cook_t[k] = rule >= 0 ? cook_t[k] : 0.0f;
             }
             p_[it->second].world = (flags & 1) != 0;
+            p_[it->second].doused = (flags & 2) != 0;
+            p_[it->second].doused_at = doused_at;
+            if (p_[it->second].doused) p_[it->second].out = true;
         }
     }
     std::fclose(f);

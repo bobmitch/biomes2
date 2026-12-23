@@ -327,6 +327,12 @@ public:
     void  set_rain_on(bool on) { rain_on_ = on; }
     bool  rain_on() const { return rain_on_; }
     float rain_intensity() const;
+    // The rain that is FALLING, drawn or not: what the game's rules ask, so
+    // turning the clouds or the drops off does not keep a fire dry.
+    float rain_falling() const {
+        const float k = rain_override_ >= 0.0f ? rain_override_ : weather_now_.rain;
+        return k > 1.0f ? 1.0f : k;
+    }
     // The wet world (ADR-005 C4): the surfaces' wetness and the puddles, from
     // the weather's rain history; fixed with --wet <0..1> (both at once).
     void  set_wet(float k) { wet_override_ = k; }

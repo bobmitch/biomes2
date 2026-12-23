@@ -69,6 +69,7 @@
 #include "engine/build/structures.h"
 #include "engine/build/prefabs.h"
 #include "engine/build/build_bvh.h"
+#include "engine/build/cover.h"
 #include "engine/build/raft.h"
 #include "engine/build/bow_spray.h"
 #include "engine/player/survival.h"
@@ -3598,15 +3599,112 @@ bool aim_fire(uint32_t& id, const engine::build::PieceDef** def) {
     return true;
 }
 
+// UNDER COVER (engine/build/cover.h): a roof and walls, or rock. One rule for
+// the workbench and for a fire in the rain, remembered per piece.
+engine::build::CoverCheck g_cover;
+
+const engine::build::Cover& cover_of(const engine::build::Placed& q) {
+    g_cover.set_solid([](const float p[3]) { return g_renderer.edited_density(p[0], p[1], p[2]) > 0.0f; });
+    return g_cover.at(g_structures, q, g_renderer.edits().generation());
+}
+
+// What a piece still wants to be under cover, or "" when it is.
+std::string cover_wants(const engine::build::Placed& q) {
+    const engine::build::Cover& c = cover_of(q);
+    if (c.ok()) return "";
+    if (!c.roofed) return c.walled ? "needs a roof over it" : "needs a roof over it and walls round it";
+    char b[96];
+    std::snprintf(b, sizeof b, "needs more wall round it (%d%% closed, %d%% needed)", int(c.walls * 100.0f + 0.5f),
+                  int(g_pieces.cover().walls * 100.0f + 0.5f));
+    return b;
+}
+
+// What a station still wants before it can be used, or "" when it is ready.
+std::string station_wants(uint32_t id, const engine::build::PieceDef& d) {
+    const engine::build::Placed* q = g_structures.find(id);
+    return q && d.station.needs_cover ? cover_wants(*q) : std::string();
+}
+
+const float kRainMin = 0.02f;   // less than this is no rain at all
+
+// Is this fire out in the rain?
+bool fire_in_rain(const engine::build::Placed& q) {
+    return !q.world && g_renderer.rain_falling() > kRainMin && !cover_of(q).ok();
+}
+
+// RAIN PUTS OUT A FIRE WITH NO COVER, over douse_s of play in full rain. At
+// most one fire's cover is measured a frame: a wall going up makes every
+// answer stale at once, and a fire can wait a frame to be rained on.
+void fires_rain_frame(float dt) {
+    if (!g_build_ok || dt <= 0.0f) return;
+    const float rain = g_renderer.rain_falling();
+    const uint64_t ground = g_renderer.edits().generation();
+    bool measured = false;
+    std::vector<uint32_t> gone;
+    for (const engine::build::Placed& q : g_structures.pieces()) {
+        if (!g_pieces[int(q.type)].fuelled() || q.out || q.world) continue;
+        if (rain <= kRainMin) {
+            if (q.soak > 0.0f) g_structures.soak_fire(q.id, 0.0f);
+            continue;
+        }
+        if (!g_cover.fresh(g_structures, q.id, ground)) {
+            if (measured) continue;
+            measured = true;
+        }
+        const bool wet = !cover_of(q).ok();
+        if (g_structures.soak_fire(q.id, wet ? dt * rain / g_pieces.cover().douse_s : 0.0f)) gone.push_back(q.id);
+    }
+    for (uint32_t id : gone) {
+        const engine::build::Placed* q = g_structures.find(id);
+        if (!q || !g_structures.douse(id, g_renderer.game_time())) continue;
+        const float dx = q->pos[0] - g_feet[0], dz = q->pos[2] - g_feet[2];
+        if (dx * dx + dz * dz < 30.0f * 30.0f)
+            hud_say("The rain puts out the " + lower_case(g_pieces[int(q->type)].name));
+    }
+}
+
+// For the tests: a 4 x 4 m room of 2 m walls round `foot`, `sides` of its four
+// (+x, -x, +z, -z in turn) and a flat ceiling if `roof`. The pieces' ids.
+std::vector<uint32_t> test_shelter(const float foot[3], int sides, bool roof) {
+    std::vector<uint32_t> ids;
+    const int wall = g_pieces.find("wood_wall_2x2"), deck = g_pieces.find("wood_floor_2x2");
+    if (wall < 0 || deck < 0) return ids;
+    const float flat[4] = {0, 0, 0, 1}, turned[4] = {0, 0.70710678f, 0, 0.70710678f};
+    for (int k = 0; k < sides; ++k)
+        for (int h = -1; h <= 1; h += 2) {
+            const float off = (k & 1) ? -2.0f : 2.0f;
+            const float at[3] = {foot[0] + (k < 2 ? off : float(h)), foot[1], foot[2] + (k < 2 ? float(h) : off)};
+            ids.push_back(g_structures.place(wall, at, k < 2 ? turned : flat, 0.0, true));
+        }
+    for (int k = 0; roof && k < 4; ++k) {
+        const float at[3] = {foot[0] + ((k & 1) ? 1.0f : -1.0f), foot[1] + 2.0f, foot[2] + ((k & 2) ? 1.0f : -1.0f)};
+        ids.push_back(g_structures.place(deck, at, flat, 0.0, false));
+    }
+    return ids;
+}
+
+void test_unshelter(std::vector<uint32_t>& ids) {
+    for (uint32_t id : ids) g_structures.remove(id);
+    ids.clear();
+}
+
 // What a fire says: how much is left and what E would do.
 std::string fire_prompt(uint32_t id, const engine::build::PieceDef& d) {
     const float left = g_structures.fuel_left(id, g_renderer.game_time());
     const int item = g_items.find(d.fuel_item);
     const std::string fuel = lower_case(item >= 0 ? g_items[item].name : d.fuel_item);
+    const engine::build::Placed* q = g_structures.find(id);
+    const bool doused = q && q->doused, burning = left > 0.0f && !doused;
     char buf[160];
-    std::snprintf(buf, sizeof buf, "%s -- %s, %.1f of %d %s left", d.name.c_str(), left > 0.0f ? "burning" : "out",
-                  double(left), d.fuel_max, fuel.c_str());
+    std::snprintf(buf, sizeof buf, "%s -- %s, %.1f of %d %s left", d.name.c_str(),
+                  burning ? "burning" : (doused ? "put out by the rain" : "out"), double(left), d.fuel_max,
+                  fuel.c_str());
     std::string s = buf;
+    if (q && fire_in_rain(*q)) {
+        if (!burning) return s + " -- it will not light in the rain without a roof and walls";
+        s += ", the rain is putting it out";
+    }
+    if (doused) return "[E] Light it again   " + s;
     if (left > float(d.fuel_max) - 1.0f + 1e-4f) return s + " (full)";
     if (!g_surv_ok || item < 0 || g_surv.inventory().count_of(item) <= 0) return s + " -- you have no " + fuel;
     return "[E] Add " + fuel + "   " + s;
@@ -3665,6 +3763,8 @@ void leave_station() {
 // E on a station: use it, and open the inventory on its crafting.
 void use_station(uint32_t id, const engine::build::PieceDef& d) {
     if (!g_surv_ok) return;
+    const std::string wants = station_wants(id, d);
+    if (!wants.empty()) { hud_say("The " + lower_case(d.name) + " " + wants); return; }
     g_surv.set_at_station(d.station.name);
     g_station_name = d.name;
     g_station_piece = id;
@@ -3677,7 +3777,10 @@ void station_frame() {
     if (!g_surv_ok || g_surv.at_station().empty()) return;
     const engine::build::Placed* q = g_build_ok ? g_structures.find(g_station_piece) : nullptr;
     const float dx = q ? q->pos[0] - g_feet[0] : 1e9f, dz = q ? q->pos[2] - g_feet[2] : 1e9f;
-    if (!q || !g_walk || dx * dx + dz * dz > kStationLeaveM * kStationLeaveM) {
+    // Or once its cover has come down round it.
+    const std::string wants = q ? station_wants(q->id, g_pieces[int(q->type)]) : std::string();
+    if (!wants.empty()) hud_say("The " + lower_case(g_station_name) + " " + wants);
+    if (!q || !wants.empty() || !g_walk || dx * dx + dz * dz > kStationLeaveM * kStationLeaveM) {
         leave_station();
         if (g_ui.ready()) g_ui.run("inventory.close()");
     }
@@ -3894,6 +3997,15 @@ void pick_up() {
     uint32_t fire = 0;
     const engine::build::PieceDef* fdef = nullptr;
     if (aim_fire(fire, &fdef)) {
+        const engine::build::Placed* fq = g_structures.find(fire);
+        if (fq && fq->out && fire_in_rain(*fq)) {
+            hud_say("It will not light in the rain without a roof and walls");
+            return;
+        }
+        if (g_structures.relight(fire, g_renderer.game_time())) {   // the rain put it out: its wood is still in it
+            hud_say("The " + lower_case(fdef->name) + " catches again");
+            return;
+        }
         const int item = g_items.find(fdef->fuel_item);
         if (item < 0 || !g_surv_ok || g_surv.inventory().count_of(item) <= 0) {
             hud_say("You have no " + lower_case(item >= 0 ? g_items[item].name : fdef->fuel_item) + " to add");
@@ -4049,7 +4161,8 @@ void update_prompt() {
         uint32_t st = 0;
         const engine::build::PieceDef* stdef = nullptr;
         if (aim_station(st, &stdef)) {
-            g_prompt = "[E] Use the " + lower_case(stdef->name);
+            const std::string wants = station_wants(st, *stdef);
+            g_prompt = wants.empty() ? "[E] Use the " + lower_case(stdef->name) : stdef->name + " -- " + wants;
             return;
         }
     }
@@ -7848,6 +7961,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     }
     felling_hits_frame(dt);
     build_damage_frame();
+    fires_rain_frame(dt);
     build_lights_frame();
     spark_frame(dt);
     flame_frame(dt);
@@ -8666,6 +8780,14 @@ std::string sleep_refusal(uint32_t bed) {
         if (h < g_items.sleep_wake_hour) return "It is too close to morning to sleep";
         return "You can only sleep after sundown";
     }
+    // UNDER COVER, by the workbench's own rule, then a SOURCE OF HEAT in reach
+    // of the bed, burning (pieces.json `heat_m`).
+    const engine::build::Placed* q = g_structures.find(bed);
+    if (q) {
+        const std::string wants = cover_wants(*q);
+        if (!wants.empty()) return "The bed " + wants;
+    }
+    if (q && !g_structures.warm_at(q->pos)) return "It is too cold to sleep -- the bed needs a fire burning near it";
     if (enemy_near_bed(bed)) return "There is an enemy nearby -- you cannot sleep";
     return std::string();
 }
@@ -15414,7 +15536,10 @@ int run_wildlife_test() {
             for (uint32_t id : fires) g_structures.remove(id);
 
             // The bed: claimed, at 23:00.
-            const float bp[3] = {player[0] + 3.0f, player[1], player[2] + 3.0f};
+            // On the real ground there: at the player's height a slope buries it,
+            // and the rock is a roof.
+            const float bp[3] = {player[0] + 3.0f, g_renderer.ground_below(player[0] + 3.0f, player[2] + 3.0f, player[1] + 12.0f),
+                                 player[2] + 3.0f};
             const uint32_t bed = g_structures.place(bed_t, bp, q0, 0.0);
             build_world_changed();
             const engine::build::Placed* bq = g_structures.find(bed);
@@ -15423,6 +15548,41 @@ int run_wildlife_test() {
             const int mimic = C.table()->find("mimic");
             const float at10[3] = {bp[0] + 10.0f, bp[1], bp[2]};
             const float at25[3] = {bp[0] + 25.0f, bp[1], bp[2]};
+            // COVER, with a fire burning beside it: the open, walls alone, a
+            // roof alone, three walls and a roof.
+            std::vector<uint32_t> room;
+            {
+                const float by[3] = {bp[0], bp[1], bp[2] + 3.0f};
+                const uint32_t f0 = g_structures.place(fire_t, by, q0, g_surv.game_seconds());
+                const struct { int sides; bool roof, ok; const char* what; } cases[] = {
+                    {0, false, false, "in the open"}, {4, false, false, "four walls, no roof"},
+                    {0, true, false, "a roof, no walls"}, {2, true, false, "a roof and two walls"},
+                    {3, true, true, "a roof and three walls"}};
+                for (const auto& c : cases) {
+                    room = test_shelter(bp, c.sides, c.roof);
+                    const std::string no = sleep_refusal(bed);
+                    check(c.ok ? no.empty() : no.find("The bed needs") == 0,
+                          std::string("W10b a warm bed, ") + c.what + ": " + (no.empty() ? "sleep allowed" : "\"" + no + "\""));
+                    test_unshelter(room);
+                }
+                g_structures.remove(f0);
+                room = test_shelter(bp, 4, true);
+            }
+            // HEAT: none, too far, near enough, gone out.
+            {
+                const float far_at[3] = {bp[0], bp[1], bp[2] + 10.5f}, near_at[3] = {bp[0], bp[1], bp[2] + 9.5f};
+                check(sleep_refusal(bed).find("cold") != std::string::npos, "W10b no fire: \"" + sleep_refusal(bed) + "\"");
+                const uint32_t f1 = g_structures.place(fire_t, far_at, q0, g_surv.game_seconds());
+                check(!sleep_refusal(bed).empty(), "W10b a campfire 10.5 m off is too far");
+                g_structures.remove(f1);
+                const uint32_t f2 = g_structures.place(fire_t, near_at, q0, g_surv.game_seconds());
+                check(sleep_refusal(bed).empty(), "W10b one 9.5 m off is near enough");
+                g_structures.douse(f2, g_surv.game_seconds());
+                check(!sleep_refusal(bed).empty(), "W10b and gone out it warms nobody");
+                g_structures.remove(f2);
+            }
+            const float warm_at[3] = {bp[0], bp[1], bp[2] + 3.0f};
+            const uint32_t warm = g_structures.place(fire_t, warm_at, q0, g_surv.game_seconds());
             check(bed_is_mine(bed) && sleep_refusal(bed).empty(), "W10b the claimed bed at 23:00, nothing near: sleep allowed");
             C.spawn_at(mimic, at10, 0.0f, g_surv.game_seconds());
             const std::string why = sleep_refusal(bed);
@@ -15436,6 +15596,8 @@ int run_wildlife_test() {
             C.spawn_at(sheep, at10, 0.0f, g_surv.game_seconds());
             check(sleep_refusal(bed).empty(), "W10b a sheep 10 m off is no enemy: sleep allowed");
             C.clear();
+            test_unshelter(room);
+            g_structures.remove(warm);
             g_structures.remove(bed);
             build_world_changed();
         }
@@ -18313,6 +18475,14 @@ int run_session_test(HWND hwnd) {
             };
             const bool was_pause = g_paused;
             g_paused = false;
+            at(22.5);
+            check(!try_sleep(bed_id) && !sleeping() && sleep_refusal(bed_id).find("The bed needs") == 0,
+                  "no sleep in the open: " + sleep_refusal(bed_id));
+            std::vector<uint32_t> room = test_shelter(bp, 4, true);
+            check(!try_sleep(bed_id) && !sleeping() && sleep_refusal(bed_id).find("cold") != std::string::npos,
+                  "no sleep in the cold: " + sleep_refusal(bed_id));
+            const float fp[3] = {bp[0] + 2.5f, bp[1], bp[2]};
+            const uint32_t warm = g_structures.place(g_pieces.find("campfire"), fp, q, day0);
             at(14.0);
             check(!try_sleep(bed_id) && !sleeping(), "no sleep at 14:00: " + sleep_refusal(bed_id));
             at(18.5);
@@ -18396,6 +18566,8 @@ int run_session_test(HWND hwnd) {
             at(23.0);
             check(other != 0 && !try_sleep(other) && !sleeping(), "an unclaimed bed is not slept in");
             g_structures.remove(other);
+            test_unshelter(room);
+            g_structures.remove(warm);
             g_paused = was_pause;
             g_clock_skip = 0.0;
         }
@@ -21295,7 +21467,7 @@ int run_guide_test() {
             int world2 = 0;
             for (const engine::build::Placed& q : g_structures.pieces()) world2 += q.world ? 1 : 0;
             check(sv && ld && g_structures.pieces().size() == total && world2 == world,
-                  num("through a save (BUILD004) the %.0f world-owned pieces come back the world's", world2) + e);
+                  num("through a save (BUILD005) the %.0f world-owned pieces come back the world's", world2) + e);
             build_world_changed();
             // And E beside him talks, at his own hut.
             if (hm) {
@@ -21583,13 +21755,18 @@ int run_guide_test() {
             const float q[4] = {0, 0, 0, 1};
             const uint32_t bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_surv.game_seconds()) : 0;
             if (const engine::build::Placed* pl = g_structures.find(bed_id)) g_surv.set_bed(fid, pl->pos);
+            const float wp[3] = {bp[0] + 2.5f, bp[1], bp[2]};
+            const uint32_t warm = g_structures.place(g_pieces.find("campfire"), wp, q, 3.0 * 86400.0);
             const double secs0 = g_surv.game_seconds(), skip0 = g_clock_skip;
             const bool paused0 = g_paused;
             auto night = [&](double day) {
                 g_paused = false;
                 g_surv.set_game_seconds(day * 86400.0 + 22.0 * 3600.0);
                 g_renderer.set_time_of_day(g_surv.hour());
+                // The room stands for the night alone: the eagle wants open sky.
+                std::vector<uint32_t> room = test_shelter(bp, 4, true);
                 const bool slept = try_sleep(bed_id);
+                test_unshelter(room);
                 for (int k = 0; k < 1000 && sleeping(); ++k) sleep_frame(1.0f / 30.0f);
                 return slept && !sleeping();
             };
@@ -21608,6 +21785,7 @@ int run_guide_test() {
                   "heard, the nearest satyr shrine is on the map, once");
             run(40.0f, [&] { return !g_guide.visible(); });
             check(night(4.0) && !g_guide.queued("rested"), "a second night brings nobody");
+            g_structures.remove(warm);
             g_structures.remove(bed_id);
             build_world_changed();
             g_surv.set_game_seconds(secs0);
@@ -23934,6 +24112,106 @@ int run_survival_test(HWND hwnd) {
             g_structures.clear();
             build_lights_frame();
             g_renderer.set_game_time(t0);
+
+            // RAIN: through the frame's own fires_rain_frame, a thirtieth of a
+            // second at a time, in full rain unless said.
+            {
+                const float rain0 = g_renderer.rain_override();
+                const float need = g_pieces.cover().douse_s;
+                // On the ground where it stands: at the spawn's own height a fire
+                // 3 m off is buried in a rise, and rock really is over it.
+                const float at[3] = {g_spawn.x + 3.0f, g_renderer.ground_below(g_spawn.x + 3.0f, g_spawn.z + 3.0f, g_spawn.ground + 3.0f),
+                                     g_spawn.z + 3.0f};
+                uint32_t fid2 = 0;
+                auto rain_for = [&](float k, float secs) {
+                    g_renderer.set_rain(k);
+                    float t = 0.0f;
+                    while (t < secs && !g_structures.find(fid2)->out) { fires_rain_frame(1.0f / 30.0f); t += 1.0f / 30.0f; }
+                    return t;
+                };
+                auto is_out = [&] { return g_structures.find(fid2)->out; };
+                fid2 = g_structures.place(type, at, rot, t0, true);
+                rain_for(0.0f, 60.0f);
+                check(!is_out(), "a minute of dry weather: the fire in the open burns on");
+                rain_for(1.0f, need * 0.6f);
+                rain_for(0.0f, 1.0f);
+                rain_for(1.0f, need * 0.6f);
+                check(!is_out(), "two short showers with a dry spell between: it burns on");
+                rain_for(0.0f, 1.0f);
+                const float took = rain_for(1.0f, 60.0f);
+                build_lights_frame();
+                check(is_out() && std::fabs(took - need) < 0.5f && !g_piece_light.count(fid2),
+                      num("full rain puts it out in %.1f s (douse_s %.0f), and its light with it", took, need));
+                check(std::fabs(g_structures.fuel_left(fid2, t0 + 9.0 * day) - 4.0f) < 1e-3f,
+                      "nine days on, its 4 wood is still in it unburnt");
+                check(fire_fuel_left(fid2) >= 3.999f, "and taken down it would give it back");
+                bool mm2 = false;
+                std::string e2;
+                g_structures.save("build/survival_test_build.bin", fid, e2);
+                g_structures.load("build/survival_test_build.bin", fid, e2, mm2);
+                fid2 = g_structures.pieces().empty() ? 0 : g_structures.pieces()[0].id;
+                check(fid2 && g_structures.find(fid2)->doused && is_out() &&
+                          std::fabs(g_structures.fuel_left(fid2, t0 + 9.0 * day) - 4.0f) < 1e-3f,
+                      "saved and loaded: still put out, still 4 wood " + e2);
+                // E: not in the rain, then lit again for nothing.
+                {
+                    const float dx = at[0] - g_camera.x, dy = at[1] + 0.2f - (at[1] + 1.5f), dz = at[2] - g_camera.z;
+                    g_camera.y = at[1] + 1.5f;
+                    g_camera.yaw = std::atan2(dx, dz);
+                    g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+                }
+                g_captured = true;
+                g_paused = false;
+                const int w0 = g_surv.inventory().count_of(wood);
+                update_prompt();
+                pick_up();
+                check(is_out() && g_prompt.find("will not light") != std::string::npos, "E in the rain: " + g_prompt);
+                g_renderer.set_rain(0.0f);
+                update_prompt();
+                const std::string pr = g_prompt;
+                pick_up();
+                check(!is_out() && pr.rfind("[E] Light it again", 0) == 0 && g_surv.inventory().count_of(wood) == w0 &&
+                          std::fabs(g_structures.fuel_left(fid2, g_renderer.game_time()) - 4.0f) < 1e-3f,
+                      "E once it is dry, no wood spent: " + pr);
+                g_captured = was_cap;
+                g_paused = was_pause;
+                // Covered as the workbench is, or the world's own: never.
+                std::vector<uint32_t> room = test_shelter(at, 3, true);
+                rain_for(1.0f, 60.0f);
+                check(!is_out(), "under a roof with three walls it burns through a minute of rain");
+                test_unshelter(room);
+                room = test_shelter(at, 4, false);
+                rain_for(1.0f, 60.0f);
+                {
+                    const engine::build::Placed& fq = *g_structures.find(fid2);
+                    const engine::build::Cover cv = cover_of(fq);
+                    char cb[160];
+                    std::snprintf(cb, sizeof cb, "with four walls and no roof it does not (roof %.0f%%, walls %.0f%%, soaked %.2f, %.2f wood left)",
+                                  cv.roof * 100.0f, cv.walls * 100.0f, fq.soak, g_structures.fuel_left(fid2, g_renderer.game_time()));
+                    check(is_out(), cb);
+                }
+                test_unshelter(room);
+                g_structures.relight(fid2, g_renderer.game_time());
+                g_structures.set_world_owned(fid2);
+                rain_for(1.0f, 60.0f);
+                check(!is_out(), "the world's own fire is never put out");
+                // ROCK is cover: a fire on the floor of a dug chamber, and what
+                // the measurement costs (rock is the dear half of it).
+                const float cave[3] = {at[0] + 14.0f, g_renderer.world().height(at[0] + 14.0f, at[2]) - 7.0f, at[2]};
+                g_renderer.dig(cave[0], cave[1], cave[2], 3.0f, -4.0f, 1);
+                const float floor_at[3] = {cave[0], g_renderer.ground_below(cave[0], cave[2], cave[1]), cave[2]};
+                fid2 = g_structures.place(type, floor_at, rot, t0, true);
+                const double ms0 = engine::startup_now_ms();
+                const engine::build::Cover cc = cover_of(*g_structures.find(fid2));
+                const double ms = engine::startup_now_ms() - ms0;
+                rain_for(1.0f, 60.0f);
+                check(cc.ok() && !is_out(), num("in a chamber dug 7 m down it is covered by rock (walls %.0f%%, measured in %.2f ms)",
+                                                cc.walls * 100.0, ms));
+                g_renderer.set_rain(rain0);
+                g_structures.clear();
+                build_lights_frame();
+                g_renderer.set_game_time(t0);
+            }
         }
     }
 
@@ -33102,6 +33380,57 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const engine::player::CraftResult before = r_sa >= 0 ? g_surv.can_craft(r_sa) : engine::player::CraftResult::NoRecipe;
             check(before == engine::player::CraftResult::AtStation,
                   "beside the bench, not using it, the stone axe says: " + g_surv.craft_why(r_sa, before));
+            // COVER first: nothing, then each way of falling short, then three
+            // walls of four and a roof, which is enough.
+            {
+                struct Case { int sides; bool roof; bool ok; const char* what; };
+                const Case cases[] = {{0, false, false, "in the open"},
+                                      {4, false, false, "four walls and no roof"},
+                                      {0, true, false, "a roof on nothing"},
+                                      {2, true, false, "a roof and two facing walls"},
+                                      {3, true, true, "a roof and three walls"},
+                                      {4, true, true, "a closed room"}};
+                for (const Case& c : cases) {
+                    std::vector<uint32_t> ids = test_shelter(bench_at, c.sides, c.roof);
+                    const engine::build::Cover cv = cover_of(*g_structures.find(bench_id));
+                    update_prompt();
+                    const std::string said = g_prompt;
+                    pick_up();
+                    const bool used = g_surv.at_station() == "workbench";
+                    std::snprintf(buf, sizeof buf, "%s: roof %.0f%%, walls %.0f%% -- \"%s\", E %s it", c.what,
+                                  cv.roof * 100.0f, cv.walls * 100.0f, said.c_str(), used ? "uses" : "does not use");
+                    check(cv.ok() == c.ok && used == c.ok, buf);
+                    // Its walls come down round someone using it.
+                    test_unshelter(ids);
+                    station_frame();
+                    check(g_surv.at_station().empty(), "... and with the shelter gone it is left");
+                }
+                // An open corner fails HOWEVER the building is turned to the
+                // rays: two 4 m walls a metre off, swung round it in 15 degree steps.
+                int passed = 0;
+                float most = 0.0f;
+                for (int a = 0; a < 24; ++a) {
+                    const float th = float(a) * 0.2617994f, cs = std::cos(th), sn = std::sin(th);
+                    std::vector<uint32_t> ids = test_shelter(bench_at, 0, true);
+                    const int wall = g_pieces.find("wood_wall_2x2");
+                    for (int k = 0; k < 4; ++k) {
+                        const float lx = k < 2 ? 1.0f : (k == 2 ? 0.0f : -2.0f), lz = k < 2 ? (k ? 0.0f : -2.0f) : 1.0f;
+                        const float yaw = th + (k < 2 ? 1.5707963f : 0.0f);
+                        const float at[3] = {bench_at[0] + cs * lx + sn * lz, bench_at[1], bench_at[2] - sn * lx + cs * lz};
+                        const float q[4] = {0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f)};
+                        ids.push_back(g_structures.place(wall, at, q, 0.0, true));
+                    }
+                    const engine::build::Cover cv = cover_of(*g_structures.find(bench_id));
+                    if (cv.ok()) ++passed;
+                    most = (std::max)(most, cv.walls);
+                    test_unshelter(ids);
+                }
+                std::snprintf(buf, sizeof buf, "an open corner, turned 24 ways: %d count as covered (walls %.0f%% at most)",
+                              passed, most * 100.0f);
+                check(passed == 0, buf);
+            }
+            std::vector<uint32_t> room = test_shelter(bench_at, 4, true);
+            build_frame(0.0f);
             update_prompt();
             check(g_prompt == "[E] Use the workbench", "facing the bench, the prompt says so: " + g_prompt);
             pick_up();
@@ -33116,6 +33445,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_feet[2] = bench_at[2] + az * (kStationLeaveM + 2.0f);
             station_frame();
             check(g_surv.at_station().empty(), "walking off the bench leaves it");
+            test_unshelter(room);
             leave_station();
             for (int k = 0; k < 3; ++k) g_feet[k] = feet0[k];
             if (eq >= 0) g_surv.use_slot(eq);   // the hammer back in hand for what follows
