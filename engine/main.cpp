@@ -63,6 +63,7 @@
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
 #include "engine/player/icons.h"
+#include "engine/build/thatch.h"
 #include "engine/build/piece_table.h"
 #include "engine/build/placement.h"
 #include "engine/build/structures.h"
@@ -36336,6 +36337,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float pos[3] = {cx, gnd(cx, cz), cz};
                 const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
                 engine::build::Structures lone;
+                lone.init(&g_pieces, nullptr);   // without it nothing is placed and 34c checks an empty map
                 lone.place(cf, pos, rot, 0.0);
                 engine::build::BuildBvh tree;
                 tree.rebuild(lone, true);
@@ -36343,7 +36345,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               "34c one campfire is 1 piece, %zu GI box(es) and %zu BVH node(s) "
                               "-- an EMPTY tree with something standing in the world",
                               tree.boxes().size(), tree.nodes().size());
-                check(tree.boxes().empty() && tree.nodes().empty(), buf);
+                check(lone.pieces().size() == 1 && tree.boxes().empty() && tree.nodes().empty(), buf);
 
                 // ...AND THE TRACE SURVIVES IT. Placed into the real map and
                 // rendered: before the guard this is where the device went.
@@ -36365,6 +36367,83 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 build_world_changed();
                 check(g_structures.pieces().size() == before,
                       "34e ...and it is taken back out again");
+            }
+        }
+
+        // --- 35. THATCH ENDS WHERE THE ROOF DOES ------------------------------
+        // A covered piece shows an eave, a verge and a ridge only at an edge
+        // no other roof carries on from (thatch.h). One piece's groups on a
+        // straight roof: 1 the eave, 2 the ridge, 3 and 4 the sides.
+        {
+            const int r2 = g_pieces.find("wood_roof_2x2"), r1 = g_pieces.find("wood_roof_1x1"),
+                      cap = g_pieces.find("wood_roof_cap_2x2"), hip = g_pieces.find("wood_roof_ocorner_2x2"),
+                      val = g_pieces.find("wood_roof_icorner_2x2");
+            check(r2 >= 0 && r1 >= 0 && cap >= 0 && hip >= 0 && val >= 0, "35a the roofs are in the table");
+            struct Put { int type; float x, y, z, yaw; };
+            // Turned and set down off the lattice, so the match is of world
+            // points and not of tidy numbers.
+            auto masks = [&](std::initializer_list<Put> ps) {
+                engine::build::Structures st;
+                st.init(&g_pieces, nullptr);
+                const float turn = 0.7f, c = std::cos(turn), sn = std::sin(turn);
+                for (const Put& q : ps) {
+                    const float pos[3] = {4031.37f + c * q.x + sn * q.z, 61.23f + q.y, -2877.61f - sn * q.x + c * q.z};
+                    const float a = 0.5f * (turn + q.yaw * 0.01745329252f);
+                    const float rot[4] = {0.0f, std::sin(a), 0.0f, std::cos(a)};
+                    st.place(q.type, pos, rot, 0.0);
+                }
+                std::vector<uint16_t> out;
+                engine::build::find_straw_masks(g_pieces, st.pieces(), out);
+                return out;
+            };
+            auto has = [](uint16_t m, int g) { return ((m >> g) & 1) != 0; };
+            if (r2 >= 0 && r1 >= 0 && cap >= 0 && hip >= 0 && val >= 0) {
+                const auto one = masks({{r2, 0, 0, 0, 0}});
+                check(one.size() == 1 && has(one[0], 0) && has(one[0], 1) && has(one[0], 2) && has(one[0], 3) &&
+                          has(one[0], 4),
+                      "35b a roof alone has its eave, both verges and a ridge");
+                const auto row = masks({{r2, 0, 0, 0, 0}, {r2, 2, 0, 0, 0}});
+                check(has(row[0], 3) && !has(row[0], 4) && !has(row[1], 3) && has(row[1], 4) && has(row[0], 1) &&
+                          has(row[1], 1),
+                      "35c two side by side keep their outer verges and lose the pair between them");
+                const auto up = masks({{r2, 0, 0, 0, 0}, {r2, 0, 2, 2, 0}});
+                check(has(up[0], 1) && !has(up[0], 2) && !has(up[1], 1) && has(up[1], 2),
+                      "35d one up the slope from another: one eave at the bottom, one ridge at the top");
+                const auto gab = masks({{r2, 0, 0, -1, 0}, {r2, 0, 0, 1, 180}});
+                check(has(gab[0], 2) && has(gab[1], 2), "35e two that meet at a peak each lay their half of the ridge");
+                const auto odd = masks({{r2, 0, 0, 0, 0}, {r1, 1.5f, 0, -0.5f, 0}});
+                check(has(odd[0], 4) && !has(odd[1], 3),
+                      "35f a 1 m roof beside half of a 2 m one: it carries on, the 2 m one still ends");
+                const auto capped = masks({{r2, 0, 0, -2, 0}, {cap, 0, 2, 0, 0}, {r2, 0, 0, 2, 180}});
+                check(!has(capped[0], 2) && !has(capped[2], 2) && !has(capped[1], 1) && !has(capped[1], 2),
+                      "35g a cap carries both slopes on: no ridge under its eaves and no eave over their ridges");
+                // THE SEAM: every type that can stand beside another has the
+                // SAME section at that edge, or a run shows its joins.
+                auto section = [&](int type, int axis, float at) {
+                    std::vector<std::array<float, 2>> v;
+                    for (const engine::build::PieceDef::Vertex& x : g_pieces[type].draw_verts)
+                        if (x.mat > 3.5f && x.mat < 4.5f && x.tan[2] < 0.5f && std::fabs(x.pos[axis] - at) < 1e-4f)
+                            v.push_back({x.pos[2 - axis], x.pos[1]});
+                    std::sort(v.begin(), v.end());
+                    return v;
+                };
+                auto gap = [](const std::vector<std::array<float, 2>>& a, const std::vector<std::array<float, 2>>& b) {
+                    // Each point of the shorter against the nearest of the other.
+                    float worst = a.empty() || b.empty() ? 1.0f : 0.0f;
+                    for (const auto& p : a) {
+                        float near_ = 1.0f;
+                        for (const auto& q : b) near_ = (std::min)(near_, std::hypot(p[0] - q[0], p[1] - q[1]));
+                        worst = (std::max)(worst, near_);
+                    }
+                    return worst;
+                };
+                const auto lo = section(r2, 0, -1.0f), hi = section(r2, 0, 1.0f);
+                const float g0 = gap(lo, hi), g1 = gap(lo, section(hip, 0, 1.0f)), g2 = gap(lo, section(val, 0, -1.0f));
+                std::snprintf(buf, sizeof buf,
+                              "35h the straw's section is one curve at every shared side: %.4f m between a roof's two "
+                              "sides, %.4f to a hip's, %.4f to a valley's (%zu points)",
+                              double(g0), double(g1), double(g2), lo.size());
+                check(lo.size() > 20 && g0 < 1e-3f && g1 < 1e-3f && g2 < 1e-3f, buf);
             }
         }
 

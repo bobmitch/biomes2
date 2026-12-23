@@ -77,7 +77,9 @@ struct BuildGpu {
     // piece never moves, so it is its own; a raft's parts are what the
     // renderer remembers of them (BuildRenderer::prepare).
     float prev_pos[3];
-    float prev_pad;
+    // WHICH OF ITS STRAW A COVERED ROOF SHOWS (thatch.h): a bit a vertex
+    // group, by what stands beside it. 0 on everything else.
+    float straw;
     float prev_rot[4];
 };
 static_assert(sizeof(BuildGpu) == 96, "BuildInst in build.hlsl");
@@ -181,6 +183,10 @@ private:
     D3D12_INDEX_BUFFER_VIEW ibv_ = {};
     ComPtr<ID3D12PipelineState> pso_, shadow_pso_, ghost_pso_, marker_pso_;
     std::vector<Group> groups_[kFrames];
+    // The straw masks, a piece's each in the map's order, worked out again
+    // when the map's generation moves.
+    std::vector<uint16_t> straw_;
+    uint64_t straw_gen_ = ~0ull;
     std::vector<BuildGpu> defer_;
     std::vector<BuildExtra> extras_;   // this model's pieces outside the frustum, appended after the rest
     // Each extra's pose as last drawn, by its place in the list: a raft's

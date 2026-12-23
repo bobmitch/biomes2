@@ -576,10 +576,14 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   cap's and a corner's thin rims and a cap's chevron ends are not faces of
   the lightmap and take the nearest one's light. More strips (kMaxParts is
   8) or a sheared part are the levers. [Building; ADR-012]
-- **NO 1x1 ROOF CORNER, NO CAP FOR THE 1x1 ROOF** (2026-12-06): the
-  corners and caps are 2 m pieces for the two 2 m slopes. Each is one row
-  in pieces.json if wanted -- a corner is any square, a cap any w and h.
-  [Building]
+- **THATCH: what is left** (rebuilt 2026-12-22, engine/build/thatch.cpp).
+  A piece's straw is one mesh per TYPE, so every 2 x 2 has the same lumps;
+  the weathering is the world's, which hides it in stills. Two pitches meeting
+  (a mansard's kink) are treated as one slope going on, with a small gap or
+  overlap in the straw at the bend. The GHOST always shows the piece as it
+  would stand alone: its eave and verges go when it is placed. The eave and
+  verge straw is drawn only: it hangs ~0.2 m below a doorway's head, and
+  nothing collides with it. [Building]
 - **THE CASTER LIST IS DISTANCE-CULLED AND NOTHING MORE.** Every piece
   within `kDrawDist` (160 m) is drawn into every cascade AND into every
   face of every shadowed local light, where the trees cull per cascade and
@@ -2482,6 +2486,11 @@ What is recorded here because it constrains OTHER work:
   behaviour) -- applied by `fire_glow` (shadow.hlsli) and capped by the
   brightest channel at 60,000 nits so the hue survives. What it does
   not do:
+  - **The flames themselves are lifted further by day** (2026-12-22, "faint
+    orange with opacity"): flame_cards.hlsl takes a `day` from the same gain
+    and makes a noon flame opaque, brighter in its body, and a candle's bigger
+    with a halo (its nits were already at the target's ceiling). Night is
+    untouched. Judged on stills, not in motion.
   - **A noon fire cannot clip like a night one.** The scene targets are
     half float, which holds about four stops over daylight grey where a
     night fire sits seven over its own; at `--fire-day 1` the ember bed
@@ -2523,17 +2532,6 @@ What is recorded here because it constrains OTHER work:
   its own is the point to make that a general model kind rather than a
   second special case. The V key's fires are still a bare light with
   flames and no body.
-- **A thatched roof's GABLE EDGE reads as a ladder** (2026-12-05): the
-  courses' cut ends and fringes stack up the verge in steps. A real verge
-  is trimmed round or covered by a bargeboard; the board is the cheap fix
-  and is a piece of geometry along each roof's outer x edges (but a roof
-  does not know which of its edges is outer). No RIDGE CAP either: two
-  slopes simply meet. The straw also goes greenish in shade (the scan's
-  own grey-green under a blue sky). (The rafters' pale strips were a
-  lightmap lookup, fixed 2026-12-06: CLAUDE.md, Building.)
-  What the thatch costs is unmeasured: roughly 3,300 triangles a 2 x 2
-  roof and 800 a 1 x 1, drawn into the cascades and every nearby light's
-  six faces as well.
 - **A built piece's face turned from the sun reads near BLACK at midday**,
   scans or not (the build test's own stills show it). The ambient target
   has it lit -- `--post-debug 7` -- and the meter keyed to sunlit grass
