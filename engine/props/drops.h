@@ -90,8 +90,13 @@ public:
     // up, caught, merged or saved -- a gib is a moment, not a thing.
     enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
                                  GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7, Lump = 8,
-                                 GibPebble = 9 };
-    static const int kShapes = 10;
+                                 GibPebble = 9, Held = 10 };
+    static const int kShapes = 11;
+    // HELD (docs/adr-027): a thing THROWN from the hand, lying there as its
+    // own held mesh -- drawn by the character renderer, not here (main.cpp's
+    // publish_creatures), its hull the item's (set_held_body). It is the
+    // player's own: never merged, never despawned, never caught. E takes
+    // it, and coming near it does if its row says so (`auto_pickup`).
     static constexpr float kBranchLength = 1.1f;   // metres
     static constexpr float kHaunchSize = 0.36f;    // metres, end to end
     static constexpr float kFleeceSize = 0.34f;    // metres across
@@ -141,7 +146,19 @@ public:
         // number of things in it.
         std::vector<std::pair<std::string, int> > contents;
         std::string owner;            // the character's name
+        // A HELD thing's: burning (a torch), and whether its blow is spent.
+        bool  lit = false;
+        bool  struck = false;
+        float fly_v[3] = {0, 0, 0};   // its velocity last frame, untouched in the air
+        // POINT FIRST (a spear): on its own path with no body, its point's
+        // way this frame (tip0 to tip, `swept` if it went anywhere), and
+        // whether it has stuck in something.
+        bool  point = false, swept = false, stuck = false;
+        float tip0[3] = {0, 0, 0}, tip[3] = {0, 0, 0};
+        int   unheld = 0;             // looks in a row that found nothing under it
     };
+    // Still on the flight it was thrown on: nothing touched yet.
+    static bool untouched(const Drop& d) { return d.flying && d.free_t >= 1e8f; }
 
     // The ground under a point, marched down through the EDITED field
     // (Renderer::ground_below), so a bundle dropped over a dug pit lands on
@@ -179,6 +196,26 @@ public:
     // A still never ticks update(): show every bundle as it ends up.
     void finish_pops() { for (Drop& d : d_) d.pop = 1.0f; }
     Shape shape_of(const std::string& item) const;
+    // What a HELD item is to physics: its mesh's points about the middle the
+    // drop's pose is of, its mass, and its density for the sea.
+    // `reach`: from its middle to its point (+Y of the mesh).
+    void set_held_body(const std::string& item, const std::vector<float>& pts, float mass, float kg_m3, float reach);
+    float held_reach(const std::string& item) const;
+    // THROWS it point first from `pos`, the point swept from `hand` on the
+    // first frame, so a wall at arm's length is not passed through.
+    uint32_t throw_point(const std::string& item, const float hand[3], const float pos[3], const float vel[3], double game_s);
+    void note_look(uint32_t id, bool held);   // counts Drop::unheld
+    // THROWS it from the hand. 0 if there is no physics or no such body.
+    uint32_t throw_held(const std::string& item, const float pos[3], const float rot[4], const float vel[3],
+                        const float spin[3], bool lit, double game_s);
+    void douse(uint32_t id) { for (Drop& d : d_) if (d.id == id) d.lit = false; }
+    // It has struck something that is not a body in the physics world (a
+    // creature): its blow is spent and it falls away from it.
+    void spend_blow(uint32_t id);
+    // A resting HELD thing falls again: what it lay on has gone.
+    void wake_held(uint32_t id);
+    // The least distance between two segments.
+    static float path_distance(const float a0[3], const float a1[3], const float b0[3], const float b1[3]);
 
     // Puts one on the ground. `vel` may be null. Merges into a bundle of
     // the same item within merge_m; returns the drop's id either way.
@@ -258,6 +295,7 @@ public:
         int count = 0;
         float dist = 0.0f;
         bool branch = false;          // Shape::Branch: a loose stick, not a pile
+        bool held = false;            // Shape::Held: thrown from a hand
         bool grave = false;           // Shape::Grave: `count` things, `owner`'s
         std::string owner;
     };
@@ -287,6 +325,7 @@ private:
     struct Vertex { float pos[3]; float nrm[3]; float mat; float uv[2]; float ax[3]; };
     struct Tint { std::string item; float rgb[3]; };
     struct ShapeOf { std::string item; Shape shape; };
+    struct HeldBody { std::vector<float> pts; float mass = 1.0f, kg_m3 = 600.0f, reach = 0.0f; };
 
     void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
@@ -303,6 +342,8 @@ private:
     void add_body(Drop& d);
     void add_flying_body(Drop& d, const float vel[3], const float spin[3]);
     void settle(size_t i);               // may remove d_[i]
+    void fly_point(Drop& d, float dt);
+    void come_loose(Drop& d, const float vel[3], const float spin[3]);   // a body from here on
 
     bool ready_ = false;
     PhysicsWorld* physics_ = nullptr;
@@ -314,6 +355,7 @@ private:
     std::vector<Tint> tints_;
     std::vector<ShapeOf> shapes_;
     std::vector<std::string> scanned_;
+    std::unordered_map<std::string, HeldBody> held_;
     int scan_row_ = -1;
     int max_gibs_ = 160;
     PebbleEnds pebble_ends_;

@@ -4,6 +4,7 @@
 #include "engine/props/drops.h"
 #include "engine/render/scene_targets.h"
 #include "engine/physics/physics_world.h"
+#include "engine/player/throwing.h"
 #include "engine/render/shader_compile.h"
 
 #include <windows.h>
@@ -509,6 +510,7 @@ bool Drops::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSign
             case Shape::Grave: build_grave(verts, idx); break;
             case Shape::Lump: build_lump(verts, idx); break;
             case Shape::GibPebble: build_gib(3, verts, idx); break;
+            case Shape::Held: break;   // drawn by the character renderer
         }
         count_[sh] = uint32_t(idx.size()) - first_[sh];
         // The hull and the middle, in unit space, from the same vertices:
@@ -649,6 +651,7 @@ float Drops::scale_of(Shape s) const {
         case Shape::Fleece: return kFleeceSize;
         case Shape::Lump: return kLumpSize;
         case Shape::Grave: return kGraveScale;
+        case Shape::Held: return 1.0f;
         default: return tune_.size;
     }
 }
@@ -661,6 +664,7 @@ float Drops::radius_of(Shape s) const {
         case Shape::Fleece: return 0.2f + kFleeceSize * 0.3f;
         case Shape::Lump: return 0.2f + kLumpSize * 0.3f;
         case Shape::Grave: return 0.6f * kGraveScale;
+        case Shape::Held: return 0.45f;
         default: return pick_radius();
     }
 }
@@ -811,8 +815,190 @@ size_t Drops::graves() const {
     return n;
 }
 
+void Drops::set_held_body(const std::string& item, const std::vector<float>& pts, float mass, float kg_m3, float reach) {
+    HeldBody& h = held_[item];
+    h.pts = pts;
+    h.mass = mass;
+    h.kg_m3 = kg_m3;
+    h.reach = reach;
+}
+
+float Drops::held_reach(const std::string& item) const {
+    const auto h = held_.find(item);
+    return h == held_.end() ? 0.0f : h->second.reach;
+}
+
+void Drops::note_look(uint32_t id, bool held) {
+    for (Drop& d : d_) if (d.id == id) d.unheld = held ? 0 : d.unheld + 1;
+}
+
+namespace {
+// The turn that points the mesh's +Y along `v`.
+void rot_along(const float v[3], float q[4]) {
+    const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (l < 1e-5f) return;
+    const float w = 1.0f + v[1] / l;
+    if (w < 1e-4f) { q[0] = 1.0f; q[1] = q[2] = q[3] = 0.0f; return; }   // straight down
+    q[0] = v[2] / l; q[1] = 0.0f; q[2] = -v[0] / l; q[3] = w;             // (0,1,0) x v, 1 + v.y
+    const float n = std::sqrt(q[0] * q[0] + q[2] * q[2] + q[3] * q[3]);
+    for (int k = 0; k < 4; ++k) q[k] /= n;
+}
+}  // namespace
+
+uint32_t Drops::throw_point(const std::string& item, const float hand[3], const float pos[3], const float vel[3],
+                            double game_s) {
+    if (!physics_ || held_.find(item) == held_.end()) return 0;
+    Drop d;
+    d.id = next_id_++;
+    d.item = item;
+    d.count = 1;
+    d.shape = Shape::Held;
+    d.spawn_s = game_s;
+    d.flying = d.point = true;
+    for (int k = 0; k < 3; ++k) {
+        d.pos[k] = d.prev[k] = pos[k];
+        d.tip[k] = d.tip0[k] = hand[k];
+        d.fly_v[k] = vel[k];
+    }
+    rot_along(vel, d.rot);
+    d_.push_back(d);
+    return d.id;
+}
+
+void Drops::come_loose(Drop& d, const float vel[3], const float spin[3]) {
+    d.point = d.stuck = false;
+    d.flying = true;
+    d.air_t = d.still_t = d.free_t = 0.0f;   // it falls: the throw is over
+    add_flying_body(d, vel, spin);
+    if (d.body) physics_->set_body_damping(d.body, 0.35f, 2.2f);
+    else d.flying = false;
+}
+
+// A frame of a thing flying point first: exactly along its path, its point
+// swept for what it meets. It STICKS in it, but skids off a surface it meets
+// at under twelve degrees; the sea takes its way off it.
+void Drops::fly_point(Drop& d, float dt) {
+    const float reach = held_reach(d.item);
+    d.air_t += dt;
+    player::throw_step_point(d.pos, d.fly_v, PhysicsWorld::kGravity, dt);
+    rot_along(d.fly_v, d.rot);
+    for (int k = 0; k < 3; ++k) d.tip0[k] = d.tip[k];
+    player::throw_tip(d.pos, d.fly_v, reach, d.tip);
+    d.swept = true;
+    const float sp = std::sqrt(d.fly_v[0] * d.fly_v[0] + d.fly_v[1] * d.fly_v[1] + d.fly_v[2] * d.fly_v[2]);
+    if (sp < 1e-3f) return;
+    const float dir[3] = {d.fly_v[0] / sp, d.fly_v[1] / sp, d.fly_v[2] / sp};
+    float n[3];
+    const float t = physics_->point_ray(d.tip0, d.tip, n);
+    if (t >= 0.0f) {
+        float s[3] = {d.tip[0] - d.tip0[0], d.tip[1] - d.tip0[1], d.tip[2] - d.tip0[2]};
+        const float l = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+        for (int k = 0; k < 3; ++k) d.tip[k] = d.tip0[k] + s[k] / l * t;
+        const float into = -(n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]);
+        const bool has_n = n[0] != 0.0f || n[1] != 0.0f || n[2] != 0.0f;
+        if (has_n && into < 0.2f) {
+            float v[3];
+            const float spin[3] = {dir[2] * 3.0f, 0.0f, -dir[0] * 3.0f};
+            for (int k = 0; k < 3; ++k) {
+                v[k] = 0.45f * (d.fly_v[k] + 1.6f * into * sp * n[k]);
+                d.pos[k] = d.tip[k] - dir[k] * reach + n[k] * 0.08f;
+            }
+            come_loose(d, v, spin);
+            return;
+        }
+        for (int k = 0; k < 3; ++k) d.pos[k] = d.tip[k] + dir[k] * (0.12f - reach);
+        d.flying = d.point = false;
+        d.stuck = true;
+        d.still_t = 0.0f;
+        return;
+    }
+    const SeaParams& sea = physics_->sea();
+    if (sea.on && d.tip0[1] >= sea.level && d.tip[1] < sea.level) {
+        const float v[3] = {d.fly_v[0] * 0.3f, d.fly_v[1] * 0.3f, d.fly_v[2] * 0.3f}, spin[3] = {0, 0, 0};
+        come_loose(d, v, spin);
+        return;
+    }
+    // Out past the ground physics holds: it comes down where it was going.
+    if (d.air_t > 6.0f) {
+        d.flying = d.point = false;
+        if (ground_) d.pos[1] = ground_(d.pos[0], d.pos[2], d.pos[1] + 200.0f);
+    }
+}
+
+uint32_t Drops::throw_held(const std::string& item, const float pos[3], const float rot[4], const float vel[3],
+                           const float spin[3], bool lit, double game_s) {
+    Drop d;
+    d.id = next_id_;
+    d.item = item;
+    d.count = 1;
+    d.shape = Shape::Held;
+    d.spawn_s = game_s;
+    d.flying = true;
+    d.lit = lit;
+    for (int k = 0; k < 3; ++k) d.pos[k] = d.prev[k] = pos[k];
+    for (int k = 0; k < 4; ++k) d.rot[k] = rot[k];
+    add_flying_body(d, vel, spin);
+    if (!d.body) return 0;
+    for (int k = 0; k < 3; ++k) d.fly_v[k] = vel[k];
+    // No drag until it touches something: the arc shown is the arc flown.
+    physics_->set_body_damping(d.body, 0.0f, 0.0f);
+    ++next_id_;
+    d_.push_back(d);
+    return d.id;
+}
+
+void Drops::spend_blow(uint32_t id) {
+    for (Drop& d : d_) {
+        if (d.id != id) continue;
+        d.struck = true;
+        if (physics_ && (d.point || d.stuck)) {   // a spear: it drops from where it struck
+            const float v[3] = {-0.05f * d.fly_v[0], 0.5f, -0.05f * d.fly_v[2]}, spin[3] = {0, 0, 0};
+            for (int k = 0; k < 3; ++k) d.pos[k] = d.prev[k];
+            come_loose(d, v, spin);
+            return;
+        }
+        if (!d.body || !physics_) return;
+        float lin[3] = {0, 0, 0}, ang[3] = {0, 0, 0};
+        physics_->body_velocity(d.body, lin, ang);
+        const float back[3] = {-0.18f * lin[0], 1.5f, -0.18f * lin[2]};
+        physics_->set_body_velocity(d.body, back, ang);
+        return;
+    }
+}
+
+void Drops::wake_held(uint32_t id) {
+    for (Drop& d : d_) {
+        if (d.id != id || d.shape != Shape::Held || d.flying || d.going) continue;
+        const float zero[3] = {0, 0, 0};
+        for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        if (d.stuck) {             // drawn out of what it was in
+            const float back[3] = {0.0f, -0.25f, 0.0f};
+            float b[3];
+            qrot(d.rot, back, b);
+            for (int k = 0; k < 3; ++k) d.pos[k] += b[k];
+        }
+        d.unheld = 0;
+        come_loose(d, zero, zero);
+        return;
+    }
+}
+
+float Drops::path_distance(const float a0[3], const float a1[3], const float b0[3], const float b1[3]) {
+    return seg_seg(a0, a1, b0, b1);
+}
+
 void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
     if (!physics_ || d.body) return;
+    if (d.shape == Shape::Held) {
+        const auto h = held_.find(d.item);
+        if (h == held_.end() || h->second.pts.size() < 12) return;
+        d.body = physics_->add_convex(h->second.pts.data(), unsigned(h->second.pts.size() / 3), d.pos, d.rot,
+                                      h->second.mass, vel, spin);
+        if (!d.body) return;
+        physics_->watch_contacts(d.body, true);
+        physics_->set_float_density(d.body, h->second.kg_m3);
+        return;
+    }
     const std::vector<float>& h = hull_[int(d.shape)];
     const float sc = scale_for(d);
     std::vector<float> pts(h.size());
@@ -925,7 +1111,7 @@ int Drops::shove(const float c[3], float radius, float speed, float lift) {
     if (!physics_ || radius <= 0.0f) return 0;
     int n = 0;
     for (Drop& d : d_) {
-        if (d.flying || d.going || d.shape == Shape::Grave) continue;
+        if (d.flying || d.going || d.shape == Shape::Grave || d.shape == Shape::Held) continue;
         float dir[3] = {d.pos[0] - c[0], d.pos[1] - c[1], d.pos[2] - c[2]};
         const float dist = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
         if (dist > radius) continue;
@@ -969,7 +1155,7 @@ void Drops::settle(size_t i) {
         const float g = ground_(d.pos[0], d.pos[2], d.pos[1] + 2.0f);
         if (d.pos[1] < g - 0.3f) d.pos[1] = g;
     }
-    if (d.gib) return;                       // a gib lies where it lands, alone
+    if (d.gib || d.shape == Shape::Held) return;   // a gib, or a thing thrown, lies where it lands, alone
     if (d.shape != Shape::Branch) {
         const float m2 = tune_.merge_m * tune_.merge_m;
         for (size_t j = 0; j < d_.size(); ++j) {
@@ -990,7 +1176,7 @@ void Drops::settle(size_t i) {
 
 void Drops::catches(const float a[3], const float b[3], float radius, std::vector<Catch>& out) const {
     for (const Drop& d : d_) {
-        if (!d.flying || d.going || d.gib || d.air_t < tune_.catch_grace_s || d.free_t < kAirborneGap) continue;
+        if (!d.flying || d.going || d.gib || d.shape == Shape::Held || d.air_t < tune_.catch_grace_s || d.free_t < kAirborneGap) continue;
         float c[3], pc[3];
         centre_of(d, c);
         // Swept: last frame's middle to this frame's. A joint of meat at
@@ -1011,7 +1197,7 @@ void Drops::cues(const float from[3], float reach, size_t max, std::vector<Cue>&
     out.clear();
     const float r2 = reach * reach;
     for (const Drop& d : d_) {
-        if (!reachable(d) || d.flying) continue;
+        if (!reachable(d) || d.flying || d.lit) continue;   // a burning torch needs no glint
         float c[3];
         centre_of(d, c);
         const float dx = c[0] - from[0], dy = c[1] - from[1], dz = c[2] - from[2];
@@ -1040,7 +1226,7 @@ float Drops::extent_of(const Drop& d) const {
 
 void Drops::within(const float a[3], const float b[3], float body_r, float reach, std::vector<Catch>& out) const {
     for (const Drop& d : d_) {
-        if (!reachable(d)) continue;
+        if (!reachable(d) || d.shape == Shape::Held) continue;   // what they threw is taken with E
         // Still in the air: only once it has left whatever threw it, as
         // the touch catch waits (a kill's loot is not swept out of the
         // body that is throwing it).
@@ -1064,6 +1250,14 @@ void Drops::update(float dt, double game_s) {
         const std::vector<PhysicsWorld::Touch>& touch = physics_->touches();
         for (size_t i = 0; i < d_.size();) {
             Drop& d = d_[i];
+            d.swept = false;
+            if (d.stuck) d.still_t += dt;      // how long it has been in there
+            if (d.flying && d.point) {
+                for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+                if (dt > 0.0f) fly_point(d, dt);
+                ++i;
+                continue;
+            }
             if (!d.flying || !d.body) { ++i; continue; }
             for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
             bool active = true;
@@ -1072,6 +1266,21 @@ void Drops::update(float dt, double game_s) {
             bool touched = false;
             for (const PhysicsWorld::Touch& t : touch)
                 if (t.body == d.body) { touched = true; break; }
+            // Its velocity as well: physics reports a contact as it BEGINS and
+            // leaves out a speculative one, so a fast glancing bounce was
+            // never reported and the thing flew on "untouched" to its second.
+            // Nothing but gravity acts on it in the air, so any other change
+            // is a knock (or the water).
+            if (!touched && d.shape == Shape::Held && untouched(d)) {
+                float v[3] = {0, 0, 0}, w[3] = {0, 0, 0};
+                physics_->body_velocity(d.body, v, w);
+                touched = std::fabs(v[0] - d.fly_v[0]) > 0.25f || std::fabs(v[2] - d.fly_v[2]) > 0.25f ||
+                          v[1] > d.fly_v[1] + 0.25f;
+                for (int k = 0; k < 3; ++k) d.fly_v[k] = v[k];
+            }
+            // A thrown thing's first knock: from here it is a stick on the
+            // ground, which the drag of soil and grass stops rolling.
+            if (touched && d.shape == Shape::Held) physics_->set_body_damping(d.body, 0.35f, 2.2f);
             d.free_t = touched ? 0.0f : d.free_t + dt;
             float lin[3] = {0, 0, 0}, ang[3] = {0, 0, 0};
             physics_->body_velocity(d.body, lin, ang);
@@ -1141,7 +1350,7 @@ void Drops::update(float dt, double game_s) {
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
-        if (!d.going && !d.gib && d.shape != Shape::Grave && game_s - d.spawn_s > gone_at) d.going = true;
+        if (!d.going && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at) d.going = true;
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
             if (d.fade <= 0.0f) {
@@ -1204,6 +1413,7 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
         out.dist = t;
         out.branch = br;
         out.grave = d.shape == Shape::Grave;
+        out.held = d.shape == Shape::Held;
         out.owner = d.owner;
         found = true;
     }
@@ -1238,6 +1448,7 @@ void Drops::prepare(UINT frame, const float cam[3], const float view_proj[16]) {
     // One range per shape, one after another: a draw each.
     for (int sh = 0; sh < kShapes; ++sh) {
         const Shape want = Shape(sh);
+        if (want == Shape::Held) continue;   // the character renderer's to draw
         const float bound = scale_of(want) * 0.8f;
         UINT here = 0;
         for (const Drop& d : d_) {
@@ -1328,7 +1539,7 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         std::fwrite(&d.spawn_s, 8, 1, f);
         const uint8_t shape = uint8_t(d.shape);
         std::fwrite(&shape, 1, 1, f);
-        const uint8_t flags = d.flying ? 1u : 0u;
+        const uint8_t flags = uint8_t((d.flying ? 1u : 0u) | (d.lit ? 2u : 0u) | (d.stuck ? 4u : 0u));   // 2: a thrown torch, burning; 4: a spear, stuck in
         std::fwrite(&flags, 1, 1, f);
         if (d.shape == Shape::Grave) {
             const uint32_t olen = uint32_t(d.owner.size());
@@ -1393,7 +1604,7 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
             uint8_t shape = 0;
             if (std::fread(&shape, 1, 1, f) != 1) break;
             d.shape = shape <= uint8_t(Shape::Fleece) || shape == uint8_t(Shape::Grave) ||
-                              shape == uint8_t(Shape::Lump) ? Shape(shape) : Shape::Bundle;
+                              shape == uint8_t(Shape::Lump) || shape == uint8_t(Shape::Held) ? Shape(shape) : Shape::Bundle;
         }
         if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
         if (d.shape == Shape::Grave) {
@@ -1423,6 +1634,11 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         d.item = item;
         d.count = c;
         for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        if (d.shape == Shape::Held) {
+            d.lit = (flags & 2u) != 0;
+            d.stuck = (flags & 4u) != 0;
+            d.struck = true;          // a load is not a throw
+        }
         if (flags & 1u) {
             // Saved mid-flight: it falls the rest of the way from where it
             // was, at rest (ADR-018 decision 4).

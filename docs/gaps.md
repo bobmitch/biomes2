@@ -3760,3 +3760,24 @@ lands and the piece reads as 0 kg. 3 of 6 runs on main at 6735c2b, 3 of 6 on
 the branch after it. Nothing stands on the run-up (probed). It wants a
 thicker subject, or the approach counted as a clamber. Phase 11's rolling log
 threw nothing in 1 run of those 12.
+
+## Throwing (ADR-027 phases 1 and 2, built 2026-12-22; what is left)
+
+- **Not played.** The charge, the speeds (7 to 22 m/s, about 4 to 17 m level),
+  the camera's shift and the arc's look are first guesses, judged on stills.
+- **A thrown spear never crits**, though the spears skill's perk says a spear may.
+- **A spear sticks in stone as it does in wood**: what it met is not known.
+- **A spear in a creature falls at its feet** rather than staying in it.
+- **A bow is not built**: it wants ammunition and a draw that shows.
+- **The throw's clip is `Punch_Cross`**: the library has no throw, and the thing
+  leaves on the click, not at a moment in the clip.
+- **Creatures neither hear it land nor mind the flame.**
+- **It hurts nothing but creatures**: it sets nothing alight, and passes through
+  bushes and saplings.
+- **At rest it has no body**: a creature walks through it, and on a raft or a
+  ship's deck it stays where it lay when the vessel sails, then falls.
+- **The arc is the build layer's marks**, so `--no-build` has none.
+- **A still draws a loaded torch's light but not the torch** (bodies are posed by
+  the running game).
+- **No more than 47 bodies are drawn at once**, creatures first, so a great many
+  thrown things beside a full herd would lose the last of them (their light stays).

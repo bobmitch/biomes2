@@ -75,6 +75,8 @@ public:
 
     bool init(std::string& error);
     void shutdown();
+    // Downward, m/s^2: a stylised fall, over twice the Earth's.
+    static constexpr float kGravity = 22.0f;
 
     // A chunk's heights have arrived. Replaces any shape already standing for
     // that chunk, so a remesh at a new LOD swaps cleanly.
@@ -307,6 +309,11 @@ public:
     // its normal there. Where blood can be laid (docs/adr-018 phase 4): a
     // splat on a rolling log would float.
     float    static_ray(const float from[3], const float dir[3], float len, float n[3]) const;
+    // The first thing of ANY kind a point going from a to b meets: how far
+    // along, -1 for nothing; `n` its normal if it is static, else zero.
+    float    point_ray(const float a[3], const float b[3], float n[3]) const;
+    // ... and by a ball of radius r: how far its middle gets, -1 if all the way.
+    float    static_sweep(const float from[3], const float dir[3], float len, float r) const;
     // The character's active contacts: how many, and how many are props.
     void     character_contacts(int& total, int& props) const;
 

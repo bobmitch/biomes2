@@ -74,6 +74,7 @@
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
 #include "engine/player/swing_volume.h"
+#include "engine/player/throwing.h"
 #include "engine/mobs/combat.h"
 #include "engine/mobs/creatures.h"
 #include "engine/mobs/locomotion.h"
@@ -127,6 +128,12 @@ uint64_t g_ore_strikes = 0, g_ore_chunks = 0;   // this session, for the tests
 worldgen::SpawnPoint g_spawn;
 bool  g_walk = false;
 bool  g_want_chop = false;
+// THROWING what is in the hand (docs/adr-027): the aim -- held on the right
+// button -- and a click to let go. The rest is throw_frame's.
+engine::player::ThrowAim g_throw;
+bool  g_want_throw = false;
+bool  g_want_quick = false;     // a left click with no aim: the item's quick throw
+float g_throw_wait = 0.0f;      // seconds before the next throw (its recover_s)
 bool  g_want_pick = false;   // E: pick up what the crosshair is on (a glowing mushroom)
 bool  g_want_save = false, g_want_load = false;
 // F8: a snapshot -- everything needed to stand exactly here again
@@ -211,6 +218,12 @@ std::vector<int> g_held_models;
 // ... and, per item, where a TORCH's flame is on its mesh (x, y, z in the
 // socket's frame, and 1 for a torch head, 0 for anything else).
 std::vector<float> g_held_flame;
+// The same meshes for a thing THROWN (docs/adr-027), by item index: a model
+// whose one joint is the thing's own pose, its origin the middle of the mesh
+// -- which is `mid` (three floats an item) in the socket's frame.
+std::vector<int>   g_thrown_models;
+std::vector<float> g_thrown_mid;
+void build_thrown_models();
 int  g_held_force_item = -1;
 // ADR-025 phase 3: where the drawn torch's flame is this frame (the top of
 // its glowing head, a little over it), when one is drawn in the hand. The
@@ -246,6 +259,7 @@ const float kCamPivot = 1.55f;          // over the feet: the shoulders
 // (PhysicsWorld::kCrouchHeight, 1.20 m against 1.70), eased rather than
 // snapped: 0 standing, 1 crouched.
 const float kCrouchCamDrop = 0.50f;
+float g_aim_cam = 0.0f;        // 0 behind the player, 1 over the shoulder, aiming a throw
 float g_crouch_cam = 0.0f;
 
 bool first_person() { return g_cam_dist < kFirstPersonBelow; }
@@ -297,7 +311,7 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_yaw = raft->yaw;
     }
     if (raft) {
-    } else if (first_person()) {
+    } else if (first_person() || g_throw.aiming()) {
         g_char_yaw = g_camera.yaw;
     } else if (vx * vx + vz * vz > 0.01f) {
         // Turn towards the way we are going, the short way round, quickly.
@@ -886,11 +900,25 @@ void place_walk_camera(float dt) {
     }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
-    const float pivot[3] = {g_feet[0], g_feet[1] + kCamPivot - stance_drop, g_feet[2]};
+    float pivot[3] = {g_feet[0], g_feet[1] + kCamPivot - stance_drop, g_feet[2]};
     const float back[3] = {-fwd[0], -fwd[1], -fwd[2]};
     const float margin = 0.3f;
     float allowed = g_cam_dist;
     int prop = 0;
+    // AIMING A THROW (docs/adr-027) the camera eases out over the right
+    // shoulder: from straight behind, the arc runs up the middle of the
+    // player's own back and cannot be read. Never into a wall beside them.
+    {
+        const float want = g_throw.aiming() ? 1.0f : 0.0f;
+        g_aim_cam += (want - g_aim_cam) * (dt > 0.0f ? 1.0f - std::exp(-12.0f * dt) : 0.0f);
+        if (g_aim_cam > 0.002f) {
+            float out = 0.95f * g_aim_cam;
+            const float wall = g_physics.probe_ray(pivot, right, out + margin, prop);
+            if (wall >= 0.0f) out = (std::max)(0.0f, (std::min)(out, wall - margin));
+            for (int k = 0; k < 3; ++k) pivot[k] += right[k] * out;
+            pivot[1] += 0.2f * g_aim_cam;
+        }
+    }
     const float hit = g_physics.probe_ray(pivot, back, g_cam_dist + margin, prop);
     if (hit >= 0.0f) allowed = (std::max)(0.0f, hit - margin);
     // The heightfield too: physics holds only what has streamed near the
@@ -1447,6 +1475,7 @@ std::string skills_unknown(const engine::player::SkillTable& sk, const engine::p
     for (int i = 0; i < items.size(); ++i) {
         if (!(b = bad(items[i].id, items[i].tool.skill)).empty()) return b;
         if (!(b = bad(items[i].id, items[i].tool.use_skill)).empty()) return b;
+        if (!(b = bad(items[i].id, items[i].thrown.use_skill)).empty()) return b;
     }
     return std::string();
 }
@@ -3686,6 +3715,31 @@ bool aim_npc(uint32_t& id);
 void talk_to(uint32_t id);
 std::string npc_name(uint32_t id);
 
+bool bare_handed();
+// The slot each thing was last thrown from, by item id: its hotkey, which the
+// next one takes over and which it comes back to (docs/adr-027).
+std::unordered_map<std::string, int> g_thrown_from;
+// Puts one of this item into the hand, MOVED into the slot it was last thrown
+// from if that is empty: equipped where it lay in the bag, the hotbar had
+// nothing to mark and the hotkey was left empty. One lying in the bag proper
+// goes before one with a hotkey of its own. False if there is none.
+bool equip_from_bag(int item) {
+    const int slots = engine::player::Inventory::kSlots, hotkeys = 8;
+    int at = -1;
+    for (int k = 0; k < slots && at < 0; ++k) {
+        const int i = (k + hotkeys) % slots;
+        const engine::player::Slot& s = g_surv.inventory().at(i);
+        if (!s.empty() && s.item == item) at = i;
+    }
+    if (at < 0) return false;
+    const auto from = g_thrown_from.find(g_items[item].id);
+    if (from != g_thrown_from.end() && from->second != at && g_surv.inventory().at(from->second).empty() &&
+        g_surv.move_slot(at, from->second))
+        at = from->second;
+    if (g_surv.equipped() != at) g_surv.use_slot(at);
+    return true;
+}
+
 // E: a bundle of wood under the crosshair, else a round of firewood, else
 // a fire to feed, else the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
@@ -3723,6 +3777,8 @@ void pick_up() {
         const int left = g_surv_ok ? g_surv.give(item, n) : 0;
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name);
         train_pickup();
+        // What they threw goes back into the hand it left, if that is empty.
+        if (dp.held && left == 0 && bare_handed()) equip_from_bag(item);
         return;
     }
     engine::TreeFelling::Pick wp;
@@ -3844,6 +3900,12 @@ void update_prompt() {
         }
         return;
     }
+    // Aiming a throw (docs/adr-027): the strength, and the two ways out of it.
+    if (g_throw.aiming()) {
+        g_prompt = "[click] throw   [wheel] strength " + std::to_string(int(g_throw.charge() * 100.0f + 0.5f)) +
+                   "%   release [right] to cancel";
+        return;
+    }
     // The dialogue panel says how to go on; the prompt line stays quiet.
     if (talk_open()) return;
     if (guide_can_listen()) {
@@ -3875,7 +3937,8 @@ void update_prompt() {
             return;
         }
         const int item = g_items.find(dp.item);
-        g_prompt = dp.branch ? std::string("[E] Pick up a branch")
+        g_prompt = dp.held   ? "[E] Pick up the " + (item >= 0 ? lower_case(g_items[item].name) : dp.item)
+                 : dp.branch ? std::string("[E] Pick up a branch")
                              : "[E] Pick up " + std::to_string(dp.count) + " " +
                                    (item >= 0 ? lower_case(g_items[item].name) : dp.item);
         return;
@@ -5005,6 +5068,30 @@ void publish_creatures(float dt, const float from[3]) {
         fades.push_back(0.0f);
         ++drawn;
     }
+    // THINGS THROWN FROM THE HAND (docs/adr-027), flying or lying there: the
+    // item's own held mesh on its body's pose, so it is lit, shadowed and
+    // given motion vectors as it was in the hand.
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (d.shape != engine::Drops::Shape::Held) continue;
+        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        const int it = g_items.find(d.item);
+        const int mi = it >= 0 && size_t(it) < g_thrown_models.size() ? g_thrown_models[size_t(it)] : -1;
+        const float dx = d.pos[0] - g_camera.x, dz = d.pos[2] - g_camera.z;
+        if (mi < 0 || dx * dx + dz * dz > 120.0f * 120.0f) continue;
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col) {
+                if (col == 3) { bones.push_back(d.pos[row]); continue; }
+                const float e[3] = {col == 0 ? 1.0f : 0.0f, col == 1 ? 1.0f : 0.0f, col == 2 ? 1.0f : 0.0f};
+                float w[3];
+                engine::build::piece_dir(d.rot, e, w);
+                bones.push_back(w[row]);
+            }
+        tints.insert(tints.end(), 3, 1.0f);
+        models.push_back(mi);
+        ids.push_back((uint64_t(1) << 61) | uint64_t(d.id));
+        fades.push_back(1.0f - d.fade);
+        ++drawn;
+    }
     for (const uint32_t id : g_combat.take_started()) {
         const auto a = g_mob_anim.find(id);
         if (a != g_mob_anim.end()) a->second.trigger_action();
@@ -5164,10 +5251,44 @@ const char* held_hold_anim(float& weight) {
     return g_items[it].held.hold_anim.c_str();
 }
 
+// What can be thrown (an item's `throw`): its held mesh about its own middle,
+// as a body for physics and as a one-joint model for the renderer. The body
+// is made whatever the renderer can draw.
+void build_thrown_models() {
+    g_thrown_models.assign(size_t(g_items.size()), -1);
+    g_thrown_mid.assign(size_t(g_items.size()) * 3, 0.0f);
+    for (int i = 0; i < g_items.size(); ++i) {
+        const engine::player::ItemDef& d = g_items[i];
+        if (!d.thrown.has || !d.held.has) continue;
+        engine::CharacterModel m;
+        engine::build_held(d.held, m);
+        if (m.vertices.empty()) continue;
+        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+        for (const engine::CharacterVertex& v : m.vertices)
+            for (int k = 0; k < 3; ++k) { lo[k] = (std::min)(lo[k], v.pos[k]); hi[k] = (std::max)(hi[k], v.pos[k]); }
+        float* mid = &g_thrown_mid[size_t(i) * 3];
+        for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (lo[k] + hi[k]);
+        std::vector<float> pts;
+        const size_t step = (std::max)(size_t(1), m.vertices.size() / 128);
+        for (size_t n = 0; n < m.vertices.size(); ++n) {
+            engine::CharacterVertex& v = m.vertices[n];
+            for (int k = 0; k < 3; ++k) v.pos[k] -= mid[k];
+            for (int k = 0; k < 4; ++k) { v.joints[k] = 0; v.weights[k] = k == 0 ? 255 : 0; }
+            if (n % step == 0) pts.insert(pts.end(), v.pos, v.pos + 3);
+        }
+        g_renderer.drops().set_held_body(d.id, pts, d.thrown.mass_kg, d.thrown.float_kg_m3,
+                                          0.5f * (hi[1] - lo[1]));
+        if (!g_renderer.character().can_draw()) continue;
+        std::string err;
+        g_thrown_models[size_t(i)] = g_renderer.character().add_model(m, err);
+    }
+}
+
 // Every item's `held` block made into a mesh (ADR-025 phase 2). A model is
 // never taken away (the GPU may be drawing it), so an F12 reload adds a new
 // set; reloads are rare and a set is a few hundred kilobytes.
 void build_held_models() {
+    build_thrown_models();
     g_held_models.assign(g_items.size(), -1);
     g_held_flame.assign(size_t(g_items.size()) * 4, 0.0f);
     for (int i = 0; i < g_items.size(); ++i) {
@@ -7117,6 +7238,416 @@ void creatures_frame(float dt, bool paused, float aspect) {
     publish_creatures(dt, player);
 }
 
+// ---------------------------------------------------------------------------
+// THROWING (docs/adr-027): the hand's half. The arithmetic is
+// engine/player/throwing.h, what a throw is worth is the item's `throw` row,
+// and the thing in the air is one more drop (Drops::Shape::Held), so physics,
+// the sea, saving and E are the drop layer's. What is here is the aim, the
+// arc, what a throw hits, and a thrown torch's light.
+// ---------------------------------------------------------------------------
+
+// The torch in the hand is the renderer's carried light.
+void hand_light_sync() {
+    const bool torch = g_surv.hand() == engine::player::ToolUse::Torch;
+    if (torch == g_torch_in_hand) return;
+    g_torch_in_hand = torch;
+    g_renderer.set_carried_torch(torch);
+}
+
+// The item in the hand if it can be thrown, -1 if not.
+int throwable_in_hand() {
+    if (!g_surv_ok || g_surv.equipped() < 0) return -1;
+    const engine::player::Slot& s = g_surv.inventory().at(g_surv.equipped());
+    return !s.empty() && g_items[s.item].thrown.has ? s.item : -1;
+}
+
+// ... and the player is somewhere they could throw it from.
+bool throw_ready() {
+    return throwable_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !talk_open() &&
+           !raft_aboard() && g_physics.medium() != engine::Medium::Swimming && g_renderer.drops().ready();
+}
+
+// ... and a left click alone throws it (its row's `quick`).
+bool throw_quick_ready() { return throw_ready() && g_items[throwable_in_hand()].thrown.quick > 0.0f; }
+
+bool thrown_meets(const float a[3], const float b[3], float pad, uint32_t& id, float at[3]);
+
+// Where it leaves the hand and how fast: off the right shoulder, half a metre
+// ahead, pulled back from any wall in the way so nothing is let go inside one.
+// `converge`, for a throw with no arc to read: at the point under the crosshair
+// rather than beside it by the width of a shoulder.
+void throw_launch(const engine::player::ThrowStats& t, float charge, float from[3], float vel[3], bool converge = false) {
+    float fwd[3], right[3], up[3], head[3];
+    g_camera.basis(fwd, right, up);
+    chop_origin(head);
+    float d[3];
+    for (int k = 0; k < 3; ++k) d[k] = right[k] * 0.28f + fwd[k] * 0.5f;
+    const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    for (float& x : d) x /= l;
+    const float clear = 0.35f;   // about half its length
+    float n[3];
+    const float hit = g_physics.static_ray(head, d, l + clear, n);
+    const float go = hit < 0.0f ? l : (std::max)(0.0f, hit - clear);
+    for (int k = 0; k < 3; ++k) from[k] = head[k] + d[k] * go;
+    if (converge) {
+        // From level with the head on: what is behind the player is not aimed at.
+        const float cam[3] = {g_camera.x, g_camera.y, g_camera.z};
+        const float s0 = (std::max)(0.0f, (head[0] - cam[0]) * fwd[0] + (head[1] - cam[1]) * fwd[1] + (head[2] - cam[2]) * fwd[2]);
+        float a[3], b[3], at = 40.0f;
+        for (int k = 0; k < 3; ++k) { a[k] = cam[k] + fwd[k] * s0; b[k] = a[k] + fwd[k] * at; }
+        const float solid = g_physics.point_ray(a, b, n);
+        if (solid >= 0.0f) at = solid;
+        for (float s = 0.0f; s < at; s += 1.0f) {
+            float p[3], q[3], where[3];
+            uint32_t who = 0;
+            for (int k = 0; k < 3; ++k) { p[k] = a[k] + fwd[k] * s; q[k] = p[k] + fwd[k]; }
+            if (thrown_meets(p, q, 0.0f, who, where)) { at = s + 0.5f; break; }
+        }
+        at = (std::max)(at, 4.0f);
+        for (int k = 0; k < 3; ++k) fwd[k] = a[k] + fwd[k] * at - from[k];
+        const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+        for (float& x : fwd) x /= fl;
+    }
+    engine::player::throw_velocity(t, fwd, charge, vel);
+}
+const float kThrownR = 0.18f;   // half a metre of torch, turning end over end
+const float kPointR = 0.1f;     // a spear's point
+
+// The first creature a thing going from a to b meets, and where: asked of
+// the arc while aiming and of the throw as it flies, so they agree.
+bool thrown_meets(const float a[3], const float b[3], float pad, uint32_t& id, float at[3]) {
+    if (!g_creatures_ok) return false;
+    float best = 1e9f;
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) continue;
+        const float dx = m.pos[0] - a[0], dy = m.pos[1] - a[1], dz = m.pos[2] - a[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > 36.0f || d2 >= best) continue;
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        const auto q = g_mob_quad.find(m.id);
+        engine::QuadHitCapsule c[3];
+        const int n = engine::mobs::creature_hit_shapes(K, m, K.scale * g_creature_table.level(m.stars).scale,
+                                                        q == g_mob_quad.end() ? nullptr : &q->second, c);
+        for (int i = 0; i < n; ++i)
+            if (engine::Drops::path_distance(a, b, c[i].a, c[i].b) <= c[i].r + pad) {
+                best = d2;
+                id = m.id;
+                break;
+            }
+    }
+    if (best > 1e8f) return false;
+    for (int k = 0; k < 3; ++k) at[k] = b[k];
+    return true;
+}
+
+// THE ARC of a throw from `from` at `vel`: where it goes until it first meets
+// something solid, a creature, or the water. The last point is the end. With a
+// `reach`, that of the POINT of a thing flying point first, swept from the head
+// on its first step as the throw's is.
+const float kThrownSweepR = 0.2f;
+struct ThrowArc { std::vector<float> p; float end[3] = {0, 0, 0}; bool landed = false; uint32_t creature = 0; };
+void throw_arc(const float from[3], const float vel[3], ThrowArc& out, float reach = 0.0f) {
+    out = ThrowArc();
+    float p[3], v[3], mid[3];
+    for (int k = 0; k < 3; ++k) { p[k] = mid[k] = from[k]; v[k] = vel[k]; }
+    if (reach > 0.0f) chop_origin(p);
+    out.p.insert(out.p.end(), p, p + 3);
+    const engine::SeaParams& sea = g_physics.sea();
+    for (int i = 0; i < 120 && !out.landed; ++i) {   // four seconds, two physics steps a ray
+        float q[3] = {p[0], p[1], p[2]};
+        if (reach > 0.0f) {
+            engine::player::throw_step_point(mid, v, engine::PhysicsWorld::kGravity, 1.0f / 30.0f);
+            engine::player::throw_tip(mid, v, reach, q);
+        } else {
+            for (int s = 0; s < 2; ++s) engine::player::throw_step(q, v, engine::PhysicsWorld::kGravity, 1.0f / 60.0f);
+        }
+        float d[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+        const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (l < 1e-5f) break;
+        for (float& x : d) x /= l;
+        // A BALL, not a line: half a metre of torch turning end over end
+        // clips a trunk or a shallow slope a line slides past, metres early.
+        float n[3];
+        const float hit = reach > 0.0f ? g_physics.point_ray(p, q, n) : g_physics.static_sweep(p, d, l, kThrownSweepR);
+        if (hit >= 0.0f) {
+            for (int k = 0; k < 3; ++k) q[k] = p[k] + d[k] * hit;
+            out.landed = true;
+        }
+        float at[3];
+        if (thrown_meets(p, q, reach > 0.0f ? kPointR : kThrownR, out.creature, at)) out.landed = true;
+        else if (sea.on && p[1] >= sea.level && q[1] < sea.level) {
+            const float f = (p[1] - sea.level) / (p[1] - q[1]);
+            for (int k = 0; k < 3; ++k) q[k] = p[k] + (q[k] - p[k]) * f;
+            out.landed = true;
+        }
+        out.p.insert(out.p.end(), q, q + 3);
+        for (int k = 0; k < 3; ++k) p[k] = q[k];
+    }
+    for (int k = 0; k < 3; ++k) out.end[k] = p[k];
+}
+
+// The arc as the build layer's marks: evenly spaced dots, and a lit ring where
+// it ends (one lit dot was lost in the grass).
+void throw_arc_marks(const ThrowArc& a, engine::build::Ghost& g) {
+    g = engine::build::Ghost();
+    g.arc = true;
+    float total = 0.0f;
+    const size_t n = a.p.size() / 3;
+    auto seg = [&](size_t i) {
+        const float *u = &a.p[i * 3], *w = u + 3;
+        return std::sqrt((w[0] - u[0]) * (w[0] - u[0]) + (w[1] - u[1]) * (w[1] - u[1]) + (w[2] - u[2]) * (w[2] - u[2]));
+    };
+    for (size_t i = 0; i + 1 < n; ++i) total += seg(i);
+    const int kRing = 10;
+    const int most = engine::build::Ghost::kMaxMarks - kRing;
+    const float gap = (std::max)(0.6f, total / float(most));
+    float next = 0.8f, s = 0.0f;       // none in the player's own face
+    for (size_t i = 0; i + 1 < n; ++i) {
+        const float l = seg(i);
+        for (; next <= s + l && g.marks < most; next += gap) {
+            const float f = l > 0.0f ? (next - s) / l : 0.0f;
+            for (int k = 0; k < 3; ++k) g.mark_p[g.marks][k] = a.p[i * 3 + k] + (a.p[i * 3 + 3 + k] - a.p[i * 3 + k]) * f;
+            ++g.marks;
+        }
+        s += l;
+    }
+    if (a.landed) {
+        for (int i = 0; i < kRing; ++i) {
+            const float t = 6.2831853f * float(i) / float(kRing);
+            g.mark_p[g.marks][0] = a.end[0] + 0.35f * std::cos(t);
+            g.mark_p[g.marks][1] = a.end[1];
+            g.mark_p[g.marks][2] = a.end[2] + 0.35f * std::sin(t);
+            g.mark_chosen[g.marks++] = true;
+        }
+    }
+}
+
+uint64_t g_thrown_hits = 0;                              // this session, for --throw-test
+std::unordered_map<uint32_t, uint32_t> g_thrown_light;   // drop id -> light id
+
+// LET GO. The thing leaves the bag and flies; another of the same in the bag
+// comes to hand, so a bundle of torches can be thrown one after another. The
+// drop's id, 0 if nothing was thrown.
+uint32_t throw_release(bool quick = false) {
+    const int item = throwable_in_hand();
+    if (item < 0) return 0;
+    const engine::player::ThrowStats t = g_items[item].thrown;
+    if (g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
+        hud_say("Too tired to throw");
+        return 0;
+    }
+    float from[3], vel[3], fwd[3], right[3], up[3];
+    throw_launch(t, quick ? engine::player::charge_for(t, t.quick) : g_throw.charge(), from, vel, quick);
+    g_camera.basis(fwd, right, up);
+    const float yaw = g_camera.yaw;
+    const float rot[4] = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+    const float spin[3] = {-right[0] * t.spin, -right[1] * t.spin, -right[2] * t.spin};   // end over end, forwards
+    float head[3];
+    chop_origin(head);
+    engine::Drops& D = g_renderer.drops();
+    const uint32_t id = t.point ? D.throw_point(g_items[item].id, head, from, vel, g_surv.game_seconds())
+                                : D.throw_held(g_items[item].id, from, rot, vel, spin,
+                                               g_items[item].use == engine::player::ToolUse::Torch, g_surv.game_seconds());
+    if (!id) return 0;
+    g_throw_wait = t.recover_s;
+    const int slot = g_surv.equipped();
+    g_surv.inventory().take(slot, 1);
+    g_thrown_from[g_items[item].id] = slot;
+    if (g_surv.inventory().at(slot).empty()) {
+        g_surv.use_slot(slot);           // an empty slot in hand: hands empty
+        equip_from_bag(item);
+    }
+    hand_light_sync();
+    g_throw.cancel();
+    if (g_walk) {
+        g_char_yaw = yaw;
+        g_anim.trigger_action(t.anim.c_str(), t.anim_s);
+    }
+    sound("throw", from);
+    return id;
+}
+
+// A frame of the AIM: the strength building, the arc, and the click.
+void throw_frame(float dt) {
+    static bool drawn = false;
+    if (g_throw.aiming() && !throw_ready()) g_throw.cancel();
+    g_throw_wait = (std::max)(0.0f, g_throw_wait - dt);
+    if (g_throw.aiming()) {
+        g_throw.update(dt, g_items[throwable_in_hand()].thrown.charge_s);
+        if (g_want_throw && g_throw_wait <= 0.0f) throw_release();
+    } else if (g_want_quick && throw_quick_ready() && g_throw_wait <= 0.0f && !g_swing.busy()) {
+        throw_release(true);
+    }
+    g_want_throw = g_want_quick = false;
+    const bool show = g_throw.aiming() && g_items[throwable_in_hand()].thrown.arc;
+    if (show) {
+        float from[3], vel[3];
+        throw_launch(g_items[throwable_in_hand()].thrown, g_throw.charge(), from, vel);
+        ThrowArc a;
+        const engine::player::ItemDef& d = g_items[throwable_in_hand()];
+        throw_arc(from, vel, a, d.thrown.point ? g_renderer.drops().held_reach(d.id) : 0.0f);
+        engine::build::Ghost g;
+        throw_arc_marks(a, g);
+        g_renderer.set_ghost(&g);
+    } else if (drawn) {
+        g_renderer.set_ghost(nullptr);
+    }
+    drawn = show;
+}
+
+// The light of every burning thing lying or flying about, at its own head.
+// It never goes into the surface cache (LocalLight::bounce): it moves.
+void thrown_lights() {
+    std::unordered_map<uint32_t, uint32_t> keep;
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (d.shape != engine::Drops::Shape::Held || !d.lit || d.going) continue;
+        const int it = g_items.find(d.item);
+        if (it < 0 || size_t(it) * 3 + 2 >= g_thrown_mid.size()) continue;
+        float fp[3], at[3];
+        engine::held_flame_point(g_items[it].held, fp);
+        for (int k = 0; k < 3; ++k) fp[k] -= g_thrown_mid[size_t(it) * 3 + size_t(k)];
+        engine::build::piece_point(d.pos, d.rot, fp, at);
+        at[1] += kTorchFlameAbove;
+        const auto was = g_thrown_light.find(d.id);
+        if (was != g_thrown_light.end() && g_renderer.move_light(was->second, at)) {
+            keep[d.id] = was->second;
+            g_thrown_light.erase(was);
+            continue;
+        }
+        engine::LocalLight l = engine::make_torch();
+        for (int k = 0; k < 3; ++k) l.pos[k] = at[k];
+        l.bounce = false;
+        keep[d.id] = g_renderer.add_light(l);
+    }
+    for (const auto& gone : g_thrown_light) g_renderer.remove_light(gone.second);
+    g_thrown_light.swap(keep);
+}
+
+// TAKEN BACK BY COMING NEAR (a row's `auto_pickup`: a weapon thrown again and
+// again): within a metre of the body, or pick-up reach if that is further, once
+// its flight is over. Into the hand it left, if that is empty.
+const float kThrownNear = 1.0f;
+void thrown_reach() {
+    if (!g_walk || g_surv.dead()) return;
+    const float r = g_physics.character_radius(), h = g_physics.character_body_height();
+    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
+    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
+    const float near_m = (std::max)(kThrownNear, g_skills_ok ? action_effect(engine::player::Action::Pickup,
+                                                                          engine::player::Effect::RadiusM) : 0.0f);
+    std::vector<std::pair<uint32_t, int> > got;
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (d.shape != engine::Drops::Shape::Held || d.going || engine::Drops::untouched(d)) continue;
+        const int it = g_items.find(d.item);
+        if (it < 0 || !g_items[it].thrown.auto_pickup) continue;
+        const float along[3] = {0.0f, g_renderer.drops().held_reach(d.item), 0.0f}, back[3] = {0.0f, -along[1], 0.0f};
+        float p[3], q[3];
+        engine::build::piece_point(d.pos, d.rot, along, p);
+        engine::build::piece_point(d.pos, d.rot, back, q);
+        if (engine::Drops::path_distance(p, q, a, b) - r <= near_m) got.push_back(std::make_pair(d.id, it));
+    }
+    for (const auto& g : got) {
+        if (g_surv.inventory().room_for(g.second) < 1 || g_renderer.drops().take(g.first, 1) < 1) continue;
+        g_surv.give(g.second, 1);
+        hud_say("Picked up: " + g_items[g.second].name);
+        sound("pickup", nullptr);     // not a gathering: throwing and fetching trains nothing
+        if (bare_handed()) equip_from_bag(g.second);
+    }
+}
+
+// A frame of what has been thrown, after the drops' own: what it hits, the
+// knock of it landing, the water putting a torch out, and its light.
+void thrown_frame(float dt) {
+    engine::Drops& D = g_renderer.drops();
+    if (!D.ready() || !g_surv_ok) return;
+    static float look_t = 0.0f;
+    look_t += dt;
+    const bool look = look_t >= 0.5f;
+    if (look) look_t = 0.0f;
+    // Copied out first: a blow can kill, and a kill adds drops to the list.
+    static std::vector<engine::Drops::Drop> held;
+    held.clear();
+    for (const engine::Drops::Drop& d : D.drops())
+        if (d.shape == engine::Drops::Shape::Held && !d.going) held.push_back(d);
+    for (const engine::Drops::Drop& d : held) {
+        const int it = g_items.find(d.item);
+        if (it < 0) continue;
+        if (d.stuck && !d.swept) {
+            // STUCK IN SOMETHING, while it is there: ground at its point, or
+            // anything physics holds. Two seconds of looks, since after a load
+            // the colliders come in a little later than it does. One too high to
+            // reach works loose by itself: a weapon must not be lost up a tree.
+            const float dx = d.pos[0] - g_feet[0], dz = d.pos[2] - g_feet[2];
+            if (!look || !g_walk || dx * dx + dz * dz > 25.0f * 25.0f) continue;
+            const float y[3] = {0.0f, 1.0f, 0.0f};
+            float dir[3], n[3], a[3], b[3], tip[3];
+            engine::build::piece_dir(d.rot, y, dir);
+            const float reach = D.held_reach(d.item);
+            for (int k = 0; k < 3; ++k) { tip[k] = d.pos[k] + dir[k] * reach; a[k] = tip[k] - dir[k] * 0.4f; b[k] = tip[k] + dir[k] * 0.3f; }
+            const bool held_up = g_renderer.ground_below(tip[0], tip[2], tip[1] + 0.3f) > tip[1] - 0.15f ||
+                                 g_physics.point_ray(a, b, n) >= 0.0f;
+            D.note_look(d.id, held_up);
+            const bool high = d.pos[1] - g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1]) > 2.6f;
+            if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f)) D.wake_held(d.id);
+            continue;
+        }
+        if (!d.flying && !d.swept) {
+            // WHAT IT LAY ON HAS GONE -- dug away, taken down, sailed off --
+            // so it falls. Only near the player: physics holds no ground
+            // elsewhere for it to land on.
+            const float dx = d.pos[0] - g_feet[0], dz = d.pos[2] - g_feet[2];
+            if (look && g_walk && dx * dx + dz * dz < 25.0f * 25.0f &&
+                g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1] + 0.5f) < d.pos[1] - 0.6f) {
+                const float down[3] = {0.0f, -1.0f, 0.0f};
+                int prop = 0;
+                if (g_physics.probe_ray(d.pos, down, 0.6f, prop) < 0.0f) D.wake_held(d.id);
+            }
+            continue;
+        }
+        float lin[3] = {d.fly_v[0], d.fly_v[1], d.fly_v[2]}, ang[3] = {0, 0, 0};
+        if (!d.swept) g_physics.body_velocity(d.body, lin, ang);
+        const float speed = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]);
+        // ITS BLOW, once, and only on the flight it was thrown on.
+        uint32_t who = 0;
+        float at[3];
+        // A spear's point, even on the frame it stuck in what is behind them.
+        const bool armed = !d.struck && speed > 0.5f && (d.swept || engine::Drops::untouched(d));
+        if (armed && (d.swept ? thrown_meets(d.tip0, d.tip, kPointR, who, at) : thrown_meets(d.prev, d.pos, kThrownR, who, at))) {
+            const engine::player::ThrowStats& t = g_items[it].thrown;
+            engine::player::ToolStats blow;
+            blow.sneak_mult = g_items[it].tool.sneak_mult;
+            blow.damage = engine::player::throw_damage(t, speed) *
+                          named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
+            const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
+            D.spend_blow(d.id);
+            if (strike_creature(who, at, dir, blow)) {
+                ++g_thrown_hits;
+                sound("hit_creature", at, 0.7f);
+                if (g_skills_ok) {
+                    train_named(t.use_skill, g_skills.xp_hit);
+                    train_named(g_items[it].tool.skill, g_skills.xp_hit);
+                }
+            }
+            if (d.lit) g_renderer.emit_particles("spark", at, dir);
+            continue;
+        }
+        if (d.swept) {
+            if (d.stuck) {
+                sound("throw_land", d.tip, 1.0f);
+                const float back[3] = {-lin[0] / speed, -lin[1] / speed + 0.6f, -lin[2] / speed};
+                g_renderer.emit_particles("grit", d.tip, back);
+            }
+            continue;
+        }
+        if (d.free_t == 0.0f && speed > 0.4f) sound("throw_land", d.pos, (std::min)(1.0f, 0.2f + speed * 0.1f));
+        if (d.lit && g_physics.in_water(d.body)) {
+            D.douse(d.id);
+            hud_say("The water puts the " + lower_case(g_items[it].name) + " out");
+        }
+    }
+    thrown_reach();
+    thrown_lights();
+}
+
 void die_and_wake();
 extern bool g_last_death_bed;
 // A frame of the player's survival in the window: the clock, the drains,
@@ -7160,11 +7691,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
     drain_survival_messages();
-    const bool torch = g_surv.hand() == engine::player::ToolUse::Torch;
-    if (torch != g_torch_in_hand) {
-        g_torch_in_hand = torch;
-        g_renderer.set_carried_torch(torch);
-    }
+    hand_light_sync();
     // Every frame: the renderer moves the sun with it and integrates the
     // sky's light only as often as that shows (update_sky).
     g_renderer.set_time_of_day(g_surv.hour());
@@ -7188,6 +7715,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // its own. Shift + wheel is still the quick-swap. With empty
             // hands it is the camera's distance (walking) or the speed
             // (flying).
+            // Aiming a throw, it is the strength (docs/adr-027).
+            if (g_throw.aiming()) { g_throw.nudge(notches); return 0; }
             if (hammer_in_hand() && g_captured && build_recipe_in_hand() >= 0) {
                 if (GetKeyState(VK_SHIFT) & 0x8000) build_step(-int(notches));
                 else g_build_turn = ((g_build_turn + int(notches)) % 16 + 16) % 16;
@@ -7203,6 +7732,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!g_captured) set_capture(hwnd, true);
             // A conversation open: a click is the next line, never a swing.
             else if (talk_open()) talk_next();
+            // Aiming with the right button held: the click lets go.
+            else if (g_throw.aiming()) g_want_throw = true;
+            // A thrown weapon: a click is its quick throw (docs/adr-027).
+            else if (throw_quick_ready()) g_want_quick = true;
             else if (dig_in_hand()) { g_want_dig = true; g_dig_fill = false; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_build = true;
             else g_want_chop = true;
@@ -7223,8 +7756,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!g_captured) set_capture(hwnd, true);
             else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_unbuild = true;
+            // A thing that can be thrown is AIMED while this is held.
+            else if (throw_ready()) g_throw.begin();
             return 0;
         case WM_RBUTTONUP:
+            g_throw.cancel();
+            g_want_throw = false;
             if (g_dig_fill || !g_surv_ok) g_dig_held = false;
             return 0;
         case WM_MBUTTONDOWN:
@@ -7233,6 +7770,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // reaches for it anyway -- the wheel's turn already picks the
             // piece.
             if (g_captured && hammer_in_hand()) g_want_unbuild = true;
+            // A weapon whose left click throws it still strikes, here.
+            else if (throw_quick_ready() && !g_throw.aiming() && engine::player::swings(g_surv.hand())) g_want_chop = true;
             return 0;
         case WM_SYSKEYDOWN:
             // F10 is a system key: it arrives here, never as WM_KEYDOWN.
@@ -7614,6 +8153,7 @@ WorldLoad load_world(const std::string& dir) {
     r.any = r.any || ok1 || ok2 || ok3 || ok4 || ok5 || ok6 ||
             engine::saves::file_exists(dir + "/world_state.txt");
     (void)ok7;
+    thrown_lights();     // a torch left burning is burning now, a still included
     if (r.err.empty()) r.err = err;
     return r;
 }
@@ -12054,6 +12594,734 @@ int run_mimic_test() {
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);
     return fails;
+}
+
+// --throw-test (docs/adr-027): throwing what is in the hand. A, the row and
+// the aim's arithmetic; B, a torch thrown at the spawn through the window's
+// own release: it lands where the arc said, its light goes with it, nothing
+// but E takes it back; C, a blow; D, a save; E, what it lay on taken away;
+// F, the sea. build/throw_test.txt, stills build/throw_arc.bmp,
+// throw_torch.bmp. Exit code = failures.
+int run_throw_test() {
+    std::remove("build/throw_test.txt");
+    FILE* f = std::fopen("build/throw_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    char buf[512];
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto finish = [&]() {
+        std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+        std::fclose(f);
+        return fails;
+    };
+
+    // ---- A. the row, and the aim ------------------------------------------
+    std::fprintf(f, "A. the table and the aim\n");
+    {
+        auto load = [&](const char* thrown, const char* held, std::string& err) {
+            if (FILE* t = std::fopen("build/throw_test_items.json", "w")) {
+                std::fprintf(t, "{\"items\": [{\"id\": \"x\", \"name\": \"X\", \"kind\": \"tool\", \"use\": \"weapon\"%s, "
+                                "\"throw\": %s}]}", held, thrown);
+                std::fclose(t);
+            }
+            engine::player::ItemTable T;
+            const bool ok = T.load("build/throw_test_items.json", err);
+            return ok && T.size() == 1 && T[0].thrown.has;
+        };
+        const char* H = ", \"held\": {\"haft\": {\"length_m\": 0.5}}";
+        std::string err;
+        bool got = load("{\"speed_ms\": [5, 9], \"arc\": false}", H, err);
+        check(got, "A1 a row with a held mesh loads " + err);
+        got = load("{\"speeed\": 3}", H, err);
+        check(!got, "A1 a mistyped key is refused: " + err);
+        got = load("{\"speed_ms\": [9, 5]}", H, err);
+        check(!got, "A1 a hardest throw weaker than the weakest is refused: " + err);
+        got = load("{}", "", err);
+        check(!got, "A1 a thing with no held mesh cannot be thrown: " + err);
+        std::remove("build/throw_test_items.json");
+        engine::player::ThrowAim a;
+        a.update(1.0f, 1.0f);
+        check(a.charge() == 0.0f, "A2 nothing builds unless it is aimed");
+        a.begin();
+        a.update(0.5f, 1.0f);
+        const float half = a.charge();
+        a.update(5.0f, 1.0f);
+        const float full = a.charge();
+        a.nudge(-3.0f);
+        a.update(1.0f, 1.0f);
+        std::snprintf(buf, sizeof buf, "A2 half way %.2f, held on %.2f, wheeled down three notches and held %.2f", half, full, a.charge());
+        check(std::fabs(half - 0.5f) < 1e-4f && full == 1.0f && std::fabs(a.charge() - 0.7f) < 1e-4f, buf);
+        a.cancel();
+        check(!a.aiming() && a.charge() == 0.0f, "A2 cancelled, it is over");
+    }
+
+    // ---- B. a torch at the spawn --------------------------------------------
+    std::fprintf(f, "\nB. a torch thrown at the spawn\n");
+    engine::Drops& D = g_renderer.drops();
+    const int torch = g_surv_ok ? g_items.find("torch") : -1;
+    check(torch >= 0 && g_items[torch].thrown.has && D.ready(), "the torch can be thrown (items.json)");
+    if (torch < 0 || !g_items[torch].thrown.has || !D.ready()) return finish();
+    std::snprintf(buf, sizeof buf, "it does %.0f point of damage", g_items[torch].thrown.damage);
+    check(g_items[torch].thrown.damage == 1.0f, buf);
+    const engine::WorldGpu& wg = g_renderer.world();
+    const float dt = 1.0f / 60.0f;
+    float tsim = 0.0f;
+    g_creatures.clear();
+    g_walk = true;
+    g_surv_run = true;
+    const bool was_captured = g_captured;
+    g_captured = true;
+    g_surv.new_game(22.0f);
+    g_renderer.set_time_of_day(22.0f);
+    g_renderer.set_carried_torch(false);
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    auto frame = [&]() {
+        engine::ViewConstants v = {};
+        fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+        g_renderer.render(v);
+    };
+    auto tick = [&]() {
+        MSG msg = {};
+        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+        step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+        update_character(dt, tsim, 0.0f, 0.0f);
+        {
+            engine::player::Motion mo;      // at rest: the stamina comes back between throws
+            mo.body = mo.grounded = true;
+            mo.feet_y = g_feet[1];
+            g_surv.update(dt, mo);
+        }
+        hand_light_sync();
+        place_walk_camera(dt);
+        publish_character();
+        g_felling.update(g_feet[0], g_feet[2], dt);
+        drops_frame(dt);
+        thrown_frame(dt);
+        throw_frame(dt);
+        if (g_creatures_ok) publish_creatures(dt, g_feet);
+        tsim += dt;
+    };
+    auto stand = [&](float x, float y, float z, int frames) {
+        g_physics.place_character(x, y, z);
+        for (int i = 0; i < frames; ++i) { tick(); frame(); }
+    };
+    stand(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z, 240);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    auto find = [&](uint32_t id) -> const engine::Drops::Drop* {
+        for (const engine::Drops::Drop& d : D.drops()) if (d.id == id) return &d;
+        return nullptr;
+    };
+    auto look_at = [&](const float p[3]) {
+        for (int i = 0; i < 40; ++i) {    // the camera swings round the player as it turns
+            const float dx = p[0] - g_camera.x, dy = p[1] - g_camera.y, dz = p[2] - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+            place_walk_camera(0.0f);
+        }
+    };
+    auto hold = [&](float charge) {       // the right button, for as long as that takes
+        g_throw.begin();
+        const int n = int(charge * g_items[torch].thrown.charge_s / dt + 0.5f);
+        for (int i = 0; i < n; ++i) tick();
+    };
+
+    // B1. It lands where the arc said, whichever way and however hard.
+    uint32_t last = 0;
+    {
+        float worst = 0.0f, furthest = 0.0f, weak = 0.0f, hard = 0.0f;
+        int landed = 0, tried = 0;
+        for (int k = 0; k < 12; ++k) {
+            D.clear();
+            equip_item("torch");
+            g_camera.yaw = float(k / 3) * 1.5707963f + 0.4f;
+            g_camera.pitch = -0.05f;
+            const float want = 0.2f + 0.4f * float(k % 3);
+            hold(want);
+            if (!g_throw.aiming()) continue;
+            float from[3], vel[3];
+            throw_launch(g_items[torch].thrown, g_throw.charge(), from, vel);
+            ThrowArc a;
+            throw_arc(from, vel, a);
+            if (!a.landed) continue;
+            ++tried;
+            g_want_throw = true;            // the click
+            throw_frame(0.0f);
+            if (D.drops().empty()) continue;
+            last = D.drops().back().id;
+            float hit[3] = {0, 0, 0};
+            bool touched = false;
+            for (int i = 0; i < 240 && !touched; ++i) {
+                tick();
+                const engine::Drops::Drop* d = find(last);
+                if (!d) break;
+                if (!engine::Drops::untouched(*d)) { touched = true; for (int q = 0; q < 3; ++q) hit[q] = d->pos[q]; }
+            }
+            if (!touched) continue;
+            ++landed;
+            const float ex = hit[0] - a.end[0], ey = hit[1] - a.end[1], ez = hit[2] - a.end[2];
+            const float off = std::sqrt(ex * ex + ey * ey + ez * ez);
+            const float gx = hit[0] - from[0], gz = hit[2] - from[2];
+            const float went = std::sqrt(gx * gx + gz * gz);
+            worst = (std::max)(worst, off);
+            furthest = (std::max)(furthest, went);
+            if (k % 3 == 0) weak += went; else if (k % 3 == 2) hard += went;
+            std::fprintf(f, "      yaw %.2f strength %.2f: first touched %.2f m out, %.2f m from the arc's end\n",
+                         g_camera.yaw, want, went, off);
+        }
+        std::snprintf(buf, sizeof buf, "B1 %d of %d throws landed, at worst %.2f m from the arc's end; the furthest %.1f m, "
+                                       "the hard ones %.1f times the weak", landed, tried, worst, furthest,
+                      weak > 0.0f ? hard / weak : 0.0f);
+        check(tried >= 9 && landed == tried && worst < 0.9f && hard > 1.5f * weak, buf);
+    }
+
+    // B2. The hand is empty, the light went with it and is no longer carried.
+    {
+        for (int i = 0; i < 600 && D.flying() > 0; ++i) tick();
+        const engine::Drops::Drop* d = find(last);
+        check(d && !d->flying && d->shape == engine::Drops::Shape::Held && d->count == 1, "B2 it comes to rest, one torch");
+        check(g_surv.hand() == engine::player::ToolUse::None && g_surv.inventory().count_of(torch) == 0 &&
+                  !g_renderer.carried_torch(), "B2 the hand and the bag are empty, and nothing is carried burning");
+        float gap = 1e9f;
+        int lit = 0;
+        if (d)
+            for (const engine::LocalLight& l : g_renderer.lights()) {
+                const float x = l.pos[0] - d->pos[0], y = l.pos[1] - d->pos[1], z = l.pos[2] - d->pos[2];
+                const float g = std::sqrt(x * x + y * y + z * z);
+                if (g < 1.0f) { ++lit; gap = (std::min)(gap, g); }
+            }
+        std::snprintf(buf, sizeof buf, "B2 one light burns at it (%d, %.2f m off its middle), %zu thrown lights in all",
+                      lit, gap, g_thrown_light.size());
+        check(lit == 1 && g_thrown_light.size() == 1 && gap < 0.6f, buf);
+    }
+
+    // B3. Standing on it takes nothing; E does, into the hand.
+    if (const engine::Drops::Drop* d0 = find(last)) {
+        const float at[3] = {d0->pos[0], d0->pos[1], d0->pos[2]};
+        g_physics.place_character(at[0], at[1] + 0.6f, at[2]);
+        for (int i = 0; i < 60; ++i) tick();
+        const float over = std::sqrt((g_feet[0] - at[0]) * (g_feet[0] - at[0]) + (g_feet[2] - at[2]) * (g_feet[2] - at[2]));
+        std::snprintf(buf, sizeof buf, "B3 stood %.2f m from it for a second, pick-up reach takes nothing", over);
+        check(find(last) != nullptr && over < 1.0f, buf);
+        g_physics.place_character(at[0] - 1.3f, wg.height(at[0] - 1.3f, at[2]) + 0.8f, at[2]);
+        for (int i = 0; i < 60; ++i) tick();
+        look_at(at);
+        update_prompt();
+        const std::string said = g_prompt;
+        pick_up();
+        tick();
+        std::fprintf(f, "      the torch at (%.2f %.2f %.2f), the feet (%.2f %.2f %.2f), the camera (%.2f %.2f %.2f)\n", at[0], at[1],
+                     at[2], g_feet[0], g_feet[1], g_feet[2], g_camera.x, g_camera.y, g_camera.z);
+        check(said == "[E] Pick up the torch", "B3 the prompt, from the third-person camera: " + said);
+        check(!find(last) && g_surv.hand() == engine::player::ToolUse::Torch && g_renderer.carried_torch() &&
+                  g_thrown_light.empty(), "B3 E takes it back into the hand, burning there and nowhere else");
+    } else check(false, "B3 there is no torch to pick up");
+
+    // B4. Cancelling keeps it, and a second torch comes to hand after the first.
+    {
+        g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+        for (int i = 0; i < 60; ++i) tick();
+        equip_item("torch");
+        hold(0.5f);
+        const bool aimed = g_throw.aiming();
+        g_throw.cancel();
+        g_want_throw = true;
+        tick();
+        check(aimed && D.drops().empty() && g_surv.hand() == engine::player::ToolUse::Torch,
+              "B4 let go of the right button: nothing thrown, though a click follows");
+        g_surv.give(torch, 1);
+        const int bag = g_surv.inventory().count_of(torch);
+        hold(0.3f);
+        throw_release();
+        check(bag == 2 && g_surv.inventory().count_of(torch) == 1 && g_surv.hand() == engine::player::ToolUse::Torch &&
+                  D.drops().size() == 1, "B4 with two in the bag, one flies and the other comes to hand");
+        D.clear();
+        tick();
+        check(g_thrown_light.empty(), "B4 a torch that is gone leaves no light");
+    }
+
+    // ---- C. a blow ------------------------------------------------------------
+    std::fprintf(f, "\nC. thrown at a sheep\n");
+    const int sheep = g_creatures_ok ? g_creature_table.find("amalthea") : -1;
+    check(sheep >= 0, "there is a sheep to throw it at");
+    if (sheep >= 0) {
+        bool done = false;
+        for (int k = 0; k < 16 && !done; ++k) {
+            g_creatures.clear();
+            D.clear();
+            const float a = float(k) * 0.3926991f;
+            const float x = home[0] + std::sin(a) * 6.0f, z = home[2] + std::cos(a) * 6.0f;
+            const float S[3] = {x, g_renderer.ground_below(x, z, home[1] + 4.0f), z};
+            const uint32_t id = g_creatures.spawn_at(sheep, S, a, g_surv.game_seconds(), 0);
+            for (int i = 0; i < 20; ++i) tick();
+            equip_item("torch");
+            g_camera.yaw = a;
+            // The pitch and the shoulder's offset, as a player would find them:
+            // swept until the arc ends on the sheep.
+            g_throw.begin();
+            g_throw.nudge(5.0f);
+            uint32_t on = 0;
+            float aim_end[3] = {0, 0, 0};
+            for (int j = 0; j < 400 && on != id; ++j) {
+                g_camera.yaw = a + (float(j % 10) - 4.5f) * 0.03f;
+                g_camera.pitch = 0.2f - 0.02f * float(j / 10);
+                float from[3], vel[3];
+                throw_launch(g_items[torch].thrown, g_throw.charge(), from, vel);
+                ThrowArc arc;
+                throw_arc(from, vel, arc);
+                // At the body, not the tip of its nose.
+                on = arc.creature && arc.end[1] < S[1] + 0.7f ? arc.creature : 0;
+                for (int q = 0; q < 3; ++q) aim_end[q] = arc.end[q];
+            }
+            if (on != id) { g_throw.cancel(); continue; }
+            done = true;
+            const float h0 = g_creatures.find_live(id)->health;
+            {
+                const engine::mobs::Mob& w = *g_creatures.find_live(id);
+                engine::QuadHitCapsule c[3];
+                const auto q = g_mob_quad.find(id);
+                const int n = engine::mobs::creature_hit_shapes(g_creature_table.kinds[size_t(sheep)], w, 1.0f,
+                                                                q == g_mob_quad.end() ? nullptr : &q->second, c);
+                std::fprintf(f, "      the arc's end (%.2f %.2f %.2f) from the sheep, its body at (%.2f %.2f %.2f)\n", aim_end[0] - S[0],
+                             aim_end[1] - S[1], aim_end[2] - S[2], w.pos[0] - S[0], w.pos[1] - S[1], w.pos[2] - S[2]);
+                for (int i = 0; i < n; ++i)
+                    std::fprintf(f, "      shape %d: (%.2f %.2f %.2f) to (%.2f %.2f %.2f), r %.2f\n", i, c[i].a[0] - S[0], c[i].a[1] - S[1],
+                                 c[i].a[2] - S[2], c[i].b[0] - S[0], c[i].b[1] - S[1], c[i].b[2] - S[2], c[i].r);
+            }
+            const uint64_t hits0 = g_thrown_hits;
+            const uint32_t t = throw_release();
+            for (int i = 0; i < 300 && D.flying() > 0; ++i) {
+                tick();
+                const engine::Drops::Drop* q = find(t);
+                if (q && i < 40 && i % 3 == 0)
+                    std::fprintf(f, "      %2d: (%.2f %.2f %.2f) from the sheep, untouched %d, struck %d\n", i, q->pos[0] - S[0],
+                                 q->pos[1] - S[1], q->pos[2] - S[2], int(engine::Drops::untouched(*q)), int(q->struck));
+            }
+            const engine::mobs::Mob* m = g_creatures.find_live(id);
+            const float h1 = m ? m->health : 0.0f;
+            const engine::Drops::Drop* d = find(t);
+            std::snprintf(buf, sizeof buf, "C1 the arc ends on it, the throw hits it once: health %.2f -> %.2f, %llu blow",
+                          h0, h1, (unsigned long long)(g_thrown_hits - hits0));
+            check(std::fabs(h0 - h1 - 1.0f) < 1e-4f && g_thrown_hits == hits0 + 1, buf);
+            const float off = d ? std::sqrt((d->pos[0] - S[0]) * (d->pos[0] - S[0]) + (d->pos[2] - S[2]) * (d->pos[2] - S[2])) : -1.0f;
+            std::snprintf(buf, sizeof buf, "C1 and it drops there, still burning, %.2f m from the sheep", off);
+            check(d && d->lit && off >= 0.0f && off < 4.0f, buf);
+        }
+        check(done, "C1 a clear throw at a sheep 6 m off");
+        g_creatures.clear();
+    }
+
+    // ---- D. a save --------------------------------------------------------------
+    std::fprintf(f, "\nD. through a save\n");
+    {
+        D.clear();
+        equip_item("torch");
+        g_camera.pitch = 0.0f;
+        hold(0.3f);
+        for (int k = 0; k < 32; ++k) {       // onto dry land: the sea puts it out
+            g_camera.yaw = 0.4f + float(k) * 0.1963495f;
+            float from[3], vel[3];
+            throw_launch(g_items[torch].thrown, g_throw.charge(), from, vel);
+            ThrowArc a;
+            throw_arc(from, vel, a);
+            if (a.landed && !a.creature && a.end[1] > home[1] - 1.0f && a.end[1] > 1.5f) break;
+        }
+        const uint32_t id = throw_release();
+        for (int i = 0; i < 600 && D.flying() > 0; ++i) tick();
+        const engine::Drops::Drop* d = find(id);
+        const engine::Drops::Drop was = d ? *d : engine::Drops::Drop();
+        std::string err;
+        bool mis = false;
+        const bool ok = d && D.save("build/throw_drops.bin", 0x27u, err) && (D.clear(), D.load("build/throw_drops.bin", 0x27u, err, mis));
+        tick();
+        const engine::Drops::Drop* b = D.drops().size() == 1 ? &D.drops()[0] : nullptr;
+        std::fprintf(f, "      found %d ok %d; %zu drops, shape %d lit %d (was %d) flying %d, y %.3f (was %.3f), %zu lights\n", int(d != nullptr),
+                     int(ok), D.drops().size(), b ? int(b->shape) : -1, b ? int(b->lit) : -1, int(was.lit), b ? int(b->flying) : -1,
+                     b ? b->pos[1] : 0.0f, was.pos[1], g_thrown_light.size());
+        check(ok && b && b->shape == engine::Drops::Shape::Held && b->lit && !b->flying && b->item == "torch" &&
+                  std::memcmp(b->pos, was.pos, sizeof was.pos) == 0 && std::memcmp(b->rot, was.rot, sizeof was.rot) == 0 &&
+                  g_thrown_light.size() == 1, "D1 it comes back where it lay, burning, with its light " + err);
+        std::remove("build/throw_drops.bin");
+
+        // The picture: the player, the torch lying in the dark, and an arc.
+        if (b) {
+            const float at[3] = {b->pos[0], b->pos[1], b->pos[2]};
+            auto still = [&](const char* path) {
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, path, e2);
+                std::fprintf(f, "      %s %s\n", path, e2.c_str());
+            };
+            look_at(at);
+            for (int i = 0; i < 30; ++i) { tick(); frame(); }
+            still("build/throw_torch.bmp");
+            const float cx = at[0] - home[0], cz = at[2] - home[2], cl = std::sqrt(cx * cx + cz * cz) + 1e-3f;
+            const engine::Camera keep = g_camera;
+            g_camera.x = at[0] - cx / cl * 1.6f;
+            g_camera.z = at[2] - cz / cl * 1.6f;
+            g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, at[1] + 3.0f) + 1.3f;
+            g_camera.yaw = std::atan2(at[0] - g_camera.x, at[2] - g_camera.z);
+            g_camera.pitch = std::atan2(at[1] - g_camera.y, 1.6f);
+            for (int i = 0; i < 10; ++i) frame();
+            still("build/throw_close.bmp");
+            g_camera = keep;
+            equip_item("torch");
+            g_camera.pitch = 0.0f;
+            hold(0.6f);
+            for (int i = 0; i < 10; ++i) { g_throw.nudge(0.0f); tick(); frame(); }
+            still("build/throw_arc.bmp");
+            g_throw.cancel();
+            tick();
+        }
+    }
+
+    // ---- E. the ground dug out from under it --------------------------------------
+    std::fprintf(f, "\nE. what it lay on taken away\n");
+    if (D.drops().size() == 1) {
+        const uint32_t id = D.drops()[0].id;
+        const float at[3] = {D.drops()[0].pos[0], D.drops()[0].pos[1], D.drops()[0].pos[2]};
+        g_renderer.dig(at[0], at[1] - 0.5f, at[2], 2.0f, -4.0f, 1);
+        for (int i = 0; i < 300; ++i) { tick(); frame(); }
+        const engine::Drops::Drop* d = find(id);
+        std::fprintf(f, "      ground under it now %.2f, it lay at %.2f, %.1f m from the feet\n", g_renderer.ground_below(at[0], at[2], at[1] + 0.5f),
+                     at[1], std::sqrt((at[0] - g_feet[0]) * (at[0] - g_feet[0]) + (at[2] - g_feet[2]) * (at[2] - g_feet[2])));
+        std::snprintf(buf, sizeof buf, "E1 the ground dug away, it falls %.2f m into the hole and lies there", d ? at[1] - d->pos[1] : 0.0f);
+        check(d && !d->flying && at[1] - d->pos[1] > 0.8f && at[1] - d->pos[1] < 4.0f && d->lit, buf);
+    } else check(false, "E1 there is no torch to undermine");
+
+    // ---- F. the sea -----------------------------------------------------------------
+    std::fprintf(f, "\nF. thrown into the sea\n");
+    {
+        float P[3] = {0, 0, 0}, dir = 0.0f;
+        bool found = false;
+        for (float r = 10.0f; r < 1500.0f && !found; r += 10.0f)
+            for (int k = 0; k < 48 && !found; ++k) {
+                const float a = float(k) * 0.1308997f;
+                const float x = home[0] + std::sin(a) * r, z = home[2] + std::cos(a) * r;
+                const float h = wg.height(x, z);
+                if (h < 0.8f || h > 2.5f) continue;
+                for (int j = 0; j < 16 && !found; ++j) {
+                    const float b = float(j) * 0.3926991f;
+                    bool deep = true;
+                    for (float s = 9.0f; s <= 20.0f; s += 2.0f)
+                        deep = deep && wg.height(x + std::sin(b) * s, z + std::cos(b) * s) < -1.5f;
+                    if (!deep) continue;
+                    P[0] = x; P[1] = h; P[2] = z;
+                    dir = b;
+                    found = true;
+                }
+            }
+        check(found, "F1 a shore with deep water in front of it");
+        if (found) {
+            D.clear();
+            stand(P[0], P[1] + 1.0f, P[2], 300);
+            equip_item("torch");
+            g_camera.yaw = dir;
+            g_camera.pitch = 0.05f;
+            hold(0.85f);
+            float from[3], vel[3];
+            throw_launch(g_items[torch].thrown, g_throw.charge(), from, vel);
+            ThrowArc a;
+            throw_arc(from, vel, a);
+            const uint32_t id = throw_release();
+            for (int i = 0; i < 360; ++i) tick();
+            const engine::Drops::Drop* d = find(id);
+            std::snprintf(buf, sizeof buf, "F1 the arc ends on the water (%.2f m); the torch floats at %.2f m, out, with no light left",
+                          a.end[1], d ? d->pos[1] : -99.0f);
+            check(a.landed && std::fabs(a.end[1]) < 0.05f && d && std::fabs(d->pos[1]) < 2.0f && !d->lit && g_thrown_light.empty(), buf);
+        }
+    }
+    // ---- G. the spear -----------------------------------------------------------------
+    std::fprintf(f, "\nG. the spear\n");
+    const int spear = g_items.find("spear");
+    check(spear >= 0 && g_items[spear].thrown.has && g_items[spear].thrown.point && g_items[spear].thrown.auto_pickup &&
+              g_items[spear].thrown.quick == 0.75f, "the spear flies point first, quick at 75%, and is taken back by coming near");
+    if (spear < 0 || !g_items[spear].thrown.has) return finish();
+    {
+        const engine::player::ThrowStats& t = g_items[spear].thrown;
+        g_throw.cancel();
+        g_surv.new_game(12.0f);
+        g_renderer.set_time_of_day(12.0f);
+        D.clear();
+        stand(home[0], home[1] + 1.0f, home[2], 240);
+        auto wait = [&](float s) { for (float u = 0.0f; u < s; u += dt) tick(); };
+        auto to_rest = [&]() { for (int i = 0; i < 600 && D.flying() > 0; ++i) tick(); };
+
+        // G1. A click with no aim: 75% of the hardest speed, it ends where that
+        // path does, stuck in by its point.
+        float worst = 0.0f;
+        int stuck = 0, thrown = 0;
+        bool speeds = true, along = true;
+        for (int k = 0; k < 6; ++k) {
+            D.clear();
+            wait(1.5f);
+            equip_item("spear");
+            g_camera.yaw = 0.4f + 1.0472f * float(k);
+            g_camera.pitch = -0.12f;
+            place_walk_camera(0.0f);
+            float from[3], vel[3];
+            throw_launch(t, engine::player::charge_for(t, t.quick), from, vel, true);
+            ThrowArc a;
+            throw_arc(from, vel, a, D.held_reach("spear"));
+            if (!a.landed || a.creature || a.end[1] < 0.3f) continue;
+            g_want_quick = true;             // the click
+            throw_frame(0.0f);
+            if (D.drops().empty()) continue;
+            ++thrown;
+            const uint32_t id = D.drops().back().id;
+            const float v = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+            speeds = speeds && std::fabs(v - 0.75f * t.speed_max) < 0.01f;
+            for (int i = 0; i < 3; ++i) tick();
+            if (const engine::Drops::Drop* d = find(id)) {
+                const float y[3] = {0.0f, 1.0f, 0.0f};
+                float w[3];
+                engine::build::piece_dir(d->rot, y, w);
+                const float s = std::sqrt(d->fly_v[0] * d->fly_v[0] + d->fly_v[1] * d->fly_v[1] + d->fly_v[2] * d->fly_v[2]);
+                if (d->point) along = along && (w[0] * d->fly_v[0] + w[1] * d->fly_v[1] + w[2] * d->fly_v[2]) / s > 0.999f;
+            }
+            float tip[3] = {0, 0, 0};
+            bool in = false;
+            for (int i = 0; i < 300 && !in; ++i) {
+                const engine::Drops::Drop* d = find(id);
+                if (!d || (d->flying && !d->point)) break;       // skidded
+                if (d->stuck) { in = true; for (int q = 0; q < 3; ++q) tip[q] = d->tip[q]; break; }
+                tick();
+            }
+            if (!in) continue;
+            ++stuck;
+            const float off = std::sqrt((tip[0] - a.end[0]) * (tip[0] - a.end[0]) + (tip[1] - a.end[1]) * (tip[1] - a.end[1]) +
+                                        (tip[2] - a.end[2]) * (tip[2] - a.end[2]));
+            worst = (std::max)(worst, off);
+            std::fprintf(f, "      yaw %.2f: stuck %.2f m out, %.2f m from its path's end\n", g_camera.yaw,
+                         std::sqrt((tip[0] - from[0]) * (tip[0] - from[0]) + (tip[2] - from[2]) * (tip[2] - from[2])), off);
+        }
+        std::snprintf(buf, sizeof buf, "G1 %d of %d quick throws stuck in, at worst %.2f m from their path's end", stuck, thrown, worst);
+        check(thrown >= 3 && stuck >= thrown - 1 && stuck >= 2 && worst < 0.25f, buf);
+        check(speeds, "G1 every one left at 75% of the hardest speed");
+        check(along, "G1 and flew point first");
+
+        // G2. Its blow goes with the speed it hits at.
+        float took[3] = {0, 0, 0}, at_v[3] = {0, 0, 0};
+        const float charges[3] = {0.0f, engine::player::charge_for(t, t.quick), 1.0f};
+        for (int c = 0; sheep >= 0 && c < 3; ++c) {
+            for (int k = 0; k < 16 && took[c] == 0.0f; ++k) {
+                g_creatures.clear();
+                D.clear();
+                wait(1.0f);
+                const float a = float(k) * 0.3926991f;
+                const float x = home[0] + std::sin(a) * 5.0f, z = home[2] + std::cos(a) * 5.0f;
+                const float S[3] = {x, g_renderer.ground_below(x, z, home[1] + 4.0f), z};
+                const uint32_t id = g_creatures.spawn_at(sheep, S, a + 1.5708f, g_surv.game_seconds(), 0);
+                g_creatures.find_live(id)->health = 500.0f;      // to live through all of it
+                for (int i = 0; i < 20; ++i) tick();
+                equip_item("spear");
+                g_throw.begin();
+                g_throw.nudge(charges[c] * 10.0f);
+                uint32_t on = 0;
+                for (int j = 0; j < 600 && on != id; ++j) {
+                    g_camera.yaw = a + (float(j % 10) - 4.5f) * 0.03f;
+                    g_camera.pitch = 0.25f - 0.01f * float(j / 10);
+                    float from[3], vel[3];
+                    throw_launch(t, g_throw.charge(), from, vel);
+                    ThrowArc arc;
+                    throw_arc(from, vel, arc, D.held_reach("spear"));
+                    on = arc.creature && arc.end[1] < S[1] + 0.65f && arc.end[1] > S[1] + 0.35f ? arc.creature : 0;
+                }
+                if (on != id) { g_throw.cancel(); continue; }
+                const uint32_t s = throw_release();
+                for (int i = 0; i < 120; ++i) {
+                    if (const engine::Drops::Drop* d = find(s))
+                        if (d->point) at_v[c] = std::sqrt(d->fly_v[0] * d->fly_v[0] + d->fly_v[1] * d->fly_v[1] + d->fly_v[2] * d->fly_v[2]);
+                    tick();
+                }
+                if (const engine::mobs::Mob* m = g_creatures.find_live(id)) took[c] = 500.0f - m->health;
+            }
+        }
+        std::snprintf(buf, sizeof buf, "G2 a sheep loses %.1f at the weakest throw (%.1f m/s), %.1f at the quick one (%.1f), %.1f at the "
+                                       "hardest (%.1f)", took[0], at_v[0], took[1], at_v[1], took[2], at_v[2]);
+        bool scaled = took[0] > 0.0f && took[1] > took[0] && took[2] > took[1];
+        for (int c = 0; c < 3; ++c) scaled = scaled && std::fabs(took[c] - t.damage * at_v[c] / t.speed_max) < 0.06f * t.damage;
+        check(scaled, buf);
+        g_creatures.clear();
+
+        // G3. Walked up to, it comes back to the hand with no key pressed.
+        D.clear();
+        wait(1.5f);
+        equip_item("spear");
+        uint32_t id = 0;
+        for (int k = 0; k < 16 && !id; ++k) {
+            g_camera.yaw = 0.4f + float(k) * 0.3926991f;
+            g_camera.pitch = -0.15f;
+            float from[3], vel[3];
+            throw_launch(t, engine::player::charge_for(t, t.quick), from, vel, true);
+            ThrowArc a;
+            throw_arc(from, vel, a, D.held_reach("spear"));
+            const float gx = a.end[0] - home[0], gz = a.end[2] - home[2];
+            if (!a.landed || std::fabs(a.end[1] - g_renderer.ground_below(a.end[0], a.end[2], a.end[1] + 0.5f)) > 0.2f ||
+                gx * gx + gz * gz < 16.0f || a.end[1] < 1.5f) continue;
+            id = throw_release(true);
+        }
+        to_rest();
+        wait(1.0f);
+        const engine::Drops::Drop* d = find(id);
+        const bool left = d && g_surv.inventory().count_of(spear) == 0 && bare_handed();
+        check(left, "G3 thrown, it stays where it is and the hand is empty");
+        if (d) {
+            const engine::Drops::Drop was = *d;
+            // G4. A save keeps it stuck in.
+            std::string err;
+            bool mis = false;
+            const bool ok = D.save("build/throw_drops.bin", 0x27u, err) && (D.clear(), D.load("build/throw_drops.bin", 0x27u, err, mis));
+            wait(3.0f);
+            const engine::Drops::Drop* b = D.drops().size() == 1 ? &D.drops()[0] : nullptr;
+            check(ok && was.stuck && b && b->stuck && !b->flying && std::memcmp(b->pos, was.pos, sizeof was.pos) == 0,
+                  "G4 through a save it is stuck in where it was, three seconds on " + err);
+            std::remove("build/throw_drops.bin");
+            {
+                const float dx = was.pos[0] - home[0], dz = was.pos[2] - home[2], l = std::sqrt(dx * dx + dz * dz);
+                const engine::Camera keep = g_camera;
+                g_camera.x = was.pos[0] - dx / l * 0.6f + dz / l * 2.4f;
+                g_camera.z = was.pos[2] - dz / l * 0.6f - dx / l * 2.4f;
+                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, was.pos[1] + 3.0f) + 1.5f;
+                g_camera.yaw = std::atan2(was.pos[0] - g_camera.x, was.pos[2] - g_camera.z);
+                g_camera.pitch = std::atan2(was.pos[1] - 0.2f - g_camera.y, 2.5f);
+                for (int i = 0; i < 20; ++i) frame();
+                engine::ViewConstants v = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+                std::string e2;
+                g_renderer.capture(v, "build/throw_spear.bmp", e2);
+                std::fprintf(f, "      build/throw_spear.bmp %s\n", e2.c_str());
+                g_camera = keep;
+            }
+            const float dx = home[0] - was.pos[0], dz = home[2] - was.pos[2], l = std::sqrt(dx * dx + dz * dz);
+            auto stand_off = [&](float m) {
+                const float x = was.pos[0] + dx / l * m, z = was.pos[2] + dz / l * m;
+                g_physics.place_character(x, g_renderer.ground_below(x, z, was.pos[1] + 2.0f) + 0.2f, z);
+                wait(0.5f);
+            };
+            stand_off(3.6f);
+            const bool far_left = D.drops().size() == 1;
+            stand_off(1.2f);
+            check(far_left && D.drops().empty() && g_surv.hand() == engine::player::ToolUse::Weapon &&
+                      g_surv.inventory().count_of(spear) == 1,
+                  "G3 left alone from 3.6 m, taken back into the hand from 1.2 m with no key");
+        }
+
+        // G5. Up a tree: it sticks in the trunk, and works loose to where it can be reached.
+        {
+            bool tried = false, in = false, down = false;
+            float up_m = 0.0f, end_m = 0.0f;
+            std::vector<worldgen::TreeInstance> near_trees;
+            for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+                const float dx = tr.x - home[0], dz = tr.z - home[2];
+                if (dx * dx + dz * dz < 60.0f * 60.0f && tr.height > 14.0f) near_trees.push_back(tr);
+            }
+            for (size_t k = 0; k < near_trees.size() && k < 25 && !tried; ++k) {
+                const worldgen::TreeInstance& tr = near_trees[k];
+                const float a = std::atan2(home[0] - tr.x, home[2] - tr.z);
+                const float x = tr.x + std::sin(a) * 5.0f, z = tr.z + std::cos(a) * 5.0f;
+                D.clear();
+                g_physics.place_character(x, g_renderer.ground_below(x, z, tr.y + 6.0f) + 0.3f, z);
+                wait(0.7f);
+                equip_item("spear");
+                g_throw.begin();
+                g_throw.nudge(10.0f);
+                for (int j = 0; j < 200 && !tried; ++j) {
+                    g_camera.yaw = std::atan2(tr.x - g_feet[0], tr.z - g_feet[2]) + 0.056f +
+                                   (float(j % 5) - 2.0f) * 0.006f;     // its middle: at the edge it skids off, rightly
+                    g_camera.pitch = 0.62f + 0.01f * float(j / 5);
+                    float from[3], vel[3];
+                    throw_launch(t, 1.0f, from, vel);
+                    ThrowArc arc;
+                    throw_arc(from, vel, arc, D.held_reach("spear"));
+                    const float ex = arc.end[0] - tr.x, ez = arc.end[2] - tr.z;
+                    if (!arc.landed || arc.creature || ex * ex + ez * ez > 1.0f || arc.end[1] < tr.y + 3.8f) continue;
+                    tried = true;
+                    up_m = arc.end[1] - tr.y;
+                }
+                if (!tried) { g_throw.cancel(); continue; }
+                const uint32_t s = throw_release();
+                wait(1.0f);
+                in = find(s) && find(s)->stuck;
+                // Out of reach of its fall, so it is seen lying there.
+                wait(4.5f);
+                if (const engine::Drops::Drop* q0 = find(s))
+                    std::fprintf(f, "      4.5 s on: stuck %d, flying %d, %.2f m over the ground\n", int(q0->stuck), int(q0->flying),
+                                 q0->pos[1] - g_renderer.ground_below(q0->pos[0], q0->pos[2], q0->pos[1] + 0.3f));
+                to_rest();
+                const engine::Drops::Drop* q = find(s);
+                const bool back = !q && g_surv.inventory().count_of(spear) == 1;   // it fell to them
+                end_m = q ? q->pos[1] - g_renderer.ground_below(q->pos[0], q->pos[2], q->pos[1] + 0.3f) : 0.0f;
+                down = back || (q && !q->stuck && !q->flying && end_m < 1.5f);
+            }
+            std::snprintf(buf, sizeof buf, "G5 stuck %.1f m up a trunk (%d), it works loose and comes down (%.2f m over the ground)",
+                          up_m, int(in), end_m);
+            check(tried && in && down, buf);
+        }
+
+        // G7. The next one takes over the hotkey it was thrown from and is the
+        // one marked in hand; fetched back, it returns to that hotkey.
+        {
+            g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+            D.clear();
+            wait(1.5f);
+            engine::player::Inventory& inv = g_surv.inventory();
+            while (inv.count_of(spear) > 0) inv.remove(spear, 1);
+            for (int i = 0; i < 8; ++i) if (!inv.at(i).empty()) inv.take(i, inv.at(i).count);
+            g_surv.give(spear, 1);
+            g_surv.give(spear, 1);
+            int first = -1, second = -1;
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!inv.at(i).empty() && inv.at(i).item == spear) (first < 0 ? first : second) = i;
+            const bool set = second >= 0 && g_surv.move_slot(first, 3) && g_surv.move_slot(second, 20);
+            if (bare_handed() || g_surv.equipped() != 3) g_surv.use_slot(3);
+            g_camera.yaw = 0.4f;
+            g_camera.pitch = -0.12f;
+            place_walk_camera(0.0f);
+            const uint32_t a = throw_release(true);
+            std::snprintf(buf, sizeof buf, "G7 thrown from hotkey 4, the one in the bag moves to it and is in hand (slot %d, bag slot empty %d)",
+                          g_surv.equipped() + 1, int(inv.at(20).empty()));
+            check(set && a && g_surv.equipped() == 3 && !inv.at(3).empty() && inv.at(3).item == spear && inv.at(20).empty(), buf);
+            wait(t.recover_s + 0.1f);
+            throw_release(true);
+            const bool none = bare_handed() && inv.at(3).empty();
+            to_rest();
+            if (const engine::Drops::Drop* q = find(a)) {
+                const float p[3] = {q->pos[0], q->pos[1], q->pos[2]};
+                g_physics.place_character(p[0], g_renderer.ground_below(p[0], p[2], p[1] + 2.0f) + 0.2f, p[2]);
+                wait(0.4f);
+            }
+            std::snprintf(buf, sizeof buf, "G7 both thrown the hand is empty (%d); fetched, it is back in hotkey %d", int(none), g_surv.equipped() + 1);
+            check(none && g_surv.equipped() == 3 && inv.at(3).item == spear, buf);
+        }
+
+        // G6. A second click straight after the first throws nothing.
+        g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+        D.clear();
+        wait(1.5f);
+        while (g_surv.inventory().count_of(spear) < 2 && g_surv.give(spear, 1) == 0) {}
+        equip_item("spear");
+        g_camera.pitch = 0.1f;
+        g_want_quick = true;
+        throw_frame(0.0f);
+        const size_t one = D.drops().size();
+        g_want_quick = true;
+        throw_frame(1.0f / 60.0f);
+        const size_t still_one = D.drops().size();
+        wait(t.recover_s + 0.1f);
+        g_want_quick = true;
+        throw_frame(0.0f);
+        std::snprintf(buf, sizeof buf, "G6 two spears: %zu thrown, %zu after a second click at once, %zu once recovered", one, still_one,
+                      D.drops().size());
+        check(one == 1 && still_one == 1 && D.drops().size() == 2, buf);
+    }
+    D.clear();
+    g_captured = was_captured;
+    return finish();
 }
 
 // --combat-test (ADR-007's "Later": combat): blows both ways. Section A is
@@ -23142,6 +24410,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool mimic_mode = hl.find("--mimic-test") != std::string::npos;
     const bool combat_mode = hl.find("--combat-test") != std::string::npos;
     const bool wildlife_mode = hl.find("--wildlife-test") != std::string::npos;
+    // --throw-test (docs/adr-027): throwing what is in the hand.
+    const bool throw_mode = hl.find("--throw-test") != std::string::npos;
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
     const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
@@ -23169,7 +24439,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
-                          combat_mode || wildlife_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || throw_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -30305,6 +31575,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
     if (wildlife_mode) {
         const int r = run_wildlife_test();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (throw_mode) {
+        const int r = run_throw_test();
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
@@ -43398,7 +44677,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // left it is a jog until some has come back.
             const bool moving = mx != 0.0f || mz != 0.0f;
             const bool swimming = g_physics.medium() == engine::Medium::Swimming;
-            const bool sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && moving && !swimming &&
+            const bool sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && moving && !swimming && !g_throw.aiming() &&
                                    (!g_surv_run || g_surv.can_sprint());
             // Swimming and sprinting stand the player up; crouched is slow.
             if (swimming || sprinting) g_crouch = false;
@@ -43502,8 +44781,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_felling.update(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z, float(dt));
         cpu.lap("felling (trunk colliders, logs)");
         drops_frame(float(dt));
+        thrown_frame(float(dt));
         cpu.lap("drops, corpses, gore");
         build_frame(float(dt));
+        throw_frame(float(dt));      // after the hammer's ghost: the arc is drawn as its marks are
         station_frame();
         talk_frame();
         guide_frame(float(dt));
@@ -43529,7 +44810,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const bool bare = bare_handed();
             if (!engine::player::swings(g_surv.hand()) && !bare) {
                 g_want_chop = false;
-                hud_say("Put it away to punch (1-8), or equip the axe or a club");
+                hud_say(throw_ready() ? "Hold the right button to aim a throw"
+                                      : "Put it away to punch (1-8), or equip the axe or a club");
             } else if (g_walk && !g_surv.spend((bare ? g_surv.tuning().punch_cost : g_surv.tuning().axe_cost) *
                                                swing_stamina_mult(hand_tool()))) {
                 g_want_chop = false;

@@ -1045,6 +1045,15 @@ public:
             }
         return false;
     }
+    // A light that moves with something (a thrown torch): false if it has gone.
+    bool move_light(uint32_t id, const float pos[3]) {
+        for (LocalLight& l : lights_)
+            if (l.id == id) {
+                for (int k = 0; k < 3; ++k) l.pos[k] = pos[k];
+                return true;
+            }
+        return false;
+    }
     void clear_lights() { lights_.clear(); }
     const std::vector<LocalLight>& lights() const { return lights_; }
     size_t light_count() const { return lights_.size() + (torch_on_ ? 1 : 0); }

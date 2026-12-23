@@ -246,6 +246,22 @@ glow -- flames, sparks, the glint -- laid over open sky. `--pose-sheet --pose-he
 failures), with `pose_hand_*` close-ups and every tool in hand as
 `build/held_<id>.bmp`; judge them with `--no-foliage --no-trees`.
 
+**ADR-027 (`docs/adr-027-throwing.md`, 2026-12-22) is THROWING what is in the
+hand.** Phase 1, the torch, is built, not yet played: hold RIGHT MOUSE to aim (the
+strength builds, the wheel sets it, the arc is drawn), LEFT CLICK throws, letting
+go cancels. An item's `throw` row in items.json is all it takes
+(`engine/player/throwing.h` the arithmetic, `throw_frame` / `throw_release` /
+`thrown_frame` in main.cpp); the thing flying is a drop, `Drops::Shape::Held`,
+drawn as its held mesh by the character renderer, that never merges or despawns
+-- E takes it, back into an empty hand. A burning torch carries
+its light and the water puts it out; it does 1 damage. The arc shown is the arc
+flown (no drag until it touches; a ball swept along it). `--throw-test` is the
+guard. **Phase 2, the SPEAR, is built**: LEFT CLICK is a quick throw at 75% of its
+hardest speed (middle click the thrust), it flies point first with no body
+(`Drops::fly_point`), sticks in, does damage by the speed it hits at, and is taken
+back by coming within a metre (`auto_pickup`; never the torch). A bow (no arc) is
+decided there.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.
@@ -941,6 +957,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--skills-test` (ADR-019: the curve, effects, perks, death, a save and the refusals, on a table it writes itself and the shipping one; no device),
 `--audio-test` (ADR-020: the event table's refusals, the mix READ BACK with no audio device -- panning, distance, cooldown, voice cap, buses, the pause duck -- an event's `db` reaching stealth, and every shipping file decoding; see "Sound"),
 `--bush-test` (the undergrowth: where it grows, and a bush broken through the window's own swing; see The undergrowth),
+`--throw-test` (ADR-027: a torch thrown, landing where its arc said, its light, a blow, a save, the sea),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),

@@ -947,6 +947,7 @@ SceneOut build_pixel(VSOut i) {
     if (dot(n, v) < 0.0f) n = -n;
     if (i.mode > 2.5f) {
         const float lit = 0.70f + 0.30f * saturate(dot(n, normalize(float3(0.4f, 0.8f, 0.3f))));
+        if (i.mode > 4.5f) return scene_flat(float3(1.0f, 0.97f, 0.90f) * lit);   // a throw's arc
         if (i.mode < 3.5f) return scene_flat(float3(1.0f, 0.72f, 0.18f) * lit);
         return scene_flat(float3(0.42f, 0.58f, 0.80f) * lit);
     }
