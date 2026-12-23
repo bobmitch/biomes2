@@ -421,7 +421,11 @@ float Rafts::s_wind_hi = 24.0f;
 // and the sail level's.
 float Rafts::sail_target(const VesselDef& V, float wind, float from_deg, float share) {
     if (share <= 0.0f) return 0.0f;
-    const float b = std::fabs(from_deg);
+    // Off the bow EITHER way: 270 degrees round is 90 off the other side. The
+    // gauge asks all the way round, and unfolded, everything past 180 ran off
+    // the end of the curve below -- its port side read slow, then dead.
+    float b = std::fmod(std::fabs(from_deg), 360.0f);
+    if (b > 180.0f) b = 360.0f - b;
     if (b < V.no_go_deg) return 0.0f;
     const float span = (std::max)(0.1f, s_wind_hi - s_wind_lo);
     const float g = std::pow(clampf((wind - s_wind_lo) / span, 0.0f, 1.0f), V.wind_curve);
@@ -534,12 +538,17 @@ void Rafts::step_one(Raft& r, float dt) {
     wind_(r.pos[0], r.pos[2], w);
     r.wind[0] = w[0]; r.wind[1] = w[1];
     {
-        const float app[2] = {w[0] - (manned ? r.vel[0] : 0.0f), w[1] - (manned ? r.vel[1] : 0.0f)};
+        // Trimmed to the TRUE wind while the sail is set, as the speed map is:
+        // a ship designed to make 5.8 m/s in 1.5 m/s of air has her apparent
+        // wind dead ahead on every point of sail, and trimmed to that her yard
+        // was braced hard over and her sail hung slack while it drove her.
+        const bool rel = manned && V.sail_levels[r.sail()] <= 0.0f;
+        const float app[2] = {w[0] - (rel ? r.vel[0] : 0.0f), w[1] - (rel ? r.vel[1] : 0.0f)};
         const float A = std::sqrt(app[0] * app[0] + app[1] * app[1]);
         const float share = V.sail_levels[r.sail()];
         float brace_t = 0.0f, fill_t = 0.0f;
         if (A > 1e-3f) {
-            // The APPARENT wind off the bow, 0 ahead to 180 astern, and the
+            // The wind off the bow, 0 ahead to 180 astern, and the
             // side it comes over: starboard is model -x, so a wind FROM the
             // starboard side is one moving towards +x (right[]).
             const float c = clampf(-(app[0] * fwd[0] + app[1] * fwd[1]) / A, -1.0f, 1.0f);
@@ -550,8 +559,7 @@ void Rafts::step_one(Raft& r, float dt) {
             // THE SAIL DRIVES HER TO THE SPEED MAP's speed for the TRUE wind
             // at her and its angle off the bow: the push is what her own
             // resistance asks at that speed, so she reaches it at the pace her
-            // mass and that resistance allow. (The yard and the cloth, below,
-            // still answer the apparent wind: that is what a crew trims to.)
+            // mass and that resistance allow.
             if (manned && share > 0.0f) {
                 const float W = std::sqrt(w[0] * w[0] + w[1] * w[1]);
                 const float from = W > 1e-3f ? std::acos(clampf(-(w[0] * fwd[0] + w[1] * fwd[1]) / W, -1.0f, 1.0f)) * 180.0f / kPi
@@ -579,7 +587,8 @@ void Rafts::step_one(Raft& r, float dt) {
         // driving her: paddling, stopped, or in the no-go zone. (Under sail it
         // is in the speed map.)
         if (manned && r.drive <= 0.0f) {
-            const float along = (app[0] * fwd[0] + app[1] * fwd[1]) * V.windage * A;
+            const float a2[2] = {w[0] - r.vel[0], w[1] - r.vel[1]};
+            const float along = (a2[0] * fwd[0] + a2[1] * fwd[1]) * V.windage * std::sqrt(a2[0] * a2[0] + a2[1] * a2[1]);
             F[0] += fwd[0] * along; F[1] += fwd[1] * along;
         }
     }

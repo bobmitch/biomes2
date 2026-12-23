@@ -3346,7 +3346,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                 // its default is a tuning session spent on nothing.
                 for (const auto& kv : vs.obj) {
                     if (kv.first == "_note") continue;
-                    bool known = kv.first == "seat" || kv.first == "sail_levels";
+                    bool known = kv.first == "seat" || kv.first == "sail_levels" || kv.first == "gauge_icon";
                     for (const Key& k : keys)
                         if (kv.first == k.k) { known = true; *k.f = float(vs.number(k.k)); }
                     if (!known) throw std::runtime_error(d.id + ": vessel has no key '" + kv.first + "'");
@@ -3356,6 +3356,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                     if (a.size() != 3) throw std::runtime_error(d.id + ": vessel.seat is [x, y, z]");
                     for (int k = 0; k < 3; ++k) V.seat[k] = float(a[size_t(k)].num);
                 }
+                if (vs.has("gauge_icon")) V.gauge_icon = vs.string("gauge_icon");
                 if (vs.has("sail_levels")) {
                     const jsonlite::Array& a = vs.array("sail_levels");
                     if (a.size() != 4) throw std::runtime_error(d.id + ": vessel.sail_levels is four shares");

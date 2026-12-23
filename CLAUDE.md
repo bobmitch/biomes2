@@ -7084,12 +7084,20 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   health it sinks over `sink_s` and the passenger swims with everything.
 - **Saved** in the world's `rafts.txt` (RAFT001, types by id, the passenger's
   raft), F12-reloaded by id. The hammer's middle click takes one back in full.
-- **The second and third passes** (after play): a BOAT-RELATIVE SAILING
-  GAUGE under the minimap while piloting (`engine.raft()`, map.lua
-  `update_wind`: the bow up, a ring that is the raft's own POLAR --
-  `Rafts::steady_speed`, checked against the trials -- dark in the dead
-  zone, a pointer where the wind comes from, N, the ladder's rung, point of
-  sail, tack, with / across / against); a player standing on a moving raft
+- **THE SAILING GAUGE** (reworked 2026-12-22, not yet played; `engine.raft()`,
+  map.lua `update_wind`): bow up, and a DIAL THAT TURNS WITH THE WIND, each
+  point of its ring a HEADING she could steer -- bright and thick where she is
+  fastest, dark red in the no-go zone round the wind's arrow -- so steering
+  brings the bright part under the notch. Stretched between her own slowest and
+  fastest heading, so it reads alike for any vessel; the true share is in the
+  words. The vessel in the middle is her row's `gauge_icon` (map.json
+  `vessel_*`) at her own proportions, the yard over it braced as drawn. It had
+  been a ring fixed to the hull, and lopsided: `sail_target` did not fold an
+  angle past 180, so the port side read dead. **"In irons" and the yard's trim
+  go by the TRUE wind while the sail is set**, as the speed map does: by the
+  apparent wind a holkas making 5.8 m/s in light air was in irons on every
+  heading.
+- **The second and third passes** (after play): a player standing on a moving raft
   CARRIED by it (`character_ground_body`, `carry_character`); the hull a Jolt KINEMATIC box
   (`add_kinematic_box`, `raft_bodies`) to stand on and SHOVE (`push_n`,
   `moored_tau_s`, `ground_friction` when aground); the paddle half as fast
@@ -7303,6 +7311,8 @@ between the raft and her, and a longship above her, as fast but bigger.
 - **Her wake**: `wake_pressure` x draft is her head (0.45 for the holkas:
   a ~0.3 m crest astern at every speed); `wake_stir` her white water. A
   planked hull presses as a chain down her waterline (`wake_sources_frame`).
+- **Her gauge**: `gauge_icon`, a plan in map.json's `icons`, bow up, filling its
+  square.
 - **Her bow**: `bow_spray` 1 to start; how hard she slams comes out of her lines
   (narrowing and flare) and her speed. A new form needs its own stretches in
   `BowSpray::step`.

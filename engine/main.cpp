@@ -3266,17 +3266,10 @@ engine::ui::RaftView raft_view() {
     const float from_dot = -(v.wind_x * v.head_x + v.wind_z * v.head_z);
     v.off_wind_deg = std::acos((std::max)(-1.0f, (std::min)(1.0f, from_dot))) * 57.29578f;
     const float a = v.off_wind_deg;
-    // IN IRONS is the sail unable to fill at the APPARENT wind it has, which
-    // is the trim's own answer; the rest are bands of the true wind's angle.
-    float app_beta = 180.0f;
-    {
-        const float app[2] = {w[0] - r->vel[0], w[1] - r->vel[1]};
-        const float A = std::sqrt(app[0] * app[0] + app[1] * app[1]);
-        if (A > 1e-3f) app_beta = std::acos((std::max)(-1.0f, (std::min)(1.0f, -(app[0] * v.head_x + app[1] * v.head_z) / A))) * 57.29578f;
-    }
-    float trim_delta = 90.0f, trim_cn = 0.0f;
-    const float trim = engine::build::Rafts::sail_trim(V, app_beta, trim_delta, trim_cn);
-    v.point = trim <= 0.02f ? "in irons" : a < 75.0f ? "close-hauled" : a < 110.0f ? "beam reach"
+    // IN IRONS is the no-go zone of the speed map, off the TRUE wind, since
+    // that is what drives her: judged by the apparent wind, a ship making
+    // 5.8 m/s in light air was "in irons" on every heading.
+    v.point = a < V.no_go_deg ? "in irons" : a < 75.0f ? "close-hauled" : a < 110.0f ? "beam reach"
             : a < 155.0f ? "broad reach" : "running";
     v.relation = a < 75.0f ? "against the wind" : a < 110.0f ? "across the wind" : "with the wind";
     // The side the wind comes over. STARBOARD is the raft's right as the
@@ -3285,9 +3278,7 @@ engine::ui::RaftView raft_view() {
     const float side = -(v.wind_x * -std::cos(r->yaw) + v.wind_z * std::sin(r->yaw));
     v.tack = v.wind_speed < 0.5f ? "" : side >= 0.0f ? "starboard" : "port";
     v.turning = g_raft_turn_t > 0.0f ? g_raft_turning : std::string();
-    // How well the sail takes the APPARENT wind, as the step does.
     v.sail_share = V.sail_levels[r->sail()];
-    v.drive = (std::max)(0.0f, (std::min)(1.0f, trim));
     // THE GAUGE: angles off the bow, starboard positive. Starboard is the
     // view's right, model -x: (-cos yaw, sin yaw).
     {
@@ -3299,14 +3290,30 @@ engine::ui::RaftView raft_view() {
         v.north_deg = off_bow(0.0f, -1.0f);
         v.polar_full = v.sail_share <= 0.0f;
         const float share = v.polar_full ? V.sail_levels[3] : v.sail_share;
-        v.polar.resize(36);
-        v.dead_deg = 180.0f;
-        for (int k = 0; k < 36; ++k) {
-            v.polar[size_t(k)] = engine::build::Rafts::steady_speed(V, v.wind_speed, float(k) * 0.17453293f, share);
-            v.polar_best = (std::max)(v.polar_best, v.polar[size_t(k)]);
-            // The dead zone, off the TRUE wind: the first angle she sails at.
-            if (k <= 18 && v.polar[size_t(k)] > 0.05f && v.dead_deg > 179.0f) v.dead_deg = float(k) * 10.0f;
+        v.polar.resize(37);
+        for (int k = 0; k <= 36; ++k) {
+            // In degrees where the sail draws: through radians and back, the
+            // no-go zone's own edge can round to inside it.
+            const float deg = float(k) * 5.0f;
+            const float sp = deg >= V.no_go_deg ? engine::build::Rafts::sail_target(V, v.wind_speed, deg, share)
+                                                : engine::build::Rafts::steady_speed(V, v.wind_speed, deg * 0.01745329f, share);
+            v.polar[size_t(k)] = sp;
+            v.polar_best = (std::max)(v.polar_best, sp);
+            if (deg >= V.no_go_deg && (v.polar_worst <= 0.0f || sp < v.polar_worst)) v.polar_worst = sp;
         }
+        v.dead_deg = V.no_go_deg;
+        const float here = engine::build::Rafts::sail_target(V, v.wind_speed, a, share);
+        v.best_share = v.polar_best > 0.0f ? (std::min)(1.0f, here / v.polar_best) : 0.0f;
+        v.drive = v.best_share;
+    }
+    {
+        const engine::build::PieceDef& d = g_rafts.def(*r);
+        v.name = d.name;
+        v.icon = V.gauge_icon;
+        v.length = d.h;
+        v.beam = d.w;
+        v.mast = V.mast_z / (std::max)(0.1f, d.h);
+        v.brace_deg = r->brace * 57.29578f;
     }
     v.ladder = r->ladder;
     v.sail = raft_ladder_name(r->ladder);
@@ -3335,16 +3342,16 @@ std::string raft_prompt() {
         const float sp = std::sqrt(r->vel[0] * r->vel[0] + r->vel[1] * r->vel[1]);
         const float ws = std::sqrt(r->wind[0] * r->wind[0] + r->wind[1] * r->wind[1]);
         char b[200];
-        std::snprintf(b, sizeof b, "Raft: %s, %.1f m/s, wind %.1f m/s, hull %.0f/%.0f   "
+        std::snprintf(b, sizeof b, "%s: %s, %.1f m/s, wind %.1f m/s, hull %.0f/%.0f   "
                       "[W/S] sail   [A/D] tiller   [E] step off   [Space] stand up",
-                      raft_ladder_name(r->ladder), double(sp), double(ws), double(r->health),
+                      g_rafts.def(*r).name.c_str(), raft_ladder_name(r->ladder), double(sp), double(ws), double(r->health),
                       double(g_rafts.def(*r).health));
         return b;
     }
     if (const uint32_t id = aim_raft()) {
         const engine::build::Raft* r = g_rafts.find(id);
-        char b[96];
-        std::snprintf(b, sizeof b, "[E] Take the raft's tiller   (hull %.0f/%.0f)", double(r->health),
+        char b[160];
+        std::snprintf(b, sizeof b, "[E] Take the tiller -- %s   (hull %.0f/%.0f)", g_rafts.def(*r).name.c_str(), double(r->health),
                       double(g_rafts.def(*r).health));
         return b;
     }
@@ -9397,8 +9404,9 @@ void setup_ui(HWND hwnd) {
                 if (!ic) return false;
                 engine::player::ItemDef d;
                 d.icon = ic->shapes;
-                engine::player::paint_icon(d, 48, rgba);
-                w = h = 48;
+                // A vessel's plan is drawn far bigger than a mark.
+                w = h = name.compare(4, 7, "vessel_") == 0 ? 160 : 48;
+                engine::player::paint_icon(d, w, rgba);
                 return true;
             }
             // "ui.star": a creature's quality star (ADR-017 decision 3).
@@ -39269,6 +39277,35 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(std::fabs(sp - want) < 0.12f * want + 0.15f, buf);
                 if (t.wind == 6.0f && t.off == 90.0f && t.ladder == 4) got_beam = sp;
             }
+            // THE GAUGE, in light air, where her own way outruns the wind: she
+            // is sailing, so it must not say "in irons", and her sail is filled
+            // by the wind that drives her. And the ring is the same both ways.
+            {
+                wind_from(1.5f, 115.0f);
+                const uint32_t id = g_rafts.add(st, mid, yaw_m);
+                g_rafts.board(id);
+                g_rafts.find(id)->ladder = 4;
+                sim(20.0f, nullptr);
+                const engine::ui::RaftView v = raft_view();
+                std::snprintf(buf, sizeof buf, "light air (1.5 m/s) on the quarter: %.2f m/s and the gauge says %s, %.0f%% of her best, "
+                              "the sail %.0f%% full, the yard %.0f deg off square", double(v.speed), v.point.c_str(),
+                              double(v.best_share * 100.0f), double(g_rafts.find(id)->fill * 100.0f), double(v.brace_deg));
+                check(v.speed > 4.0f && v.point == "broad reach" && v.best_share > 0.95f && g_rafts.find(id)->fill > 0.05f, buf);
+                g_rafts.remove(id);
+                float worst = 0.0f;
+                for (const int ty : {st, rt})
+                    for (int k = 3; k < 180; k += 5) {   // clear of the no-go edge's own step
+                        const float a = float(k) * kPiF / 180.0f;
+                        const engine::build::VesselDef& V = g_pieces[ty].vessel;
+                        worst = (std::max)(worst, std::fabs(engine::build::Rafts::steady_speed(V, 6.0f, a, 1.0f) -
+                                                            engine::build::Rafts::steady_speed(V, 6.0f, 2.0f * kPiF - a, 1.0f)));
+                    }
+                std::snprintf(buf, sizeof buf, "the wind from port is worth what it is from starboard, asked all the way round: %.4f m/s apart at worst", double(worst));
+                check(worst < 0.01f, buf);
+                ensure_explored();
+                check(g_map_tuning.icon(g_pieces[st].vessel.gauge_icon) && g_map_tuning.icon(g_pieces[rt].vessel.gauge_icon) &&
+                      g_pieces[st].vessel.gauge_icon != g_pieces[rt].vessel.gauge_icon, "each vessel has a gauge icon of her own in map.json");
+            }
             const float raft_beam = engine::build::Rafts::steady_speed(g_pieces[rt].vessel, 6.0f, 0.5f * kPiF, 1.0f);
             std::snprintf(buf, sizeof buf, "faster than the raft on the same beam reach: %.2f m/s against its %.2f", double(got_beam),
                           double(raft_beam));
@@ -40532,7 +40569,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float tgt[3] = {r->pos[0], r->pos[1] + 0.1f, r->pos[2]};
                 aim_at(tgt);
                 update_prompt();
-                check(g_prompt.find("[E] Take the raft's tiller") != std::string::npos, "facing it, the prompt: " + g_prompt);
+                check(g_prompt.find("[E] Take the tiller -- " + g_rafts.def(*r).name) != std::string::npos, "facing it, the prompt: " + g_prompt);
                 pick_up();
                 float seat[3];
                 g_rafts.seat(*g_rafts.find(raft_id), seat);

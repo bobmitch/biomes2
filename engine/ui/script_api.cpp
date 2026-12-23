@@ -670,7 +670,7 @@ int l_raft(lua_State* L) {
     if (!h || !h->raft) { lua_pushnil(L); return 1; }
     const RaftView v = h->raft();
     if (!v.aboard) { lua_pushnil(L); return 1; }
-    lua_createtable(L, 0, 20);
+    lua_createtable(L, 0, 36);
     lua_pushnumber(L, v.wind_x);        lua_setfield(L, -2, "wind_x");
     lua_pushnumber(L, v.wind_z);        lua_setfield(L, -2, "wind_z");
     lua_pushnumber(L, v.wind_speed);    lua_setfield(L, -2, "wind_speed");
@@ -693,6 +693,14 @@ int l_raft(lua_State* L) {
     lua_pushnumber(L, v.north_deg);     lua_setfield(L, -2, "north_deg");
     lua_pushnumber(L, v.dead_deg);      lua_setfield(L, -2, "dead_deg");
     lua_pushnumber(L, v.polar_best);    lua_setfield(L, -2, "polar_best");
+    lua_pushnumber(L, v.polar_worst);   lua_setfield(L, -2, "polar_worst");
+    lua_pushnumber(L, v.best_share);    lua_setfield(L, -2, "best_share");
+    lua_pushstring(L, v.name.c_str());  lua_setfield(L, -2, "name");
+    lua_pushstring(L, v.icon.c_str());  lua_setfield(L, -2, "icon");
+    lua_pushnumber(L, v.length);        lua_setfield(L, -2, "length");
+    lua_pushnumber(L, v.beam);          lua_setfield(L, -2, "beam");
+    lua_pushnumber(L, v.mast);          lua_setfield(L, -2, "mast");
+    lua_pushnumber(L, v.brace_deg);     lua_setfield(L, -2, "brace_deg");
     lua_pushboolean(L, v.polar_full);   lua_setfield(L, -2, "polar_full");
     lua_createtable(L, int(v.polar.size()), 0);
     for (size_t i = 0; i < v.polar.size(); ++i) {

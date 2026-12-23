@@ -181,6 +181,9 @@ struct VesselDef {
     // HOW MUCH WATER HER BOW THROWS when it drives into a wave (bow_spray.h):
     // a share of what the impact asks. 0 throws none.
     float bow_spray = 1.0f;
+    // HER PLAN ON THE SAILING GAUGE: an icon of map.json's `icons`, bow up,
+    // filling its square (the gauge gives it the hull's own proportions).
+    std::string gauge_icon = "vessel_raft";
 };
 
 // ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@
     600.0
   ],
   "minimap_span": 1,
-  "_note_marks": "Marks (phase 4). discover_m is how near a site the player must come for on_site_discovered (raised once per character per site; progression.lua decides whether it pins). icons are a mark's picture by its KIND, in the items' shape language (unit square, y down; e ellipse [cx, cy, rx, ry], r rect [x0, y0, x1, y1], p polygon x, y pairs, c #rrggbb[aa]); a kind with no row draws as mark. pip is the arrow on the minimap's edge pointing at a mark outside it. wind is the wind panel's arrow (ADR-023), drawn pointing right (+x) and turned the way the air goes.",
+  "_note_marks": "Marks (phase 4). discover_m is how near a site the player must come for on_site_discovered (raised once per character per site; progression.lua decides whether it pins). icons are a mark's picture by its KIND, in the items' shape language (unit square, y down; e ellipse [cx, cy, rx, ry], r rect [x0, y0, x1, y1], p polygon x, y pairs, c #rrggbb[aa]); a kind with no row draws as mark. pip is the arrow on the minimap's edge pointing at a mark outside it. The sailing gauge's (ADR-023): wind is its arrow, drawn pointing right (+x); bow the notch at its top; vessel_* a vessel's plan, bow up, filling the square (a pieces.json vessel names hers as gauge_icon; the gauge gives it her proportions); vessel_sail the yard over it, turned as it is braced.",
   "discover_m": 100.0,
   "icons": {
     "mark": [
@@ -293,27 +293,43 @@
         "c": "#bfe4ff"
       }
     ],
-    "wind_dead": [
-      {
-        "p": [0.04, 0.38, 0.54, 0.38, 0.54, 0.14, 0.98, 0.5, 0.54, 0.86, 0.54, 0.62, 0.04, 0.62],
-        "c": "#101418e0"
-      },
-      {
-        "p": [0.1, 0.43, 0.59, 0.43, 0.59, 0.26, 0.89, 0.5, 0.59, 0.74, 0.59, 0.57, 0.1, 0.57],
-        "c": "#7c8088"
-      }
+    "vessel_raft": [
+      {"r": [0.02, 0.02, 0.98, 0.98], "c": "#101418f0"},
+      {"r": [0.06, 0.08, 0.22, 0.95], "c": "#d9a64a"},
+      {"r": [0.24, 0.04, 0.4, 0.95], "c": "#e6b456"},
+      {"r": [0.42, 0.07, 0.58, 0.95], "c": "#d9a64a"},
+      {"r": [0.6, 0.03, 0.76, 0.95], "c": "#e6b456"},
+      {"r": [0.78, 0.09, 0.94, 0.95], "c": "#d9a64a"},
+      {"r": [0, 0.2, 1, 0.27], "c": "#6b4a22"},
+      {"r": [0, 0.76, 1, 0.83], "c": "#6b4a22"}
     ],
-    "raft_top": [
-      {"r": [0.24, 0.1, 0.76, 0.92], "c": "#101418e0"},
-      {"r": [0.28, 0.12, 0.36, 0.9], "c": "#d9a64a"},
-      {"r": [0.38, 0.08, 0.46, 0.9], "c": "#e6b456"},
-      {"r": [0.48, 0.1, 0.56, 0.9], "c": "#d9a64a"},
-      {"r": [0.58, 0.07, 0.66, 0.9], "c": "#e6b456"},
-      {"r": [0.67, 0.11, 0.73, 0.9], "c": "#d9a64a"},
-      {"r": [0.22, 0.28, 0.78, 0.33], "c": "#6b4a22"},
-      {"r": [0.22, 0.74, 0.78, 0.79], "c": "#6b4a22"},
-      {"r": [0.3, 0.4, 0.7, 0.45], "c": "#f3e2b8"},
-      {"e": [0.5, 0.43, 0.05, 0.05], "c": "#3a2a14"}
+    "vessel_holkas": [
+      {"p": [0.5, 0, 0.65, 0.05, 0.78, 0.12, 0.9, 0.22, 0.975, 0.34, 1, 0.5, 0.985, 0.66, 0.925, 0.8, 0.825, 0.9, 0.71, 0.96, 0.58, 1, 0.42, 1, 0.29, 0.96, 0.175, 0.9, 0.075, 0.8, 0.015, 0.66, 0, 0.5, 0.025, 0.34, 0.1, 0.22, 0.22, 0.12, 0.35, 0.05], "c": "#101418f0"},
+      {"p": [0.5, 0.025, 0.632, 0.073, 0.746, 0.14, 0.852, 0.235, 0.918, 0.35, 0.94, 0.502, 0.927, 0.655, 0.874, 0.789, 0.786, 0.884, 0.685, 0.942, 0.57, 0.98, 0.43, 0.98, 0.315, 0.942, 0.214, 0.884, 0.126, 0.789, 0.073, 0.655, 0.06, 0.502, 0.082, 0.35, 0.148, 0.235, 0.254, 0.14, 0.368, 0.073], "c": "#c98f3c"},
+      {"p": [0.5, 0.06, 0.605, 0.105, 0.696, 0.167, 0.78, 0.257, 0.833, 0.364, 0.85, 0.508, 0.839, 0.651, 0.797, 0.776, 0.728, 0.865, 0.647, 0.919, 0.556, 0.955, 0.444, 0.955, 0.353, 0.919, 0.273, 0.865, 0.203, 0.776, 0.161, 0.651, 0.15, 0.508, 0.168, 0.364, 0.22, 0.257, 0.304, 0.167, 0.395, 0.105], "c": "#8a6238"},
+      {"r": [0.22, 0.32, 0.78, 0.7], "c": "#3a2816"},
+      {"e": [0.31, 0.36, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.69, 0.36, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.31, 0.43, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.69, 0.43, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.31, 0.57, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.69, 0.57, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.31, 0.64, 0.075, 0.026], "c": "#c4704c"},
+      {"e": [0.69, 0.64, 0.075, 0.026], "c": "#c4704c"},
+      {"r": [0.2, 0.305, 0.8, 0.325], "c": "#d9b070"},
+      {"r": [0.2, 0.695, 0.8, 0.715], "c": "#d9b070"},
+      {"r": [0.47, 0.06, 0.53, 0.3], "c": "#a87a48"},
+      {"r": [0.47, 0.72, 0.53, 0.94], "c": "#a87a48"}
+    ],
+    "vessel_sail": [
+      {"p": [0.03, 0.44, 0.5, 0.36, 0.97, 0.44, 0.97, 0.57, 0.03, 0.57], "c": "#101418f0"},
+      {"p": [0.07, 0.47, 0.5, 0.395, 0.93, 0.47], "c": "#fff6dc"},
+      {"r": [0.05, 0.47, 0.95, 0.54], "c": "#7a5228"},
+      {"e": [0.5, 0.5, 0.055, 0.055], "c": "#101418f0"}
+    ],
+    "bow": [
+      {"p": [0.5, 0.02, 0.98, 0.92, 0.02, 0.92], "c": "#101418f0"},
+      {"p": [0.5, 0.2, 0.82, 0.8, 0.18, 0.8], "c": "#ffffff"}
     ],
     "pip": [
       {
