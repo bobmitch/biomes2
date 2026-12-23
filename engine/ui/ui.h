@@ -12,6 +12,8 @@
 // Otherwise it takes the mouse only while the mouse is free (not captured for
 // looking), so the tuning panel can be used over the running world, and a
 // click that lands on no element falls through to the game (and captures).
+// A focused TEXT FIELD takes the whole keyboard either way (typing()); only
+// Escape still goes to the script first, to leave the field.
 //
 // Headless modes never create one: a --shot holds no UI.
 // ---------------------------------------------------------------------------
@@ -53,6 +55,9 @@ public:
 
     // Win32 messages, before the game sees them. True: the UI consumed it.
     bool on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captured);
+    // A text field on screen has the focus: every key is its, the game's
+    // running or not, so typing a marker's name opens no journal.
+    bool typing() const;
     void update(float dt);
     // Runs a chunk of Lua in the UI's state (--shot --ui). Errors go to the log.
     bool run(const std::string& code);

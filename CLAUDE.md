@@ -2067,14 +2067,28 @@ is the guard.
   "seeded" | "nearest", clue = ...})` -- seeded by the world and the clue,
   skipping what is already marked -- and marks it as the script's, which
   the player cannot remove; and the engine marks where they last fell
-  (`death`, one a world). Right click on the full map pins or unpins the
-  player's own. **Icons are RmlUi images** (`icon:map.<kind>`, `map.json`'s
+  (`death`, one a world). **Icons are RmlUi images** (`icon:map.<kind>`, `map.json`'s
   `icons`, the items' painter) placed through `engine.map_to_screen`; on
   the minimap a mark outside the frame is a PIP on its edge pointing at it.
   **The player's arrow is drawn AFTER the UI** (`draw_arrows`), or the
   death mark you respawn beside covers it.
-- **Not done**: renaming a pin or choosing its kind (the UI takes the
-  keyboard only when paused), a per-kind `discover_m`, and `map.json` is
+- **The player's own markers have a NAME and an ICON** (2026-12-23, not yet
+  played): right click puts one down and opens a box beside it (`#edit` in
+  map.rml, `edit_*` in map.lua), right click on one of their own opens it
+  again; Enter or a click elsewhere keeps, Escape puts back, Delete is in the
+  box. The ten icons are `map.json`'s `pin_kinds`, each needing an `icons`
+  row (refused otherwise); `Survival::edit_player_mark` is the only way in. An
+  unnamed one is "-" in the save and "" to the scripts. **A focused text field
+  takes the WHOLE keyboard, paused or not** (`Ui::typing`, ui.cpp), Escape
+  alone reaching the script first: any later text field gets that for free.
+- **The PING** (`ping.lua`, `ping.rml`): middle click on the full map. One
+  place, never saved, `ping_s` (15) seconds counted only while the play view
+  shows: an icon there with its distance (`engine.view_point`, the
+  nameplates' projection), an arrow on an ellipse at the screen's edge while
+  it is off it, and a mark or a pip on both maps. `--map-test` F drives the
+  editor and the ping through real window messages; stills
+  `build/map_edit.bmp`, `map_ping.bmp`, `map_ping_edge.bmp`.
+- **Not done**: a per-kind `discover_m`, and `map.json` is
   not on F12's reload. Played only through scripted calls: the wheel and a drag
   were exercised by calling the handlers in a still, not by a hand.
 

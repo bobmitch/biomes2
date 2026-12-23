@@ -295,6 +295,9 @@ public:
     };
     uint32_t add_mark(uint32_t world, const float pos[3], const std::string& label,
                       const std::string& kind = "mark", MarkBy by = MarkBy::Script, uint32_t site = 0);
+    // A player's own mark renamed and given another icon; false if there is no
+    // such mark or it is not theirs. An empty label is none ("-" in the save).
+    bool edit_player_mark(uint32_t world, uint32_t id, const std::string& label, const std::string& kind);
     // False if there is no such mark or it is not the player's to remove.
     bool remove_player_mark(uint32_t world, uint32_t id);
     // Every mark of `kind` in `world` by `by` (the engine's death mark, which

@@ -83,34 +83,65 @@ end
 -- MARKS (ADR-016 phase 4). engine.map_marks() is this character's marks in
 -- this world; each is an element placed every frame through the engine's
 -- own arithmetic (map_to_screen), so the icons can never disagree with the
--- map under them. The element set is rebuilt only when the marks change.
-local function marks_key(list)
-	local t = {}
-	for _, m in ipairs(list) do t[#t + 1] = m.id .. m.kind end
-	return table.concat(t, ",")
+-- map under them. EACH MARK KEEPS ITS OWN ELEMENT and only what changed in it
+-- is touched: rebuilding them all for a letter typed in one name made every
+-- other one flicker. `have` is the elements a document holds, by mark id.
+local function sync_marks(d, box, have, list, prefix, inner)
+	local live = {}
+	for _, m in ipairs(list) do
+		live[m.id] = true
+		if not have[m.id] then
+			local e = box:AppendChild(d:CreateElement("div"))
+			e:SetAttribute("id", prefix .. m.id)
+			e:SetClass(prefix, true)
+			if m.id == "ping" then e:SetClass("ping", true) end
+			e.inner_rml = inner(m)
+			have[m.id] = {}
+		end
+	end
+	for id in pairs(have) do
+		if not live[id] then
+			local e = d:GetElementById(prefix .. id)
+			if e then box:RemoveChild(e) end
+			have[id] = nil
+		end
+	end
 end
 
+-- What is drawn: the character's marks, and the ping over them.
+local function shown_marks()
+	local list = engine.map_marks()
+	local p = ping.at()
+	if p then list[#list + 1] = {id = "ping", x = p.x, z = p.z, label = "", kind = "ping"} end
+	return list
+end
+
+-- Centred on the point by the style's own negative margins, so an element is
+-- in its place from its first frame, before it has been laid out.
 local function place(e, x, y)
 	if not e then return end
-	local w, h = e.offset_width, e.offset_height
-	e.style.left = string.format("%dpx", math.floor(x - w / 2 + 0.5))
-	e.style.top = string.format("%dpx", math.floor(y - h / 2 + 0.5))
+	e.style.left = string.format("%dpx", math.floor(x + 0.5))
+	e.style.top = string.format("%dpx", math.floor(y + 0.5))
 end
 
-local full_key, mini_key = nil, nil
+local full_have, mini_have = {}, {}
 
 local function update_full_marks(list)
 	local box = doc and doc:GetElementById("marks")
 	if not box then return end
-	local key = marks_key(list)
-	if key ~= full_key then
-		full_key = key
-		local out = {}
-		for _, m in ipairs(list) do
-			out[#out + 1] = string.format('<div class="mk" id="mk%d"><img src="icon:map.%s"/><span>%s</span></div>',
-				m.id, m.kind, esc(m.label))
+	sync_marks(doc, box, full_have, list, "mk", function(m)
+		return string.format('<img id="mki%s"/><div class="name" id="mkn%s"></div>', m.id, m.id)
+	end)
+	for _, m in ipairs(list) do
+		local h = full_have[m.id]
+		if h.kind ~= m.kind then
+			h.kind = m.kind
+			doc:GetElementById("mki" .. m.id):SetAttribute("src", "icon:map." .. m.kind)
 		end
-		box.inner_rml = table.concat(out)
+		if h.label ~= m.label then
+			h.label = m.label
+			set("mkn" .. m.id, m.label ~= "" and "<span>" .. esc(m.label) .. "</span>" or "")
+		end
 	end
 	for _, m in ipairs(list) do
 		local x, y = engine.map_to_screen(m.x, m.z)
@@ -124,16 +155,9 @@ end
 local function update_mini_marks(list, e)
 	local box = mini_doc and mini_doc:GetElementById("mm")
 	if not box then return end
-	local key = marks_key(list)
-	if key ~= mini_key then
-		mini_key = key
-		local out = {}
-		for _, m in ipairs(list) do
-			out[#out + 1] = string.format('<div class="mm-mk" id="mm%d"><img id="mmi%d" src="icon:map.%s"/></div>',
-				m.id, m.id, m.kind)
-		end
-		box.inner_rml = table.concat(out)
-	end
+	sync_marks(mini_doc, box, mini_have, list, "mm-mk", function(m)
+		return string.format('<img id="mmi%s" src="icon:map.%s"/>', m.id, m.kind)
+	end)
 	local x0, y0 = e.offset_left + e.client_left, e.offset_top + e.client_top
 	local w, h = e.client_width, e.client_height
 	local cx, cy = w / 2, h / 2
@@ -141,7 +165,7 @@ local function update_mini_marks(list, e)
 	for _, m in ipairs(list) do
 		local sx, sy = engine.map_to_screen(m.x, m.z, "mini")
 		local lx, ly = sx - x0, sy - y0      -- in the frame's client box
-		local el = mini_doc:GetElementById("mm" .. m.id)
+		local el = mini_doc:GetElementById("mm-mk" .. m.id)
 		local img = mini_doc:GetElementById("mmi" .. m.id)
 		if el and img then
 			local inside = lx >= pad and lx <= w - pad and ly >= pad and ly <= h - pad
@@ -153,7 +177,8 @@ local function update_mini_marks(list, e)
 				-- Clamp along the ray from the middle to the mark.
 				local dx, dy = lx - cx, ly - cy
 				local s = math.min((cx - pad) / math.max(math.abs(dx), 1e-3), (cy - pad) / math.max(math.abs(dy), 1e-3))
-				if img:GetAttribute("src") ~= "icon:map.pip" then img:SetAttribute("src", "icon:map.pip") end
+				local pip = m.id == "ping" and "icon:map.ping_pip" or "icon:map.pip"
+				if img:GetAttribute("src") ~= pip then img:SetAttribute("src", pip) end
 				img.style.transform = string.format("rotate(%ddeg)", math.floor(math.deg(math.atan(dy, dx)) + 0.5))
 				place(el, cx + dx * s, cy + dy * s)
 			end
@@ -339,7 +364,7 @@ local function update_mini(show)
 		w = e.client_width, h = e.client_height,
 		cx = m.x, cz = m.z, mpp = span / e.client_width,
 	}
-	update_mini_marks(engine.map_marks(), e)
+	update_mini_marks(shown_marks(), e)
 	update_wind()
 end
 
@@ -357,6 +382,7 @@ end
 
 function map.close(recapture)
 	if not open then return end
+	map.edit_save()        -- closed over an open box: the words are kept
 	open = false
 	dragging = false
 	engine.map_show(nil)
@@ -389,26 +415,143 @@ function map.wheel(event)
 	show(m)
 end
 
--- Right click: a pin of the player's own where the cursor is, or -- on one
--- of their own pins -- it goes. A script's mark (a tablet's reveal) and the
--- engine's (where they fell) are not theirs to remove.
+-- THE MARKER EDITOR: a name and an icon (map.json's pin_kinds) for one of the
+-- player's own marks, in a box beside it. The mark is on the map from the
+-- click, and each choice shows on it at once; Cancel puts back what it was,
+-- which for a new one is nothing. While the box is open the keyboard is the
+-- text field's (ui.cpp, typing()).
+local edit = nil           -- {id, fresh, label, kind, was_label, was_kind}
+
+function map.editing() return edit ~= nil end
+
+local function edit_field()
+	local e = doc:GetElementById("edit-name")
+	return Element.As.ElementFormControlInput(e)
+end
+
+local function edit_icons()
+	local out, name = {}, ""
+	local kinds = engine.map_pin_kinds()
+	-- A discovered site's pin has an icon of its own: offered too, so a
+	-- change can be undone.
+	local own = true
+	for _, k in ipairs(kinds) do if k.kind == edit.was_kind then own = false end end
+	if own then table.insert(kinds, 1, {kind = edit.was_kind, name = "As found"}) end
+	for _, k in ipairs(kinds) do
+		local on = k.kind == edit.kind
+		if on then name = k.name end
+		out[#out + 1] = string.format('<div class="ik%s" onclick="map.edit_icon(\'%s\')"><img src="icon:map.%s"/></div>',
+			on and " ik-on" or "", k.kind, k.kind)
+	end
+	doc:GetElementById("edit-icons").inner_rml = table.concat(out)
+	set("edit-kind", esc(name))
+end
+
+local function edit_close()
+	edit = nil
+	edit_field():Blur()
+	doc:GetElementById("edit").style.display = "none"
+end
+
+local function edit_open(m, fresh)
+	edit = {id = m.id, fresh = fresh, label = m.label, kind = m.kind, was_label = m.label, was_kind = m.kind}
+	follow = false         -- the map holds still under the box
+	doc:GetElementById("edit").style.display = "block"
+	edit_icons()
+	local e = edit_field()
+	e.value = m.label
+	e:Focus()
+	e:Select()
+end
+
+function map.edit_icon(kind)
+	if not edit then return end
+	edit.kind = kind
+	engine.map_edit(edit.id, edit.label, edit.kind)
+	edit_icons()
+	edit_field():Focus()
+end
+
+function map.edit_typed(event)
+	if not edit then return end
+	edit.label = event.parameters["value"] or ""
+	engine.map_edit(edit.id, edit.label, edit.kind)
+	if event.parameters["linebreak"] then map.edit_save() end     -- Enter
+end
+
+function map.edit_save()
+	if not edit then return end
+	engine.map_edit(edit.id, (edit.label:gsub("^%s+", ""):gsub("%s+$", "")), edit.kind)
+	edit_close()
+end
+
+function map.edit_cancel()
+	if not edit then return end
+	if edit.fresh then engine.map_unpin(edit.id)
+	else engine.map_edit(edit.id, edit.was_label, edit.was_kind) end
+	edit_close()
+end
+
+function map.edit_delete()
+	if not edit then return end
+	engine.map_unpin(edit.id)
+	edit_close()
+end
+
+-- Beside its marker, on the screen, and on the side away from the player's
+-- arrow, which is drawn over everything (map_renderer's draw_arrows).
+local function place_editor(m)
+	if not edit then return end
+	local mark
+	for _, k in ipairs(engine.map_marks()) do if k.id == edit.id then mark = k end end
+	if not mark then edit_close() return end
+	local box = doc:GetElementById("edit")
+	local w, h = box.offset_width, box.offset_height
+	local x, y = engine.map_to_screen(mark.x, mark.z)
+	local ax = engine.map_to_screen(m.x, m.z)
+	local gap = m.height * 0.022
+	local left = x + gap
+	if (ax > x + gap / 2 and x - gap - w > 0) or left + w > m.width then left = x - gap - w end
+	left = math.max(4, math.min(m.width - w - 4, left))
+	local top = math.max(m.height * 0.06, math.min(m.height - h - 4, y - h / 3))
+	box.style.left = string.format("%dpx", math.floor(left + 0.5))
+	box.style.top = string.format("%dpx", math.floor(top + 0.5))
+end
+
+-- Right click: a marker of the player's own where the cursor is, opened for
+-- its name and icon, or -- on one of their own -- that one opened again. A
+-- script's mark (a tablet's reveal) and the engine's (where they fell) are not
+-- theirs to change.
 function map.right_click(px, py)
+	map.edit_save()
 	for _, m in ipairs(engine.map_marks()) do
 		if m.mine then
 			local x, y = engine.map_to_screen(m.x, m.z)
 			if (x - px) ^ 2 + (y - py) ^ 2 < 14 * 14 then
-				engine.map_unpin(m.id)
-				return "unpinned", m.id
+				edit_open(m, false)
+				return "editing", m.id
 			end
 		end
 	end
 	local wx, wz = engine.map_to_world(px, py)
-	return "pinned", engine.map_pin(wx, wz)
+	local id = engine.map_pin(wx, wz)
+	for _, m in ipairs(engine.map_marks()) do
+		if m.id == id then edit_open(m, true) end
+	end
+	return "pinned", id
 end
 
 function map.down(event)
 	local b = tonumber(event.parameters["button"]) or 0
-	if b == 0 then dragging = true end
+	if b == 0 then
+		map.edit_save()        -- a click off the box keeps what was typed
+		dragging = true
+	end
+	if b == 2 and open and engine.map().ready then
+		local x = tonumber(event.parameters["mouse_x"]) or mouse_x
+		local y = tonumber(event.parameters["mouse_y"]) or mouse_y
+		if x and y then ping.set(engine.map_to_world(x, y)) end
+	end
 	if b == 1 and open and engine.map().ready then
 		local x = tonumber(event.parameters["mouse_x"]) or mouse_x
 		local y = tonumber(event.parameters["mouse_y"]) or mouse_y
@@ -445,7 +588,8 @@ function map.update(show_mini)
 	end
 	if follow then cx, cz = m.x, m.z end
 	show(m)
-	update_full_marks(engine.map_marks())
+	update_full_marks(shown_marks())
+	place_editor(m)
 	local here = "You: " .. esc(from_spawn(m, m.x, m.z))
 	if mouse_x then
 		local wx, wz = engine.map_to_world(mouse_x, mouse_y)

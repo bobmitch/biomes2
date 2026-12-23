@@ -138,6 +138,20 @@ select selectbox option { padding: 4dp 8dp; }
 select selectbox option:hover { background-color: #ffffff2a; }
 select selectbox option:checked { font-weight: bold; }
 
+input.text {
+	display: inline-block;
+	width: 200dp;
+	height: 24dp;
+	padding: 3dp 6dp;
+	font-size: 16dp;
+	color: #ffffff;
+	background-color: #ffffff14;
+	border: 1dp #ffffff40;
+	border-radius: 3dp;
+	nav: auto;
+}
+input.text:focus { border-color: #9fc3ff; }
+
 /* ---- Scrollbars ---- */
 
 scrollbarvertical { width: 8dp; margin-left: 4dp; }

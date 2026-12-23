@@ -709,23 +709,52 @@ bool Survival::save(const char* path, std::string& error) const {
     return true;
 }
 
+namespace {
+// A mark's words as its save line can hold them: one line, "-" for none, and
+// at most kMarkLabelBytes, cut between characters (UTF-8), never inside one.
+constexpr size_t kMarkLabelBytes = 160;
+std::string mark_label(const std::string& label) {
+    std::string out;
+    for (char c : label) out += (c == '\n' || c == '\r') ? ' ' : c;
+    if (out.size() > kMarkLabelBytes) {
+        size_t n = kMarkLabelBytes;
+        while (n > 0 && (static_cast<unsigned char>(out[n]) & 0xC0) == 0x80) --n;
+        out.resize(n);
+    }
+    if (out.find_first_not_of(' ') == std::string::npos) out = "-";
+    return out;
+}
+// The kind is one word in the save.
+std::string mark_kind(const std::string& kind) {
+    std::string out;
+    for (char c : kind) out += (c == ' ' || c == '\t' || c == '\n' || c == '\r') ? '_' : c;
+    return out.empty() ? "mark" : out;
+}
+}  // namespace
+
 uint32_t Survival::add_mark(uint32_t world, const float pos[3], const std::string& label, const std::string& kind,
                             MarkBy by, uint32_t site) {
     MapMark m;
     m.world = world;
     m.id = next_mark_++;
     for (int k = 0; k < 3; ++k) m.pos[k] = pos[k];
-    // One line in the save: a newline in a label would end the record.
-    for (char c : label) m.label += (c == '\n' || c == '\r') ? ' ' : c;
-    if (m.label.empty()) m.label = "-";
-    // The kind is one word in the save.
-    m.kind.clear();
-    for (char c : kind) m.kind += (c == ' ' || c == '\t' || c == '\n' || c == '\r') ? '_' : c;
-    if (m.kind.empty()) m.kind = "mark";
+    m.label = mark_label(label);
+    m.kind = mark_kind(kind);
     m.by = by;
     m.site = site;
     marks_.push_back(m);
     return m.id;
+}
+
+bool Survival::edit_player_mark(uint32_t world, uint32_t id, const std::string& label, const std::string& kind) {
+    for (MapMark& m : marks_)
+        if (m.world == world && m.id == id) {
+            if (m.by != MarkBy::Player) return false;
+            m.label = mark_label(label);
+            m.kind = mark_kind(kind);
+            return true;
+        }
+    return false;
 }
 
 bool Survival::remove_player_mark(uint32_t world, uint32_t id) {
@@ -811,7 +840,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     if (legacy_clock) *legacy_clock = -1.0;
     FILE* f = std::fopen(path, "r");
     if (!f) { error = std::string("no ") + path; return false; }
-    char line[256];
+    char line[1024];   // a map mark's label is the player's own words
     if (!std::fgets(line, sizeof line, f) || std::strncmp(line, "player 1", 8) != 0) {
         std::fclose(f);
         error = std::string(path) + " is not a player save";

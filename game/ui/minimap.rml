@@ -28,8 +28,10 @@
 		}
 		/* Marks inside the minimap's frame; one outside it is a PIP on the
 		   edge, turned to point at it (map.lua). */
-		.mm-mk { position: absolute; width: 16dp; height: 16dp; }
+		.mm-mk { position: absolute; width: 16dp; height: 16dp; margin: -8dp 0 0 -8dp; }
 		.mm-mk img { position: absolute; left: 0; top: 0; width: 16dp; height: 16dp; }
+		@keyframes ping { from { transform: scale(0.8); } to { transform: scale(1.3); } }
+		.ping { z-index: 1; animation: 0.5s sine-in-out infinite alternate ping; }
 		#mm-n {
 			position: absolute;
 			right: 18dp;

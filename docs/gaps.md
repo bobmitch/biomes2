@@ -3079,10 +3079,10 @@ CLAUDE.md's "Saves and progression" has what was built. What it leaves:
   crater floods (water is every bit of air under sea level) into a pool in
   front of the passage's mouth. And the offering's recipe is temporary,
   wood and strawberries, until something provides horn, hoof and honey.
-- **A map pin cannot be renamed or given another kind** (ADR-016 phase 4).
-  Right click places "Pin n"; typing a label needs the UI to take the
-  keyboard, which it only does while the game is paused, and the map does
-  not pause. `discover_m` is one number for every site kind.
+- **`discover_m` is one number for every site kind** (ADR-016 phase 4).
+- **A map ping is the player's alone and stands on the GENERATED ground**
+  (2026-12-23): over a deep pit or a tall building its icon is at the old
+  surface. There is no one to share it with until there is networking.
 - **One player.** Every verb takes a player id and `players_within` answers
   rather than assumes, but the engine has one, id 1, and a character name
   given on the command line.

@@ -67,19 +67,6 @@
 		.pick .acts { display: block; margin-top: 3dp; }
 		.pick button.small { font-size: 13dp; padding: 2dp 8dp; }
 		.pick button.danger { color: #ffb0a0; }
-		input.text {
-			display: inline-block;
-			width: 200dp;
-			height: 24dp;
-			padding: 3dp 6dp;
-			font-size: 16dp;
-			color: #ffffff;
-			background-color: #ffffff14;
-			border: 1dp #ffffff40;
-			border-radius: 3dp;
-			nav: auto;
-		}
-		input.text:focus { border-color: #9fc3ff; }
 		input.text.seed { width: 130dp; }
 		.newrow { display: block; margin-top: 8dp; }
 		.newrow .label { display: block; font-size: 13dp; color: #8f9aaa; margin-bottom: 2dp; }

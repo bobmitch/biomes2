@@ -32,6 +32,11 @@ struct MapTuning {
         std::vector<engine::player::IconShape> shapes;
     };
     std::vector<Icon> icons;
+    // The icons a player's own marker may take, in the order offered, the
+    // first a new marker's; and how long a ping lasts in the play view.
+    struct PinKind { std::string kind, name; };
+    std::vector<PinKind> pin_kinds = {{"pin", "Pin"}};
+    float ping_s = 15.0f;
     const Icon* icon(const std::string& kind) const {
         for (const Icon& i : icons)
             if (i.kind == kind) return &i;
@@ -77,6 +82,21 @@ inline bool load_map_tuning(const char* path, MapTuning& t, std::string& error) 
                 out.icons.push_back(icon);
             }
         }
+        if (root.has("pin_kinds")) {
+            out.pin_kinds.clear();
+            for (const jsonlite::Value& v : root.array("pin_kinds")) {
+                MapTuning::PinKind p;
+                p.kind = v.string("kind");
+                p.name = v.string("name");
+                bool drawn = false;   // icon() would quietly fall back to "mark"
+                for (const MapTuning::Icon& i : out.icons) drawn = drawn || i.kind == p.kind;
+                if (!drawn) throw std::runtime_error("pin_kinds: no icon named " + p.kind);
+                out.pin_kinds.push_back(p);
+            }
+            if (out.pin_kinds.empty()) throw std::runtime_error("pin_kinds is empty");
+        }
+        if (root.has("ping_s")) out.ping_s = float(root.number("ping_s"));
+        if (out.ping_s <= 0.0f) throw std::runtime_error("ping_s must be positive");
         if (out.discover_m <= 0.0f) throw std::runtime_error("discover_m must be positive");
         if (out.minimap_span < 0 || out.minimap_span >= int(out.minimap_spans_m.size()))
             throw std::runtime_error("minimap_span must index minimap_spans_m");

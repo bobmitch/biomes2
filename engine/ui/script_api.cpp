@@ -506,6 +506,7 @@ int l_map(lua_State* L) {
     }
     lua_setfield(L, -2, "spans");
     lua_pushinteger(L, m.span + 1);   lua_setfield(L, -2, "span");
+    lua_pushnumber(L, m.ping_s);      lua_setfield(L, -2, "ping_s");
     return 1;
 }
 
@@ -726,6 +727,39 @@ int l_map_unpin(lua_State* L) {
     return 1;
 }
 
+int l_map_edit(lua_State* L) {
+    Host* h = host_of(L);
+    const uint32_t id = uint32_t(luaL_checkinteger(L, 1));
+    const std::string label = luaL_checkstring(L, 2), kind = luaL_checkstring(L, 3);
+    lua_pushboolean(L, h && h->map_edit && h->map_edit(id, label, kind));
+    return 1;
+}
+
+int l_map_pin_kinds(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->map_pin_kinds) return 1;
+    const std::vector<MapPinKindView> v = h->map_pin_kinds();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_createtable(L, 0, 2);
+        set_str(L, "kind", v[i].kind);
+        set_str(L, "name", v[i].name);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+int l_view_point(lua_State* L) {
+    Host* h = host_of(L);
+    const float x = float(luaL_checknumber(L, 1)), z = float(luaL_checknumber(L, 2));
+    const ViewPoint p = h && h->view_point ? h->view_point(x, z) : ViewPoint();
+    lua_pushnumber(L, p.sx);
+    lua_pushnumber(L, p.sy);
+    lua_pushboolean(L, p.on);
+    lua_pushnumber(L, p.dist);
+    return 4;
+}
+
 int l_saves(lua_State* L) {
     Host* h = host_of(L);
     lua_newtable(L);
@@ -860,6 +894,9 @@ void open_engine_module(lua_State* L, Host* host) {
         {"profile", l_profile},
         {"map_pin", l_map_pin},
         {"map_unpin", l_map_unpin},
+        {"map_edit", l_map_edit},
+        {"map_pin_kinds", l_map_pin_kinds},
+        {"view_point", l_view_point},
         {"saves", l_saves},
         {"play", l_play},
         {"delete_save", l_delete_save},

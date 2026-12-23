@@ -172,6 +172,12 @@ void Ui::shutdown() {
 
 bool Ui::modal() const { return host_ && host_->paused && host_->paused(); }
 
+bool Ui::typing() const {
+    Rml::Element* e = context_ ? context_->GetFocusElement() : nullptr;
+    return e && e->GetTagName() == "input" && e->GetAttribute<Rml::String>("type", "text") == "text" &&
+           e->IsVisible(true);
+}
+
 bool Ui::call_on_key(const char* name) {
     if (!impl_ || !impl_->L) return false;
     lua_pushstring(impl_->L, name);
@@ -184,8 +190,10 @@ bool Ui::call_on_key(const char* name) {
 bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captured) {
     if (!context_) return false;
 
-    // The keys the script owns, whatever else is going on.
-    if (msg == WM_KEYDOWN) {
+    // The keys the script owns, whatever else is going on -- unless they are
+    // letters and digits being typed.
+    const bool text = typing();
+    if (msg == WM_KEYDOWN && (!text || wp == VK_ESCAPE)) {
         // Tab, J, M and 1-8 too: the inventory, the journal, the map and the
         // hotbar are the script's.
         static const char* kDigits[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
@@ -221,7 +229,7 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
 
     const bool paused = modal();
     if (is_key) {
-        if (!paused) return false;
+        if (!paused && !text) return false;
         RmlWin32::WindowProcedure(context_, impl_->ime, hwnd, msg, wp, lp);
         return true;   // nothing reaches the game behind a menu
     }

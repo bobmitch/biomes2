@@ -18,7 +18,94 @@
   "minimap_span": 1,
   "_note_marks": "Marks (phase 4). discover_m is how near a site the player must come for on_site_discovered (raised once per character per site; progression.lua decides whether it pins). icons are a mark's picture by its KIND, in the items' shape language (unit square, y down; e ellipse [cx, cy, rx, ry], r rect [x0, y0, x1, y1], p polygon x, y pairs, c #rrggbb[aa]); a kind with no row draws as mark. pip is the arrow on the minimap's edge pointing at a mark outside it. The sailing gauge's (ADR-023): wind is its arrow, drawn pointing right (+x); bow the notch at its top; vessel_* a vessel's plan, bow up, filling the square (a pieces.json vessel names hers as gauge_icon; the gauge gives it her proportions); vessel_sail the yard over it, turned as it is braced.",
   "discover_m": 100.0,
+  "_note_pins": "pin_kinds are the icons a player's own marker may take, in the order the map's editor offers them, the first a new marker's; each kind needs its row in icons, and is what the character's save holds, so rename the name and never the kind. ping_s is how long a ping (middle click on the map) shows in the play view and on the minimap, counted only while the play view shows; ping and ping_pip are its icons.",
+  "pin_kinds": [
+    {"kind": "pin", "name": "Pin"},
+    {"kind": "home", "name": "Home"},
+    {"kind": "food", "name": "Food"},
+    {"kind": "question", "name": "Question"},
+    {"kind": "cave", "name": "Cave"},
+    {"kind": "poi", "name": "Point of interest"},
+    {"kind": "mine", "name": "Ore"},
+    {"kind": "danger", "name": "Danger"},
+    {"kind": "camp", "name": "Camp"},
+    {"kind": "boat", "name": "Boat"}
+  ],
+  "ping_s": 15.0,
   "icons": {
+    "home": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"r": [0.29, 0.48, 0.71, 0.76], "c": "#e8eef6"},
+      {"p": [0.16, 0.52, 0.5, 0.2, 0.84, 0.52], "c": "#4f9be0"},
+      {"r": [0.44, 0.57, 0.56, 0.76], "c": "#2a4a70"}
+    ],
+    "food": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"e": [0.41, 0.57, 0.17, 0.21], "c": "#e0483c"},
+      {"e": [0.59, 0.57, 0.17, 0.21], "c": "#e0483c"},
+      {"r": [0.48, 0.22, 0.53, 0.42], "c": "#a87a48"},
+      {"e": [0.62, 0.29, 0.1, 0.055], "c": "#7cc850"},
+      {"e": [0.36, 0.5, 0.045, 0.07], "c": "#ffb0a4"}
+    ],
+    "question": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"e": [0.5, 0.38, 0.21, 0.21], "c": "#ffd84a"},
+      {"e": [0.5, 0.38, 0.1, 0.1], "c": "#101418"},
+      {"r": [0.27, 0.38, 0.44, 0.62], "c": "#101418"},
+      {"r": [0.445, 0.48, 0.555, 0.67], "c": "#ffd84a"},
+      {"e": [0.5, 0.79, 0.068, 0.068], "c": "#ffd84a"}
+    ],
+    "cave": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"p": [0.12, 0.74, 0.24, 0.42, 0.42, 0.24, 0.6, 0.22, 0.78, 0.42, 0.88, 0.74], "c": "#a8a094"},
+      {"e": [0.5, 0.56, 0.16, 0.18], "c": "#101418"},
+      {"r": [0.34, 0.56, 0.66, 0.74], "c": "#101418"}
+    ],
+    "poi": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"p": [0.5, 0.14, 0.594, 0.391, 0.861, 0.403, 0.652, 0.569, 0.723, 0.827, 0.5, 0.68, 0.277, 0.827, 0.348, 0.569, 0.139, 0.403, 0.406, 0.391], "c": "#ffc83c"}
+    ],
+    "mine": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"p": [0.24, 0.74, 0.6, 0.34, 0.67, 0.4, 0.31, 0.8], "c": "#b07a42"},
+      {"p": [0.3, 0.26, 0.46, 0.2, 0.62, 0.26, 0.74, 0.38, 0.8, 0.54, 0.76, 0.7, 0.7, 0.54, 0.62, 0.44, 0.54, 0.36, 0.44, 0.3], "c": "#cfd8e0"}
+    ],
+    "danger": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"e": [0.5, 0.43, 0.27, 0.24], "c": "#f4ecd8"},
+      {"r": [0.37, 0.58, 0.63, 0.77], "c": "#f4ecd8"},
+      {"e": [0.4, 0.45, 0.075, 0.08], "c": "#101418"},
+      {"e": [0.6, 0.45, 0.075, 0.08], "c": "#101418"},
+      {"p": [0.5, 0.53, 0.545, 0.61, 0.455, 0.61], "c": "#101418"},
+      {"r": [0.445, 0.67, 0.465, 0.77], "c": "#101418"},
+      {"r": [0.535, 0.67, 0.555, 0.77], "c": "#101418"}
+    ],
+    "camp": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"p": [0.2, 0.72, 0.26, 0.66, 0.8, 0.78, 0.76, 0.85], "c": "#96683a"},
+      {"p": [0.8, 0.72, 0.74, 0.66, 0.2, 0.78, 0.24, 0.85], "c": "#7a5430"},
+      {"p": [0.5, 0.14, 0.62, 0.32, 0.69, 0.5, 0.65, 0.64, 0.5, 0.72, 0.35, 0.64, 0.31, 0.5, 0.4, 0.38], "c": "#ff7a2a"},
+      {"p": [0.5, 0.38, 0.58, 0.52, 0.56, 0.63, 0.5, 0.68, 0.44, 0.63, 0.42, 0.52], "c": "#ffe070"}
+    ],
+    "boat": [
+      {"e": [0.5, 0.5, 0.46, 0.46], "c": "#101418e0"},
+      {"e": [0.5, 0.58, 0.3, 0.26], "c": "#8fd0f0"},
+      {"e": [0.5, 0.5, 0.27, 0.24], "c": "#101418"},
+      {"r": [0.46, 0.3, 0.54, 0.82], "c": "#8fd0f0"},
+      {"r": [0.34, 0.36, 0.66, 0.43], "c": "#8fd0f0"},
+      {"e": [0.5, 0.24, 0.09, 0.09], "c": "#8fd0f0"},
+      {"e": [0.5, 0.24, 0.045, 0.045], "c": "#101418"}
+    ],
+    "ping": [
+      {"e": [0.5, 0.5, 0.48, 0.48], "c": "#101418e0"},
+      {"e": [0.5, 0.5, 0.41, 0.41], "c": "#4fe8ff"},
+      {"e": [0.5, 0.5, 0.29, 0.29], "c": "#101418"},
+      {"e": [0.5, 0.5, 0.16, 0.16], "c": "#ffffff"}
+    ],
+    "ping_pip": [
+      {"p": [0.98, 0.5, 0.1, 0.08, 0.32, 0.5, 0.1, 0.92], "c": "#101418e0"},
+      {"p": [0.88, 0.5, 0.2, 0.18, 0.4, 0.5, 0.2, 0.82], "c": "#4fe8ff"}
+    ],
     "mark": [
       {
         "e": [

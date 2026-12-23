@@ -348,6 +348,17 @@ headless as far as it can be:
    site kind. ADR-015
    phase 6 starts after this one.
 
+5. **Named markers and the ping** (2026-12-23, asked for after play).
+   **BUILT**, not yet played. Right click puts a marker down and opens a box
+   beside it -- a name and one of ten icons (`map.json`'s `pin_kinds`) -- and
+   right click on one of the player's own opens it again, where Delete is.
+   What phase 4 lacked was the keyboard: a focused TEXT FIELD now takes every
+   key whether or not the game is paused (`Ui::typing`). MIDDLE CLICK pings:
+   one place, never saved, shown for `ping_s` (15 s, counted only while the
+   play view shows) as an icon at the place with its distance, an arrow at the
+   screen's edge while it is off it, and an icon or a pip on the minimap.
+   `--map-test` F drives all of it by window messages.
+
 ## What this does NOT do
 
 - **No cartography table**: sharing a map between players (Valheim's) waits

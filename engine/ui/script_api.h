@@ -80,10 +80,20 @@
 //                    view last shown, or the minimap's
 //   engine.map_marks() -> { {id, x, z, label, kind, mine, site}, ... }  this
 //                    character's marks in this world; `mine` is a player's pin
-//   engine.map_pin(x, z) -> id    a player's pin there
+//   engine.map_pin(x, z) -> id    a player's pin there: the first of the pin
+//                    kinds, unnamed
+//   engine.map_edit(id, label, kind) -> bool   renames it and sets its icon;
+//                    false if it is not the player's, or no such pin kind
+//   engine.map_pin_kinds() -> { {kind, name}, ... }   the icons offered
 //   engine.map_unpin(id) -> bool  false if it is not the player's to remove
 //   The icon for a mark kind is the image "icon:map.<kind>" (map.json).
 //   engine.map_to_world(px, py) -> x, z
+//
+//   engine.view_point(x, z) -> sx, sy, on, dist   where the ground there
+//                    stands in the PLAY view: a fraction of the view (y
+//                    down), whether that is on screen, metres from the
+//                    player. Off screen, sx and sy lie outside 0..1 on the
+//                    side to turn to, behind the camera included
 //
 // Creatures (ADR-017 decision 3): every live creature within 40 m whose
 // head is on screen and in clear view, nearest first, for the nameplates.
@@ -264,6 +274,14 @@ struct MapMarkView {
     bool mine = false;
 };
 
+struct MapPinKindView { std::string kind, name; };
+
+// A place in the play view (engine.view_point above).
+struct ViewPoint {
+    float sx = 0.5f, sy = 0.5f, dist = 0.0f;
+    bool on = false;
+};
+
 // A raft being piloted (ADR-023), for the wind panel by the minimap. The
 // directions are WORLD x and z (the minimap is north-up, east right, so a
 // direction (x, z) is drawn at atan2(z, x) on screen). `point` is the point
@@ -335,6 +353,7 @@ struct MapInfo {
     float spawn_x = 0.0f, spawn_z = 0.0f;
     std::vector<float> spans;   // the minimap's zoom steps, metres across (map.json)
     int span = 0;               // the one it starts at
+    float ping_s = 15.0f;       // a ping's time in the play view (map.json)
 };
 
 // The main menu's view of build/saves/ and of this session.
@@ -408,6 +427,9 @@ struct Host {
     std::function<std::vector<MapMarkView>()> map_marks;
     std::function<uint32_t(float x, float z)> map_pin;
     std::function<bool(uint32_t id)> map_unpin;
+    std::function<bool(uint32_t id, const std::string& label, const std::string& kind)> map_edit;
+    std::function<std::vector<MapPinKindView>()> map_pin_kinds;
+    std::function<ViewPoint(float x, float z)> view_point;
     std::function<void(float, float, float&, float&)> map_to_world;
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
