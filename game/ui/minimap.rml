@@ -39,39 +39,42 @@
 			color: #ffffffc0;
 			text-align: center;
 		}
-		/* THE SAILING GAUGE (ADR-023), shown only while piloting a raft
-		   (map.lua): BOAT-RELATIVE, the bow always up. The ring is the
-		   raft's own POLAR -- each segment lit by how fast she would go
-		   with the wind from that side, dark where the sail cannot draw --
-		   and the pointer on it is where the wind comes from. */
+		/* THE SAILING GAUGE (ADR-023), shown only while piloting a vessel
+		   (map.lua, which says how to read it): the bow always up, and a
+		   DIAL that turns with the wind, each point of its ring a heading
+		   she could steer, lit by how fast it would be. */
 		#wind {
 			position: absolute;
 			right: 18dp;
 			top: 278dp;
 			width: 200dp;
-			height: 236dp;
+			height: 252dp;
 			background-color: #10141ab8;
 			border-radius: 3dp;
 			display: none;
 		}
-		#wg { position: absolute; left: 30dp; top: 22dp; width: 140dp; height: 140dp; }
-		.seg { position: absolute; width: 12dp; height: 7dp; border-radius: 2dp; }
-		#wg-boat { position: absolute; left: 52dp; top: 36dp; width: 36dp; height: 50dp; }
-		#wg-speed {
-			position: absolute; left: 30dp; top: 88dp; width: 80dp;
-			font-size: 12dp; color: #ffffffe0; text-align: center;
+		#wind-name { position: absolute; left: 8dp; top: 5dp; width: 110dp; font-size: 13dp; color: #ffffffc0; }
+		#wind-speed {
+			position: absolute; right: 8dp; top: 4dp; width: 80dp;
+			font-size: 15dp; font-weight: bold; color: #ffffff; text-align: right;
 		}
-		#wg-ptr { position: absolute; width: 26dp; height: 26dp; }
-		#wg-ptr img { position: absolute; left: 0; top: 0; width: 26dp; height: 26dp; }
+		/* Her hull's health, a line under her name. */
+		#wind-hullbox { position: absolute; left: 8dp; top: 23dp; width: 184dp; height: 2dp; background-color: #ffffff20; }
+		#wind-hull { height: 2dp; width: 100%; background-color: #d86a5a; }
+		#wg { position: absolute; left: 30dp; top: 40dp; width: 140dp; height: 140dp; }
+		#wg-dial { position: absolute; left: 0; top: 0; width: 140dp; height: 140dp; }
+		.seg { position: absolute; width: 6dp; border-radius: 1dp; }
+		/* In the dial, at the wind's eye, blowing in. */
+		#wg-ptr { position: absolute; left: 59dp; top: -10dp; width: 22dp; height: 22dp; transform: rotate(90deg); }
 		#wg-n {
 			position: absolute; width: 12dp; height: 12dp;
-			font-size: 10dp; color: #ffffff90; text-align: center;
+			font-size: 10dp; line-height: 12dp; color: #ffffffb0; text-align: center;
 		}
 		#wind-txt {
-			position: absolute; left: 8dp; top: 170dp; width: 184dp;
+			position: absolute; left: 4dp; top: 187dp; width: 192dp;
 			font-size: 11dp; line-height: 13dp; color: #ffffffe0; text-align: center;
 		}
-		#wl { position: absolute; left: 7dp; top: 213dp; width: 186dp; height: 16dp; }
+		#wl { position: absolute; left: 7dp; top: 231dp; width: 186dp; height: 16dp; }
 		.wl {
 			position: absolute; top: 0; width: 29dp; height: 14dp;
 			font-size: 9dp; line-height: 14dp; text-align: center;
@@ -84,6 +87,9 @@
 	<div id="mm"></div>
 	<div id="mm-n">north up &#183; numpad + / -</div>
 	<div id="wind">
+		<div id="wind-name"></div>
+		<div id="wind-speed"></div>
+		<div id="wind-hullbox"><div id="wind-hull"></div></div>
 		<div id="wg"></div>
 		<div id="wind-txt"></div>
 		<div id="wl"></div>

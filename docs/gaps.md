@@ -3659,9 +3659,11 @@ What it leaves open:
   field: a thin spit of rock between them is missed.
 - **The map does not mark a raft**, so one left on a far shore can be
   lost.
-- **The sailing gauge has been judged in stills** (`--shot ... --put raft
-  ... --raft-board --ui "map.update(true)"`), not in play. Its polar leaves
-  out the turn and the waves.
+- **The sailing gauge's turning dial (2026-12-22) has been judged in stills**
+  (`--shot ... --put raft ... --raft-board --ui "map.update(true)"`), not in
+  play. Its ring leaves out the turn and the waves.
+- **A sail in light air hangs nearly slack while it drives a ship at 5.8 m/s**:
+  the speeds are designed and the cloth fills by the wind there is.
 
 ## Placed rocks and terrain inside a room are lit as open ground
 

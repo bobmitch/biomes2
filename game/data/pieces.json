@@ -602,6 +602,7 @@
       },
       "vessel": {
         "_note": "Speeds in m/s, forces in newtons. THE SPEEDS ARE DESIGNED, NOT SOLVED (raft.cpp sail_target; piece_table.h VesselDef has every key): full sail on her best point of sail makes sail_min_speed in the lightest air the weather blows and sail_max_speed in a full gale, rising as the wind's share of the weather's range to the power wind_curve; off the best point it is scaled by the point of sail (nothing within no_go_deg of the true wind, sail_floor of the best at the no-go zone's edge, the best at best_deg, run_share of the way up from the floor dead before the wind), and a sail level by share_floor + (1 - share_floor) x its share. The oars make paddle_speed ahead and paddle_back_speed astern. So for this raft: oars 1.5 m/s; full sail on a broad reach 2.0 in the lightest air, 2.5 in 6 m/s, 3.0 in a gale; half sail about 2.0 in 6 m/s; at the no-go zone's edge full sail still beats the oars (the loader checks sail_min_speed x sail_floor >= paddle_speed). THE FORCES SAY ONLY HOW SHE GETS THERE: the sail and the oars push with her own resistance at the speed they make (drag_fwd v|v| + drag_lin v + wave_drag past hull_fr sqrt(g L)), so mass and drag set how fast she gathers way and how long she carries it. PILOTED SHE GOES WHERE SHE POINTS (the logs are a keel); windage (when the sail is not driving her) drifts her in the no-go zone and slows the oars into a gale. The sail as a WING (brace_deg, lift_max, stall_deg, drag_min, drag_flat, brace_tau, fill_wind) now only braces the yard and fills the cloth to the apparent wind, as a crew would trim it. An empty raft holds its place: no wind moves it, and a shove (push_n, easing off at push_speed) glides it a few metres over moored_tau_s. Aground it rubs: ground_friction x g x the share of its hull points aground.",
+        "gauge_icon": "vessel_raft",
         "mass_kg": 1000,
         "draft_m": 0.16,
         "seat": [0.0, 0.2, -0.95],
@@ -678,6 +679,7 @@
       },
       "vessel": {
         "_note": "The raft's speed map at a ship's numbers (the raft's _note says what each key is). Oars 3.0 m/s ahead, 1.5 astern; full sail on her best point (a broad reach, 115 degrees off the wind) 5.0 m/s in the lightest air, 6.7 in 6 m/s, 7.8 in 12, 9.0 in a full gale; 65% of that at the no-go zone's edge (50 degrees), which still beats the oars; half sail 80% of full. Her drag sets her FEEL, not her speed: about 3 s to settle on a new speed under sail and 7 s at the oars, about 7 s to carry her way from 6 m/s down to 3. wave_drag 0: a hull speed would only make her stiff now the map caps her. Heave and tilt are slower springs than the raft's -- ten metres of hull averages the short waves out -- and the tilt is clamped at 16 degrees. A displacement hull of ten metres would not make 9 m/s (about 17 knots): these are gameplay speeds, and her wake (wake_pressure) is set for them.",
+        "gauge_icon": "vessel_holkas",
         "mass_kg": 12000,
         "draft_m": 1.0,
         "seat": [-0.35, 0.55, -3.3],

@@ -375,3 +375,20 @@ where it would have taken 42. Leather030 (7.5 MB) and Rope001 (4.2 MB) are in
 `assets/textures/scans.json` with their sha256; `python -I
 tools/textures/fetch_scans.py` fetches them. Still: `build/raft_scans.bmp`,
 `raft_scans_near.bmp`.
+
+## The gauge turns with the wind (2026-12-22)
+
+Played: "it doesn't rotate, it seems slightly rotated off-center". Both were
+true. The ring was fixed to the hull by design (lit where the wind OUGHT to come
+from), and it was lopsided by a bug: the gauge asked `sail_target` for angles up
+to 350 degrees and only 0-180 was ever meant, so the port side faded out and the
+dead zone ran from 75 degrees to port to 45 to starboard. Folded now; the sailing
+itself never asked past 180.
+
+- **The dial turns; the bow stays up.** Each point of the ring is a heading she
+  could steer, so the question it answers is "which way should I turn".
+- **Per vessel**: `gauge_icon`, the hull's own proportions, her name and hull
+  health, and a ring stretched between her slowest and fastest heading.
+- **One wind.** The speed map drives by the true wind; the panel's words and the
+  yard went by the apparent one, which for a fast ship in light air is dead ahead
+  on every heading. All of it is the true wind while the sail is set.

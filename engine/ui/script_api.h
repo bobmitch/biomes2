@@ -268,7 +268,8 @@ struct MapMarkView {
 // irons"), `relation` with / across / against the wind, `tack` "port" or
 // "starboard" (the side the wind comes over), `turning` "going about" or
 // "gybing" for a few seconds after the wind crosses the bow or the stern,
-// else "". `drive` 0..1 is how well the sail takes the wind it has.
+// else "". `drive` 0..1 is how
+// well the sail takes the wind it has (best_share, whatever sail is set).
 struct RaftView {
     bool aboard = false;
     float wind_x = 1.0f, wind_z = 0.0f, wind_speed = 0.0f;   // where the air goes, m/s
@@ -281,13 +282,20 @@ struct RaftView {
     // THE GAUGE (boat-relative, bow up): where the wind comes FROM and where
     // north is, in degrees off the bow towards starboard (-180..180); the
     // dead zone's half width; and the POLAR -- the speed she would settle to
-    // with the wind from every 10 degrees off the bow (polar[1] is dead
-    // ahead, clockwise to starboard), at this wind and this sail, or at full
-    // sail when it is stowed (polar_full). polar_best is its fastest.
+    // steering every 5 degrees off the wind's eye (polar[1] is dead into it;
+    // the two sides are alike), at this wind and this sail, or at full sail
+    // when it is stowed (polar_full). polar_best is its fastest, polar_worst
+    // the slowest she still sails at. `best_share` 0..1 is what this heading
+    // is worth of the fastest one.
     float from_deg = 0.0f, north_deg = 0.0f, dead_deg = 45.0f;
     std::vector<float> polar;
-    float polar_best = 0.0f;
+    float polar_best = 0.0f, polar_worst = 0.0f, best_share = 0.0f;
     bool polar_full = false;
+    // The vessel herself: her name, her icon (map.json), her size, where her
+    // mast stands (a share of the length, ahead of the middle) and how far
+    // the yard is braced round (degrees, + the starboard end forward).
+    std::string name, icon;
+    float length = 0.0f, beam = 0.0f, mast = 0.0f, brace_deg = 0.0f;
 };
 
 struct DialogueView {
