@@ -3799,3 +3799,13 @@ threw nothing in 1 run of those 12.
   killed from 60 m (a clear bearing), W12's ragdolls (the levellest way), the
   raft's strait (one it can be launched from) and the diver (timed once the
   last stroke's way is off).
+
+## The cyclops (a placeholder, 2026-12-23; what is left)
+
+- **A stand-in throughout**: the mimic's mesh (two eyes) and script, first
+  guesses for its numbers, and no sound of its own: nothing is heard coming.
+- **It walks in the player's capsule** (physics and the navmesh have one body),
+  so its arms and head pass through trunks and branches, and it follows a
+  player through a doorway its drawn body could not fit.
+- **`--mimic-test` 5 is red at seed 0's v52 start**: one slope placement lies
+  past the mimic's sight range. Green on seed 1; it is the ground there.

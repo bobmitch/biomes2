@@ -22,8 +22,9 @@ namespace mobs {
 // How a creature gets about (ADR-007 decision 4). Only ground and
 // amphibious move in phase 4; the rest need 3D navigation.
 enum class Move { Ground, Amphibious, WaterSurface, WaterDeep, Air };
-// The navmesh it walks: small (r 0.3, h 0.8), human (r 0.4, h 1.8), large.
-enum class Size { Small, Human, Large };
+// Its body for blows and eyes: small (r 0.3, h 0.8), human (r 0.4, h 1.8),
+// large (r 0.6, h 2.4), giant (r 0.7, h 5.1: the player's body x 3).
+enum class Size { Small, Human, Large, Giant };
 
 struct CreatureKind {
     std::string id, name;
@@ -42,6 +43,11 @@ struct CreatureKind {
     float scale = 1.0f;
     float health = 40.0f;
     float walk_speed = 1.4f, run_speed = 5.0f;
+    // How fast its body moves against the clips' own time: idling, swinging,
+    // landing, and turning round. 0.5 is a giant's lumber. The GAIT is not in
+    // it: feet keep to the ground, so a big body's walk slows by its stride
+    // (3x the scale at 1.5x the speed is half the steps).
+    float tempo = 1.0f;
     // Perception (engine/mobs/perception.h).
     float hear_range_m = 20.0f, hear_threshold_db = 34.0f;
     float view_range_m = 50.0f, view_cone_deg = 45.0f, dark_gain = 1.0f;

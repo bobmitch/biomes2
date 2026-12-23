@@ -855,6 +855,9 @@ public:
     bool taa() const { return taa_on_; }
     void set_ao(bool on) { ao_on_ = on; }
     bool ao() const { return ao_on_; }
+    // How dark it is, as a power of the computed openness: 1 as computed.
+    void set_ao_strength(float k) { ao_strength_ = k < 0.0f ? 0.0f : (k > 4.0f ? 4.0f : k); }
+    float ao_strength() const { return ao_strength_; }
     void set_contact(bool on) { contact_on_ = on; }
     bool contact() const { return contact_on_; }
     void set_post_debug(float d) { post_debug_ = d; }
@@ -1608,6 +1611,7 @@ private:
     bool near_on_ = true;
     bool pom_on_ = true;
     float pom_depth_ = 0.75f;
+    float ao_strength_ = 2.0f;
     float scan_aniso_ = 4.0f;
     ComPtr<ID3D12PipelineState> mesh_top_pso_;
     void record_hfgi(const float vp[16]);

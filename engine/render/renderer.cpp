@@ -364,8 +364,10 @@ struct PostConstants {
     float dof_b[4];        // ... focus time constant (s); ignore nearer than (m); largest radius (half-res px); fixed focus (m, 0 auto)
     UINT  out_w, out_h;    // the WINDOW's size, for what follows the upscale (ADR-024 phase 2)
     float out_inv[2];
+    float ao_strength;     // the composite's power on the AO
+    float pad_ao[3];
 };
-static_assert(sizeof(PostConstants) == 656, "PostConstants must match post.hlsl");
+static_assert(sizeof(PostConstants) == 672, "PostConstants must match post.hlsl");
 
 // Matches cbuffer FogConstants in fog.hlsl.
 struct FogConstants {
@@ -5774,6 +5776,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
                (water_pending_ ? 128u : 0u) | (fsr_masks_now_ ? 256u : 0u);
     pc.frame = static_cast<UINT>(post_frame_);
     pc.ao_radius = 1.2f;
+    pc.ao_strength = ao_strength_;
     pc.contact_len = 0.5f;
     pc.debug = post_debug_;
     // Exposure (ADR-004 L1). The time since the last post pass drives the

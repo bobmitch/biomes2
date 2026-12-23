@@ -301,7 +301,7 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
             if (travelling) b.facing = false;
             float d = want_yaw - m.yaw;
             d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
-            const float step = tuning_.turn_rate * dt;
+            const float step = tuning_.turn_rate * table_->kinds[size_t(m.kind)].tempo * dt;
             m.yaw += d > step ? step : (d < -step ? -step : d);
         }
         m.state_t += dt;   // the behaviour's clock: time in its state

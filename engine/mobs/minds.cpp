@@ -33,6 +33,7 @@ float eye_height(Size s) {
     switch (s) {
         case Size::Small: return 0.7f;
         case Size::Large: return 2.2f;
+        case Size::Giant: return 4.6f;
         case Size::Human:
         default: return 1.6f;
     }
@@ -534,6 +535,14 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
         if (seeing || hearing) d.noticed = clock_;
         if (seeing) {
             for (int k = 0; k < 3; ++k) d.seen[k] = p.feet[k];
+            // How far they are TO ITS BLOW, which is what a script weighs
+            // against its reach. A giant's eyes are 3.4 m over their chest:
+            // measured from there it had to stand on them to be "in reach".
+            if (K.size == Size::Giant) {
+                const float gx = p.feet[0] - m.pos[0], gz = p.feet[2] - m.pos[2];
+                const float gy = p.feet[1] + 1.2f - (m.pos[1] + strike_height(K.size));
+                dist = std::sqrt(gx * gx + gy * gy + gz * gz);
+            }
             const float ev[4] = {p.feet[0], p.feet[1], p.feet[2], dist};
             call(m.kind, "on_see", m, 4, ev, kSee);
         } else if (d.seeing) {

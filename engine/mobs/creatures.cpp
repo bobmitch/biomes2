@@ -304,7 +304,7 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
                 if (dx * dx + dz * dz < keep * keep) { crowded = true; break; }
             }
             if (crowded) continue;
-            const float feet[3] = {x, y, zz}, head[3] = {x, y + 1.7f, zz};
+            const float feet[3] = {x, y, zz}, head[3] = {x, y + 1.7f * (std::max)(1.0f, table_->kinds[size_t(R.kind)].scale), zz};
             if (env.visible && env.visible(feet, head)) continue;
             Mob m;
             m.id = next_id_++;

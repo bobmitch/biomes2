@@ -7974,6 +7974,15 @@ behaviour scripts): every phase of the ADR.**
   blow, no part centre under the ground, all gone after; +0.09 ms of
   physics for three falling. Stills `build/ragdoll_falling.bmp`,
   `ragdoll_rest.bmp`.
+- **THE CYCLOPS** (2026-12-23) is a PLACEHOLDER in the forest: the mimic's
+  mesh and script at `scale` 3 and `tempo` 0.5. `tempo` is how fast a body's
+  clips play and how fast it turns; the GAIT is not in it (feet keep to the
+  ground), so its walk speed (1.55) is what makes it half the mimic's steps.
+  Size class `giant` (r 0.7, h 5.1, eyes 4.6 m) is where it is struck and sees
+  from; its own blow is struck from 1.2 m up (`strike_height`), and the `dist`
+  its script hears is from there too -- from its eyes, it had to stand on the
+  player to be in reach. Physics and the navmesh still walk it in the player's
+  capsule. `--wildlife-test` W16, `build/cyclops.bmp`.
 - **Then it BURSTS** (docs/adr-018 phase 3, 2026-12-12). 0.6 s after
   coming to rest its torso parts swell to 1.25x over 1.5 s with every part
   twitching (a 3 x 3 per part in `ragdoll_skin`; nothing physical moves),
@@ -8826,6 +8835,11 @@ blend); the exposure meter; then exposure, a light contrast-adaptive
 sharpen and AgX into the back buffer. Y / O / J toggle TAA, AO and contact
 shadows. A still renders 16 frames so TAA converges. Cost: ~0.3 ms a frame
 at ground level, 0.09 of it the effects.
+
+**AO has a strength** (Graphics, "Ambient occlusion strength", 0.25-4, 2 by
+default since 2026-12-23, saved; `--ao-strength <k>`): a power on the openness
+in the composite, 1 being as computed. It darkens the AMBIENT alone, so it
+shows in shade and corners and hardly at all in the sun.
 
 **The contact march must not find its own surface.** It started 2 cm
 along the light, so on any slope a low sun grazes it hugged the surface
