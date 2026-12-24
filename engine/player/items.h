@@ -123,6 +123,10 @@ struct ToolStats {
     float dig_chance = 0.0f;
     float dig_below_m = 1.0f;
     float dig_xp = 0.25f;
+    // COMMITTED (docs/adr-031): from the press until this long after the blow
+    // lands, the swing goes where it was aimed and the body is the swing's --
+    // no walking, turning, jumping or changing hands. Never past recover_s.
+    float free_s = 0.08f;
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the

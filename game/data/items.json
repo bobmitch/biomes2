@@ -7,7 +7,7 @@
     "sprint_drain": 10, "swim_drain": 6,
     "jump_cost": 10, "axe_cost": 8, "punch_cost": 4, "dig_cost": 5, "swing_buffer_s": 0.3,
     "_note_fist": "EMPTY HANDS SWING: a punch, a tool block of its own. It hits a creature and a sapling (each blow knocks a branch off, onto the ground); it fells no tree and breaks nothing built. Punch_Jab's fist lands about 0.22 s in.",
-    "fist": {"skill": "unarmed", "damage": 6, "reach_m": 1.9, "arc_deg": 60, "arc_v_deg": 45, "impact_s": 0.22, "recover_s": 0.30, "anim": "Punch_Jab", "anim_s": 0},
+    "fist": {"skill": "unarmed", "damage": 6, "reach_m": 1.9, "arc_deg": 60, "arc_v_deg": 45, "impact_s": 0.22, "recover_s": 0.30, "free_s": 0.12, "anim": "Punch_Jab", "anim_s": 0},
     "push_newtons": 400, "heave_newtons": 1300, "heave_ramp_s": 0.9, "heave_cost": 7,
     "bump_transfer": 1.0,
     "drown_damage": 5,
@@ -320,7 +320,7 @@
      ]},
     {"id": "club", "name": "Club", "kind": "tool", "use": "weapon", "held": {"haft": {"length_m": 0.6, "radius_m": 0.018, "taper": 1.1, "colour": "#7d5530"}, "head": {"kind": "knob", "at_m": 0.5, "length_m": 0.26, "width_m": 0.1, "material": "wood", "colour": "#6f4a2a"}},
      "description": "A heavy length of wood. It fights; it will not fell a tree.",
-     "tool": {"skill": "clubs", "use_skill": "one_handed", "damage": 18, "reach_m": 2.4, "arc_deg": 110, "arc_v_deg": 60, "impact_s": 0.42, "recover_s": 0.38,
+     "tool": {"skill": "clubs", "use_skill": "one_handed", "damage": 18, "reach_m": 2.4, "arc_deg": 110, "arc_v_deg": 60, "impact_s": 0.42, "recover_s": 0.38, "free_s": 0.26,
               "anim": "Sword_Attack", "anim_s": 0.78},
      "icon": [
        {"p": [0.445, 0.95, 0.555, 0.95, 0.655, 0.42, 0.705, 0.22, 0.615, 0.07, 0.385, 0.07, 0.295, 0.22, 0.345, 0.42], "c": "#6b4a2b"},
@@ -334,7 +334,7 @@
      "description": "A stone point lashed to a long haft, the grip bound in leather. Left click throws it; hold the right mouse button to aim and throw harder. The faster it hits, the more it hurts. Walk up to it to take it back. Middle click thrusts with it in hand.",
      "_note": "A THRUST: more reach and damage than the club, a much narrower wedge (arc_deg 40), so it must be aimed. THROWN (docs/adr-027) it flies point first and sticks: left click is the quick throw, middle click the thrust; damage is what it does at the hardest throw, in proportion to the speed it hits at.",
      "throw": {"speed_ms": [12, 32], "charge_s": 0.9, "loft_deg": 6, "flight": "point", "quick": 0.75, "recover_s": 0.5, "damage": 40, "damage_by_speed": true, "stamina": 8, "mass_kg": 1.6, "float_kg_m3": 700, "friction": 0.65, "bounce": 0.12, "auto_pickup": true, "use_skill": "thrown", "move": "spear_throw", "draw_s": 0.2, "release_s": 0.08},
-     "tool": {"skill": "spears", "use_skill": "one_handed", "damage": 24, "reach_m": 2.8, "arc_deg": 40, "arc_v_deg": 30, "impact_s": 0.30, "recover_s": 0.52,
+     "tool": {"skill": "spears", "use_skill": "one_handed", "damage": 24, "reach_m": 2.8, "arc_deg": 40, "arc_v_deg": 30, "impact_s": 0.30, "recover_s": 0.52, "free_s": 0.38,
               "move": "spear_thrust"},
      "icon": [
        {"p": [0.13, 0.91, 0.17, 0.95, 0.74, 0.38, 0.70, 0.34], "c": "#7a5634"},
@@ -346,7 +346,7 @@
     {"id": "hunting_knife", "name": "Hunting knife", "kind": "tool", "use": "weapon", "held": {"haft": {"length_m": 0.06, "butt_m": 0.05, "radius_m": 0.014, "taper": 1.05, "colour": "#6b4428"}, "head": {"kind": "blade", "at_m": 0.06, "length_m": 0.16, "width_m": 0.035, "thick_m": 0.006, "material": "horn", "colour": "#e3d6b4"}, "wraps": [{"at_m": 0.0, "length_m": 0.1, "colour": "#4e3624"}]},
      "description": "A goat horn ground to an edge and set in a wooden grip. Quick, short and light -- and deadly from behind: a creature that has not noticed you takes six times the blow.",
      "_note": "A STAB on the punch's own clip (Punch_Jab, landing at 0.22 s): little damage, short reach, a narrow wedge, and almost no recovery. sneak_mult multiplies a blow on a creature that has not seen, heard or been struck by the player for the last few seconds (Minds::unaware_s).",
-     "tool": {"skill": "knives", "use_skill": "one_handed", "damage": 10, "reach_m": 2.2, "arc_deg": 60, "arc_v_deg": 40, "impact_s": 0.22, "recover_s": 0.12,
+     "tool": {"skill": "knives", "use_skill": "one_handed", "damage": 10, "reach_m": 2.2, "arc_deg": 60, "arc_v_deg": 40, "impact_s": 0.22, "recover_s": 0.12, "free_s": 0.04,
               "sneak_mult": 6.0,
               "anim": "Punch_Jab", "anim_s": 0},
      "icon": [

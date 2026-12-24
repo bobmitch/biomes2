@@ -325,6 +325,13 @@ it leaves the hand 0.08 s later (`ThrowArm`, `throw_begin`). `--move-sheet <id>`
 with `tools/profile/move_strip.py` is how one is looked at; `--throw-test` A3 and
 H the guard.
 
+**ADR-031 (`docs/adr-031-committed-swings.md`, 2026-12-24) is COMMITTED SWINGS**,
+built, not yet played: a blow lands where the look was on the PRESS, and until
+`free_s` (items.json, a tool's own) after it the body is the swing's -- no walking,
+turning, jumping or changing hands (`swing_locked`, `commit_frame`; the aim is
+`Swing::aim`). Start a swing with `start_swing`, never `g_swing.begin` alone.
+`--commit-test` is the guard. No dodge, block or stagger yet.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.
@@ -1022,6 +1029,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--audio-test` (ADR-020: the event table's refusals, the mix READ BACK with no audio device -- panning, distance, cooldown, voice cap, buses, the pause duck -- an event's `db` reaching stealth, and every shipping file decoding; see "Sound"),
 `--bush-test` (the undergrowth: where it grows, and a bush broken through the window's own swing; see The undergrowth),
 `--move-sheet [id]` (ADR-030: a move's stills and numbers),
+`--commit-test` (ADR-031: a swing nobody can get out of),
 `--throw-test` (ADR-027: a torch thrown, landing where its arc said, its light, a blow, a save, the sea),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),

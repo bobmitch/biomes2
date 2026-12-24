@@ -1663,8 +1663,14 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 ## Moves (ADR-030; built 2026-12-24, what is left)
 
 - **The thrust has not been played since it was retuned** (0.30 s, a 1 m step).
-- **An attack is not committed**: the blow is aimed by the camera as it LANDS, and
-  walking, turning and jumping go on through it. There is no dodge, block or stagger.
+- **Committed swings (ADR-031) have not been played**, and there is no dodge, block
+  or stagger to go with them.
+- **`--fell` fails its shove check**, and did before ADR-030 (the same on 5df4465):
+  phase 4 finds the whole bole at 0 kg and never touches it, so phase 8 has nothing to
+  compare with. Not looked into.
+- **Creatures do not commit**: a mimic goes on turning to face the player through
+  its windup (its script calls `c:face` every tick it sees them), so stepping round
+  one is much harder than stepping out of its reach.
 - **Looking 40 degrees up or down, a thrown thing starts 0.2 to 0.4 m from the
   drawn hand** (0.1 m level): the throw starts from the head's line, the arm turns
   about the shoulders.

@@ -37,6 +37,11 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
         throw std::runtime_error(who + ": tool damage >= 0, reach_m > 0");
     if (out.impact_s < 0.0f || out.recover_s < 0.0f)
         throw std::runtime_error(who + ": tool impact_s and recover_s >= 0");
+    if (t.has("free_s")) {
+        out.free_s = float(t.number("free_s"));
+        if (out.free_s < 0.0f || out.free_s > out.recover_s)
+            throw std::runtime_error(who + ": tool free_s is 0 to recover_s");
+    } else if (out.free_s > out.recover_s) out.free_s = out.recover_s;
     if (t.has("dig")) {
         const jsonlite::Value& d = t.at("dig");
         out.dig_depth_m = float(d.number("depth_m"));
