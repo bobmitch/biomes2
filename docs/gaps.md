@@ -3864,9 +3864,11 @@ world under the player with no screen.
 
 ## Strand hair (ADR-029, built 2026-12-24; what is left) [Strand hair]
 
-- **Not played.** Every still was looked at and the motion was measured, but nobody
-  has watched it move in the window. Stiffness, wind and the styles are first
-  guesses, all in hair.json (F12) and the tuning panel's Hair group.
+- **A head filling the view is dear with close-up detail on High**: +9.9 ms at 4K
+  native, 8.2 of it `cs_raster` writing 60,000 strands at every pixel (Medium 4.5, Low
+  2.6). About 2 ms in play, and accepted. Not tried: a rectangle fitted to the hair
+  and not to its reach (the one drawn is several times the hair's own area), fewer
+  strands where they are wider than a pixel, strands behind the head left out.
 - **Additive glows in front of hair are painted over by it**: flames and sparks draw
   with the scene, hair after the composite. A torch held between the eye and the
   head loses its flame there. Smoke and rain draw after, and are right.
@@ -3874,8 +3876,15 @@ world under the player with no screen.
   leaves out); only a head inside or behind a cloud would show it.
 - **No volume force between strands**, so nothing but the shape constraint keeps
   hair from thinning to a sheet under a strong steady wind.
-- **Collision is the head's field and up to eight capsules**, set by hand per groom:
-  a raised arm or a hand goes through long hair, and a hat does not exist.
+- **What the hair lies on is the skin alone, so far**: garments go in through
+  `hair::add_surface` and `HairSystem::wear`, tested with a made-up jerkin, and
+  nothing in the game wears anything yet. A HAT also has to flatten the hair under
+  it, which being kept out of a surface does not do; and a cape moved by cloth
+  physics is not skinned to joints, so its points would have to come from there.
+- **Fingers are thinner than a cell** (1.4 cm) of the body's field and pass through
+  hair; palms, arms and shoulders do not. Nor is a held tool in it.
+- **A strand is kept out where it is, not carried round**: 0.1% of the drawn points
+  are still over 2 mm in while swimming, 0.02% standing.
 - **A re-grown groom's old buffers are kept until the engine closes** (tens of MB
   an F12 of hair.json).
 - **Several heads close up have not been timed.** Eight at most wear strands, the
@@ -3885,7 +3894,7 @@ world under the player with no screen.
 - **Stills with FSR at 67% have dark rims** round leaves and pollen against the sky.
   Found while testing this, and there without it: the same with HEAD's post.hlsl
   and no hair. Not looked into; not checked in the window.
-- **A few long strands on a shoulder still twitch**: 11 guides of 1,200 moved over a
+- **A few long strands on a shoulder still twitch**: 5 guides of 1,200 moved over a
   millimetre in half a second under a still head (76 before contact damped them).
 - **Blotches where thin hair lies on the temple, at 4K from 0.75 m**: probably the
   sun's shadow map, one texel to many pixels there. Not the layers' depth: a bit

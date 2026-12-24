@@ -82,7 +82,24 @@ points - 1 divisible by 4), 33 at most.
   lighter, and let the self shadow do it.
 - **Under 40,000 strands** on a whole head shows scalp in sun.
 - **Longer than the shoulders** needs `extent` 0.34 or more (the box the body is
-  measured in, half its side) and shoulder `colliders`.
+  measured in, half its side).
+
+## What it lies on
+
+- **The skull** has a field of its own, baked from its mesh when the groom is grown.
+- **Everything else is the body as it is drawn.** Some 34,000 points spread over the
+  skin are posed with it every frame, and make a distance field round the head from
+  which are nearest. Guides and drawn strands are both kept out of it, and it shades
+  the hair as the body does. Nothing to set, for any creature.
+- **Clothes and armour**, when there are any: `hair::add_surface(body, body, ...)`, then
+  `add_surface(body, garment, ...)` for each piece (a mesh skinned to joints of the
+  same names; skin it covers is dropped), `HairSystem::add_surface`, and
+  `wear(id, surface)`; -1 is bare skin again. 70 ms for a jerkin, once, at the change.
+- **`--hair-test body`** measures it against the mesh posed on the CPU. Share of drawn
+  points over 2 mm inside the body, with the capsules there were and now:
+  standing 3.5% to 0.02, walking 5.5 to 0.02, sprinting 16.6 to 0.01, swimming 26.7
+  to 0.1.
+- It costs 0.21 ms a head; heads under 60 pixels take turns, one frame in four.
 
 ## In water
 

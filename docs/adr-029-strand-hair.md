@@ -73,7 +73,9 @@ What each of them says went wrong is worth more than the table:
    neighbours' velocity (a grid), then a sweep root to tip of shape (global, fading
    to the tip), bend (the segment's rest direction carried down the strand's own
    frame), length (follow-the-leader with Mueller's velocity correction) and
-   collision with a baked head SDF and capsules for neck and shoulders.
+   collision with a baked head SDF and, for the rest, the body's own skin: points of
+   it posed each frame and flooded into a 64^3 field (`cs_body_*`). Hand-placed
+   capsules came first, and left a quarter of a swimmer's hair inside them.
 4. **One density volume, 64^3 round the groom, for everything that asks how much
    hair is in the way**: sun, local lights, sky. It improves on IJGC's bake exactly
    where that breaks: this hair is long enough to move, and a torch moves. In the

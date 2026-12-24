@@ -8469,13 +8469,19 @@ work in). No editor for now; a preset library for the player comes later.
   first two cascades and the lights' faces.
 - **A groom is numbers**: parts (hair, beard, moustache, ridge), each a `region` of
   skin by degrees round and metres up from `centre`, or a `band` along joints;
-  lengths, a parting, a comb, clumps, waves; capsules to lie on; a colour AS SEEN;
+  lengths, a parting, a comb, clumps, waves; a colour AS SEEN;
   stiffness as spring frequencies (rad/s: sag is g over its square). F12 re-grows it.
 - **The kit's sculpted hair is the fallback** (`sculpted_hair`: last in the body's
   indices): the option off, more than eight heads, or a shader that fails -- which
   is a line in startup.txt, not an engine that does not start. The scalp under
   strands takes their colour (the material word's bits 16-23, the tint record's
   `r1.w`).
+- **It lies on the body AS DRAWN** (`cs_body_*`, `hair::add_surface`): ~34,000 points of
+  the skin, posed each frame, jump-flooded into a 64^3 field of the way out (t63);
+  the skull keeps its own finer baked one. Guides and drawn strands are both kept
+  out. **Clothes join by `add_surface` and `HairSystem::wear`**: any mesh skinned to
+  the same joints. 0.21 ms a head. `--hair-test body` measures it against the posed
+  mesh: with capsules 27% of a swimmer's hair was in them, now 0.1.
 - **WET it is heavy** (`mass` in hair_sim.hlsl, 2.6x soaked): it sinks out of its
   style and flies less; the weight dries off before the look.
 - **Options**: Graphics "Strand hair", "Strand hair density" and "Strand hair close-up
@@ -8489,7 +8495,7 @@ work in). No editor for now; a preset library for the player comes later.
   length neighbours crossed, and long waves read as crimped fur.
 - **Trying a style**: `--hair-style <id>` puts any groom on the player, in the window
   or in `--hair-test look --hair-only day`.
-- **Cost at 4K**, that style: 0.4-0.5 ms in play, 4.1 with a head filling the view.
+- **Cost at 4K**, that style: 0.8 ms in play, 5.1 with a head filling the view.
 - **IN WATER it is carried** (`hair_under`, `h_flow`): the style lets go (it is hair
   hanging, and no gravity setting undoes that), slow eddies and the swimmer's own way
   move it, it spreads, and it stops clinging in strings, which is the AIR's doing.

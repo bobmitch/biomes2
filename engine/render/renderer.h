@@ -1910,6 +1910,7 @@ private:
     struct HairKey { std::string id; const CharacterModel* model; int groom; };
     std::vector<HairKey> hair_keys_;
     std::vector<uint32_t> hair_rgb_;
+    std::vector<int> hair_skin_;           // by groom: the surface it lies on (HairSystem::add_surface)
     std::string      hair_note_;
     std::string      hair_style_;
     std::string      player_hair() const;   // the id the player's pack wears, empty for none

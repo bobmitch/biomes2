@@ -1,6 +1,8 @@
 #include "engine/hair/groom.h"
 
 #include "engine/hair/hair_bsdf.h"
+
+#include <unordered_map>
 #include "worldgen/assign/json_lite.h"
 
 #include <algorithm>
@@ -93,7 +95,7 @@ V3 closest(V3 p, V3 a, V3 b, V3 c, float w[3]) {
 
 // The distance to `tris` over a box: exact within a band of the surface, then
 // swept outward from it (which is all a push-out or a march ever reads).
-void bake_sdf(const CharacterModel& m, const std::vector<uint32_t>& tris, const float centre[3], float half,
+void bake_sdf(const std::vector<CharacterVertex>& verts, const std::vector<uint32_t>& indices, const std::vector<uint32_t>& tris, const float centre[3], float half,
               float cell, Sdf& s) {
     const int n = int(std::ceil(2.0f * half / cell)) + 1;
     s.nx = s.ny = s.nz = n;
@@ -104,9 +106,9 @@ void bake_sdf(const CharacterModel& m, const std::vector<uint32_t>& tris, const 
     const int band = 4;
     parallel(n, [&](int z0, int z1) {
         for (uint32_t t : tris) {
-            const CharacterVertex& A = m.vertices[m.indices[t * 3]];
-            const CharacterVertex& B = m.vertices[m.indices[t * 3 + 1]];
-            const CharacterVertex& C = m.vertices[m.indices[t * 3 + 2]];
+            const CharacterVertex& A = verts[indices[t * 3]];
+            const CharacterVertex& B = verts[indices[t * 3 + 1]];
+            const CharacterVertex& C = verts[indices[t * 3 + 2]];
             int lo[3], hi[3];
             for (int k = 0; k < 3; ++k) {
                 const float a = (std::min)(A.pos[k], (std::min)(B.pos[k], C.pos[k]));
@@ -351,7 +353,7 @@ bool HairTable::load(const char* path, std::string& error) {
         for (const jsonlite::Value& v : root.array("grooms")) {
             GroomDef g;
             g.id = v.string("id");
-            only(v, g.id.c_str(), {"id", "joint", "centre", "extent", "points", "guides", "parts", "colliders", "look", "physics"});
+            only(v, g.id.c_str(), {"id", "joint", "centre", "extent", "points", "guides", "parts", "look", "physics"});
             if (t.find(g.id) >= 0) throw std::runtime_error("two grooms called " + g.id);
             if (v.has("joint")) g.joint = v.string("joint");
             vec3(v, "centre", g.centre);
@@ -360,20 +362,6 @@ bool HairTable::load(const char* path, std::string& error) {
             inum(v, "guides", g.guides, 8, 4096);
             for (const jsonlite::Value& p : v.array("parts")) g.parts.push_back(read_part(p));
             if (g.parts.empty()) throw std::runtime_error(g.id + ": no parts");
-            if (v.has("colliders"))
-                for (const jsonlite::Value& c : v.array("colliders")) {
-                    only(c, "colliders", {"a", "b", "oa", "ob", "ra", "rb"});
-                    ColliderDef d;
-                    d.a = c.string("a");
-                    d.b = c.has("b") ? c.string("b") : d.a;
-                    vec3(c, "oa", d.oa);
-                    vec3(c, "ob", d.ob);
-                    num(c, "ra", d.ra, 0.001f, 1.0f);
-                    d.rb = d.ra;
-                    num(c, "rb", d.rb, 0.001f, 1.0f);
-                    g.colliders.push_back(d);
-                }
-            if (g.colliders.size() > 8) throw std::runtime_error(g.id + ": at most 8 colliders");
             if (v.has("look")) {
                 const jsonlite::Value& l = v.at("look");
                 only(l, "look", {"colour", "colour_var", "grey", "roughness", "gloss", "shift_deg", "strand_um", "tip"});
@@ -444,6 +432,141 @@ float Sdf::at(const float p[3], float grad[3]) const {
         for (int k = 0; k < 3; ++k) grad[k] = g > 1e-9f ? grad[k] / g : (k == 1 ? 1.0f : 0.0f);
     }
     return L(lo2, hi2, f[2]) + std::sqrt(off) * cell;
+}
+
+bool add_surface(const CharacterModel& body, const CharacterModel& worn, const std::string& head, BodySurface& out,
+                 std::string& error) {
+    const int hj = find_joint(body, head);
+    if (hj < 0) { error = "no joint " + head; return false; }
+    std::vector<uint8_t> under(body.joints.size(), 0);
+    for (size_t j = 0; j < body.joints.size(); ++j)
+        under[j] = int(j) == hj || (body.joints[j].parent >= 0 && under[size_t(body.joints[j].parent)]);
+    std::vector<int> to(worn.joints.size(), -1);
+    for (size_t j = 0; j < worn.joints.size(); ++j) to[j] = &worn == &body ? int(j) : find_joint(body, worn.joints[j].name);
+    // A point every 8 mm: half a cell of the field on a head's box.
+    struct Tri { uint32_t t; float area; };
+    std::vector<Tri> tris;
+    double sum = 0.0;
+    for (size_t t = 0; t < worn.indices.size() / 3; ++t) {
+        const CharacterVertex& a = worn.vertices[worn.indices[t * 3]];
+        if (hair_material(worn, a.material) || eye_material(worn, a.material)) continue;
+        const V3 p = v3(a.pos), q = v3(worn.vertices[worn.indices[t * 3 + 1]].pos), r = v3(worn.vertices[worn.indices[t * 3 + 2]].pos);
+        const float area = 0.5f * len(cross(q - p, r - p));
+        tris.push_back({uint32_t(t), area});
+        sum += area;
+    }
+    const size_t first = out.points.size();
+    const size_t room = BodySurface::kMost - (std::min)(BodySurface::kMost, out.points.size());
+    const double each = (std::max)(0.008 * 0.008, sum / double((std::max)(room, size_t(1))) * 1.02);
+    double owed = 0.5;
+    uint32_t seq = 0;
+    for (const Tri& T : tris) {
+        owed += double(T.area) / each;
+        const CharacterVertex* v[3];
+        for (int k = 0; k < 3; ++k) v[k] = &worn.vertices[worn.indices[T.t * 3 + size_t(k)]];
+        const V3 face = cross(v3(v[1]->pos) - v3(v[0]->pos), v3(v[2]->pos) - v3(v[0]->pos));
+        for (; owed >= 1.0 && out.points.size() < BodySurface::kMost; owed -= 1.0) {
+            // R2's sequence, folded into the triangle.
+            float a = std::fmod(0.5f + 0.7548777f * float(seq % 4096u), 1.0f), b = std::fmod(0.5f + 0.5698403f * float(seq % 4096u), 1.0f);
+            ++seq;
+            if (a + b > 1.0f) { a = 1.0f - a; b = 1.0f - b; }
+            const float w[3] = {1.0f - a - b, a, b};
+            V3 p = v3(0, 0, 0), n = v3(0, 0, 0);
+            std::map<int, float> joints;
+            for (int k = 0; k < 3; ++k) {
+                p = p + v3(v[k]->pos) * w[k];
+                n = n + v3(v[k]->nrm) * w[k];
+                for (int q = 0; q < 4; ++q)
+                    if (v[k]->weights[q]) joints[to[v[k]->joints[q]]] += w[k] * float(v[k]->weights[q]) / 255.0f;
+            }
+            if (joints.count(-1)) { error = "a garment is skinned to a joint the body has not got"; return false; }
+            // The smooth way out, unless the mesh has an edge there.
+            const V3 f = dot(face, n) < 0.0f ? face * -1.0f : face;
+            if (dot(f, n) < 0.5f * len(f) * len(n)) n = f;
+            n = n * (1.0f / (std::max)(len(n), 1e-9f));
+            std::vector<std::pair<float, int> > js;
+            float up = 0.0f, total = 0.0f;
+            for (const auto& j : joints) { js.push_back({j.second, j.first}); if (under[size_t(j.first)]) up += j.second; }
+            std::sort(js.rbegin(), js.rend());
+            if (js.size() > 4) js.resize(4);
+            for (const auto& j : js) total += j.first;
+            BodySurface::Point P = {};
+            P.p[0] = p.x; P.p[1] = p.y; P.p[2] = p.z;
+            const float nn[3] = {n.x, n.y, n.z};
+            for (int k = 0; k < 3; ++k) P.n |= uint32_t((nn[k] * 0.5f + 0.5f) * 1023.0f + 0.5f) << (10 * k);
+            if (up > 0.5f && &worn == &body) P.n |= 1u << 30;
+            int left = 255;
+            for (size_t k = 0; k < js.size(); ++k) {
+                const int q = k + 1 == js.size() ? left : (std::min)(left, int(js[k].first / total * 255.0f + 0.5f));
+                left -= q;
+                P.joints |= uint32_t(js[k].second) << (8 * k);
+                P.weights |= uint32_t(q) << (8 * k);
+            }
+            out.points.push_back(P);
+        }
+    }
+    if (first == 0) return true;
+    // WHAT IT COVERS IS NOT THERE ANY MORE. A hair between cloth and skin is nearer
+    // the skin, whose word is that it is outside: it would lie there for good. So a
+    // point within 8 cm under the new surface goes.
+    const float bin = 0.02f, deep = 0.08f;
+    auto key = [&](float x, float y, float z) {
+        auto q = [&](float a) { return uint64_t(int64_t(std::floor(a / bin)) + (1 << 20)); };
+        return q(x) | q(y) << 21 | q(z) << 42;
+    };
+    std::unordered_map<uint64_t, std::vector<uint32_t> > under_it;
+    for (size_t i = 0; i < first; ++i) under_it[key(out.points[i].p[0], out.points[i].p[1], out.points[i].p[2])].push_back(uint32_t(i));
+    std::vector<uint8_t> gone(first, 0);
+    for (size_t g = first; g < out.points.size(); ++g) {
+        const BodySurface::Point& G = out.points[g];
+        const V3 p = v3(G.p), n = v3(float(G.n & 1023u) / 511.5f - 1.0f, float((G.n >> 10) & 1023u) / 511.5f - 1.0f,
+                                     float((G.n >> 20) & 1023u) / 511.5f - 1.0f);
+        for (float d = 0.0f; d < deep + bin; d += bin) {
+            const V3 c = p - n * d;
+            for (int k = 0; k < 27; ++k) {
+                const auto it = under_it.find(key(c.x + bin * float(k % 3 - 1), c.y + bin * float(k / 3 % 3 - 1), c.z + bin * float(k / 9 - 1)));
+                if (it == under_it.end()) continue;
+                for (uint32_t i : it->second) {
+                    const V3 e = v3(out.points[i].p) - p;
+                    const float up = dot(e, n);
+                    if (up < 0.0f && up > -deep && len(e - n * up) < 0.012f) gone[i] = 1;
+                }
+            }
+        }
+    }
+    size_t to_ = 0;
+    for (size_t i = 0; i < out.points.size(); ++i) if (i >= first || !gone[i]) out.points[to_++] = out.points[i];
+    out.points.resize(to_);
+    return true;
+}
+
+// The body as it is DRAWN, for a test to ask: `bones` 3 x 4 rows a joint, model to
+// world, the field's box round a world point and in metres from it.
+void posed_field(const CharacterModel& m, const float* bones, const float at[3], float half, float cell, Sdf& out) {
+    std::vector<CharacterVertex> v = m.vertices;
+    parallel(int(v.size()), [&](int a, int b) {
+        for (int i = a; i < b; ++i) {
+            const CharacterVertex& s = m.vertices[size_t(i)];
+            for (int r = 0; r < 3; ++r) {
+                float p = 0.0f, n = 0.0f;
+                for (int k = 0; k < 4; ++k) {
+                    const float* M = bones + size_t(s.joints[k]) * 12 + r * 4;
+                    const float w = float(s.weights[k]) / 255.0f;
+                    p += w * (M[0] * s.pos[0] + M[1] * s.pos[1] + M[2] * s.pos[2] + (M[3] - at[r]));
+                    n += w * (M[0] * s.nrm[0] + M[1] * s.nrm[1] + M[2] * s.nrm[2]);
+                }
+                v[size_t(i)].pos[r] = p;
+                v[size_t(i)].nrm[r] = n;
+            }
+        }
+    });
+    std::vector<uint32_t> tris;
+    for (size_t t = 0; t < m.indices.size() / 3; ++t) {
+        const uint32_t mat = m.vertices[m.indices[t * 3]].material;
+        if (!hair_material(m, mat) && !eye_material(m, mat)) tris.push_back(uint32_t(t));
+    }
+    const float o[3] = {0, 0, 0};
+    bake_sdf(v, m.indices, tris, o, half, cell, out);
 }
 
 void sculpted_hair(const CharacterModel& m, std::vector<uint8_t>& tri) {
@@ -562,8 +685,8 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
     if (skin.empty()) { error = def.id + ": no skin near " + def.joint; return false; }
     Sdf body;   // everything, as it stands in the bind pose: what the strands are grown round
     const float cell = def.extent / 45.0f;
-    bake_sdf(m, skin, cc, def.extent, cell, body);
-    bake_sdf(m, rigid.empty() ? skin : rigid, cc, def.extent, cell, out.sdf);
+    bake_sdf(m.vertices, m.indices, skin, cc, def.extent, cell, body);
+    bake_sdf(m.vertices, m.indices, rigid.empty() ? skin : rigid, cc, def.extent, cell, out.sdf);
 
     // ---- roots ------------------------------------------------------------------
     struct Root { V3 p, n; uint8_t j[4], w[4]; float phi, y, edge; int part; };
@@ -872,17 +995,6 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
         pal[j] = k;
         return k;
     };
-    for (const ColliderDef& c : def.colliders)
-        for (const std::string* n : {&c.a, &c.b}) {
-            const int j = find_joint(m, *n);
-            if (j < 0) { error = def.id + ": a collider names no joint of the model: " + *n; return false; }
-            joint_of(j);
-            const bool first = n == &c.a;
-            const V3 e = bind_pos(m.joints[size_t(j)]) + v3(first ? c.oa : c.ob);
-            out.collider_joints.push_back(j);
-            const float r = first ? c.ra : c.rb;
-            for (float v : {e.x, e.y, e.z, r}) out.collider_ends.push_back(v);
-        }
     auto pack_skin = [&](const Root& R, uint32_t o[2]) {
         o[0] = o[1] = 0;
         for (int k = 0; k < 4; ++k) {

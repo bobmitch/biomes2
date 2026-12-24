@@ -28,14 +28,13 @@ cbuffer HairInst : register(b0, space1) {
     float4 h_depth;             // nearest view depth of the groom, 1 / its range; near, far planes
     float4 h_box;               // the packed rest points' box: low corner, side (bind space)
     float4 h_sdf;               // the field's low corner, cell (bind space)
-    uint4  h_sdf_n;             // its side, capsules, substeps, sweeps a substep
+    uint4  h_sdf_n;             // its side, 0, substeps, sweeps a substep
     float4 h_inv0, h_inv1, h_inv2;   // back to bind space
     float4 h_wind;              // the air's velocity past the head (m/s); w how gusty it is close to
     float4 h_accel;             // gravity less the head's own acceleration; w a substep (s)
     float4 h_stiff;             // held to its shape: root, tip (rad/s), fade; bend (rad/s)
     float4 h_phys;              // drag (1/s), friction, wetness 0..1, the body's scale
     float4 h_water;             // the water's surface over the origin (m), 1 if any; z the highlight's share
-    float4 h_cap[16];           // capsules: a, ra, b, rb
     float4 h_sigma;             // absorption per radius; w roughness
     float4 h_af;                // what a hair passes on; w the cuticle's tilt (rad)
     float4 h_ab;                // ... and sends back; w colour variation

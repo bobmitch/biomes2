@@ -125,6 +125,52 @@ float hair_moved(const HairMeasure& a, const HairMeasure& b) {   // rms, m, less
     return float(std::sqrt(s / double(a.pos.size() / 3)));
 }
 
+// How far the hair is into the body AS DRAWN: the mesh posed and baked on the CPU.
+struct HairInBody {
+    struct Part { float share = 0.0f, p999 = 0.0f, worst = 0.0f; };   // of points past 2 mm; metres
+    Part guides, strands;       // the neck and all below it
+    Part gskull, sskull;
+};
+bool hair_in_body(uint64_t id, const engine::CharacterModel& model, const engine::hair::GroomMesh& gm, HairInBody& out) {
+    std::vector<float> g, rest, s, bones;
+    int P = 0;
+    float head[12], c[3];
+    if (!g_renderer.hair().read_guides(id, g, rest, P) || !g_renderer.hair().read_strands(id, s, P, bones) || bones.empty() ||
+        !g_renderer.hair().head_matrix(id, head)) return false;
+    for (int r = 0; r < 3; ++r) c[r] = head[r * 4] * gm.centre[0] + head[r * 4 + 1] * gm.centre[1] + head[r * 4 + 2] * gm.centre[2] + head[r * 4 + 3];
+    engine::hair::Sdf F;
+    engine::hair::posed_field(model, bones.data(), c, 0.46f, 0.005f, F);
+    const float s2 = head[0] * head[0] + head[4] * head[4] + head[8] * head[8];
+    auto measure = [&](const std::vector<float>& p, HairInBody::Part& body, HairInBody::Part& skull) {
+        std::vector<float> d[2];
+        size_t n = 0;
+        for (size_t i = 0; i < p.size() / 3; ++i) {
+            if (int(i % size_t(P)) < 3) continue;       // the roots lie in the skin
+            ++n;
+            const float q[3] = {p[i * 3] - c[0], p[i * 3 + 1] - c[1], p[i * 3 + 2] - c[2]};
+            if (std::fabs(q[0]) > 0.45f || std::fabs(q[1]) > 0.45f || std::fabs(q[2]) > 0.45f) continue;
+            const float in = -F.at(q);
+            if (in < 0.002f) continue;
+            const float h[3] = {p[i * 3] - head[3], p[i * 3 + 1] - head[7], p[i * 3 + 2] - head[11]};
+            float b[3];
+            for (int k = 0; k < 3; ++k) b[k] = (head[k] * h[0] + head[4 + k] * h[1] + head[8 + k] * h[2]) / s2;
+            d[gm.sdf.at(b) < 0.0f ? 1 : 0].push_back(in);
+        }
+        for (int k = 0; k < 2; ++k) {
+            HairInBody::Part& o = k ? skull : body;
+            o = HairInBody::Part();
+            std::sort(d[k].begin(), d[k].end());
+            o.share = float(d[k].size()) / float((std::max)(n, size_t(1)));
+            if (!d[k].empty()) o.worst = d[k].back();
+            const size_t past = n / 1000;
+            if (d[k].size() > past) o.p999 = d[k][d[k].size() - 1 - past];
+        }
+    };
+    measure(g, out.guides, out.gskull);
+    measure(s, out.strands, out.sskull);
+    return true;
+}
+
 int hair_test(const std::string& cl) {
     int fails = 0;
     FILE* f = nullptr;
@@ -206,6 +252,102 @@ int hair_test(const std::string& cl) {
         std::fprintf(f, "in the sea %.0f m off\n", best);
         return sl;
     };
+
+    // --hair-test body: in what the player does, how much of it is in them.
+    if (what == "body") {
+        std::fprintf(f, "\nIN THE BODY AS DRAWN: %% of points over 2 mm deep, 99.9th percentile and deepest (mm)\n");
+        std::fprintf(f, "%-12s  %-23s %-23s %-23s %-23s\n", "", "guides, body", "strands, body", "guides, skull", "strands, skull");
+        const struct { const char* n; float speed; bool swim, torch; float turn; } acts[] = {
+            {"standing", 0.0f, false, false, 0.0f}, {"walking", 1.4f, false, false, 0.0f}, {"jogging", 5.0f, false, false, 0.0f},
+            {"sprinting", 8.0f, false, false, 0.0f}, {"torch", 0.0f, false, true, 0.0f}, {"turning", 0.0f, false, false, 6.0f},
+            {"swimming", 2.0f, true, false, 0.0f}};
+        for (const auto& A : acts) {
+            reset();
+            rig.speed = A.speed;
+            rig.swim = A.swim;
+            g_renderer.set_carried_torch(A.torch);
+            HairInBody m;
+            float v[12] = {};
+            const int kShots = 6;
+            rig.run(1.2f, 1.0f / 60.0f, 0.0f, 0.0f, A.turn);
+            for (int k = 0; k < kShots; ++k) {
+                rig.run(0.17f, 1.0f / 60.0f, 0.0f, 0.0f, A.turn);
+                hair_in_body(me, g_renderer.character().model(), gm, m);
+                const HairInBody::Part* q[4] = {&m.guides, &m.strands, &m.gskull, &m.sskull};
+                for (int j = 0; j < 4; ++j) {
+                    v[j * 3] += 100.0f * q[j]->share / float(kShots);
+                    v[j * 3 + 1] = (std::max)(v[j * 3 + 1], 1000.0f * q[j]->p999);
+                    v[j * 3 + 2] = (std::max)(v[j * 3 + 2], 1000.0f * q[j]->worst);
+                }
+            }
+            // Hands and feet fly; what the eye would find is a lock in a shoulder.
+            std::fprintf(f, "%s%-12s", v[0] < 0.1f && v[3] < 0.5f && v[9] < 0.1f ? "" : (++fails, "FAIL "), A.n);
+            for (int j = 0; j < 4; ++j) std::fprintf(f, "  %5.2f%% %5.1f %6.1f  ", double(v[j * 3]), double(v[j * 3 + 1]), double(v[j * 3 + 2]));
+            std::fprintf(f, "\n");
+            std::fflush(f);
+        }
+        g_renderer.set_carried_torch(false);
+
+        // SOMETHING WORN: the body's own mesh, its chest and shoulders let out by
+        // four centimetres, as a jerkin would be. The hair has to come out with it.
+        reset();
+        {
+            const engine::CharacterModel& M = g_renderer.character().model();
+            engine::CharacterModel coat;
+            coat.joints = M.joints;
+            coat.vertices = M.vertices;
+            const std::string over[] = {"spine_02", "spine_03", "clavicle_l", "clavicle_r", "upperarm_l", "upperarm_r"};
+            auto on = [&](const engine::CharacterVertex& v) {
+                int w = 0;
+                for (int k = 0; k < 4; ++k) for (const std::string& n : over) if (M.joints[v.joints[k]].name == n) w += v.weights[k];
+                return w > 200;
+            };
+            for (engine::CharacterVertex& v : coat.vertices) for (int k = 0; k < 3; ++k) v.pos[k] += 0.04f * v.nrm[k];
+            for (size_t t = 0; t < M.indices.size(); t += 3)
+                if (on(M.vertices[M.indices[t]]) && on(M.vertices[M.indices[t + 1]]) && on(M.vertices[M.indices[t + 2]]))
+                    coat.indices.insert(coat.indices.end(), {M.indices[t], M.indices[t + 1], M.indices[t + 2]});
+            // How near the shoulders' skin the strands come, bare and dressed.
+            auto near_skin = [&] {
+                std::vector<float> g, rest, s, bones;
+                int P = 0;
+                float head[12], c[3];
+                H.read_guides(me, g, rest, P);
+                H.read_strands(me, s, P, bones);
+                H.head_matrix(me, head);
+                for (int r = 0; r < 3; ++r) c[r] = head[r * 4] * gm.centre[0] + head[r * 4 + 1] * gm.centre[1] + head[r * 4 + 2] * gm.centre[2] + head[r * 4 + 3];
+                engine::hair::Sdf F;
+                engine::CharacterModel part = M;
+                part.indices.clear();
+                for (size_t i = 0; i < coat.indices.size(); ++i) part.indices.push_back(coat.indices[i]);
+                engine::hair::posed_field(part, bones.data(), c, 0.46f, 0.005f, F);
+                std::vector<float> d;
+                for (size_t i = 0; i < g.size() / 3; ++i) {
+                    const float q[3] = {g[i * 3] - c[0], g[i * 3 + 1] - c[1], g[i * 3 + 2] - c[2]};
+                    const float v = F.at(q);
+                    if (v > -0.02f && v < 0.08f) d.push_back(v);
+                }
+                std::sort(d.begin(), d.end());
+                return d.empty() ? 0.0f : d[d.size() / 5];
+            };
+            settle(2.0f);
+            const float bare = near_skin();
+            engine::hair::BodySurface both;
+            std::string why;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool made = engine::hair::add_surface(M, M, "Head", both, why) && engine::hair::add_surface(M, coat, "Head", both, why);
+            const int s = made ? H.add_surface(both, why) : -1;
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            check(s >= 0, "a jerkin over the body: %d points in %.0f ms %s", int(both.points.size()), ms, why.c_str());
+            H.wear(me, s);
+            settle(2.0f);
+            const float dressed = near_skin();
+            check(dressed > bare + 0.025f, "the hair lies on it: %.1f mm off the shoulders' skin, %.1f bare", 1000.0f * dressed, 1000.0f * bare);
+            H.wear(me, -1);
+            settle(3.0f);
+            const float off = near_skin();
+            check(off < bare + 0.004f, "... and on the skin again with it off: %.1f mm", 1000.0f * off);
+        }
+    }
 
     if (phys) {
         HairMeasure a, b;

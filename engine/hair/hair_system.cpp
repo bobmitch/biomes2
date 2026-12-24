@@ -34,7 +34,6 @@ struct HairCb {
     uint32_t sdf_n[4];
     float inv[12];
     float wind[4], accel[4], stiff[4], phys[4], water[4];
-    float cap[16][4];
     float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4], flow[4];
 };
 static_assert(sizeof(HairCb) % 16 == 0 && sizeof(HairCb) <= 1024, "HairCb is a cbuffer of float4s");
@@ -89,11 +88,6 @@ void apply34(const float m[12], const float p[3], float o[3]) {
     for (int r = 0; r < 3; ++r) o[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
 }
 
-int joint_index(const std::vector<int>& palette, int j) {
-    for (size_t k = 0; k < palette.size(); ++k) if (palette[k] == j) return int(k);
-    return 0;
-}
-
 }  // namespace
 
 Microsoft::WRL::ComPtr<ID3D12Resource> HairSystem::make(UINT64 bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state,
@@ -146,7 +140,7 @@ bool HairSystem::upload(ID3D12Resource* dst, const void* data, UINT64 bytes, std
 }
 
 bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap,
-                      UINT density_srv, UINT density_uav, UINT depth_srv, UINT cloud_srv, UINT vis_probe_slot,
+                      UINT density_srv, UINT density_uav, UINT body_srv, UINT body_uav, UINT depth_srv, UINT cloud_srv, UINT vis_probe_slot,
                       const UINT air_srv[5], ID3D12RootSignature* mesh_root,
                       std::string& error) {
     ready_ = false;
@@ -158,8 +152,15 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
     grid_ = make(UINT64(kGrid) * kGrid * kGrid * 4, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
     vgrid_ = make(UINT64(kVGrid) * kVGrid * kVGrid * 16, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
     size_vis(0, 0);
-    if (!grid_ || !vgrid_ || !vis_) { error = "hair buffers"; return false; }
-    {
+    near_ = make(UINT64(kGrid) * kGrid * kGrid * 8, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
+    posed_ = make(UINT64(hair::BodySurface::kMost) * 32, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
+    if (!grid_ || !vgrid_ || !vis_ || !near_ || !posed_) { error = "hair buffers"; return false; }
+    // The volumes, a slice of kGrid a body: how thick the hair is, and the body it
+    // lies on (which way is out, and how far).
+    const struct { ComPtr<ID3D12Resource>* r; DXGI_FORMAT f; UINT64 bytes; UINT srv, uav; } vols[] = {
+        {&density_, DXGI_FORMAT_R16_FLOAT, 2, density_srv, density_uav},
+        {&body_, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, body_srv, body_uav}};
+    for (const auto& V : vols) {
         D3D12_HEAP_PROPERTIES hp = {};
         hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC td = {};
@@ -168,27 +169,27 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
         td.Height = kGrid;
         td.DepthOrArraySize = UINT16(kGrid * kMaxBodies);
         td.MipLevels = 1;
-        td.Format = DXGI_FORMAT_R16_FLOAT;
+        td.Format = V.f;
         td.SampleDesc.Count = 1;
         td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr, IID_PPV_ARGS(&density_)))) {
-            error = "hair density volume";
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, kRead, nullptr, IID_PPV_ARGS(V.r->ReleaseAndGetAddressOf())))) {
+            error = "hair volumes";
             return false;
         }
-        bytes_ += UINT64(kGrid) * kGrid * kGrid * kMaxBodies * 2;
+        bytes_ += UINT64(kGrid) * kGrid * kGrid * kMaxBodies * V.bytes;
         const UINT inc = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
         D3D12_SHADER_RESOURCE_VIEW_DESC sv = {};
         sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        sv.Format = DXGI_FORMAT_R16_FLOAT;
+        sv.Format = V.f;
         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
         sv.Texture3D.MipLevels = 1;
-        device->CreateShaderResourceView(density_.Get(), &sv, {h.ptr + SIZE_T(density_srv) * inc});
+        device->CreateShaderResourceView(V.r->Get(), &sv, {h.ptr + SIZE_T(V.srv) * inc});
         D3D12_UNORDERED_ACCESS_VIEW_DESC uv = {};
-        uv.Format = DXGI_FORMAT_R16_FLOAT;
+        uv.Format = V.f;
         uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
         uv.Texture3D.WSize = kGrid * kMaxBodies;
-        device->CreateUnorderedAccessView(density_.Get(), nullptr, &uv, {h.ptr + SIZE_T(density_uav) * inc});
+        device->CreateUnorderedAccessView(V.r->Get(), nullptr, &uv, {h.ptr + SIZE_T(V.uav) * inc});
     }
     // ---- the root signatures. The compute one reaches the lit world through
     // the same heap slots at the same registers as the terrain's table
@@ -236,7 +237,7 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
         // register, count, heap slot
         const UINT srv[][3] = {{8, 1, 0},   {20, 5, 24}, {25, 1, 38}, {26, 3, 40},        {29, 1, 45},
                                {30, 1, 0xFFFF}, {38, 5, 48}, {43, 1, 65}, {60, 1, cloud_srv}, {61, 1, depth_srv},
-                               {62, 1, density_srv}};
+                               {62, 1, density_srv},  {63, 1, body_srv}};
         const int ns = int(sizeof srv / sizeof srv[0]);
         D3D12_DESCRIPTOR_RANGE r[16] = {};
         for (int k = 0; k < ns; ++k) {
@@ -250,7 +251,10 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
         r[ns].RegisterSpace = 1;
         r[ns].NumDescriptors = 1;
         r[ns].OffsetInDescriptorsFromTableStart = density_uav;
-        D3D12_ROOT_PARAMETER p[17] = {};
+        r[ns + 1] = r[ns];
+        r[ns + 1].BaseShaderRegister = 9;
+        r[ns + 1].OffsetInDescriptorsFromTableStart = body_uav;
+        D3D12_ROOT_PARAMETER p[22] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].Descriptor.RegisterSpace = 1;
         for (UINT k = 0; k < 6; ++k) {
@@ -266,9 +270,19 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
         p[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[15].Descriptor.ShaderRegister = 2;
         p[16].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[16].DescriptorTable.NumDescriptorRanges = UINT(ns + 1);
+        p[16].DescriptorTable.NumDescriptorRanges = UINT(ns + 2);
         p[16].DescriptorTable.pDescriptorRanges = r;
-        if (!root(p, 17, root_, "hair root signature")) return false;
+        // The body's field: its points and all its joints, u10, u11, b3.
+        for (UINT k = 0; k < 4; ++k) {
+            p[17 + k].ParameterType = k < 2 ? D3D12_ROOT_PARAMETER_TYPE_SRV : D3D12_ROOT_PARAMETER_TYPE_UAV;
+            p[17 + k].Descriptor.ShaderRegister = k < 2 ? 6 + k : 8 + k;
+            p[17 + k].Descriptor.RegisterSpace = 1;
+        }
+        p[21].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[21].Constants.ShaderRegister = 3;
+        p[21].Constants.RegisterSpace = 1;
+        p[21].Constants.Num32BitValues = 4;
+        if (!root(p, 22, root_, "hair root signature")) return false;
     }
     {
         D3D12_ROOT_PARAMETER p[9] = {};
@@ -301,7 +315,9 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
     }
     // ---- the kernels
     struct K { const char* file; const char* entry; ComPtr<ID3D12PipelineState>* out; };
-    const K ks[] = {{kSim, "cs_vgrid_clear", &vclear_}, {kSim, "cs_vgrid_splat", &vsplat_}, {kSim, "cs_sim", &sim_},
+    const K ks[] = {{kSim, "cs_body_clear", &bclear_},  {kSim, "cs_body_splat", &bsplat_},
+                    {kSim, "cs_body_flood", &bflood_},  {kSim, "cs_body_resolve", &bresolve_},
+                    {kSim, "cs_vgrid_clear", &vclear_}, {kSim, "cs_vgrid_splat", &vsplat_}, {kSim, "cs_sim", &sim_},
                     {kSim, "cs_strands", &strands_},    {kSim, "cs_dens_clear", &dclear_},  {kSim, "cs_dens_splat", &dsplat_},
                     {kSim, "cs_dens_resolve", &dresolve_}, {kRaster, "cs_vis_clear", &clear_}, {kRaster, "cs_raster", &raster_},
                     {kShade, "cs_shade", &shade_}};
@@ -399,6 +415,22 @@ void HairSystem::retune(int groom, const hair::GroomDef& def) {
     hair::groom_optics(def, grooms_[size_t(groom)]->mesh);
 }
 
+int HairSystem::add_surface(const hair::BodySurface& s, std::string& error) {
+    if (!ready_ || s.points.empty() || s.points.size() > hair::BodySurface::kMost) { error = "no surface for hair to lie on"; return -1; }
+    Surface o;
+    o.points = UINT(s.points.size());
+    o.r = make(s.points.size() * sizeof s.points[0], D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, false);
+    if (!o.r) { error = "hair surface"; return -1; }
+    if (!upload(o.r.Get(), s.points.data(), s.points.size() * sizeof s.points[0], error)) return -1;
+    surfaces_.push_back(o);
+    return int(surfaces_.size()) - 1;
+}
+
+void HairSystem::wear(uint64_t id, int surface) {
+    for (size_t i = worn_.size(); i-- > 0;) if (worn_[i].first == id) worn_.erase(worn_.begin() + ptrdiff_t(i));
+    if (surface >= 0) worn_.push_back({id, surface});
+}
+
 void HairSystem::clear_bodies() {
     for (Inst& in : inst_) { in.fresh = true; in.prev_ok = false; in.id = 0; in.live = false; }
     live_ = 0;
@@ -412,6 +444,7 @@ void HairSystem::set_bodies(const std::vector<Body>& b) {
         if (b[i].bones) body_bones_[i].assign(b[i].bones, b[i].bones + b[i].joints * 12);
         else body_bones_[i].clear();
         bodies_[i].bones = body_bones_[i].data();
+        for (const auto& w : worn_) if (w.first == b[i].id) bodies_[i].surface = w.second;
     }
 }
 
@@ -441,8 +474,10 @@ bool HairSystem::wake(Inst& in, int groom, uint64_t id, std::string& error) {
         for (UINT f = 0; f < kFrames; ++f) {
             in.palette[f] = make(32 * 48, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
             in.cb[f] = make(kCbBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
-            if (!in.palette[f] || !in.cb[f]) { error = "hair body constants"; return false; }
+            in.joints[f] = make(kMaxJoints * 48, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
+            if (!in.palette[f] || !in.cb[f] || !in.joints[f]) { error = "hair body constants"; return false; }
             in.palette[f]->Map(0, nullptr, reinterpret_cast<void**>(&in.palette_cpu[f]));
+            in.joints[f]->Map(0, nullptr, reinterpret_cast<void**>(&in.joints_cpu[f]));
             in.cb[f]->Map(0, nullptr, reinterpret_cast<void**>(&in.cb_cpu[f]));
         }
         if (!in.guide || !in.pos[0] || !in.pos[1] || !in.shade || !in.seen) { error = "hair body buffers"; return false; }
@@ -686,18 +721,9 @@ void HairSystem::prepare(const Frame& f) {
         cb.box[3] = m.size;
         cb.sdf[3] = m.sdf.cell;
         cb.sdf_n[0] = uint32_t(m.sdf.nx);
-        cb.sdf_n[1] = uint32_t((std::min)(g.def.colliders.size(), size_t(8)));
         cb.sdf_n[2] = uint32_t(in->substeps);
         cb.sdf_n[3] = 3;
         inverse34(in->bones, cb.inv);
-        for (size_t c = 0; c < g.def.colliders.size() && c < 8; ++c) {
-            const float* ends = &m.collider_ends[c * 8];
-            const int* ji = &m.collider_joints[c * 2];
-            for (int e = 0; e < 2; ++e) {
-                apply34(in->bones + size_t(joint_index(m.palette, ji[e])) * 12, ends + e * 4, cb.cap[c * 2 + size_t(e)]);
-                cb.cap[c * 2 + size_t(e)][3] = ends[e * 4 + 3] * in->scale;
-            }
-        }
         cb.stiff[0] = g.def.stiff_root; cb.stiff[1] = g.def.stiff_tip; cb.stiff[2] = g.def.stiff_fade; cb.stiff[3] = g.def.bend;
         cb.phys[0] = g.def.drag; cb.phys[1] = g.def.friction; cb.phys[2] = in->wet; cb.phys[3] = in->scale;
         cb.water[2] = g.def.gloss;
@@ -713,6 +739,17 @@ void HairSystem::prepare(const Frame& f) {
 
         std::memcpy(in->palette_cpu[f.index], in->bones, 16 * 48);
         std::memcpy(in->palette_cpu[f.index] + 16 * 48, in->prev_bones, 16 * 48);
+        in->px = p.px;
+        in->surface = b.joints <= kMaxJoints && b.surface < int(surfaces_.size()) ? b.surface : -1;
+        if (in->surface >= 0) {
+            float* dst = reinterpret_cast<float*>(in->joints_cpu[f.index]);
+            for (size_t j = 0; j < b.joints; ++j) {
+                float M[12];
+                std::memcpy(M, b.bones + j * 12, sizeof M);
+                for (int k = 0; k < 3; ++k) M[k * 4 + 3] -= org[k];
+                std::memcpy(dst + j * 12, M, sizeof M);
+            }
+        }
         in->last_used = f.number;
         report_.push_back(r);
         ++live_;
@@ -755,6 +792,51 @@ void HairSystem::bind(ID3D12GraphicsCommandList* cmd, const Inst& in) {
     ID3D12Resource* u[8] = {in.guide.Get(), in.pos[in.cur].Get(), in.pos[in.cur].Get(), grid_.Get(),
                             vis_.Get(),     in.shade.Get(),      in.seen.Get(),        vgrid_.Get()};
     for (UINT k = 0; k < 8; ++k) cmd->SetComputeRootUnorderedAccessView(7 + k, u[k]->GetGPUVirtualAddress());
+    // With no surface its points are never read, but a root buffer must be something.
+    cmd->SetComputeRootShaderResourceView(17, (in.surface >= 0 ? surfaces_[size_t(in.surface)].r : g.rest)->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(18, in.joints[frame_.index]->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(19, near_->GetGPUVirtualAddress());
+    cmd->SetComputeRootUnorderedAccessView(20, posed_->GetGPUVirtualAddress());
+}
+
+// Each body as it stands this frame, before anything moves against it.
+void HairSystem::record_body(ID3D12GraphicsCommandList* cmd) {
+    const UINT cells = kGrid * kGrid * kGrid;
+    barrier(cmd, body_.Get(), kRead, kUa);
+    for (Inst& in : inst_) {
+        if (!in.live) continue;
+        // A head a thumbnail high does with last time's, one frame in four.
+        if (in.px < 60.0f && !in.fresh && in.field_of == in.surface && (frame_.number + UINT64(&in - inst_)) % 4 != 0) continue;
+        in.field_of = in.surface;
+        bind(cmd, in);
+        const UINT n = in.surface >= 0 ? surfaces_[size_t(in.surface)].points : 0;
+        auto pass = [&](UINT from, UINT to, UINT step) {
+            const UINT c[4] = {from, to, step, n};
+            cmd->SetComputeRoot32BitConstants(21, 4, c, 0);
+        };
+        UINT from = 0;
+        pass(0, 0, 0);
+        if (n) {
+            cmd->SetPipelineState(bclear_.Get());
+            cmd->Dispatch(cells / 64, 1, 1);
+            uav(cmd);
+            cmd->SetPipelineState(bsplat_.Get());
+            cmd->Dispatch((n + 63) / 64, 1, 1);
+            uav(cmd);
+            cmd->SetPipelineState(bflood_.Get());
+            for (UINT step : {8u, 4u, 2u, 1u}) {
+                pass(from, cells - from, step);
+                cmd->Dispatch(kGrid / 4, kGrid / 4, kGrid / 4);
+                uav(cmd);
+                from = cells - from;
+            }
+            pass(from, 0, 0);
+        }
+        cmd->SetPipelineState(bresolve_.Get());
+        cmd->Dispatch(kGrid / 4, kGrid / 4, kGrid / 4);
+        uav(cmd);
+    }
+    barrier(cmd, body_.Get(), kUa, kRead);
 }
 
 void HairSystem::uav(ID3D12GraphicsCommandList* cmd) {
@@ -768,6 +850,8 @@ void HairSystem::record_sim(ID3D12GraphicsCommandList* cmd, GpuProfiler* prof) {
     bind_shader_heaps(cmd);
     cmd->SetComputeRootSignature(root_.Get());
     cmd->SetComputeRootDescriptorTable(16, heap_->GetGPUDescriptorHandleForHeapStart());
+    record_body(cmd);
+    if (prof) prof->mark(cmd, "hair: body");
     // The guides first: they read last frame's density.
     for (Inst& in : inst_) {
         if (!in.live || in.substeps == 0) continue;
@@ -952,32 +1036,55 @@ bool HairSystem::head_matrix(uint64_t id, float out[12]) const {
     return false;
 }
 
+bool HairSystem::read_back(ID3D12Resource* r, D3D12_RESOURCE_STATES state, UINT64 bytes, std::vector<float>& out) {
+    ComPtr<ID3D12Resource> rb = make(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    ComPtr<ID3D12Fence> fence;
+    if (!rb || FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) ||
+        FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))) ||
+        FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+        return false;
+    barrier(cmd.Get(), r, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cmd->CopyBufferRegion(rb.Get(), 0, r, 0, bytes);
+    barrier(cmd.Get(), r, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+    cmd->Close();
+    ID3D12CommandList* l[] = {cmd.Get()};
+    queue_->ExecuteCommandLists(1, l);
+    queue_->Signal(fence.Get(), 1);
+    HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    fence->SetEventOnCompletion(1, ev);
+    WaitForSingleObject(ev, 10000);
+    CloseHandle(ev);
+    const float* p = nullptr;
+    if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<float**>(&p))))) return false;
+    out.assign(p, p + bytes / 4);
+    rb->Unmap(0, nullptr);
+    return true;
+}
+
+bool HairSystem::read_strands(uint64_t id, std::vector<float>& pos, int& points, std::vector<float>& bones) {
+    for (Inst& in : inst_) {
+        if (in.id != id || in.groom < 0) continue;
+        points = grooms_[size_t(in.groom)]->mesh.points;
+        const size_t n = size_t(in.strands) * size_t(points);
+        std::vector<float> p;
+        if (!read_back(in.pos[in.cur].Get(), kRead, UINT64(n) * 16, p)) return false;
+        pos.resize(n * 3);
+        for (size_t i = 0; i < n; ++i)
+            for (size_t c = 0; c < 3; ++c) pos[i * 3 + c] = p[i * 4 + c] + in.origin[c];
+        for (size_t b = 0; b < bodies_.size(); ++b) if (bodies_[b].id == id) bones = body_bones_[b];
+        return true;
+    }
+    return false;
+}
+
 bool HairSystem::read_guides(uint64_t id, std::vector<float>& pos, std::vector<float>& rest, int& points) {
     for (Inst& in : inst_) {
         if (in.id != id || in.groom < 0) continue;
         const hair::GroomMesh& m = grooms_[size_t(in.groom)]->mesh;
-        const UINT64 bytes = UINT64(m.guides) * m.points * 48;
-        ComPtr<ID3D12Resource> rb = make(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
-        ComPtr<ID3D12CommandAllocator> alloc;
-        ComPtr<ID3D12GraphicsCommandList> cmd;
-        ComPtr<ID3D12Fence> fence;
-        if (!rb || FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) ||
-            FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))) ||
-            FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
-            return false;
-        barrier(cmd.Get(), in.guide.Get(), kUa, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        cmd->CopyBufferRegion(rb.Get(), 0, in.guide.Get(), 0, bytes);
-        barrier(cmd.Get(), in.guide.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kUa);
-        cmd->Close();
-        ID3D12CommandList* l[] = {cmd.Get()};
-        queue_->ExecuteCommandLists(1, l);
-        queue_->Signal(fence.Get(), 1);
-        HANDLE ev = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-        fence->SetEventOnCompletion(1, ev);
-        WaitForSingleObject(ev, 10000);
-        CloseHandle(ev);
-        const float* p = nullptr;
-        if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(const_cast<float**>(&p))))) return false;
+        std::vector<float> p;
+        if (!read_back(in.guide.Get(), kUa, UINT64(m.guides) * m.points * 48, p)) return false;
         const size_t n = size_t(m.guides) * size_t(m.points);
         pos.resize(n * 3);
         rest.resize(n * 3);
@@ -996,7 +1103,6 @@ bool HairSystem::read_guides(uint64_t id, std::vector<float>& pos, std::vector<f
                 rest[i * 3 + size_t(c)] = r[c] + in.origin[c];
             }
         }
-        rb->Unmap(0, nullptr);
         return true;
     }
     return false;

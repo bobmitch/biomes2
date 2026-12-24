@@ -61,8 +61,6 @@ struct PartDef {
     float fly = 0.03f;                 // share of strands that keep to themselves
 };
 
-struct ColliderDef { std::string a, b; float oa[3] = {0, 0, 0}, ob[3] = {0, 0, 0}; float ra = 0.05f, rb = 0.05f; };
-
 struct GroomDef {
     std::string id;
     std::string joint = "Head";        // what the groom rides on
@@ -71,7 +69,6 @@ struct GroomDef {
     int   points = 16;                 // a strand
     int   guides = 900;
     std::vector<PartDef> parts;
-    std::vector<ColliderDef> colliders;
     // The look.
     float colour[3] = {0.10f, 0.055f, 0.03f};   // linear, as the whole head of it looks
     float colour_var = 0.25f;          // strand to strand
@@ -116,8 +113,6 @@ struct GroomMesh {
     std::vector<uint32_t> info;        // strands x 4: g0 | g1 << 16, g2 | w0 << 16 | w1 << 24, joints, weights
     std::vector<float> guide_rest;     // guides x points x 4: bind position, the segment's length to the next
     std::vector<uint32_t> guide_info;  // guides x 2: joints, weights
-    std::vector<int> collider_joints;  // two a capsule, the model's joints
-    std::vector<float> collider_ends;  // two a capsule: bind position, radius
     Sdf sdf;                           // what moves with the head: what the simulation is kept out of
     float centre[3] = {0, 0, 0};       // bind space
     float radius = 0.25f;              // of everything, about the centre
@@ -126,6 +121,29 @@ struct GroomMesh {
     std::string note;
     double build_ms = 0.0;
 };
+
+// WHAT HAIR LIES ON, whatever that is made of: points spread evenly over a skinned
+// surface, each with the way out of it and the joints it moves with. The GPU poses
+// them every frame and makes a field round the head of where each is nearest
+// (hair_sim.hlsl, cs_body_*). Made once, at load or when what is worn changes.
+struct BodySurface {
+    struct Point {
+        float    p[3];                 // bind space
+        uint32_t n;                    // 10 bits an axis, 0..1023 for -1..1; bit 30: moves with the head
+        uint32_t joints, weights;      // of the BODY's joints
+    };
+    static_assert(sizeof(Point) == 24, "BodyPoint in hair_sim.hlsl");
+    static const size_t kMost = 65536; // an index is 16 bits there
+    std::vector<Point> points;
+};
+// Adds `worn` -- the body itself, or a garment skinned to joints of the same names --
+// to what is there. Its share above `head` is left to the head's own finer field.
+bool add_surface(const CharacterModel& body, const CharacterModel& worn, const std::string& head, BodySurface& out,
+                 std::string& error);
+
+// The body as it is DRAWN, for a test to ask: `bones` 3 x 4 rows a joint, model to
+// world, the field in metres round the world point `at`.
+void posed_field(const CharacterModel& m, const float* bones, const float at[3], float half, float cell, Sdf& out);
 
 bool build_groom(const GroomDef& def, const CharacterModel& model, GroomMesh& out, std::string& error);
 

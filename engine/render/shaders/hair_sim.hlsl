@@ -2,6 +2,7 @@
 // Strand hair: the guides' motion, the strands that follow them, and the
 // density volume (docs/adr-029 decisions 2 to 4).
 //
+//   cs_body_*     the body as it stands this frame, as a distance field
 //   cs_vgrid_clear / cs_vgrid_splat   the guides' velocities on a 24^3 grid, for
 //                                     the friction between neighbours
 //   cs_sim        a thread a guide: integrate, sweep the constraints root to tip,
@@ -17,7 +18,12 @@ StructuredBuffer<float4> s_grest     : register(t2, space1);   // guides x point
 StructuredBuffer<uint2>  s_ginfo     : register(t3, space1);
 StructuredBuffer<Bone>   s_bones     : register(t4, space1);   // 16 now, 16 last frame
 StructuredBuffer<float>  s_sdf       : register(t5, space1);
+struct BodyPoint { float3 p; uint n; uint joints, weights; };   // hair::BodySurface::Point
+StructuredBuffer<BodyPoint> s_skin   : register(t6, space1);
+StructuredBuffer<Bone>   s_all       : register(t7, space1);   // every joint of the body, now
 Texture3D<float>         t_density   : register(t62);
+Texture3D<float4>        t_body      : register(t63);          // the way out of the body; w metres from it, < 0 in it
+cbuffer BodyPass : register(b3, space1) { uint4 b_pass; };     // from, to (cells into u_near), step; points
 SamplerState             s_lin       : register(s3);
 
 RWStructuredBuffer<float4> u_guide  : register(u0, space1);    // guides x points x 3: place, velocity, frame
@@ -25,6 +31,11 @@ RWStructuredBuffer<float4> u_pos    : register(u1, space1);    // this frame's s
 RWStructuredBuffer<int>    u_grid   : register(u3, space1);    // density, fixed point
 RWStructuredBuffer<int>    u_vgrid  : register(u7, space1);    // 24^3 x 4: velocity x weight, weight
 RWTexture3D<float>         u_density : register(u8, space1);
+
+RWTexture3D<float4>        u_body   : register(u9, space1);
+RWStructuredBuffer<uint>   u_near   : register(u10, space1);   // 2 x 64^3: which point is nearest, metres above it
+struct PosedPoint { float4 p; float4 n; };
+RWStructuredBuffer<PosedPoint> u_posed : register(u11, space1);
 
 static const float kDens = 256.0f;
 static const float kVel = 1024.0f;
@@ -85,23 +96,6 @@ float sdf_at(float3 p, out float3 n) {
     return lerp(lo, hi, f.z) * h_phys.w;
 }
 
-// Out of the head, the neck and the shoulders; 1 if it touched.
-float collide(inout float3 p, float skin) {
-    float hit = 0.0f;
-    float3 n;
-    const float d = sdf_at(p, n);
-    if (d < skin) { p += n * (skin - d); hit = 1.0f; }
-    [loop] for (uint c = 0u; c < h_sdf_n.y; ++c) {
-        const float4 a = h_cap[c * 2u], b = h_cap[c * 2u + 1u];
-        const float3 ab = b.xyz - a.xyz, ap = p - a.xyz;
-        const float t = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-8f));
-        const float3 q = ap - ab * t;
-        const float l = length(q), r = lerp(a.w, b.w, t) + skin;
-        if (l < r) { p += q * ((r - l) / max(l, 1e-6f)); hit = 1.0f; }
-    }
-    return hit;
-}
-
 float3 dens_uvw(float3 p, out bool inside) {
     const float3 x = (p - h_grid.xyz) / (h_grid.w * float(HAIR_GRID));
     inside = all(x > 0.0f) && all(x < 1.0f);
@@ -109,6 +103,24 @@ float3 dens_uvw(float3 p, out bool inside) {
     const float3 c = clamp(x, m, 1.0f - m);
     return float3(c.xy, (c.z + float(h_n2.z)) * (1.0f / 8.0f));   // HairSystem::kMaxBodies slices
 }
+// The body under the head, and what is worn on it: how far, and which way is out.
+float4 body_at(float3 p) {
+    bool in_;
+    const float3 uvw = dens_uvw(p, in_);
+    return in_ ? t_body.SampleLevel(s_lin, uvw, 0.0f) : float4(0.0f, 1.0f, 0.0f, 1.0f);
+}
+
+// Out of the head and out of the body; 1 if it touched.
+float collide(inout float3 p, float skin) {
+    float hit = 0.0f;
+    const float4 b = body_at(p);
+    if (b.w < skin) { p += b.xyz * ((skin - b.w) * rsqrt(max(dot(b.xyz, b.xyz), 1e-6f))); hit = 1.0f; }
+    float3 n;
+    const float d = sdf_at(p, n);
+    if (d < skin) { p += n * (skin - d); hit = 1.0f; }
+    return hit;
+}
+
 float density_at(float3 p) {
     bool in_;
     const float3 uvw = dens_uvw(p, in_);
@@ -125,6 +137,83 @@ float vn(float3 p) {
     }
     return lerp(lerp(lerp(r[0], r[1], u.x), lerp(r[2], r[3], u.x), u.y),
                 lerp(lerp(r[4], r[5], u.x), lerp(r[6], r[7], u.x), u.y), u.z) * 2.0f - 1.0f;
+}
+
+// ---- the body it lies on --------------------------------------------------------
+//
+// Points of the body's own skin (and of whatever is worn), posed as it is drawn:
+// each cell round the head learns which is NEAREST -- the cells beside a point from
+// the point, the rest by jump flooding -- and so how far the skin is and which side
+// of it the cell is on. Cells of a centimetre and a half hold a shoulder to a
+// millimetre, since what is kept is the distance to a plane; a finger they do not.
+
+[numthreads(64, 1, 1)]
+void cs_body_clear(uint3 id : SV_DispatchThreadID) { u_near[id.x] = 0xFFFFFFFFu; }
+
+uint near_key(float3 cell, PosedPoint q, uint i) {
+    const float l = length(cell - q.p.xyz) / h_grid.w;
+    return (min(uint(l * 512.0f), 65534u) << 16) | i;
+}
+float3 cell_at(int3 c) { return h_grid.xyz + (float3(c) + 0.5f) * h_grid.w; }
+
+[numthreads(64, 1, 1)]
+void cs_body_splat(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= b_pass.w) return;
+    const BodyPoint s = s_skin[id.x];
+    const float3 n = float3(s.n & 1023u, (s.n >> 10) & 1023u, (s.n >> 20) & 1023u) * (2.0f / 1023.0f) - 1.0f;
+    PosedPoint q;
+    q.p = q.n = 0.0f;
+    [unroll] for (uint k = 0u; k < 4u; ++k) {
+        const float w = float((s.weights >> (8u * k)) & 255u) * (1.0f / 255.0f);
+        const Bone b = s_all[(s.joints >> (8u * k)) & 255u];
+        q.p.xyz += w * bone_point(b, s.p);
+        q.n.xyz += w * float3(dot(b.r0.xyz, n), dot(b.r1.xyz, n), dot(b.r2.xyz, n));
+    }
+    q.n.xyz = normalize(q.n.xyz + 1e-7f);
+    q.n.w = float((s.n >> 30) & 1u);
+    u_posed[id.x] = q;
+    const int3 c = int3(floor((q.p.xyz - h_grid.xyz) / h_grid.w - 0.5f));
+    if (any(c < -2) || any(c > HAIR_GRID)) return;
+    [loop] for (uint j = 0u; j < 64u; ++j) {
+        const int3 o = c + int3(j & 3u, (j >> 2u) & 3u, j >> 4u) - 1;
+        if (any(o < 0) || any(o >= HAIR_GRID)) continue;
+        InterlockedMin(u_near[uint((o.z * HAIR_GRID + o.y) * HAIR_GRID + o.x)], near_key(cell_at(o), q, id.x));
+    }
+}
+
+[numthreads(4, 4, 4)]
+void cs_body_flood(uint3 id : SV_DispatchThreadID) {
+    const float3 at = cell_at(int3(id));
+    uint best = u_near[b_pass.x + (id.z * HAIR_GRID + id.y) * HAIR_GRID + id.x], last = best & 0xFFFFu;
+    [loop] for (uint j = 0u; j < 27u; ++j) {
+        const int3 o = int3(id) + (int3(j % 3u, (j / 3u) % 3u, j / 9u) - 1) * int(b_pass.z);
+        if (any(o < 0) || any(o >= HAIR_GRID)) continue;
+        const uint k = u_near[b_pass.x + uint((o.z * HAIR_GRID + o.y) * HAIR_GRID + o.x)];
+        if (k == 0xFFFFFFFFu || (k & 0xFFFFu) == last) continue;
+        last = k & 0xFFFFu;
+        best = min(best, near_key(at, u_posed[last], last));
+    }
+    u_near[b_pass.y + (id.z * HAIR_GRID + id.y) * HAIR_GRID + id.x] = best;
+}
+
+[numthreads(4, 4, 4)]
+void cs_body_resolve(uint3 id : SV_DispatchThreadID) {
+    const uint k = b_pass.w > 0u ? u_near[b_pass.x + (id.z * HAIR_GRID + id.y) * HAIR_GRID + id.x] : 0xFFFFFFFFu;
+    float4 o = float4(0.0f, 1.0f, 0.0f, 1.0f);
+    if (k != 0xFFFFFFFFu) {
+        const PosedPoint q = u_posed[k & 0xFFFFu];
+        const float3 d = cell_at(int3(id)) - q.p.xyz;
+        const float up = dot(d, q.n.xyz), l = length(d), side = up < 0.0f ? -1.0f : 1.0f;
+        // Beside its point the plane is the skin; off to one side of it, past an
+        // edge, only the distance is.
+        const float off = smoothstep(0.7f, 1.6f, sqrt(max(l * l - up * up, 0.0f)) / h_grid.w);
+        o.xyz = normalize(lerp(q.n.xyz, d * (side / max(l, 1e-5f)), off) + 1e-7f);
+        o.w = lerp(up, side * l, off);
+        // The head's own field is six times finer: where it is nearest, this one
+        // stands aside.
+        if (q.n.w > 0.5f) o.w = max(o.w, 0.02f);
+    }
+    u_body[id + uint3(0u, 0u, h_n2.z * HAIR_GRID)] = o;
 }
 
 // ---- the neighbours' velocity ---------------------------------------------------
@@ -403,6 +492,9 @@ void cs_strands(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi 
         }
         p += w[k] * (u_guide[q * 3u].xyz + qrot(f, d) * draw_in);
     }
+    // It stands off its guides by up to centimetres, and they alone were kept out.
+    // Each by its own hair's breadth, or a lock laid on a shoulder is a decal on it.
+    collide(p, h_phys.w * smoothstep(0.0f, 0.25f, t) * (0.0008f + 0.0035f * hair_rand(s * 2654435761u)));
     u_pos[x] = float4(p, width);
 }
 
@@ -442,12 +534,7 @@ void cs_dens_resolve(uint3 id : SV_DispatchThreadID) {
     // The skull, and the neck and shoulders: solid, from a cell inside them, so
     // the roots lying on them are not in it.
     float in_ = sdf_at(p, n);
-    [loop] for (uint c = 0u; c < h_sdf_n.y; ++c) {
-        const float4 a = h_cap[c * 2u], b = h_cap[c * 2u + 1u];
-        const float3 ab = b.xyz - a.xyz, ap = p - a.xyz;
-        const float t = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-8f));
-        in_ = min(in_, length(ap - ab * t) - lerp(a.w, b.w, t));
-    }
+    in_ = min(in_, body_at(p).w);
     if (in_ < -0.9f * h_grid.w) d += kSolid;
     u_density[id + uint3(0u, 0u, h_n2.z * HAIR_GRID)] = d;
 }

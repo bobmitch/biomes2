@@ -189,7 +189,8 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            kLeafColourSrv = kPlantCardsSrv + 2,   // the trees' photographed leaves' colour (TreeRenderer), t9 in their table
            // strand hair's density volume (HairSystem, docs/adr-029): SRV, UAV.
            kHairSrv = kLeafColourSrv + 1, kHairUav = kLeafColourSrv + 2,
-           kHeapSlots = kHairUav + 1;
+           kHairBodySrv = kHairUav + 1, kHairBodyUav = kHairUav + 2,   // ... and of the body it lies on
+           kHeapSlots = kHairBodyUav + 1;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -4569,7 +4570,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     if (!hair_table_.grooms.empty()) {
         std::string err;
         const UINT air[5] = {10, 11, 32, kFogOpenAvgSrv, kHazeShadowSrv};
-        if (!hair_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kHairSrv, kHairUav, 3, Clouds::kShadowSrv,
+        if (!hair_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kHairSrv, kHairUav, kHairBodySrv, kHairBodyUav, 3, Clouds::kShadowSrv,
                         NearField::kSrvVis, air, mesh_root_.Get(), err)) {
             hair_note_ = "strand hair OFF -- " + err;
         } else if (character_.ready()) {
@@ -5614,6 +5615,13 @@ int Renderer::hair_groom(const std::string& id, const CharacterModel& model) {
         if (hair::build_groom(def, model, mesh, err)) {
             g = hair_.add_groom(def, mesh, err);
             if (g >= 0) {
+                // Its own skin to lie on. Without it, only the skull keeps hair out.
+                hair::BodySurface skin;
+                std::string why;
+                const int s = hair::add_surface(model, model, def.joint, skin, why) ? hair_.add_surface(skin, why) : -1;
+                hair_skin_.resize(size_t(g) + 1, -1);
+                hair_skin_[size_t(g)] = s;
+                mesh.note += s >= 0 ? "; lies on " + std::to_string(skin.points.size()) + " points of skin" : "; NO SKIN to lie on: " + why;
                 uint32_t rgb = 0;
                 for (int k = 0; k < 3; ++k) {
                     const float c = def.colour[k];
@@ -5657,6 +5665,7 @@ void Renderer::prepare_hair(const ViewConstants& view) {
     static std::vector<HairSystem::Body> bodies;
     if (mode_ == Mode::Wireframe) bodies.clear();
     else character_.hair_bodies(bodies);
+    for (HairSystem::Body& b : bodies) b.surface = b.groom >= 0 && size_t(b.groom) < hair_skin_.size() ? hair_skin_[size_t(b.groom)] : -1;
     hair_.set_bodies(bodies);
     HairSystem::Frame f;
     f.index = UINT(frame_);

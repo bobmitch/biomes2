@@ -35,6 +35,7 @@ public:
     static const UINT kMaxBodies = 8;               // hair_sim.hlsl's 1 / 8
     static const UINT kLayers = 4;                  // HAIR_LAYERS
     static const UINT kGrid = 64, kVGrid = 24;
+    static const UINT kMaxJoints = 128;             // of a body, for its surface
     static const UINT kVisPixels = 1024u * 1024u;   // of the layer buffer, at detail 0; twice that at 1
     static const UINT kCastStrands = 3000;
 
@@ -45,6 +46,7 @@ public:
         size_t   joints = 0;
         float    room[4] = {1, 0, 0, 0}; // the outside's share, the lamps' lux
         float    lamp[3] = {0, 1, 0};
+        int      surface = -1;           // add_surface's: what its hair lies on
     };
 
     struct Settings {
@@ -78,7 +80,7 @@ public:
     };
 
     bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap,
-              UINT density_srv, UINT density_uav, UINT depth_srv, UINT cloud_srv, UINT vis_probe_slot,
+              UINT density_srv, UINT density_uav, UINT body_srv, UINT body_uav, UINT depth_srv, UINT cloud_srv, UINT vis_probe_slot,
               const UINT air_srv[5],    // the sky table, aerial, mist, its openness, the haze's shadow
               ID3D12RootSignature* mesh_root,
               std::string& error);
@@ -89,6 +91,10 @@ public:
     int add_groom(const hair::GroomDef& def, const hair::GroomMesh& mesh, std::string& error);
     // A groom's look and physics changed (F12): its strands stand.
     void retune(int groom, const hair::GroomDef& def);
+    // What a body's hair is kept out of: its skin, and whatever it wears.
+    int  add_surface(const hair::BodySurface& s, std::string& error);
+    // A change of clothes: this body lies on `surface` and not its own; -1 its own.
+    void wear(uint64_t id, int surface);
     void clear_bodies();                 // every body starts again (a load, a reload)
 
     Settings& settings() { return set_; }
@@ -131,6 +137,8 @@ public:
     // The guides of a body as the GPU has them: xyz per point, world. Waits for
     // the GPU; for tests. Rest is the same points held rigid to the head.
     bool read_guides(uint64_t id, std::vector<float>& pos, std::vector<float>& rest, int& points);
+    // ... and the strands drawn: their points, world. The body's matrices with them.
+    bool read_strands(uint64_t id, std::vector<float>& pos, int& points, std::vector<float>& bones);
     void set_wetness(uint64_t id, float w);
     // The groom's joint as it was last given, model -> world, 3 x 4 rows.
     bool head_matrix(uint64_t id, float out[12]) const;
@@ -149,8 +157,11 @@ private:
         uint64_t id = 0;
         int  groom = -1;
         bool live = false, fresh = true, prev_ok = false;
-        ComPtr<ID3D12Resource> guide, pos[2], shade, seen, palette[kFrames], cb[kFrames];
+        ComPtr<ID3D12Resource> guide, pos[2], shade, seen, palette[kFrames], joints[kFrames], cb[kFrames];
         uint8_t* palette_cpu[kFrames] = {};
+        uint8_t* joints_cpu[kFrames] = {};
+        int  surface = -1, field_of = -2;   // what it lies on; what its slice of body_ was last made from
+        float px = 0.0f;
         uint8_t* cb_cpu[kFrames] = {};
         int  cur = 0;                    // which pos is this frame's
         float origin[3] = {}, prev_origin[3] = {}, vel[3] = {}, acc[3] = {};
@@ -165,10 +176,12 @@ private:
         unsigned long long last_used = 0;
     };
     ComPtr<ID3D12Resource> make(UINT64 bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state, bool uav);
+    bool read_back(ID3D12Resource* r, D3D12_RESOURCE_STATES state, UINT64 bytes, std::vector<float>& out);
     bool upload(ID3D12Resource* dst, const void* data, UINT64 bytes, std::string& error);
     bool wake(Inst& in, int groom, uint64_t id, std::string& error);
     void bind(ID3D12GraphicsCommandList* cmd, const Inst& in);
     void uav(ID3D12GraphicsCommandList* cmd);
+    void record_body(ID3D12GraphicsCommandList* cmd);
 
     bool ready_ = false;
     std::string note_;
@@ -177,9 +190,12 @@ private:
     ID3D12DescriptorHeap* heap_ = nullptr;
     ID3D12RootSignature* mesh_root_ = nullptr;
     ComPtr<ID3D12RootSignature> root_, draw_root_;
-    ComPtr<ID3D12PipelineState> vclear_, vsplat_, sim_, strands_, dclear_, dsplat_, dresolve_, clear_, raster_, shade_;
+    ComPtr<ID3D12PipelineState> bclear_, bsplat_, bflood_, bresolve_, vclear_, vsplat_, sim_, strands_, dclear_, dsplat_, dresolve_, clear_, raster_, shade_;
     ComPtr<ID3D12PipelineState> draw_, draw_depth_, cast_;
-    ComPtr<ID3D12Resource> density_, grid_, vgrid_, vis_;
+    ComPtr<ID3D12Resource> density_, body_, grid_, vgrid_, vis_, near_, posed_;
+    struct Surface { ComPtr<ID3D12Resource> r; UINT points = 0; };
+    std::vector<Surface> surfaces_;
+    std::vector<std::pair<uint64_t, int> > worn_;
     std::vector<std::unique_ptr<Groom> > grooms_;
     Inst inst_[kMaxBodies];
     std::vector<Body> bodies_;

@@ -16,12 +16,6 @@
         "clumps": 620, "clump": 0.80, "locks": 70, "lock": 0.72, "mess": 0.42, "stray": 0.13,
         "wave": 0.016, "wave_len": 0.115, "wave_build": 0.65, "curl": 0.6, "frizz": 0.0022, "fly": 0.04}
      ],
-     "colliders": [
-       {"a": "neck_01", "b": "Head", "ra": 0.058, "rb": 0.055},
-       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.055, "rb": 0.062},
-       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.055, "rb": 0.062},
-       {"a": "spine_03", "ra": 0.12}
-     ],
      "look": {"colour": "#33251c", "colour_var": 0.25, "roughness": 0.33, "gloss": 0.9, "shift_deg": 2.5, "strand_um": 85, "tip": 0.45},
      "physics": {"stiff_root": 85, "stiff_tip": 11, "stiff_fade": 0.5, "bend": 40, "drag": 5, "friction": 0.4, "gravity": 1.0}},
 
@@ -39,12 +33,6 @@
         "lift": 0.9, "fall": 0.13, "turn": 34, "volume": 0.018,
         "clumps": 340, "clump": 0.60, "wave": 0.0034, "wave_len": 0.080, "curl": 0.4, "frizz": 0.0016, "fly": 0.03}
      ],
-     "colliders": [
-       {"a": "neck_01", "b": "Head", "ra": 0.058, "rb": 0.055},
-       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.055, "rb": 0.062},
-       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.055, "rb": 0.062},
-       {"a": "spine_03", "ra": 0.11}
-     ],
      "look": {"colour": "#4c392b", "colour_var": 0.25, "grey": 0.0, "roughness": 0.38, "gloss": 0.5, "shift_deg": 2.5, "strand_um": 85, "tip": 0.35},
      "physics": {"stiff_root": 90, "stiff_tip": 13, "stiff_fade": 0.6, "bend": 42, "drag": 5, "friction": 0.35, "gravity": 1.0}},
 
@@ -60,12 +48,6 @@
         "comb": {"side": 1.0, "back": 0.6, "down": 0.3}, "front_back": 0.6,
         "lift": 0.8, "fall": 0.09, "turn": 38, "volume": 0.020,
         "clumps": 260, "clump": 0.55, "wave": 0.0055, "wave_len": 0.095, "curl": 0.5, "frizz": 0.0018, "fly": 0.03}
-     ],
-     "colliders": [
-       {"a": "neck_01", "b": "Head", "ra": 0.052, "rb": 0.050},
-       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.050, "rb": 0.055},
-       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.050, "rb": 0.055},
-       {"a": "spine_03", "ra": 0.10}
      ],
      "look": {"colour": "#6d4426", "colour_var": 0.25, "roughness": 0.32, "strand_um": 80, "tip": 0.35},
      "physics": {"stiff_root": 85, "stiff_tip": 11, "stiff_fade": 0.5, "bend": 36, "drag": 5, "friction": 0.35, "gravity": 1.0}},
@@ -94,12 +76,6 @@
         "comb": {"side": 1.0, "fwd": 0.2, "down": 0.6},
         "lift": 0.6, "fall": 0.03, "turn": 60, "volume": 0.006,
         "clumps": 30, "clump": 0.7, "wave": 0.002, "wave_len": 0.03, "curl": 0.5, "frizz": 0.001, "fly": 0.04}
-     ],
-     "colliders": [
-       {"a": "neck_01", "b": "Head", "ra": 0.060, "rb": 0.055},
-       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.058, "rb": 0.065},
-       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.058, "rb": 0.065},
-       {"a": "spine_03", "ra": 0.13}
      ],
      "look": {"colour": "#2a1a12", "colour_var": 0.30, "roughness": 0.42, "strand_um": 100, "tip": 0.3},
      "physics": {"stiff_root": 80, "stiff_tip": 14, "stiff_fade": 0.6, "bend": 46, "drag": 5, "friction": 0.45, "gravity": 0.9}},
@@ -148,12 +124,6 @@
         "comb": {"side": 1.0, "fwd": 0.2, "down": 0.7},
         "lift": 0.6, "fall": 0.03, "turn": 60, "volume": 0.006,
         "clumps": 30, "clump": 0.7, "wave": 0.0015, "wave_len": 0.04, "curl": 0.3, "frizz": 0.001, "fly": 0.04}
-     ],
-     "colliders": [
-       {"a": "neck_01", "b": "Head", "ra": 0.058, "rb": 0.055},
-       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.055, "rb": 0.062},
-       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.055, "rb": 0.062},
-       {"a": "spine_03", "ra": 0.12}
      ],
      "look": {"colour": "#8d8880", "colour_var": 0.25, "grey": 0.45, "roughness": 0.38, "strand_um": 90, "tip": 0.35},
      "physics": {"stiff_root": 80, "stiff_tip": 12, "stiff_fade": 0.55, "bend": 38, "drag": 5, "friction": 0.35, "gravity": 1.0}}
