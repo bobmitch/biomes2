@@ -32,7 +32,7 @@ local KEYS = {
 	{"E", "Pick up what the crosshair is on (berries, mushrooms)"},
 	{"F10", "Walk (third person) / fly"},
 	{"Space", "Jump (uses stamina); swim up"},
-	{"Ctrl", "Dive"},
+	{"Ctrl", "Crouch (toggle); at a jog or a sprint, dodge that way (uses stamina); in water, dive"},
 	{"Click", "Swing the axe, if it is in hand: chop the tree in front"},
 	{"Right click", "Dig where the crosshair meets the ground (hold to keep digging)"},
 	{", / .", "Dig radius smaller / larger (0.5 m, one voxel, to 8 m)"},

@@ -291,6 +291,30 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (p.has("fist")) parse_tool_stats(p.at("fist"), "player.fist", t.fist);
             num("swing_buffer_s", t.swing_buffer_s);
             num("dig_cost", t.dig_cost);
+            if (p.has("dodge")) {
+                const jsonlite::Value& d = p.at("dodge");
+                held_keys(d, "player.dodge", {"jog_m", "sprint_m", "time_s", "safe_s", "stamina", "again_s", "clip", "clip_s"});
+                PlayerTuning::Dodge& o = t.dodge;
+                auto dn = [&](const char* k, float& f) { if (d.has(k)) f = float(d.number(k)); };
+                auto pair = [&](const char* k, float* f) {
+                    if (!d.has(k)) return;
+                    const jsonlite::Array& a = d.array(k);
+                    if (a.size() != 2) throw std::runtime_error(std::string("player.dodge: ") + k + " is [from, to]");
+                    f[0] = float(a[0].num);
+                    f[1] = float(a[1].num);
+                };
+                dn("jog_m", o.jog_m);
+                dn("sprint_m", o.sprint_m);
+                dn("time_s", o.time_s);
+                dn("stamina", o.stamina);
+                dn("again_s", o.again_s);
+                pair("safe_s", o.safe_s);
+                pair("clip_s", o.clip_s);
+                if (d.has("clip")) o.clip = d.string("clip");
+                if (o.time_s < 0.1f || o.time_s > 3.0f || o.jog_m < 0.0f || o.sprint_m < 0.0f || o.stamina < 0.0f || o.again_s < 0.0f ||
+                    o.safe_s[0] < 0.0f || o.safe_s[1] < o.safe_s[0] || o.safe_s[1] > o.time_s || o.clip_s[0] < 0.0f || o.clip_s[1] <= o.clip_s[0])
+                    throw std::runtime_error("player.dodge: time_s 0.1 to 3, safe_s inside it and in order, clip_s in order, the rest >= 0");
+            }
             num("push_newtons", t.push_newtons);
             num("heave_newtons", t.heave_newtons);
             num("heave_ramp_s", t.heave_ramp_s);

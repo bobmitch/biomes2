@@ -332,7 +332,14 @@ turning, jumping or changing hands (`swing_locked`, `commit_frame`; the aim is
 `Swing::aim`). Start a swing with `start_swing`, never `g_swing.begin` alone.
 Creatures commit as well: no turning or walking for the last `commit_s` of a windup
 (creatures.json), so a sidestep is a miss. `--commit-test` and `--combat-test` C4 are
-the guards. No dodge, block or stagger yet.
+the guards. No block or stagger yet.
+
+**ADR-032 (`docs/adr-032-dodge.md`, 2026-12-24) is the DODGE**, built, not yet
+played: the crouch key at a jog or a sprint rolls the way the player is going
+(`dodge_frame`, items.json `player.dodge`, UAL's `Roll`); still, slow or sneaking it
+crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
+(`dodge_safe`). What asks whether the body is the player's asks `body_locked`, a
+swing's or a dodge's. `--dodge-test` is the guard.
 
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
@@ -1032,6 +1039,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--bush-test` (the undergrowth: where it grows, and a bush broken through the window's own swing; see The undergrowth),
 `--move-sheet [id]` (ADR-030: a move's stills and numbers),
 `--commit-test` (ADR-031: a swing nobody can get out of),
+`--dodge-test` (ADR-032),
 `--throw-test` (ADR-027: a torch thrown, landing where its arc said, its light, a blow, a save, the sea),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),
@@ -7659,7 +7667,7 @@ and items.json's `stealth` block; never in the golden hash. **Phases 1
 built, and phases 3 (the navmesh), 4 (movement) and 5 (perception and
 behaviour scripts): every phase of the ADR.**
 
-- **Crouch**: Left Ctrl toggles it on land (in the water Ctrl still dives
+- **Crouch**: Left Ctrl toggles it on land unless jogging or sprinting (ADR-032: a dodge) (in the water Ctrl still dives
   while held; Right Ctrl does nothing); 1.4 m/s (`stealth.crouch_speed`),
   no sprint -- Shift, a jump or swimming stands the player up. The
   animator blends `Crouch_Idle_Loop` to `Crouch_Fwd_Loop` by speed on the

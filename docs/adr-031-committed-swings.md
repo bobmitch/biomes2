@@ -35,7 +35,7 @@ and jump all the way through, so a badly judged attack cost nothing.
 
 ## Not here
 
-A dodge, a block, stagger, lock-on, and cancelling a recovery with any of them.
+A block, stagger and lock-on. The dodge is ADR-032, and cuts a recovery short.
 
 Guards: `--commit-test`, with a control that keeps no aim and hits the wrong sheep;
 `--combat-test` C4, every attacking creature stood before, stepped round, and stepped

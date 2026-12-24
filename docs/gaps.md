@@ -1663,8 +1663,11 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 ## Moves (ADR-030; built 2026-12-24, what is left)
 
 - **The thrust has not been played since it was retuned** (0.30 s, a 1 m step).
-- **Committed swings (ADR-031) have not been played**, and there is no dodge, block
-  or stagger to go with them.
+- **Committed swings (ADR-031) and the dodge (ADR-032) have not been played**, and
+  there is no block or stagger to go with them. Whether a 0.33 s safe window is
+  generous or mean against windups of 0.6 to 1 s is a guess.
+- **`--build-test` fails 3, 25f and 31c** on 5df4465 as well as now: the hut's reverb,
+  and two pictures that no longer hold still between captures. Not looked into.
 - **`--fell` fails its shove check**, and did before ADR-030 (the same on 5df4465):
   phase 4 finds the whole bole at 0 kg and never touches it, so phase 8 has nothing to
   compare with. Not looked into.

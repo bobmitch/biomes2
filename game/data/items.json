@@ -8,6 +8,8 @@
     "jump_cost": 10, "axe_cost": 8, "punch_cost": 4, "dig_cost": 5, "swing_buffer_s": 0.3,
     "_note_fist": "EMPTY HANDS SWING: a punch, a tool block of its own. It hits a creature and a sapling (each blow knocks a branch off, onto the ground); it fells no tree and breaks nothing built. Punch_Jab's fist lands about 0.22 s in.",
     "fist": {"skill": "unarmed", "damage": 6, "reach_m": 1.9, "arc_deg": 60, "arc_v_deg": 45, "impact_s": 0.22, "recover_s": 0.30, "free_s": 0.12, "anim": "Punch_Jab", "anim_s": 0},
+    "_note_dodge": "docs/adr-032: crouch pressed at a jog or a sprint. No creature's blow lands between safe_s[0] and safe_s[1].",
+    "dodge": {"jog_m": 3.8, "sprint_m": 4.8, "time_s": 0.65, "safe_s": [0.05, 0.38], "stamina": 12, "again_s": 0.12, "clip": "Roll", "clip_s": [0.0, 1.1]},
     "push_newtons": 400, "heave_newtons": 1300, "heave_ramp_s": 0.9, "heave_cost": 7,
     "bump_transfer": 1.0,
     "drown_damage": 5,

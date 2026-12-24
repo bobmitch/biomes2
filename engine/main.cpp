@@ -314,6 +314,19 @@ bool  move_faces();
 // swing_yaw and swing_pitch are where it was aimed, or the look with none.
 bool  swing_locked();
 bool  swing_holds_feet();
+// THE DODGE (docs/adr-032): crouch at a jog or a sprint rolls the way the
+// player is going. Once begun it is as committed as a swing.
+struct DodgeRun {
+    bool  on = false;
+    float t = 0.0f, dist = 0.0f, dir[2] = {0.0f, 1.0f}, yaw = 0.0f;
+    float again = 0.0f;       // before the next, s
+    bool  pressed = false;    // crouch went down, not yet judged
+    float want = 0.0f;        // a dodge asked for while it could not start, kept this long
+    bool  strike = false;     // a swing asked for in it, for when it is over
+} g_dodge;
+bool  body_locked();          // a swing's or a dodge's
+bool  dodge_safe();           // no blow finds the player
+const char* dodge_clip(float& t);
 float swing_yaw();
 float swing_pitch();
 float g_lunge_speed = 0.0f;       // m/s a thrust added to the walk this frame
@@ -342,6 +355,8 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_yaw = raft->yaw;
     }
     if (raft) {
+    } else if (g_dodge.on) {
+        g_char_yaw = g_dodge.yaw;
     } else if (swing_locked()) {
         g_char_yaw = swing_yaw();      // where it was aimed, wherever the camera has gone
     } else if (first_person() || g_throw.aiming() || move_faces()) {
@@ -367,6 +382,11 @@ void update_character(float dt, float t, float vx, float vz) {
     in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
     in.move = move_now(in.move_u);
+    if (g_dodge.on) {
+        in.body_clip = dodge_clip(in.body_t);
+        in.crouch = false;
+        in.grounded = true;      // off a ledge it finishes the roll
+    }
     in.aim_pitch = swing_pitch();
     {
         const int it = held_item_now();
@@ -805,7 +825,7 @@ int sound_occlusion(const float ear[3], const float src[3]);
 void footstep_frame() {
     static int   half = -1;       // which foot the animator had down
     static float walked = 0.0f;   // ...or how far since the last step, with none
-    if (!g_walk || !g_physics.character_supported() ||
+    if (!g_walk || g_dodge.on || !g_physics.character_supported() ||
         g_physics.medium() != engine::Medium::Dry) {
         half = -1;
         walked = 0.0f;
@@ -924,7 +944,7 @@ void publish_character() {
 // person, else behind the pivot, pulled in by anything in between.
 void place_walk_camera(float dt) {
     {
-        const float want = g_physics.character_crouched() ? 1.0f : 0.0f;
+        const float want = g_physics.character_crouched() && !g_dodge.on ? 1.0f : 0.0f;
         g_crouch_cam = dt > 0.0f ? g_crouch_cam + (want - g_crouch_cam) * (1.0f - std::exp(-10.0f * dt))
                                  : want;
     }
@@ -1265,7 +1285,10 @@ void step_window_physics(float dt, float t, float vx, float vz, bool jump, float
     // only where the whole body fits, so under a beam the player stays down
     // whatever the key says -- and the slow walk and the crouch's animation
     // follow what physics says, not what was asked.
-    g_crouch = g_physics.set_character_crouched(g_crouch);
+    // A roll is as low as a crouch; where there is no room to rise after it the
+    // player is left crouching.
+    if (g_dodge.on) { g_physics.set_character_crouched(true); g_crouch = false; }
+    else g_crouch = g_physics.set_character_crouched(g_crouch);
     commit_frame(dt, vx, vz, jump);
     lunge_frame(dt, vx, vz);
     g_physics.update(dt, vx, vz, jump, swim);
@@ -1933,7 +1956,7 @@ bool dig_in_hand() {
 
 void use_hotbar_slot(int slot) {
     if (!g_surv_ok) return;
-    if (swing_locked()) return;      // committed: what is in the hand stays there
+    if (body_locked()) return;      // committed: what is in the hand stays there
     const std::string m = g_surv.use_slot(slot);
     if (!m.empty()) hud_say(m);
     drain_survival_messages();
@@ -7409,7 +7432,8 @@ void combat_frame(float dt) {
         });
     }
     engine::mobs::Combat::Target t;
-    t.present = g_walk && g_surv_run && !g_surv.dead();
+    // In a dodge's safe part no blow finds the player at all.
+    t.present = g_walk && g_surv_run && !g_surv.dead() && !dodge_safe();
     for (int k = 0; k < 3; ++k) t.feet[k] = g_feet[k];
     g_combat.update(dt, g_creatures.live(), t, [](const engine::mobs::Combat::Blow& b) {
         if (!g_surv_run) return;
@@ -7653,7 +7677,7 @@ int throwable_in_hand() {
 
 // ... and the player is somewhere they could throw it from.
 bool throw_ready() {
-    return throwable_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !talk_open() &&
+    return !g_dodge.on && throwable_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !talk_open() &&
            !raft_aboard() && g_physics.medium() != engine::Medium::Swimming && g_renderer.drops().ready();
 }
 
@@ -7858,6 +7882,7 @@ bool throw_hand_empty() { return g_arm.follow >= 0.0f && g_arm.follow < 0.7f * g
 bool throw_arm_busy() { return g_arm.on || g_arm.follow >= 0.0f; }
 
 const engine::Move* move_now(float& u) {
+    if (g_dodge.on) return nullptr;
     if (g_arm.on && g_items.valid(g_arm.item)) {
         const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
         const engine::Move* m = g_moves.find(t.move);
@@ -7923,6 +7948,7 @@ void lunge_frame(float dt, float& vx, float& vz) {
 // A SWING COMMITS (docs/adr-031). Its direction is the look's on the press and
 // its tool says how long the body is not the player's.
 bool  swing_locked() { return g_walk && g_swing.locked(); }
+bool  body_locked() { return swing_locked() || g_dodge.on; }
 float swing_yaw() { return g_swing.aimed() ? g_swing.aim_yaw() : g_camera.yaw; }
 float swing_pitch() { return g_swing.aimed() ? g_swing.aim_pitch() : g_camera.pitch; }
 // ... and its feet: not a swimmer's, a passenger's or a held body's.
@@ -7936,6 +7962,22 @@ const float kCommitSkid = 0.10f;
 float g_walk_v[2] = {0.0f, 0.0f};      // what was last asked of physics
 float g_commit_v[2] = {0.0f, 0.0f};
 void commit_frame(float dt, float& vx, float& vz, bool& jump) {
+    if (g_dodge.on) {
+        // Fastest as it goes, down to about a jog as the feet come under again:
+        // the way covered from here to the end of this frame, as a speed.
+        const auto& d = g_surv.tuning().dodge;
+        auto way = [](float u) { u = (std::min)(1.0f, u); return u * (1.35f - 0.35f * u); };
+        const float v = dt > 1e-5f ? g_dodge.dist * (way((g_dodge.t + dt) / d.time_s) - way(g_dodge.t / d.time_s)) / dt : 0.0f;
+        vx = g_walk_v[0] = g_dodge.dir[0] * v;
+        vz = g_walk_v[1] = g_dodge.dir[1] * v;
+        jump = false;
+        g_dodge.t += dt;
+        if (g_dodge.t >= d.time_s || g_physics.medium() == engine::Medium::Swimming || g_physics.character_held()) {
+            g_dodge.on = false;
+            g_dodge.again = d.again_s;
+        }
+        return;
+    }
     if (!swing_holds_feet()) {
         g_walk_v[0] = vx;
         g_walk_v[1] = vz;
@@ -7946,6 +7988,53 @@ void commit_frame(float dt, float& vx, float& vz, bool& jump) {
     vx = g_commit_v[0];
     vz = g_commit_v[1];
     jump = false;
+}
+
+// Is a creature's blow going through the player this moment?
+bool dodge_safe() {
+    const auto& d = g_surv.tuning().dodge;
+    return g_dodge.on && g_dodge.t >= d.safe_s[0] && g_dodge.t < d.safe_s[1];
+}
+
+// Its clip, and how far into it.
+const char* dodge_clip(float& t) {
+    const auto& d = g_surv.tuning().dodge;
+    t = d.clip_s[0] + (d.clip_s[1] - d.clip_s[0]) * (std::min)(1.0f, g_dodge.t / d.time_s);
+    return d.clip.c_str();
+}
+
+// CROUCH, JUDGED (docs/adr-032), with (wx, wz) the way the player is asking to
+// go and `speed` what they would go at. At a jog or faster, standing, it is a
+// dodge that way; still, slow or already crouched it is the crouch it always
+// was. A dodge pressed while committed to a swing is kept for a moment and goes
+// as the swing lets go -- cutting the rest of its recovery short.
+void dodge_frame(float dt, float wx, float wz, float speed) {
+    const auto& d = g_surv.tuning().dodge;
+    if (!g_dodge.on) g_dodge.again = (std::max)(0.0f, g_dodge.again - dt);
+    g_dodge.want = (std::max)(0.0f, g_dodge.want - dt);
+    const float l = std::sqrt(wx * wx + wz * wz);
+    const bool land = g_walk && !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming;
+    const bool fast = g_surv_ok && l > 0.1f && speed > 0.9f * kJogSpeed && !g_crouch;
+    if (g_dodge.pressed) {
+        g_dodge.pressed = false;
+        if (land && fast) g_dodge.want = 0.3f + dt;
+        else if (land && !body_locked()) g_crouch = !g_crouch;
+    }
+    if (g_dodge.want <= 0.0f || !land || !fast || body_locked() || g_dodge.again > 0.0f || g_arm.on ||
+        !g_physics.character_supported())
+        return;
+    g_dodge.want = 0.0f;
+    if (g_surv_run && !g_surv.spend(d.stamina)) { hud_say("Too tired to dodge"); return; }
+    g_swing.clear();
+    g_anim.set_action_time(-1.0f);
+    g_throw.cancel();
+    g_dodge = DodgeRun();
+    g_dodge.on = true;
+    g_dodge.dir[0] = wx / l;
+    g_dodge.dir[1] = wz / l;
+    g_dodge.yaw = std::atan2(wx, wz);
+    g_dodge.dist = speed > 0.5f * (kJogSpeed + kSprintSpeed) ? d.sprint_m : d.jog_m;
+    sound("jump", g_feet);
 }
 
 // The player's swing begun: its clock, its aim, and its clip or its move.
@@ -8261,6 +8350,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         die_and_wake();
         g_swing.clear();          // a swing in flight dies with them
         g_arm = ThrowArm();
+        g_dodge = DodgeRun();
         drain_survival_messages();
         hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
@@ -8335,7 +8425,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_unbuild = true;
             // A thing that can be thrown is AIMED while this is held.
-            else if (throw_ready() && !swing_locked()) g_throw.begin();
+            else if (throw_ready() && !body_locked()) g_throw.begin();
             return 0;
         case WM_RBUTTONUP:
             g_throw.cancel();
@@ -8426,7 +8516,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Left Ctrl crouches (a toggle, as Valheim's), on land: in the
             // water Ctrl dives while held. Right Ctrl (extended) does nothing.
             if (wp == VK_CONTROL && !(lp & (1 << 24)) && !(lp & (1 << 30))) {
-                if (g_walk && g_physics.medium() != engine::Medium::Swimming && !swing_holds_feet()) g_crouch = !g_crouch;
+                if (g_walk && g_captured && !g_paused) g_dodge.pressed = true;   // a crouch, or at a run a dodge: dodge_frame
                 return 0;
             }
             // F10 flies / walks (Tab is the inventory's now, the script's).
@@ -8473,7 +8563,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'F') { g_renderer.set_carried_torch(!g_renderer.carried_torch()); return 0; }
             // E picks up what the crosshair is on: for now a glowing mushroom
             // in a cave (engine/props/glow_mushrooms.h), counted, no inventory.
-            if (wp == 'E') { if (g_captured && !swing_locked()) g_want_pick = true; return 0; }
+            if (wp == 'E') { if (g_captured && !body_locked()) g_want_pick = true; return 0; }
             // The hammer's own keys: Q turns SNAPPING on and off, and
             // holding Alt is a momentary "free" over whatever it says
             // (ADR-009 decision 9c). Turning the ghost is the WHEEL, not
@@ -14435,6 +14525,214 @@ int run_commit_test() {
         check(air > 0.1f && went > 0.8f * kJogSpeed * air, buf);
     }
     g_swing.clear();
+    std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+    std::fclose(f);
+    return fails;
+}
+
+// --dodge-test (docs/adr-032): crouch judged by the pace, the way a dodge goes,
+// the blow that goes through it, and one asked for in the middle of a swing.
+// `--dodge-stills <n>` instead draws n moments of one, build/move_dodge_side_<nn>
+// and _play_, for tools/profile/move_strip.py. build/dodge_test.txt.
+int run_dodge_test(const std::string& cl) {
+    int stills = 0;
+    const size_t sat = cl.find("--dodge-stills");
+    if (sat != std::string::npos) std::sscanf(cl.c_str() + sat + 14, " %d", &stills);
+    FILE* f = std::fopen(stills ? "build/dodge_stills.txt" : "build/dodge_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    char buf[400];
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    const float dt = 1.0f / 60.0f;
+    float tsim = 0.0f;
+    g_creatures.clear();
+    g_walk = g_surv_run = g_captured = true;
+    g_surv.new_game(12.0f);
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    load_world_for_test();
+    engine::player::PlayerTuning& T = g_items.tuning;
+    const auto D = T.dodge;
+    // The window's order: crouch judged, physics, the body, the swing.
+    auto step = [&](float x, float z, float speed) {
+        dodge_frame(dt, x, z, speed);
+        const bool own = !swing_holds_feet() && !g_dodge.on;
+        step_window_physics(dt, tsim, own ? x * speed : 0.0f, own ? z * speed : 0.0f, false, 0.0f);
+        update_character(dt, tsim, own ? x * speed : 0.0f, own ? z * speed : 0.0f);
+        place_walk_camera(dt);
+        tsim += dt;
+        if (g_swing.update(dt)) land_swing(tsim);
+    };
+    for (int i = 0; i < 90; ++i) step(0.0f, 0.0f, 0.0f);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    auto ready = [&]() {
+        g_swing.clear();
+        g_dodge = DodgeRun();
+        g_crouch = false;
+        g_surv.new_game(12.0f);
+        g_physics.place_character(home[0], home[1] + 0.2f, home[2]);
+        for (int i = 0; i < 40; ++i) step(0.0f, 0.0f, 0.0f);
+    };
+    auto go = [&](float yaw, float speed, int frames) { for (int i = 0; i < frames; ++i) step(std::sin(yaw), std::cos(yaw), speed); };
+
+    if (stills) {
+        const float yaw = 0.0f;
+        for (int view = 0; view < 2; ++view)
+            for (int k = 0; k < stills; ++k) {
+                ready();
+                equip_item("spear");
+                g_camera.yaw = yaw;
+                go(yaw, kJogSpeed, 24);
+                const float at[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                g_dodge.pressed = true;
+                const int n = int((D.time_s + 0.2f) / dt * float(k) / float((std::max)(1, stills - 1)));
+                go(yaw, kJogSpeed, n);
+                publish_character();
+                engine::Camera c = g_camera;
+                c.yaw = view == 0 ? 1.5707963f : 0.0f;
+                c.pitch = view == 0 ? -0.05f : -0.2f;
+                float fw[3], r[3], u[3];
+                c.basis(fw, r, u);
+                const float d = view == 0 ? 4.2f : 4.5f;
+                c.x = (view == 0 ? at[0] : g_feet[0]) - fw[0] * d;
+                c.y = g_feet[1] + 0.9f - fw[1] * d;
+                c.z = (view == 0 ? at[2] + 1.9f : g_feet[2]) - fw[2] * d;
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, 0.0f, v);
+                char path[120];
+                std::snprintf(path, sizeof path, "build/move_dodge_%s_%02d.bmp", view == 0 ? "side" : "play", k);
+                std::string err;
+                g_renderer.capture(v, path, err);
+                std::fprintf(f, "%s: %.3f s in, on %d %s\n", path, float(n) * dt, int(g_dodge.on), err.c_str());
+            }
+        std::fclose(f);
+        return 0;
+    }
+
+    std::fprintf(f, "A. what crouch is, by the pace\n");
+    {
+        const struct { const char* what; float speed; bool dodge, crouch; } pace[] = {
+            {"standing still", 0.0f, false, true}, {"a slow walk", kWalkSpeed, false, true},
+            {"a jog", kJogSpeed, true, false}, {"a sprint", kSprintSpeed, true, false}};
+        for (const auto& p : pace) {
+            ready();
+            const float mx = p.speed > 0.0f ? 1.0f : 0.0f;
+            for (int i = 0; i < 20; ++i) step(mx, 0.0f, p.speed);
+            const float was = g_surv.stamina();
+            g_dodge.pressed = true;
+            step(mx, 0.0f, p.speed);
+            std::snprintf(buf, sizeof buf, "%s: dodging %d, crouched %d, stamina spent %.0f", p.what, int(g_dodge.on), int(g_crouch), was - g_surv.stamina());
+            check(g_dodge.on == p.dodge && g_crouch == p.crouch && std::fabs(was - g_surv.stamina() - (p.dodge ? D.stamina : 0.0f)) < 0.5f, buf);
+        }
+        ready();
+        g_crouch = true;
+        go(0.4f, g_stealth.tuning().crouch_speed, 20);
+        g_dodge.pressed = true;
+        go(0.4f, g_stealth.tuning().crouch_speed, 1);
+        check(!g_dodge.on && !g_crouch, "sneaking: it stands the player up, no dodge");
+        ready();
+        g_surv.drain(1000.0f);
+        go(0.4f, kJogSpeed, 10);
+        g_dodge.pressed = true;
+        go(0.4f, kJogSpeed, 2);
+        check(!g_dodge.on && !g_crouch, "with no stamina: neither a dodge nor a crouch");
+    }
+
+    std::fprintf(f, "\nB. where it goes\n");
+    for (int s = 0; s < 2; ++s) {
+        const float speed = s ? kSprintSpeed : kJogSpeed, want = s ? D.sprint_m : D.jog_m;
+        std::vector<float> ways;
+        float aside = 0.0f, turned = 0.0f, longest = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            ready();
+            const float yaw = float(k) * 0.7853982f, fx = std::sin(yaw), fz = std::cos(yaw);
+            g_camera.yaw = yaw + 1.3f;               // the look is not the way
+            go(yaw, speed, 20);
+            g_dodge.pressed = true;
+            const float a[2] = {g_feet[0], g_feet[2]};
+            float t = 0.0f;
+            do { if (t == 0.0f) step(fx, fz, speed); else step(fz, -fx, speed); t += dt; } while (g_dodge.on && t < 3.0f);
+            const float dx = g_feet[0] - a[0], dz = g_feet[2] - a[1];
+            ways.push_back(dx * fx + dz * fz);
+            aside = (std::max)(aside, std::fabs(dx * fz - dz * fx));
+            float d = g_char_yaw - yaw;
+            d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
+            turned = (std::max)(turned, std::fabs(d));
+            longest = (std::max)(longest, t);
+        }
+        std::sort(ways.begin(), ways.end());
+        std::snprintf(buf, sizeof buf, "from %s: %.2f to %.2f m over eight ways (asked %.1f), %.2f m aside at most with the keys held sideways, over in %.2f s, the body %.2f rad off its way",
+                      s ? "a sprint" : "a jog", ways.front(), ways.back(), want, aside, longest, turned);
+        check(std::fabs(ways[4] - want) < 0.4f && ways.back() < want + 0.3f && aside < 0.35f && std::fabs(longest - D.time_s) < 2.6f * dt && turned < 0.3f, buf);
+    }
+    ready();
+    go(0.4f, kJogSpeed, 20);
+    g_dodge.pressed = true;
+    go(0.4f, kJogSpeed, 5);
+    const bool low = g_physics.character_crouched();
+    go(0.4f, kJogSpeed, 60);
+    check(low && !g_physics.character_crouched() && !g_crouch, "B3 it goes low, and comes up standing");
+
+    std::fprintf(f, "\nC. a blow in the middle of it\n");
+    {
+        const int kind = g_creature_table.find("mimic");
+        for (int c = 0; c < 4; ++c) {        // in its safe part; late; no safe part; not dodging
+            ready();
+            T.dodge.jog_m = 0.0f;            // on the spot, so only the timing can save it
+            if (c == 2) T.dodge.safe_s[0] = T.dodge.safe_s[1] = 0.0f;
+            g_creatures.clear();
+            g_combat.clear();
+            const float p[3] = {home[0], home[1], home[2] + 1.3f};
+            const uint32_t id = g_creatures.spawn_at(kind, p, 3.1415927f, g_surv.game_seconds(), 0);
+            const float full = g_surv.health();
+            if (const engine::mobs::Mob* m = g_creatures.find_live(id)) g_combat.begin(*m);
+            const float lead = c == 1 ? D.safe_s[1] + 0.12f : 0.5f * (D.safe_s[0] + D.safe_s[1]);
+            bool asked = c == 3;
+            for (int i = 0; i < 120 && g_combat.winding_up(id); ++i) {
+                if (!asked && g_combat.windup_left(id) <= lead) {
+                    asked = true;
+                    g_dodge.pressed = true;
+                    dodge_frame(dt, 1.0f, 0.0f, kJogSpeed);
+                } else dodge_frame(dt, 0.0f, 0.0f, 0.0f);
+                step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+                tsim += dt;
+                combat_frame(dt);
+            }
+            const float lost = full - g_surv.health();
+            static const char* what[] = {"in its safe part", "past its safe part", "the control, no safe part", "not dodging"};
+            std::snprintf(buf, sizeof buf, "a mimic's blow %s takes %.1f", what[c], lost);
+            check(c == 0 ? lost == 0.0f : lost > 1.0f, buf);
+            T.dodge = D;
+        }
+        g_creatures.clear();
+        g_combat.clear();
+    }
+
+    std::fprintf(f, "\nD. asked for in the middle of a swing\n");
+    for (int c = 0; c < 2; ++c) {
+        ready();
+        equip_item("spear");
+        const engine::player::ToolStats tool = hand_tool();
+        g_camera.yaw = 0.4f;
+        go(0.4f, kJogSpeed, 10);
+        start_swing(tool);
+        const float free = tool.impact_s + tool.free_s, press = c == 0 ? free - 0.15f : 0.1f;
+        float began = -1.0f;
+        bool pressed = false;
+        for (float t = 0.0f; t < free + tool.recover_s && began < 0.0f; t += dt) {
+            if (!pressed && t >= press) { g_dodge.pressed = true; pressed = true; }
+            step(std::sin(0.4f), std::cos(0.4f), kJogSpeed);
+            if (g_dodge.on) began = t;
+        }
+        std::snprintf(buf, sizeof buf, "pressed %.2f s into the spear's thrust, held until %.2f: %s %.2f", press, free,
+                      began >= 0.0f ? "dodges at" : "nothing,", began);
+        check(c == 0 ? std::fabs(began - free) < 2.6f * dt && !g_swing.busy() : began < 0.0f, buf);
+    }
+    g_dodge = DodgeRun();
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);
     return fails;
@@ -26757,6 +27055,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --throw-test (docs/adr-027): throwing what is in the hand.
     const bool throw_mode = hl.find("--throw-test") != std::string::npos;
     const bool commit_mode = hl.find("--commit-test") != std::string::npos;
+    const bool dodge_mode = hl.find("--dodge-test") != std::string::npos;
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
     const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
@@ -26786,7 +27085,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
-                          combat_mode || wildlife_mode || throw_mode || commit_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -31644,7 +31943,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || smoke_mode ||
+        nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode ||
         progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
@@ -33999,6 +34298,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (dodge_mode) {
+        const int r = run_dodge_test(hl);
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -47265,12 +47570,16 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             walk_moving = moving;
             walk_sprinting = sprinting;
             // Committed to a swing: no stride, no sprint's cost, no turning.
-            if (swing_holds_feet()) { mx = mz = 0.0f; walk_moving = walk_sprinting = false; }
+            {
+                const float dl = (std::max)(1.0f, std::sqrt(mx * mx + mz * mz));
+                dodge_frame(float(dt), (sy * mz - cy * mx) / dl, (cy * mz + sy * mx) / dl, sp);
+            }
+            if (swing_holds_feet() || g_dodge.on) { mx = mz = 0.0f; walk_moving = walk_sprinting = false; }
             const float ml = std::sqrt(mx * mx + mz * mz);
             if (ml > 1.0f) { mx /= ml; mz /= ml; }
             const float vx = (sy * mz - cy * mx) * sp;
             const float vz = (cy * mz + sy * mx) * sp;
-            const bool space_key = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0 && g_captured && keys && !swing_holds_feet();
+            const bool space_key = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0 && g_captured && keys && !swing_holds_feet() && !g_dodge.on;
             // ABOARD A RAFT (ADR-023), Space stops piloting and stands the
             // player up on the deck -- and is not also a jump.
             const bool seated_now = raft_aboard() != nullptr;
@@ -47386,6 +47695,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
         if (g_swing.take_buffered()) g_want_chop = true;
         if (throw_arm_busy()) g_want_chop = false;   // the arm is in the middle of a throw
+        // A swing asked for in a dodge goes as it ends.
+        if (g_dodge.on) { g_dodge.strike = g_dodge.strike || g_want_chop; g_want_chop = false; }
+        else if (g_dodge.strike) { g_dodge.strike = false; g_want_chop = true; }
         if (g_want_chop && g_surv_run) {
             // The axe or a club: a weapon fights but fells nothing (that
             // part is land_swing's). Empty hands PUNCH. A torch or a hammer

@@ -827,6 +827,20 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
         }
         pose_blend(P, A, swim_, nullptr, true);
     }
+    // The whole body's own clip: a dodge's roll.
+    if (in.body_clip && in.body_clip[0]) {
+        if (body_name_ != in.body_clip) { body_name_ = in.body_clip; body_clip_ = L.find(in.body_clip); }
+        body_t_ = in.body_t;
+        body_w_ = (std::min)(1.0f, body_w_ + dt / 0.07f);
+    } else {
+        body_w_ = (std::max)(0.0f, body_w_ - dt / 0.16f);
+        body_t_ += dt;
+    }
+    if (body_clip_ >= 0 && body_w_ > 0.0f) {
+        sample(body_clip_, body_t_, A);
+        pose_blend(P, A, smooth(0.0f, 1.0f, body_w_), nullptr, true);
+    }
+    const float arm_free = body_clip_ >= 0 ? 1.0f - body_w_ : 1.0f;   // nothing is carried upright through a roll
     // How the held item's arm carries it (ADR-025: held.hold_anim), found by
     // name once and kept; it takes the torch arm's place.
     const char* hn = in.held ? in.hold_anim : nullptr;
@@ -839,11 +853,11 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     torch_ = approach(torch_, in.torch && !holding ? 1.0f : 0.0f, 6.0f, dt);
     if (c_torch_ >= 0 && torch_ > 0.001f) {
         sample(c_torch_, idle_t_, A);
-        pose_blend(P, A, torch_, &right_arm_mask_, false);
+        pose_blend(P, A, torch_ * arm_free, &right_arm_mask_, false);
     }
     if (hold_clip_ >= 0 && hold_ > 0.001f) {
         sample(hold_clip_, idle_t_, A);
-        pose_blend(P, A, hold_ * in.hold_weight, &right_arm_mask_, false);
+        pose_blend(P, A, hold_ * in.hold_weight * arm_free, &right_arm_mask_, false);
     }
     // The axe: the upper body swings, the legs keep going. The clip is the
     // tool's (trigger_action), cut short where it holds more than one strike.

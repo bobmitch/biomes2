@@ -126,6 +126,10 @@ struct LocomotionInput {
     // caller's own clock, so the pose is the one of the blow it is of. Null:
     // whatever was being made eases out. `aim_pitch` is where the body is
     // looking, up positive; `held_mid` the held thing's middle, along it.
+    // A clip for the WHOLE body, over everything but a held fist, `body_t`
+    // seconds in (a dodge's roll). Null: none, and it eases out.
+    const char* body_clip = nullptr;
+    float body_t = 0.0f;
     const Move* move = nullptr;
     float move_u = -1.0f;
     float aim_pitch = 0.0f;
@@ -276,6 +280,9 @@ private:
     MoveReport mv_report_;
     float hold_ = 0.0f;           // how far the arm is into hold_clip_
     int   hold_clip_ = -1;
+    int   body_clip_ = -1;         // the whole-body clip, and how far into it the pose is
+    float body_w_ = 0.0f, body_t_ = 0.0f;
+    std::string body_name_;
     std::string hold_name_;       // the name hold_clip_ was found by
 };
 
