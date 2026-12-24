@@ -40165,8 +40165,42 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             return pass ? 0 : 1;
         }
 
-        // A tree: nearest to spawn with a trunk worth felling and a clear
-        // place to stand beside it.
+        // THE WAY A TREE LEANS, which is the way a cut one goes over
+        // (felling.cpp's topple_lean). False if it stands too straight to
+        // say.
+        auto tree_lean = [](const worldgen::TreeInstance& t, float& ux, float& uz) -> bool {
+            float q[4];
+            engine::tree_standing_rotation(t, q);
+            // up rotated by q: v + 2w(q x v) + 2 q x (q x v), v = +y
+            const float tx = -2.0f * q[2], tz = 2.0f * q[0];   // 2 (q x up)
+            const float lx = q[3] * tx + q[1] * tz, lz = q[3] * tz - q[1] * tx;
+            const float l = std::sqrt(lx * lx + lz * lz);
+            if (l < 0.01f) return false;
+            ux = lx / l; uz = lz / l;
+            return true;
+        };
+        // THE WHOLE FALL CLEAR: no other trunk within `side` metres of the
+        // line it comes down along, over its height and a little more. A
+        // trunk in that corridor turns the falling tree aside or holds it up
+        // off the ground for good; crowns carry no collision.
+        auto fall_clear = [](const std::vector<worldgen::TreeInstance>& all, size_t self, float ux, float uz,
+                             float length, float side) -> bool {
+            for (size_t j = 0; j < all.size(); ++j) {
+                if (j == self) continue;
+                const float ex = all[j].x - all[self].x, ez = all[j].z - all[self].z;
+                const float along = ex * ux + ez * uz;
+                if (along < -1.0f || along > length + 2.0f) continue;
+                if (std::fabs(-ex * uz + ez * ux) < side) return false;
+            }
+            return true;
+        };
+
+        // A tree: nearest to spawn with a trunk worth felling, a clear place
+        // to stand beside it, and ROOM TO COME DOWN AND BE WALKED INTO.
+        // Picked by standing room alone, v52's start gave an oak that came to
+        // rest 39 degrees over against its neighbour, the bole's tip 7.7 m
+        // up: every walk-in passed under it. A tree hung up in its neighbours
+        // is the felling working; it is no subject for phases 4 to 11.
         const std::vector<worldgen::TreeInstance> st = g_renderer.tree_field().standing();
         const worldgen::TreeInstance* pick = nullptr;
         float stand_x = 0.0f, stand_z = 0.0f, best = 1e30f;
@@ -40174,7 +40208,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             float base[3], height, tr;
             int hits;
             if (!g_felling.tree_info(st[i].id, base, height, tr, hits)) continue;
-            if (tr < 0.12f || height < 8.0f) continue;
+            // Thick enough that a jog meets the bole: a piece much under
+            // Jolt's 0.4 m step-up is stepped OVER, with no knock at all, and
+            // phase 8 failed one run in two on a trunk of 25 cm. A bole
+            // tapers, so the trunk is well over that at the foot.
+            if (tr < 0.28f || height < 8.0f) continue;
             if (fell_tier > 0 && g_felling.species_hardness(int(st[i].species)) > fell_tier) continue;
             // BIOMES_FELL_SPECIES=<index>: fell the nearest tree of one species
             // (a birch is 3), to look at a species' own fall and pieces.
@@ -40186,6 +40224,31 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // spawn -- 630 m away, where no physics had loaded: a void walk.
             const float d = (st[i].x - g_spawn.x) * (st[i].x - g_spawn.x) + (st[i].z - g_spawn.z) * (st[i].z - g_spawn.z);
             if (d >= best) continue;
+            float ux = 0.0f, uz = 0.0f;
+            if (!tree_lean(st[i], ux, uz)) continue;
+            // 6 m either side, not phase 9's three: the crown sweeps wider
+            // than the trunk and must not bring down a second tree, whose
+            // pieces the phases below would count as this one's, and the
+            // bole is walked into and rolled square to its length, which
+            // wants a run-up beside it.
+            const float side = 6.0f;
+            if (!fall_clear(st, i, ux, uz, height, side)) continue;
+            bool open = true;
+            for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
+                const float ex = rk.x - st[i].x, ez = rk.z - st[i].z;
+                const float along = ex * ux + ez * uz, half = 0.5f * rk.size;
+                if (along < -1.0f - half || along > height + 2.0f + half) continue;
+                if (std::fabs(-ex * uz + ez * ux) < side + half) { open = false; break; }
+            }
+            // ... and gentle ground along and across it (1 in 5).
+            for (int k = 1; k <= 4 && open; ++k) {
+                const float u = 0.25f * k * height;
+                const float gx = st[i].x + ux * u, gz = st[i].z + uz * u;
+                open = std::fabs(wg.height(gx, gz) - st[i].y) < 0.2f * u &&
+                       std::fabs(wg.height(gx - uz * 4.0f, gz + ux * 4.0f) -
+                                 wg.height(gx + uz * 4.0f, gz - ux * 4.0f)) < 0.2f * 8.0f;
+            }
+            if (!open) continue;
             for (int k = 0; k < 8; ++k) {
                 const float a = 0.785398f * k;
                 const float sx = st[i].x + std::cos(a) * (tr + 1.6f), sz = st[i].z + std::sin(a) * (tr + 1.6f);
@@ -40201,7 +40264,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
         }
         if (!pick) {
-            std::fprintf(f, "VOID RUN: no fellable tree with room to stand near spawn (%zu standing)\n", st.size());
+            std::fprintf(f, "VOID RUN: no fellable tree with room to stand and to fall near spawn (%zu standing)\n", st.size());
             std::fclose(f);
             return 1;
         }
@@ -40254,8 +40317,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         float base[3], height, trunk_r;
         int need = 0;
         g_felling.tree_info(tree.id, base, height, trunk_r, need);
-        std::fprintf(f, "tree %08x, species %u, %.1f m tall, trunk radius %.2f m, at (%.1f, %.1f, %.1f)\n",
-                     tree.id, unsigned(tree.species), height, trunk_r, base[0], base[1], base[2]);
+        std::fprintf(f, "tree %08x, species %u, %.1f m tall, trunk radius %.2f m, at (%.1f, %.1f, %.1f), %.0f m from the spawn\n",
+                     tree.id, unsigned(tree.species), height, trunk_r, base[0], base[1], base[2], std::sqrt(best));
 
         g_physics.place_character(stand_x, wg.height(stand_x, stand_z) + 0.3f, stand_z);
         g_physics.character_position(g_feet);
@@ -40527,6 +40590,34 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                             "on average\n              (worst %.1f m), after %.1f s\n",
                          ds.stopped, ds.mean_travel(), ds.travel_max, ds.mean_stop_s());
         }
+        // WHERE THE LOG LIES, and what it leans on: one propped in the air
+        // by a neighbour cannot be walked into, which every phase after
+        // this one does.
+        {
+            std::vector<engine::TreeFelling::Shape> sh;
+            g_felling.shapes(sh);
+            for (const engine::TreeFelling::Shape& lg : sh) {
+                if (!lg.capsule) continue;
+                float d[3];
+                for (int k = 0; k < 3; ++k) d[k] = lg.b[k] - lg.a[k];
+                std::fprintf(f, "   it lies %.0f degrees off level, its butt %.2f m and its tip %.2f m over the ground\n",
+                             std::fabs(std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2]))) * 57.29578f,
+                             lg.a[1] - wg.height(lg.a[0], lg.a[2]), lg.b[1] - wg.height(lg.b[0], lg.b[2]));
+                for (const worldgen::TreeInstance& o : g_renderer.tree_field().standing()) {
+                    float ob[3], oh = 0.0f, orad = 0.0f;
+                    int on = 0;
+                    const float ex = o.x - lg.a[0], ez = o.z - lg.a[2];
+                    if (ex * ex + ez * ez > 40.0f * 40.0f || !g_felling.tree_info(o.id, ob, oh, orad, on)) continue;
+                    const float ll = d[0] * d[0] + d[2] * d[2];
+                    const float u = ll > 1e-4f ? (std::max)(0.0f, (std::min)(1.0f, (ex * d[0] + ez * d[2]) / ll)) : 0.0f;
+                    const float gx = ex - u * d[0], gz = ez - u * d[2];
+                    const float gap = std::sqrt(gx * gx + gz * gz) - lg.r - orad;
+                    if (gap < 0.6f)
+                        std::fprintf(f, "   beside it, %.2f m off its bark: tree %08x, %.1f m tall, %.0f%% of the way along it\n",
+                                     gap, o.id, oh, u * 100.0f);
+                }
+            }
+        }
         // The crown must come off ON THE WAY DOWN, not at the shed_after_s
         // timer: that is the difference between a tree landing on its
         // branches and a log lying still that remembers to drop them.
@@ -40540,6 +40631,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                                mid_sink < 0.6f && !standing && max_chips > 0 && max_grit > 0 && max_turf > 0 &&
                                fall_fx.landing_dust > 0 && max_dust > 0 && fall_fx.crown_leaves > 0 &&
                                shed_at >= 0.0 && shed_at < double(g_items.logs.shed_after_s);
+        std::fprintf(f, "   phases 1 to 3: %s\n", fall_pass ? "ok" : "FAILED");
         if (!fall_pass) verdict_fail = 1;
 
         if (do_save) {
@@ -40987,9 +41079,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const bool got_round = got_w && got_j && got_s;
             round_bumps = bw + bj + bs;
             round_moved = round_walk + round_jog + round_sprint;
-            std::fprintf(f, "8. a piece, %.1f m and %.0f kg, walked into twice at each gait:\n"
+            std::fprintf(f, "8. a piece, %.1f m, %.2f m thick and %.0f kg, walked into twice at each gait:\n"
                             "   walk %.2f m (%d knocks), jog %.2f m (%d), sprint %.2f m (%d)\n",
-                         round_len, round_mass, round_walk, bw, round_jog, bj, round_sprint, bs);
+                         round_len, 2.0f * piece_r, round_mass, round_walk, bw, round_jog, bj, round_sprint, bs);
             // What the arithmetic says each knock should be worth: the
             // impulse over the mass, then stopped by the prism's rolling
             // threshold (tan(pi/8) g) or by sliding friction (mu g).
@@ -41115,50 +41207,25 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // headings and take the first with room to stand, and on
                 // v28's spawn that one was across the lean -- the tree came
                 // down 77 degrees off and never nearer the player than 5 m.
-                float lean[3];
+                float ux = 0.0f, uz = 0.0f;
+                if (!tree_lean(now[i], ux, uz)) continue;
                 {
-                    float q[4];
-                    engine::tree_standing_rotation(now[i], q);
-                    // up rotated by q: v + 2w(q x v) + 2 q x (q x v), v = +y
-                    const float qx = q[0], qy = q[1], qz = q[2], qw = q[3];
-                    const float tx = -2.0f * qz, ty = 0.0f, tz = 2.0f * qx;   // 2 (q x up)
-                    lean[0] = qw * tx + (qy * tz - qz * ty);
-                    lean[1] = 1.0f + qw * ty + (qz * tx - qx * tz);
-                    lean[2] = qw * tz + (qx * ty - qy * tx);
-                }
-                const float ll = std::sqrt(lean[0] * lean[0] + lean[2] * lean[2]);
-                if (ll < 0.01f) continue;   // too straight to know which way it goes
-                for (int k = 0; k < 1; ++k) {
-                    const float ux = lean[0] / ll, uz = lean[2] / ll;
                     // Under the crown, well out along the trunk, where the
                     // blow is worth something.
                     const float sx = now[i].x + ux * 0.62f * h2, sz = now[i].z + uz * 0.62f * h2;
                     const float g = wg.height(sx, sz);
                     if (std::fabs(g - b2[1]) > 2.0f) continue;
-                    // THE WHOLE FALL CLEAR, not only where they stand: a
-                    // trunk anywhere in the corridor turns the falling tree
-                    // aside, and that is exactly how this phase went red
+                    // The whole fall clear, not only where they stand: a
+                    // trunk in the way is exactly how this phase went red
                     // when the spawn moved -- the tree came down 77 degrees
-                    // off and never nearer than 5 m to the player. The
-                    // corridor is the tree's whole height and a trunk's
-                    // reach either side; crowns carry no collision.
-                    bool clear = true;
-                    for (size_t j = 0; j < now.size() && clear; ++j) {
-                        if (j == i) continue;
-                        const float ex = now[j].x - now[i].x, ez = now[j].z - now[i].z;
-                        const float along = ex * ux + ez * uz;
-                        if (along < -1.0f || along > h2 + 2.0f) continue;
-                        const float side = std::fabs(-ex * uz + ez * ux);
-                        if (side < 3.0f) clear = false;
-                    }
-                    if (!clear) continue;
+                    // off and never nearer than 5 m to the player.
+                    if (!fall_clear(now, i, ux, uz, h2, 3.0f)) continue;
                     nearest = d2;
                     vic = &now[i];
                     vh = h2; vr = r2;
                     for (int c = 0; c < 3; ++c) vbase[c] = b2[c];
                     vdir[0] = ux; vdir[1] = 0.0f; vdir[2] = uz;
                     stand[0] = sx; stand[1] = g; stand[2] = sz;
-                    break;
                 }
             }
             if (!vic) {
