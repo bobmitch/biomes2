@@ -149,6 +149,15 @@ grant the `forge` capability the furnace and all copper things need (recipes.jso
 as a 272-piece prefab. New script verbs: `carries`, `take`, `map.explored`,
 `remove_creature`, `arrive` (someone appears beside a place when nobody can see it),
 `build.remove`, `build.find`; events `on_piece_placed`, `on_creature_arrived`.
+**Their stones are WORN in the vertex shader** (2026-12-24, `worn_stone`): the
+mesh stores the plain box's points and a code for each one's row on its stone;
+joints, chipped arrises and how proud a stone stands come from the WORLD
+position, so no two blocks match. Two meshes a type (`lod_verts` past 16 m,
+`kStoneNear`), and it CASTS as its plain box. **A joint between two pieces shows
+a BURIED face's side, whose light texels are zero**: it drew black lines, so a
+vertex near a rim also carries the texel over that rim (`tan[1]`).
+**A box edge has ONE list of points, both its faces sewn to it**: cut apart, a
+joint running out at the top left a hole to the sky. `--build-test` 36 checks it.
 **Stone blocks** (`shape.kind: block`, `build_block`, mat 18 in build.hlsl) are
 drawn as ashlar courses and locked behind `masonry`, which nothing grants yet
 (`--free-build` shows them). `--smith-test` is the guard.

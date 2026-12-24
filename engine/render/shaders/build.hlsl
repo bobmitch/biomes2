@@ -111,6 +111,9 @@ struct VSOut {
     float2 uv : TEXCOORD13;                       // the explicit texture coordinate
     float4 mv_now  : TEXCOORD14;                  // motion vectors (motion.hlsli)
     float4 mv_prev : TEXCOORD15;
+    // The texels of the faces over the two nearest rims (worn_stone); on stone
+    // alone.
+    nointerpolation float4 lm2 : TEXCOORD16;
 };
 
 float3 qrot_build(float4 q, float3 v) {
@@ -126,12 +129,106 @@ bool straw_hidden(float mat, float group, float mask) {
     return ((uint(mask + 0.5f) >> uint(group + 0.5f)) & 1u) == 0u;
 }
 
+// ---------------------------------------------------------------------------
+// WORN STONE (build_block, piece_table.cpp, has the mesh's side of this). The
+// vertex says which row of its stone it is on; what the years did is worked out
+// here from the WORLD position, so no two blocks of a wall are chipped alike.
+float stone_hash(int3 c) {
+    uint h = uint(c.x) * 0x8DA6B343u ^ uint(c.y) * 0xD8163841u ^ uint(c.z) * 0xCB1AB31Fu;
+    h = (h ^ (h >> 13)) * 0x5BD1E995u;
+    return float((h ^ (h >> 15)) & 0xFFFFu) / 65535.0f;
+}
+float stone_noise(float3 p) {
+    const float3 c = floor(p);
+    float3 f = p - c;
+    f = f * f * (3.0f - 2.0f * f);
+    const int3 i = int3(c);
+    const float a = lerp(lerp(stone_hash(i), stone_hash(i + int3(1, 0, 0)), f.x),
+                         lerp(stone_hash(i + int3(0, 1, 0)), stone_hash(i + int3(1, 1, 0)), f.x), f.y);
+    const float b = lerp(lerp(stone_hash(i + int3(0, 0, 1)), stone_hash(i + int3(1, 0, 1)), f.x),
+                         lerp(stone_hash(i + int3(0, 1, 1)), stone_hash(i + int3(1, 1, 1)), f.x), f.y);
+    return lerp(a, b, f.z);
+}
+// How far a dressed face swells, metres, 0 to 7 mm.
+float stone_swell(float3 q) { return 0.0045f * stone_noise(q * 2.7f) + 0.0026f * stone_noise(q * 7.9f + 31.0f); }
+
+// By row in from the edge (0 the joint's floor .. 3 the flat's start, 4 the
+// flat), at a joint inside the piece [0] and at the piece's own rim [1]: how
+// deep; how far the normal leans out over the edge; and the share of the
+// stone's own standing-proud it takes.
+static const float kRowDeep[2][5] = {{0.015f, 0.012f, 0.0045f, 0.0f, 0.0f}, {0.007f, 0.004f, 0.0016f, 0.0f, 0.0f}};
+static const float kRowLean[2][5] = {{0.0f, 0.9f, 0.65f, 0.06f, 0.0f}, {0.95f, 0.65f, 0.35f, 0.05f, 0.0f}};
+// What a unit of wear does to each row: how much deeper, and how much further in
+// from the edge. In order, so a deep chip stays a slope and never folds over.
+static const float kWearDeep[2][5] = {{0.006f, 0.005f, 0.004f, 0.0f, 0.0f}, {0.009f, 0.006f, 0.003f, 0.0f, 0.0f}};
+static const float kWearIn[2][5] = {{0.0f, 0.004f, 0.013f, 0.022f, 0.0f}, {0.0f, 0.0095f, 0.015f, 0.024f, 0.0f}};
+static const float kRowProud[5] = {0.0f, 0.4f, 0.8f, 1.0f, 1.0f};
+
+void worn_stone(BuildInst b, inout float3 p, inout float3 n, inout float3 tan, inout float2 uv, out float4 over) {
+    const uint code = uint(tan.z + 0.5f);
+    const uint2 c = uint2(code % 20u, code / 20u);
+    const uint2 row = c % 5u, rim = c / 10u;
+    const float2 sgn = float2((c / 5u) % 2u) * -2.0f + 1.0f;     // towards the stone's middle
+    const float3 an = abs(n), fn = n;
+    const float3 a1 = an.x > 0.5f ? float3(0, 0, 1) : float3(1, 0, 0);
+    const float3 a2 = an.y > 0.5f ? float3(0, 0, 1) : float3(0, 1, 0);
+    // A ghost is carried about: worn by where it is, it would crawl.
+    const float3 q = b.mode > 0.5f ? p + 7.0f : b.pos + qrot_build(b.rot, p);
+    // Wear: gentle everywhere, chips here and there, and now and then a corner
+    // knocked off. 0 to about 2.8.
+    const float worn = 0.55f * stone_noise(q * 3.3f + 11.0f) +
+                       1.10f * smoothstep(0.50f, 0.88f, stone_noise(q * 7.3f)) +
+                       1.20f * smoothstep(0.66f, 0.92f, stone_noise(q * 2.3f + 77.0f));
+    // The mason's lime: here raked out, there still near flush.
+    const float raked = lerp(0.45f, 1.15f, smoothstep(0.25f, 0.75f, stone_noise(q * 1.9f + 53.0f)));
+    // The stone's own number in THIS block, and from it how proud it stands and
+    // which way it was set a degree or two out of true.
+    const float h = frac(0.5f * tan.x + 0.5f + dot(b.pos, float3(0.6180f, 0.2718f, 0.3819f)));
+    const float2 tilt = float2(frac(h * 13.7f), frac(h * 41.3f)) - 0.5f;
+    float deep = 0.0f, proud = 1.0f, joint = 0.0f, rimmed = 0.0f;
+    float2 lean = 0.0f, run = 0.0f;
+    [unroll] for (int k = 0; k < 2; ++k) {
+        const uint r = row[k], m = rim[k];
+        const float dk = kRowDeep[m][r] * (r < 2u ? raked : 1.0f) + worn * kWearDeep[m][r];
+        deep = max(deep, dk);
+        run[k] = -sgn[k] * dk;
+        proud = min(proud, kRowProud[r]);
+        lean[k] = -sgn[k] * kRowLean[m][r];
+        const float w = r == 0u ? 1.0f : (r == 1u ? 0.75f : (r == 2u ? 0.2f : 0.0f));
+        if (m == 0u) joint = max(joint, w); else rimmed = max(rimmed, r < 3u ? 1.0f : 0.0f);
+    }
+    // At a rim the edge itself draws in as far as it is deep, whichever face
+    // asks: the two faces of a corner land on one point.
+    float2 inward;
+    [unroll] for (int j = 0; j < 2; ++j)
+        inward[j] = row[j] == 0u ? (rim[j] == 1u ? deep : 0.0f)
+                  : kWearIn[rim[j]][row[j]] * worn;
+    float lift = 0.0f;
+    if (proud > 0.0f) {
+        const float s0 = stone_swell(q);
+        const float3 w1 = qrot_build(b.rot, a1), w2 = qrot_build(b.rot, a2);
+        const float e = 0.05f;
+        const float2 g = float2(stone_swell(q + w1 * e) - s0, stone_swell(q + w2 * e) - s0) / e;
+        lift = proud * (0.005f * h + s0);
+        lean -= proud * (g * 1.5f + tilt * 0.07f);
+    }
+    p += fn * (lift - deep) + a1 * (sgn.x * inward.x) + a2 * (sgn.y * inward.y);
+    n = normalize(fn + a1 * lean.x + a2 * lean.y);
+    // The photograph runs DOWN the joint's wall instead of stretching over it.
+    uv += float2(run.x, an.y > 0.5f ? run.y : -run.y);
+    const uint two = uint(tan.y + 0.5f);
+    over = float4(two % 64u, (two / 64u) % 64u, (two / 4096u) % 64u, two / 262144u) + 0.5f;
+    tan = float3(h, joint * lerp(0.6f, 1.0f, saturate(raked)), rimmed);
+}
+
 VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     const BuildInst b = g_build[iid];
     VSOut o;
     // A marker is the unit bar at the size its `tint` asks for; every
     // other mode draws its model as it is.
-    const float3 p = b.mode > 2.5f ? v.pos * b.tint : v.pos;
+    float3 p = b.mode > 2.5f ? v.pos * b.tint : v.pos;
+    o.lm2 = -1.0f;
+    if (v.mat > 17.5f) worn_stone(b, p, v.nrm, v.tan, v.uv, o.lm2);
     o.world = b.pos + qrot_build(b.rot, p);
     o.nrm = qrot_build(b.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
@@ -151,6 +248,7 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     o.uvoff = frac(b.pos.xz * float2(0.6180339f, 0.3819660f) + b.pos.y * 0.2718f) * 7.0f;
     o.lm = b.lm >= 0.0f ? float2(fmod(b.lm, kLmW) + v.lm.x, floor(b.lm / kLmW) + v.lm.y)
                         : float2(-1.0f, -1.0f);
+    if (b.lm >= 0.0f) o.lm2 += float2(fmod(b.lm, kLmW), floor(b.lm / kLmW)).xyxy;
     return o;
 }
 
@@ -1012,18 +1110,29 @@ SceneOut build_pixel(VSOut i) {
         float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
+        float stone_joint = i.mat > 17.5f ? saturate(i.ltan.y) : 0.0f;
         if (i.mat > 17.5f) {
             // ASHLAR (build_block, piece_table.cpp): dressed limestone in the
             // row's first scan by its explicit uv, every stone its own tone --
             // shifted by where the piece stands, so a wall of one block does not
             // repeat -- and weathered: grey lichen in patches set in the WORLD,
             // and rain-streaks darker down a face than on its top.
-            const float t = frac(0.5f * i.ltan.x + 0.5f + i.uvoff.x * 0.37f);
+            // Its number is worked out per block (worn_stone).
+            const float t = saturate(i.ltan.x);
             falb = i.tint;
             frough = 0.85f;
             if (i.mode < -0.5f) {
                 const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
-                const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                // Along the worn edges the FACETS show, near by: a chip is a
+                // flat break, and a smooth normal rounds it back over.
+                float3 geo = cross(dlx, dly);
+                const float gl2 = dot(geo, geo);
+                if (gl2 > 1e-20f) {
+                    geo *= rsqrt(gl2) * (dot(geo, nl) < 0.0f ? -1.0f : 1.0f);
+                    const float band = saturate(max(i.ltan.y, i.ltan.z));
+                    nl = normalize(lerp(nl, geo, 0.6f * band * (1.0f - smoothstep(8.0f, 16.0f, length(cam_pos - i.world)))));
+                }
                 float3 rn;
                 if (uv_scan(-i.mode - 1.0f, false, i.uv + i.uvoff, 1.0f, duvx, duvy, nl, dlx, dly, falb, frough, rn, fao))
                     fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, false);
@@ -1192,19 +1301,40 @@ SceneOut build_pixel(VSOut i) {
                 else if (i.mat > 2.5f) falb = falb * 1.6f + float3(0.05f, 0.05f, 0.048f);
             }
         }
+        float flm = 1.0f;
+        float3 flamp = 0.0f;
+        if (i.lm.x >= 0.0f) {
+            float4 ft = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f);
+            if (i.mat > 17.5f) {
+                // THE ARRIS TAKES THE LIGHT OF THE FACE ROUND IT where that is
+                // the brighter: in a joint between two pieces the side seen is a
+                // BURIED face's, with no light in its texels, and it drew a
+                // black line round every block. Which is also how an edge knows
+                // it IS a joint and not a corner: one of its faces is buried.
+                // By the NEAREST rim's face alone; the next one only lights.
+                const float4 f1 = g_build_lm.SampleLevel(g_gi_linear, i.lm2.xy / float2(kLmW, kLmH), 0.0f);
+                const float4 f2 = max(f1, g_build_lm.SampleLevel(g_gi_linear, i.lm2.zw / float2(kLmW, kLmH), 0.0f));
+                const float edge = saturate(i.ltan.z);
+                stone_joint = max(stone_joint, edge * (1.0f - smoothstep(0.02f, 0.15f, min(ft.a, f1.a))));
+                ft = lerp(ft, max(ft, f2), saturate(1.5f * max(edge, i.ltan.y)));
+            }
+            flm = ft.a;
+            // A stone room is lit by its lamps as a timber one is.
+            if (i.mat > 17.5f) flamp = ft.rgb;
+        }
+        if (i.mat > 17.5f) {
+            // Lime and dirt in the joint: matt, a little darker than the stone.
+            const float grit = fire_noise(i.world * 60.0f);
+            falb = lerp(falb, i.tint * float3(0.74f, 0.71f, 0.66f) * (0.75f + 0.4f * grit), 0.8f * stone_joint);
+            frough = lerp(frough, 0.95f, stone_joint);
+            fao *= 1.0f - 0.35f * stone_joint;
+        }
         const float fwet = wet_at(i.world, fn);
         wet_surface(falb, frough, fn, fn, 0.5f, fwet);
         const Surface fs = make_surface(falb, frough, fn, v);
         const float flam = dot(fn, kSunDir);
         const float fsh = flam > 0.0f ? shadow_factor(i.world, fn) * saturate(flam * 10.0f) : 0.0f;
-        float flm = 1.0f;
-        float3 flamp = 0.0f;
-        if (i.lm.x >= 0.0f) {
-            const float4 ft = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f);
-            flm = ft.a;
-            // A stone room is lit by its lamps as a timber one is.
-            if (i.mat > 17.5f) flamp = fs.albedo * ft.rgb;
-        }
+        flamp *= fs.albedo;
         return scene_out(sun_light(fs, fsh),
                          ambient_light(fs, i.world) * flm * fao + local_lights(fs, i.world, i.clip) +
                              flash_light(fs, i.world) + fire_glow(fglow) + flamp,

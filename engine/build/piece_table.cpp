@@ -856,71 +856,179 @@ void build_stair(PieceDef& d) {
 }
 
 // --- A BLOCK OF ASHLAR, DRAWN (ADR-028) -------------------------------------
-// Hellenistic isodomic masonry: courses kCourse high of dressed stones, each
-// face flat inside a chamfer kBevel wide, so a joint is a real V that catches
-// the light. Alternate courses run STRETCHERS a metre long and HEADERS of half
-// one, so joints break over each other and every pattern starts and ends on a
-// whole joint at the piece's edge: any two blocks set on the 1 m lattice read
-// as one wall. Its top and foot are flags a metre square.
+// Isodomic masonry: courses kCourse high of dressed stones. Alternate courses
+// run STRETCHERS a metre long and HEADERS of half one, so joints break over
+// each other and every pattern starts and ends on a whole joint at the piece's
+// edge: any two blocks set on the 1 m lattice read as one wall. A joint INSIDE
+// a course wanders a few centimetres, since no mason cut to the millimetre.
+// Top and foot are flags a metre square.
 //
-// Where the chamfer runs along the BLOCK'S own edge it stops half way round
-// (half the bevel in and half back), because the face round the corner draws
-// the other half; two coplanar blocks' halves make the same V a joint inside a
-// block does. A box a little inside it closes what a mitred corner leaves open.
+// THE MESH SAYS WHERE A VERTEX LIES ON ITS STONE; THE SHADER WEARS IT
+// (build.hlsl, worn_stone). A stone is a grid: four rows in from each edge --
+// the joint's floor, its wall, the arris, where the flat begins -- and a coarse
+// lattice between. What is stored is the point on the plain box and a CODE for
+// its rows; how deep the joint is, how far the arris is worn and how proud the
+// stone stands are worked out in the vertex shader from the WORLD position, so
+// two hundred instances of one mesh do not repeat a chip, and a corner's two
+// faces, asking about the same point, get the same answer and stay closed.
+//
+// The code, an axis: row (0..3 from the edge, 4 the flat), 5 x which end, 10 x
+// whether the edge is the PIECE'S own (a rim) rather than a joint inside it.
+// tan is (the stone's own number -1..1, the adjoining face's texel, the code).
+//
 // Drawn only: the hull, the snaps, the light's box and the six lightmap faces
-// are the plain box's.
-//
-// `mat` kMatAshlar is the shader's; a stone's own tone rides in tan[0], -1..1.
+// are the plain box's. Everything is worn INWARD but the stone's own face,
+// which stands up to 8 mm PROUD: two pieces' buried ends then always meet, and
+// no slit is left between them to see into.
 const float kMatAshlar = 18.0f;
-const float kCourse = 0.5f, kBevel = 0.018f;
+const float kCourse = 0.5f;
+const float kStoneCell = 0.15f;      // the near mesh's lattice across a stone
+const float kJointWander = 0.07f;    // a joint inside a course, either way
+// How far in each row lies: at a joint inside the piece, and at its rim.
+const float kStoneRow[2][4] = {{0.0f, 0.005f, 0.010f, 0.026f}, {0.0f, 0.009f, 0.015f, 0.028f}};
 
 void build_block(PieceDef& d) {
-    std::vector<PieceDef::Vertex>& v = d.draw_verts;
-    std::vector<uint32_t>& idx = d.draw_idx;
     uint32_t seed = 0x9E3779B9u;
     auto tone = [&seed]() {
         seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         return float(seed & 0xFFFFu) / 32767.5f - 1.0f;
     };
-    // Whole parts of `step` along an extent, at least one, even.
+    // Whole parts of `step` along an extent, at least one.
     auto parts = [](float len, float step) { return (std::max)(1, int(std::floor(len / step + 0.5f))); };
-    // One dressed stone on face (ax, side): a1/a2 from (p0, q0) to (p1, q1).
-    auto stone = [&](int ax, bool top, int a1, int a2, float p0, float p1, float q0, float q1) {
-        const float s = top ? 1.0f : -1.0f, face = top ? d.hi[ax] : d.lo[ax];
-        const float t = tone();
-        const float lim[4] = {d.lo[a1], d.hi[a1], d.lo[a2], d.hi[a2]};
-        const float at[4] = {p0, p1, q0, q1};
-        float out[4], deep[4], in[4];                // per edge: where its chamfer ends, how deep, where the flat starts
-        for (int e = 0; e < 4; ++e) {
-            const float inward = (e & 1) ? -1.0f : 1.0f;
-            const bool rim = std::fabs(at[e] - lim[e]) < 1e-4f;
-            out[e] = at[e] + (rim ? inward * 0.5f * kBevel : 0.0f);
-            deep[e] = rim ? 0.5f * kBevel : kBevel;
-            in[e] = at[e] + inward * kBevel;
+    // THE STONES ARE LAID FIRST AND CUT AFTER, because a face's edge is shared:
+    // a joint in the side runs out at the top, and unless the flag above is cut
+    // at the same points the two part there and the sky shows through the notch.
+    // So each of the box's twelve edges keeps ONE list of points, every cut of
+    // both its faces, and both faces are sewn to that list.
+    struct Stone { int ax; bool top; int a1, a2; float r[4], t; };
+    struct Cut { float at; int code; };
+    std::vector<Stone> stones;
+    auto both = [&](int ax, bool top, int a1, int a2, float p0, float p1, float q0, float q1) {
+        stones.push_back(Stone{ax, top, a1, a2, {p0, p1, q0, q1}, tone()});
+    };
+    auto cuts = [&](bool near_, const Stone& st, int a) {
+        std::vector<Cut> out;
+        const int axis = a == 0 ? st.a1 : st.a2;
+        const float lo = st.r[a * 2], hi = st.r[a * 2 + 1];
+        const int rim0 = std::fabs(lo - d.lo[axis]) < 1e-4f ? 1 : 0;
+        const int rim1 = std::fabs(hi - d.hi[axis]) < 1e-4f ? 1 : 0;
+        const int step = near_ ? 1 : 3;              // from afar: the joint's floor and the flat
+        for (int k = 0; k < 4; k += step) out.push_back({lo + kStoneRow[rim0][k], k + 10 * rim0});
+        if (near_) {
+            const int n = parts(hi - lo, kStoneCell);
+            for (int k = 1; k < n; ++k) out.push_back({lo + (hi - lo) * float(k) / float(n), 4});
         }
-        const size_t first = v.size();
-        auto point = [&](float p, float q, float depth, float o[3]) { o[ax] = face - s * depth; o[a1] = p; o[a2] = q; };
-        float nrm[3] = {0, 0, 0};
-        nrm[ax] = s;
-        float f[4][3], c[4][3];                      // the flat's corners and the chamfer's, in a ring
-        static const int kP[4] = {0, 1, 1, 0}, kQ[4] = {2, 2, 3, 3};
-        for (int k = 0; k < 4; ++k) {
-            point(in[kP[k]], in[kQ[k]], 0.0f, f[k]);
-            point(out[kP[k]], out[kQ[k]], (std::max)(deep[kP[k]], deep[kQ[k]]), c[k]);
+        for (int k = 3; k >= 0; k -= step) out.push_back({hi - kStoneRow[rim1][k], k + 5 + 10 * rim1});
+        return out;
+    };
+    // Which edge: the axis it runs along, and which end of the other two.
+    auto edge_of = [](int along, int other, bool other_hi, bool third_hi) {
+        const int o1 = (along + 1) % 3;
+        return along * 4 + (other == o1 ? (other_hi ? 2 : 0) + (third_hi ? 1 : 0)
+                                        : (third_hi ? 2 : 0) + (other_hi ? 1 : 0));
+    };
+    auto emit = [&](bool near_) {
+        std::vector<PieceDef::Vertex>& v = near_ ? d.draw_verts : d.lod_verts;
+        std::vector<uint32_t>& idx = near_ ? d.draw_idx : d.lod_idx;
+        std::vector<Cut> edge[12];
+        for (const Stone& st : stones)
+            for (int a = 0; a < 2; ++a) {            // the edges along axis a, at either end of the other
+                const int along = a == 0 ? st.a1 : st.a2, across = a == 0 ? st.a2 : st.a1;
+                for (int end = 0; end < 2; ++end) {
+                    const float at = st.r[(1 - a) * 2 + end];
+                    if (std::fabs(at - (end ? d.hi[across] : d.lo[across])) > 1e-4f) continue;
+                    std::vector<Cut>& e = edge[edge_of(along, st.ax, st.top, end == 1)];
+                    for (const Cut& c : cuts(near_, st, a)) e.push_back(c);
+                }
+            }
+        for (std::vector<Cut>& e : edge) {
+            // In order; where two fall together the one nearest a joint stands,
+            // and a point of the plain lattice gives way to a joint beside it.
+            std::sort(e.begin(), e.end(), [](const Cut& x, const Cut& y) {
+                return x.at != y.at ? x.at < y.at : x.code % 5 < y.code % 5; });
+            std::vector<Cut> keep;
+            for (const Cut& c : e) {
+                bool drop = false;
+                for (const Cut& o : e)
+                    if (c.code % 5 == 4 && o.code % 5 != 4 && std::fabs(o.at - c.at) < 0.03f) drop = true;
+                if (drop) continue;
+                if (!keep.empty() && c.at - keep.back().at < 1e-4f) {
+                    if (c.code % 5 < keep.back().code % 5) keep.back() = c;
+                    continue;
+                }
+                keep.push_back(c);
+            }
+            e = keep;
         }
-        add_quad_out(v, idx, f[0], f[1], f[2], f[3], nrm, kMatAshlar);
-        for (int k = 0; k < 4; ++k) {
-            const int m = (k + 1) & 3;
-            add_quad_out(v, idx, f[k], f[m], c[m], c[k], nrm, kMatAshlar);
-        }
-        // Upright on a side (v down the image), planar on a flag; each stone
-        // from its own place in the scan, or a wall repeats one photograph.
-        const float ju = 7.3f * (t + 1.0f), jv = 4.1f * (t + 1.0f);
-        for (size_t i = first; i < v.size(); ++i) {
-            PieceDef::Vertex& x = v[i];
-            x.uv[0] = (ax == 1 ? x.pos[0] : x.pos[ax == 0 ? 2 : 0]) + ju;
-            x.uv[1] = (ax == 1 ? x.pos[2] : -x.pos[1]) + jv;
-            x.tan[0] = t;
+        for (const Stone& st : stones) {
+            const int ax = st.ax, a1 = st.a1, a2 = st.a2;
+            const float s = st.top ? 1.0f : -1.0f, face = st.top ? d.hi[ax] : d.lo[ax];
+            // Upright on a side (v down the image), planar on a flag; each stone
+            // from its own place in the scan, or a wall repeats one photograph.
+            const float ju = 7.3f * (st.t + 1.0f), jv = 4.1f * (st.t + 1.0f);
+            auto point = [&](const Cut& p, const Cut& q) {
+                PieceDef::Vertex x = {};
+                x.pos[ax] = face; x.pos[a1] = p.at; x.pos[a2] = q.at;
+                x.nrm[ax] = s;
+                x.mat = kMatAshlar;
+                x.tan[0] = st.t;
+                x.tan[2] = float(p.code + 20 * q.code);
+                x.uv[0] = (ax == 1 ? x.pos[0] : x.pos[ax == 0 ? 2 : 0]) + ju;
+                x.uv[1] = (ax == 1 ? x.pos[2] : -x.pos[1]) + jv;
+                v.push_back(x);
+                return uint32_t(v.size() - 1);
+            };
+            // Clockwise seen from outside is front (add_quad_out).
+            const float hand = ((a1 + 1) % 3 == a2 ? 1.0f : -1.0f) * s;
+            auto tri = [&](uint32_t A, uint32_t B, uint32_t C) {
+                const float* pa = v[A].pos; const float* pb = v[B].pos; const float* pc = v[C].pos;
+                const float area = (pc[a1] - pa[a1]) * (pb[a2] - pa[a2]) - (pc[a2] - pa[a2]) * (pb[a1] - pa[a1]);
+                if (std::fabs(area) < 1e-10f) return;
+                if (area * hand < 0.0f) std::swap(B, C);
+                idx.push_back(A); idx.push_back(B); idx.push_back(C);
+            };
+            std::vector<Cut> c[2] = {cuts(near_, st, 0), cuts(near_, st, 1)};
+            // The grid stops a row short of the piece's own edges...
+            bool rim[2][2];
+            for (int a = 0; a < 2; ++a) {
+                rim[a][0] = c[a].front().code == 10;
+                rim[a][1] = c[a].back().code == 15;
+                if (rim[a][0]) c[a].erase(c[a].begin());
+                if (rim[a][1]) c[a].pop_back();
+            }
+            const uint32_t base = uint32_t(v.size()), w = uint32_t(c[0].size()), h = uint32_t(c[1].size());
+            for (const Cut& q : c[1]) for (const Cut& p : c[0]) point(p, q);
+            for (uint32_t j = 0; j + 1 < h; ++j)
+                for (uint32_t i = 0; i + 1 < w; ++i) {
+                    const uint32_t A = base + j * w + i;
+                    tri(A, A + 1, A + w + 1);
+                    tri(A, A + w + 1, A + w);
+                }
+            // ...and is sewn to each edge's own points: always on to whichever
+            // next point, of the edge or of the grid, is the nearer along.
+            for (int a = 0; a < 2; ++a) {
+                const int along = a == 0 ? a1 : a2;
+                for (int end = 0; end < 2; ++end) {
+                    if (!rim[1 - a][end]) continue;
+                    const Cut line = {end ? d.hi[a == 0 ? a2 : a1] : d.lo[a == 0 ? a2 : a1], end ? 15 : 10};
+                    std::vector<uint32_t> out, in;
+                    for (const Cut& e : edge[edge_of(along, ax, st.top, end == 1)])
+                        if (e.at > st.r[a * 2] - 1e-4f && e.at < st.r[a * 2 + 1] + 1e-4f) {
+                            Cut own = e;
+                            // A joint's floor is the end of one stone and the start of the next.
+                            out.push_back(a == 0 ? point(own, line) : point(line, own));
+                        }
+                    const uint32_t n = a == 0 ? w : h, fixed = end ? (a == 0 ? h : w) - 1 : 0;
+                    for (uint32_t k = 0; k < n; ++k) in.push_back(base + (a == 0 ? fixed * w + k : k * w + fixed));
+                    size_t i = 0, k = 0;
+                    while (i + 1 < out.size() || k + 1 < in.size()) {
+                        const bool step_out = k + 1 >= in.size() ||
+                            (i + 1 < out.size() && v[out[i + 1]].pos[along] <= v[in[k + 1]].pos[along]);
+                        if (step_out) { tri(out[i], out[i + 1], in[k]); ++i; }
+                        else          { tri(out[i], in[k + 1], in[k]); ++k; }
+                    }
+                }
+            }
         }
     };
     const int courses = parts(d.hi[1] - d.lo[1], kCourse);
@@ -931,28 +1039,39 @@ void build_block(PieceDef& d) {
             // Headers on every other course, and on the faces round the corner
             // the other way about, so a corner is quoined.
             const bool header = ((c + (ax == 0 ? 1 : 0)) & 1) != 0 && len > 0.75f;
-            const float step = header ? 0.5f : 1.0f;
-            const int n = parts(len, step);
+            const int n = parts(len, header ? 0.5f : 1.0f);
+            float p0 = d.lo[along];
             for (int i = 0; i < n; ++i) {
-                const float p0 = d.lo[along] + len * float(i) / float(n), p1 = d.lo[along] + len * float(i + 1) / float(n);
-                stone(ax, (side & 1) != 0, along, 1, p0, p1, d.lo[1] + ch * float(c), d.lo[1] + ch * float(c + 1));
+                float p1 = d.hi[along];
+                if (i + 1 < n) p1 = d.lo[along] + len * float(i + 1) / float(n) + kJointWander * tone();
+                both(ax, (side & 1) != 0, along, 1, p0, p1, d.lo[1] + ch * float(c),
+                     c + 1 < courses ? d.lo[1] + ch * float(c + 1) : d.hi[1]);
+                p0 = p1;
             }
         }
     }
     for (int cap = 0; cap < 2; ++cap) {
         const int nx = parts(d.hi[0] - d.lo[0], 1.0f), nz = parts(d.hi[2] - d.lo[2], 1.0f);
+        auto at = [&](int ax, int i, int n) {
+            return i >= n ? d.hi[ax] : d.lo[ax] + (d.hi[ax] - d.lo[ax]) * float(i) / float(n);
+        };
         for (int i = 0; i < nx; ++i)
             for (int k = 0; k < nz; ++k)
-                stone(1, cap != 0, 0, 2, d.lo[0] + (d.hi[0] - d.lo[0]) * float(i) / float(nx),
-                      d.lo[0] + (d.hi[0] - d.lo[0]) * float(i + 1) / float(nx),
-                      d.lo[2] + (d.hi[2] - d.lo[2]) * float(k) / float(nz),
-                      d.lo[2] + (d.hi[2] - d.lo[2]) * float(k + 1) / float(nz));
+                both(1, cap != 0, 0, 2, at(0, i, nx), at(0, i + 1, nx), at(2, k, nz), at(2, k + 1, nz));
     }
+    emit(true);
+    emit(false);
+    // THE BED BEHIND: inside a face, where a course of headers meets one of
+    // stretchers, the two grids do not share their points; what shows through a
+    // hairline there is mortar. Its code is a joint's floor, sunk deeper still.
     float lo[3], hi[3];
-    for (int k = 0; k < 3; ++k) { lo[k] = d.lo[k] + kBevel; hi[k] = d.hi[k] - kBevel; }
-    const size_t core = v.size();
-    add_box(v, idx, lo, hi, kMatAshlar);
-    for (size_t i = core; i < v.size(); ++i) v[i].tan[0] = -1.0f;
+    for (int k = 0; k < 3; ++k) { lo[k] = d.lo[k] + 0.032f; hi[k] = d.hi[k] - 0.032f; }
+    for (int m = 0; m < 2; ++m) {
+        std::vector<PieceDef::Vertex>& v = m == 0 ? d.draw_verts : d.lod_verts;
+        const size_t core = v.size();
+        add_box(v, m == 0 ? d.draw_idx : d.lod_idx, lo, hi, kMatAshlar);
+        for (size_t i = core; i < v.size(); ++i) { v[i].tan[0] = -1.0f; v[i].tan[2] = 0.0f; }
+    }
 }
 
 // --- A WALL'S BRACES, DRAWN ------------------------------------------------
@@ -3026,7 +3145,8 @@ void PieceTable::build_geometry(PieceDef& d) {
     // ...and a DETAILED mesh reads it through the box: each vertex takes the
     // face whose normal it is nearest, projected onto that face's own uv.
     // Every texel a fire is lit by is one the box was traced for.
-    for (PieceDef::Vertex& x : d.draw_verts) {
+    for (std::vector<PieceDef::Vertex>* drawn : {&d.draw_verts, &d.lod_verts})
+    for (PieceDef::Vertex& x : *drawn) {
         // A BRACE TAKES THE FACE IT IS LAID ON, not the one each of its own
         // quads happens to face. A rail's top and bottom are 4 cm strips of
         // the room's own light, and by their normals they would take the
@@ -3132,6 +3252,60 @@ void PieceTable::build_geometry(PieceDef& d) {
         }
         x.lm[0] = fa.o[0] + 0.5f + u * float(fa.n[0] - 1);
         x.lm[1] = fa.o[1] + 0.5f + w * float(fa.n[1] - 1);
+    }
+    // A STONE'S ARRIS SEES ROUND THE CORNER. Between two blocks, the side of
+    // the joint the eye sees belongs to a BURIED end face, whose texels hold no
+    // light at all -- and drew every such joint as a black line. So a vertex
+    // near a rim also carries the texel of the face over that rim, and the
+    // shader takes the brighter: in a joint that is the wall's own face, and at
+    // an open corner the two are alike.
+    if (d.kind == PieceKind::Block) {
+        for (std::vector<PieceDef::Vertex>* drawn : {&d.draw_verts, &d.lod_verts}) {
+            for (PieceDef::Vertex& x : *drawn) {
+                int own = 0;
+                for (int k = 1; k < 3; ++k) if (std::fabs(x.nrm[k]) > std::fabs(x.nrm[own])) own = k;
+                // The nearest rim, and the next where two meet: at a corner of
+                // four blocks the first face over may be buried as well. With
+                // none in reach it is the vertex's own texel, which adds nothing.
+                float packed = 0.0f, unit = 1.0f;
+                int taken = -1;
+                float at[2] = {x.lm[0], x.lm[1]};
+                for (int pass = 0; pass < 2; ++pass) {
+                    int ax = -1;
+                    // A hand's breadth in, not the arris alone: a course's
+                    // joint runs on round the corner into the buried face, and
+                    // the eye follows it in -- a black speck at every crossing.
+                    float near_ = 0.25f, sg = 1.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        if (k == own || k == taken) continue;
+                        if (x.pos[k] - d.lo[k] < near_) { near_ = x.pos[k] - d.lo[k]; ax = k; sg = -1.0f; }
+                        if (d.hi[k] - x.pos[k] < near_) { near_ = d.hi[k] - x.pos[k]; ax = k; sg = 1.0f; }
+                    }
+                    taken = ax;
+                    for (size_t f = 0; ax >= 0 && f < d.faces.size(); ++f) {
+                        const PieceDef::Vertex* q = &d.verts[f * 4];
+                        if (q[0].nrm[ax] * sg < 0.9f) continue;
+                        for (int e = 0; e < 2; ++e) {
+                            const PieceDef::Vertex& to = q[e == 0 ? 1 : 3];
+                            float len = 0.0f, dot = 0.0f;
+                            for (int k = 0; k < 3; ++k) {
+                                const float s = to.pos[k] - q[0].pos[k];
+                                len += s * s;
+                                dot += s * (x.pos[k] - q[0].pos[k]);
+                            }
+                            const float t = len > 0.0f ? (std::min)(1.0f, (std::max)(0.0f, dot / len)) : 0.0f;
+                            at[e] = d.faces[f].o[e] + 0.5f + t * float(d.faces[f].n[e] - 1);
+                        }
+                        break;
+                    }
+                    // Whole texels, 6 bits each: 24 is what a float counts.
+                    if (d.lm_w > 64 || d.lm_h > 64) throw std::runtime_error(d.id + ": a block's light tile is over 64 texels");
+                    packed += unit * (std::floor(at[0]) + 64.0f * std::floor(at[1]));
+                    unit *= 4096.0f;
+                }
+                x.tan[1] = packed;
+            }
+        }
     }
     // THE SNAP SKELETON, from the box the mesh has just set. One lattice
     // for every kind: see SnapPoint in the header for why a point is all

@@ -841,6 +841,11 @@ struct PieceDef {
     // the surface cache lights it with the box's own texels.
     std::vector<Vertex> draw_verts;
     std::vector<uint32_t> draw_idx;
+    // ...AND THE SAME THING FROM AFAR, for a kind whose drawn mesh is too fine
+    // to carry past a few metres: empty for every kind but a block. A type that
+    // has one also CASTS as its box (`verts`), which is the same to a shadow.
+    std::vector<Vertex> lod_verts;
+    std::vector<uint32_t> lod_idx;
     // WHAT IT COLLIDES AS, when that is neither the box nor what is drawn:
     // empty for every kind but a stair, whose hull is its PLATE plus a box
     // per step -- the drawn mesh has nosings that would catch a capsule

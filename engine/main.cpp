@@ -39382,6 +39382,79 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
         }
 
+        // 36. WORN STONE (build_block, build.hlsl's worn_stone). What the
+        // shader relies on and no still would name: the two faces of an upright
+        // corner hold the same points, or it opens there; a vertex near a rim
+        // carries a texel of the face OVER that rim, or a joint between two
+        // blocks goes back to a black line; and the mesh from afar is cheaper.
+        {
+            int blocks = 0, open = 0, corner = 0, stray = 0, arris = 0, heavy = 0;
+            size_t fine = 0, far_tris = 0;
+            for (int t = 0; t < g_pieces.size(); ++t) {
+                const engine::build::PieceDef& d = g_pieces[t];
+                if (d.kind != engine::build::PieceKind::Block) continue;
+                ++blocks;
+                fine = (std::max)(fine, d.draw_idx.size() / 3);
+                far_tris = (std::max)(far_tris, d.lod_idx.size() / 3);
+                if (d.lod_idx.empty() || d.lod_idx.size() * 3 > d.draw_idx.size()) ++heavy;
+                for (const auto* mesh : {&d.draw_verts, &d.lod_verts}) {
+                    for (const engine::build::PieceDef::Vertex& x : *mesh) {
+                        if (std::fabs(x.nrm[1]) > 0.5f || x.tan[2] < 0.5f) continue;
+                        const int own = std::fabs(x.nrm[0]) > 0.5f ? 0 : 2, side = 2 - own;
+                        const float in = (std::min)(x.pos[side] - d.lo[side], d.hi[side] - x.pos[side]);
+                        if (in > 0.02f) continue;
+                        const bool high = d.hi[side] - x.pos[side] < x.pos[side] - d.lo[side];
+                        // The texel over the nearest rim: in the side face's rect,
+                        // or the cap's where the top or the foot is nearer.
+                        const float up = (std::min)(x.pos[1] - d.lo[1], d.hi[1] - x.pos[1]);
+                        if (up > in + 1e-4f) {
+                            ++arris;
+                            const int word = int(x.tan[1] + 0.5f), tx = word % 64, ty = (word / 64) % 64;
+                            bool ok = false;
+                            for (size_t k = 0; k < d.faces.size(); ++k) {
+                                if (d.verts[k * 4].nrm[side] * (high ? 1.0f : -1.0f) < 0.9f) continue;
+                                const engine::build::Face& r = d.faces[k];
+                                ok = tx >= int(r.o[0]) && tx < int(r.o[0]) + r.n[0] && ty >= int(r.o[1]) &&
+                                     ty < int(r.o[1]) + r.n[1];
+                            }
+                            if (!ok) ++stray;
+                        }
+                    }
+                    // EVERY edge of the box, the top's and the foot's too: a
+                    // point one face has there and the other has not, or has on
+                    // another row, moves alone and opens a hole (seen as sky
+                    // through a notch where a joint ran out at the top).
+                    auto code = [](const engine::build::PieceDef::Vertex& x, int axis) {
+                        const int c = int(x.tan[2] + 0.5f);
+                        const bool first = std::fabs(x.nrm[0]) > 0.5f ? axis == 2 : axis == 0;
+                        return first ? c % 20 : c / 20;
+                    };
+                    for (const engine::build::PieceDef::Vertex& x : *mesh) {
+                        if (x.tan[2] < 0.5f) continue;
+                        int own = 0;
+                        for (int k = 1; k < 3; ++k) if (std::fabs(x.nrm[k]) > 0.5f) own = k;
+                        for (int k = 0; k < 3; ++k) {
+                            if (k == own || (x.pos[k] != d.lo[k] && x.pos[k] != d.hi[k])) continue;
+                            const int along = 3 - own - k;
+                            ++corner;
+                            bool met = false;
+                            for (const engine::build::PieceDef::Vertex& y : *mesh)
+                                if (y.tan[2] > 0.5f && std::fabs(y.nrm[k]) > 0.5f && y.pos[0] == x.pos[0] &&
+                                    y.pos[1] == x.pos[1] && y.pos[2] == x.pos[2] &&
+                                    code(y, along) % 5 == code(x, along) % 5) { met = true; break; }
+                            if (!met) ++open;
+                        }
+                    }
+                }
+            }
+            char b36[320];
+            std::snprintf(b36, sizeof b36,
+                          "36 worn stone: %d blocks; %d of %d edge points missing from the face over the edge; "
+                          "%d of %d arris points lit by the wrong face; %zu triangles near at most, %zu far",
+                          blocks, open, corner, stray, arris, fine, far_tris);
+            check(blocks > 0 && corner > 0 && open == 0 && arris > 0 && stray == 0 && heavy == 0, b36);
+        }
+
         std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
         std::fprintf(f, "%s\n", fails ? "FAIL" : "PASS");
         std::fclose(f);

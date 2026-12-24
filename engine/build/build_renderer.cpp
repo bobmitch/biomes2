@@ -140,7 +140,7 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     models_.resize(size_t(table_->size()) + 1);     // the piece types, then the bar
     for (int i = 0; i < table_->size(); ++i) {
         const PieceDef& d = (*table_)[i];
-        Model m;
+        Model m = {};
         m.base = uint32_t(verts.size());
         m.first = uint32_t(idx.size());
         // What is DRAWN: the detailed mesh where a kind has one (a
@@ -154,12 +154,26 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
         // model 0's vertices for a whole release because of it.
         for (uint32_t k : di) idx.push_back(m.base + k);
         verts.insert(verts.end(), dv.begin(), dv.end());
+        m.far_first = m.cast_first = m.first;
+        m.far_count = m.cast_count = m.count;
+        if (!d.lod_idx.empty()) {
+            auto add = [&](const std::vector<PieceDef::Vertex>& av, const std::vector<uint32_t>& ai,
+                           uint32_t& first, uint32_t& count) {
+                const uint32_t base = uint32_t(verts.size());
+                first = uint32_t(idx.size());
+                count = uint32_t(ai.size());
+                for (uint32_t k : ai) idx.push_back(base + k);
+                verts.insert(verts.end(), av.begin(), av.end());
+            };
+            add(d.lod_verts, d.lod_idx, m.far_first, m.far_count);
+            add(d.verts, d.idx, m.cast_first, m.cast_count);
+        }
         models_[size_t(i)] = m;
     }
     // THE MARK: a unit cube about the origin, scaled per instance into a
     // snap-point dot. One model, however many points are shown.
     {
-        Model m;
+        Model m = {};
         m.base = uint32_t(verts.size());
         m.first = uint32_t(idx.size());
         static const int kFace[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 4, 5, 1},
@@ -181,6 +195,8 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
             idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 3);
         }
         m.count = uint32_t(idx.size()) - m.first;
+        m.far_first = m.cast_first = m.first;
+        m.far_count = m.cast_count = m.count;
         models_.back() = m;
     }
 
@@ -369,6 +385,8 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
                                                                            std::fabs(d.hi[k])));
         radius *= 1.74f;
         defer_.clear();
+        mid_.clear();
+        const bool two = !d.lod_idx.empty();
         for (size_t pi = 0; pi < placed.size(); ++pi) {
             const Placed& q = placed[pi];
             if (q.type != m) continue;
@@ -436,7 +454,18 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             // the sun. Here the partition is enough: in frustum first.
             for (int k = 0; k < 3; ++k) g.prev_pos[k] = g.pos[k];
             for (int k = 0; k < 4; ++k) g.prev_rot[k] = g.rot[k];
-            if (in) out[n++] = g; else defer_.push_back(g);
+            if (!in) { defer_.push_back(g); continue; }
+            if (two) {
+                const float dy = q.pos[1] + 0.5f * (d.lo[1] + d.hi[1]) - cam[1];
+                if (dx * dx + dy * dy + dz * dz > stone_near_ * stone_near_) { mid_.push_back(g); continue; }
+            }
+            out[n++] = g;
+        }
+        const UINT fine = n - first;
+        size_t left = 0;
+        for (const BuildGpu& g : mid_) {
+            if (n >= max_drawn_) { ++left; continue; }
+            out[n++] = g;
         }
         // THE EXTRAS OF THIS TYPE (a raft): its own pose, no cache, no
         // scan row (it wears none), culled as a piece is.
@@ -468,7 +497,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             if (in) out[n++] = g; else defer_.push_back(g);
         }
         const UINT cam_n = n - first;
-        size_t left = defer_.size();
+        left += defer_.size();
         for (const BuildGpu& g : defer_) {
             if (n >= max_drawn_) break;
             out[n++] = g;
@@ -476,7 +505,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         }
         dropped_ += left;
         cam_total += cam_n;
-        if (n > first) groups_[frame].push_back(Group{m, first, cam_n, n - first});
+        if (n > first) groups_[frame].push_back(Group{m, first, cam_n, n - first, two ? fine : cam_n});
     }
     drawn_ = cam_total;
     instances_ = n;
@@ -500,7 +529,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         const UINT first = n;
         out[n++] = g;
         ghost_group_[frame] = int(groups_[frame].size());
-        groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1, 1});
+        groups_[frame].push_back(Group{uint32_t(ghost->type), first, 1, 1, 1});
     }
     // THE SNAP POINTS IN REACH, after the ghost: every one near enough to
     // be joined to, as a small cube, with the one actually taken lit and
@@ -528,7 +557,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
         }
         if (n > first) {
             marker_group_[frame] = int(groups_[frame].size());
-            groups_[frame].push_back(Group{bar_model(), first, n - first, n - first});
+            groups_[frame].push_back(Group{bar_model(), first, n - first, n - first, n - first});
         }
     }
     prev_extras_ = extras_;
@@ -548,8 +577,16 @@ void BuildRenderer::record(ID3D12GraphicsCommandList* cmd, UINT frame) {
         const Group& g = groups_[frame][i];
         if (g.count == 0) continue;   // every piece of this type is a caster only
         const Model& m = models_[g.model];
-        cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
-        cmd->DrawIndexedInstanced(m.count, g.count, m.first, 0, 0);
+        // SV_InstanceID counts from 0 whatever the start instance, so the
+        // second range moves the view, as every group's does.
+        if (g.fine > 0) {
+            cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
+            cmd->DrawIndexedInstanced(m.count, g.fine, m.first, 0, 0);
+        }
+        if (g.count > g.fine) {
+            cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first + g.fine) * sizeof(BuildGpu));
+            cmd->DrawIndexedInstanced(m.far_count, g.count - g.fine, m.far_first, 0, 0);
+        }
     }
 }
 
@@ -587,7 +624,7 @@ void BuildRenderer::record_shadow(ID3D12GraphicsCommandList* cmd, UINT frame) {
         if (g.shadow == 0) continue;
         const Model& m = models_[g.model];
         cmd->SetGraphicsRootShaderResourceView(1, va + UINT64(g.first) * sizeof(BuildGpu));
-        cmd->DrawIndexedInstanced(m.count, g.shadow, m.first, 0, 0);
+        cmd->DrawIndexedInstanced(m.cast_count, g.shadow, m.cast_first, 0, 0);
     }
 }
 
