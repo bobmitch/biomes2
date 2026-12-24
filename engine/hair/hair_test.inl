@@ -1,0 +1,536 @@
+// ---------------------------------------------------------------------------
+// --hair-test [look|phys|cost] (docs/adr-029): strand hair on the player and on
+// the creatures whose rows ask for it. Included by main.cpp, which it drives.
+//
+//   phys   the guides READ BACK and measured: lengths kept, out of the skull,
+//          settling in a calm, streaming down a wind, hanging back from a start,
+//          heavier wet, the same at 30 and 144 frames a second.
+//   look   stills, build/hair_*.bmp; with --hair-only <word> just those whose
+//          name holds it.
+//   cost   the GPU's time on a head filling the view, at --res.
+//
+// build/hair_test.txt; the exit code is the number of failures.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct HairRig {
+    float t = 0.0f;
+    float yaw = 0.0f, pitch = 0.0f, dist = 1.0f, up = 1.62f;   // the camera, round the head
+    float speed = 0.0f;              // what the animator is told
+    bool  swim = false;
+    void camera(engine::Camera& c) const {
+        c.yaw = yaw;
+        c.pitch = pitch;
+        float f[3], r[3], u[3];
+        c.basis(f, r, u);
+        c.x = g_feet[0] - f[0] * dist;
+        c.y = g_feet[1] + up - f[1] * dist;
+        c.z = g_feet[2] - f[2] * dist;
+    }
+    void pose(float dt) {
+        engine::LocomotionInput in;
+        in.dt = dt;
+        in.time = t;
+        in.speed = speed;
+        in.grounded = !swim;
+        in.swimming = swim;
+        in.torch = g_renderer.carried_torch();
+        g_anim.update(in);
+        publish_character();
+    }
+    // One frame of play, `move` metres a second.
+    void frame(float dt, float mx = 0.0f, float mz = 0.0f, float turn = 0.0f) {
+        MSG m = {};
+        while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
+        t += dt;
+        g_feet[0] += mx * dt;
+        g_feet[2] += mz * dt;
+        g_char_yaw += turn * dt;
+        pose(dt);
+        engine::Camera c = g_camera;
+        camera(c);
+        engine::ViewConstants v = {};
+        fill_view(c, g_res_w, g_res_h, t, v);
+        g_renderer.render(v);
+    }
+    void run(float seconds, float dt = 1.0f / 60.0f, float mx = 0.0f, float mz = 0.0f, float turn = 0.0f) {
+        for (int i = 0, n = int(seconds / dt + 0.5f); i < n; ++i) frame(dt, mx, mz, turn);
+    }
+    // A still of this instant: the simulation does not run on under it.
+    bool shot(const std::string& name) {
+        engine::Camera c = g_camera;
+        camera(c);
+        engine::ViewConstants v = {};
+        fill_view(c, g_res_w, g_res_h, t, v);
+        std::string err;
+        g_renderer.set_post_dt_override(0.0f);
+        const bool ok = g_renderer.capture(v, ("build/hair_" + name + ".bmp").c_str(), err);
+        g_renderer.set_post_dt_override(-1.0f);
+        return ok;
+    }
+};
+
+struct HairMeasure {
+    int   points = 0, guides = 0;
+    float stretch = 0.0f, stretch_p99 = 0.0f;   // the worst segment's error, a share
+    float inside = 0.0f;                        // the deepest a point is in the skull, m
+    int   nans = 0;
+    float tip_off[3] = {0, 0, 0};               // the tips' mean offset from the groom's shape
+    float sag = 0.0f;                           // ... and its mean length
+    std::vector<float> pos;
+};
+
+bool hair_measure(uint64_t id, const engine::hair::GroomMesh& gm, HairMeasure& out) {
+    std::vector<float> rest;
+    out = HairMeasure();
+    if (!g_renderer.hair().read_guides(id, out.pos, rest, out.points)) return false;
+    const int P = out.points, G = int(out.pos.size() / 3) / P;
+    out.guides = G;
+    float head[12];
+    if (!g_renderer.hair().head_matrix(id, head)) return false;
+    // Its inverse, to ask the skull's own field.
+    const float s2 = head[0] * head[0] + head[4] * head[4] + head[8] * head[8];
+    std::vector<float> err;
+    for (int g = 0; g < G; ++g)
+        for (int i = 0; i < P; ++i) {
+            const float* p = &out.pos[size_t(g * P + i) * 3];
+            if (!(p[0] == p[0] && p[1] == p[1] && p[2] == p[2])) { ++out.nans; continue; }
+            if (i + 1 < P) {
+                const float* q = p + 3;
+                const float l = std::sqrt((q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]) + (q[2] - p[2]) * (q[2] - p[2]));
+                const float want = gm.guide_rest[size_t(g * P + i) * 4 + 3] * std::sqrt(s2);
+                err.push_back(std::fabs(l / want - 1.0f));
+            }
+            if (i >= 2) {
+                float d[3] = {p[0] - head[3], p[1] - head[7], p[2] - head[11]}, b[3];
+                for (int c = 0; c < 3; ++c) b[c] = (head[c] * d[0] + head[4 + c] * d[1] + head[8 + c] * d[2]) / s2;
+                out.inside = (std::max)(out.inside, -gm.sdf.at(b));
+            }
+            if (i == P - 1) {
+                const float* r = &rest[size_t(g * P + i) * 3];
+                float l = 0.0f;
+                for (int c = 0; c < 3; ++c) { out.tip_off[c] += (p[c] - r[c]) / float(G); l += (p[c] - r[c]) * (p[c] - r[c]); }
+                out.sag += std::sqrt(l) / float(G);
+            }
+        }
+    std::sort(err.begin(), err.end());
+    if (!err.empty()) { out.stretch = err.back(); out.stretch_p99 = err[err.size() * 99 / 100]; }
+    return true;
+}
+
+float hair_moved(const HairMeasure& a, const HairMeasure& b) {   // rms, m, less any shift of the head
+    if (a.pos.size() != b.pos.size() || a.pos.empty()) return 1e9f;
+    double s = 0.0;
+    for (size_t i = 0; i < a.pos.size(); ++i) s += double(a.pos[i] - b.pos[i]) * double(a.pos[i] - b.pos[i]);
+    return float(std::sqrt(s / double(a.pos.size() / 3)));
+}
+
+int hair_test(const std::string& cl) {
+    int fails = 0;
+    FILE* f = nullptr;
+    auto check = [&](bool ok, const char* fmt, auto... a) {
+        std::fprintf(f, "%s  ", ok ? "ok  " : "FAIL");
+        std::fprintf(f, fmt, a...);
+        std::fprintf(f, "\n");
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    std::string what;
+    {
+        char tok[32] = {};
+        if (std::sscanf(cl.c_str() + cl.find("--hair-test") + 11, " %31s", tok) == 1 && tok[0] != '-') what = tok;
+    }
+    f = std::fopen(("build/hair_test" + (what.empty() ? what : "_" + what) + ".txt").c_str(), "w");
+    if (!f) return 1;
+    std::string only;
+    {
+        char tok[64] = {};
+        const size_t at = cl.find("--hair-only ");
+        if (at != std::string::npos && std::sscanf(cl.c_str() + at + 12, "%63s", tok) == 1) only = tok;
+    }
+    if (what == "look") g_renderer.set_trees(false);   // in the sun, not in a wood's shade
+    const bool phys = what.empty() || what == "phys", look = what.empty() || what == "look", cost = what == "cost";
+
+    // Whose hair: the player's, or a creature's (--hair-kind) stood in their place.
+    g_walk = true;
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    const float sx = g_spawn.x, sz = g_spawn.z;
+    g_physics.place_character(sx, g_renderer.world().height(sx, sz) + 2.0f, sz);
+    g_physics.character_position(g_feet);
+    g_char_yaw = 0.0f;
+    engine::Weather& W = g_renderer.weather();
+    if (cl.find("--wind ") == std::string::npos) W.set_wind(0.5f);
+    W.set_heading(0.0f);
+    HairRig rig;
+    for (int i = 0; i < 200; ++i) {
+        step_window_physics(1.0f / 60.0f, float(i) / 60.0f, 0.0f, 0.0f, false, 0.0f);
+        rig.frame(1.0f / 60.0f);
+    }
+    g_physics.character_position(g_feet);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    engine::HairSystem& H = g_renderer.hair();
+    const uint64_t me = engine::CharacterRenderer::kPlayerHairId;
+    std::fprintf(f, "%s\n%.1f MB\n", g_renderer.hair_note().c_str(), double(H.bytes()) / 1048576.0);
+    check(H.ready() && g_renderer.player_groom() >= 0, "the player's groom was grown");
+    check(H.wearing(me), "the player is wearing it");
+    for (size_t k = 0; k < g_creature_table.kinds.size(); ++k)
+        if (!g_creature_table.kinds[k].hair.empty())
+            check(g_kind_groom[k] >= 0, "%s wears %s", g_creature_table.kinds[k].id.c_str(), g_creature_table.kinds[k].hair.c_str());
+    if (fails) { std::fclose(f); g_renderer.shutdown(); g_physics.shutdown(); return fails; }
+    const engine::hair::GroomMesh gm = *H.mesh(g_renderer.player_groom());
+    auto settle = [&](float s) { rig.speed = 0.0f; rig.run(s); };
+    auto reset = [&] {
+        for (int k = 0; k < 3; ++k) g_feet[k] = home[k];
+        g_char_yaw = 0.0f;
+        rig.speed = 0.0f;
+        rig.swim = false;
+        H.settings().wet = -1.0f;
+        W.set_wind(0.0f);
+        rig.run(0.1f);
+    };
+
+    if (phys) {
+        HairMeasure a, b;
+        W.set_wind(0.0f);
+        settle(4.0f);
+        hair_measure(me, gm, a);
+        std::fprintf(f, "\nPHYSICS: %d guides of %d points\n", a.guides, a.points);
+        check(a.nans == 0, "no point is not a number (%d)", a.nans);
+        check(a.stretch_p99 < 0.02f && a.stretch < 0.10f, "lengths are kept: 99th percentile %.2f%%, worst %.1f%%",
+              100.0f * a.stretch_p99, 100.0f * a.stretch);
+        check(a.inside < 0.004f, "nothing in the skull: deepest %.1f mm", 1000.0f * a.inside);
+        // Held still by the pose: the idle breathes, so freeze it.
+        const float t_keep = rig.t;
+        auto still = [&](float s) {
+            for (int i = 0; i < int(s * 60.0f); ++i) {
+                rig.t += 1.0f / 60.0f;
+                engine::Camera c = g_camera;
+                rig.camera(c);
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, rig.t, v);
+                g_renderer.render(v);
+            }
+        };
+        (void)t_keep;
+        still(3.0f);
+        hair_measure(me, gm, a);
+        still(0.5f);
+        hair_measure(me, gm, b);
+        check(hair_moved(a, b) < 0.0006f, "a still head in a calm: the hair is at rest (%.3f mm rms in half a second)",
+              1000.0f * hair_moved(a, b));
+        const HairMeasure calm = b;
+        check(calm.sag < 0.045f, "it holds its style: tips %.1f cm from the groom's shape (%.1f %.1f %.1f)", 100.0f * calm.sag,
+              100.0f * calm.tip_off[0], 100.0f * calm.tip_off[1], 100.0f * calm.tip_off[2]);
+
+        W.set_heading(0.0f);   // towards +x
+        float last = 0.0f;
+        for (float w : {5.0f, 12.0f}) {
+            W.set_wind(w);
+            still(2.0f);
+            float mean = 0.0f, worst_in = 0.0f, st = 0.0f;
+            for (int i = 0; i < 6; ++i) {
+                still(0.25f);
+                hair_measure(me, gm, b);
+                mean += (b.tip_off[0] - calm.tip_off[0]) / 6.0f;
+                worst_in = (std::max)(worst_in, b.inside);
+                st = (std::max)(st, b.stretch_p99);
+            }
+            check(mean > last + 0.004f, "in %.0f m/s of wind the tips stream %.1f cm down it (more than the last)", w, 100.0f * mean);
+            check(worst_in < 0.006f && st < 0.04f, "... out of the skull (%.1f mm) and their own length (%.2f%%)", 1000.0f * worst_in, 100.0f * st);
+            last = mean;
+        }
+        W.set_wind(0.0f);
+        still(3.0f);
+
+        // A start: the head goes, the hair is left behind, then catches up.
+        hair_measure(me, gm, a);
+        rig.speed = 5.0f;
+        for (int i = 0; i < 9; ++i) rig.frame(1.0f / 60.0f, 0.0f, 5.0f);
+        hair_measure(me, gm, b);
+        check(b.tip_off[2] - a.tip_off[2] < -0.008f, "a start at 5 m/s leaves the tips %.1f cm behind", -100.0f * (b.tip_off[2] - a.tip_off[2]));
+        check(b.stretch_p99 < 0.05f && b.inside < 0.006f, "... lengths %.2f%%, skull %.1f mm", 100.0f * b.stretch_p99, 1000.0f * b.inside);
+        // Running, against running on the spot: the same stride, no air going past.
+        float back[2] = {0, 0};
+        for (int moving = 1; moving >= 0; --moving) {
+            rig.run(1.0f, 1.0f / 60.0f, 0.0f, 5.0f * float(moving));
+            for (int i = 0; i < 24; ++i) {
+                rig.run(0.05f, 1.0f / 60.0f, 0.0f, 5.0f * float(moving));
+                hair_measure(me, gm, b);
+                back[moving] += b.tip_off[2] / 24.0f;
+            }
+        }
+        check(back[1] < back[0] - 0.006f, "running, its own wind holds them back %.1f cm (%.1f against %.1f on the spot)",
+              100.0f * (back[0] - back[1]), 100.0f * back[1], 100.0f * back[0]);
+        // A spin.
+        rig.speed = 0.0f;
+        rig.run(0.6f, 1.0f / 60.0f, 0.0f, 0.0f, 10.0f);
+        hair_measure(me, gm, b);
+        check(b.nans == 0 && b.stretch_p99 < 0.06f && b.inside < 0.008f, "a fast turn: lengths %.2f%%, skull %.1f mm",
+              100.0f * b.stretch_p99, 1000.0f * b.inside);
+
+        // Wet: heavier and closer. Dry again it comes back.
+        reset();
+        still(3.0f);
+        hair_measure(me, gm, a);
+        H.settings().wet = 1.0f;
+        still(3.0f);
+        hair_measure(me, gm, b);
+        check(b.tip_off[1] < a.tip_off[1] - 0.002f, "wet, the tips hang %.1f cm lower", 100.0f * (a.tip_off[1] - b.tip_off[1]));
+        H.settings().wet = -1.0f;
+        H.set_wetness(me, 0.0f);
+        still(4.0f);
+        hair_measure(me, gm, b);
+        check(hair_moved(a, b) < 0.006f, "dry again, it goes back (%.1f mm rms)", 1000.0f * hair_moved(a, b));
+
+        // Rain on it, then the table again under it (F12).
+        reset();
+        g_renderer.set_rain(1.0f);
+        still(3.0f);
+        float wet = 0.0f;
+        for (const engine::HairSystem::Report& q : H.report()) if (q.id == me) wet = q.wet;
+        g_renderer.set_rain(-1.0f);
+        check(wet > 0.05f && wet < 0.4f, "three seconds of downpour wet it %.2f", wet);
+        std::string rerr;
+        const bool again = g_renderer.reload_hair(rerr);
+        still(1.0f);
+        check(again && H.wearing(me), "hair.json reloaded under it: still worn %s", rerr.c_str());
+
+        // The same motion at three frame rates ends in the same place.
+        HairMeasure r[3];
+        const float hz[3] = {30.0f, 60.0f, 144.0f};
+        for (int k = 0; k < 3; ++k) {
+            reset();
+            still(2.5f);
+            for (int i = 0, n = int(0.5f * hz[k] + 0.5f); i < n; ++i) {
+                rig.t += 1.0f / hz[k];
+                g_feet[2] += 3.0f / hz[k];
+                publish_character();
+                engine::Camera c = g_camera;
+                rig.camera(c);
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, rig.t, v);
+                g_renderer.render(v);
+            }
+            hair_measure(me, gm, r[k]);
+        }
+        const float d30 = r[0].tip_off[2] - r[1].tip_off[2], d144 = r[2].tip_off[2] - r[1].tip_off[2];
+        check(std::fabs(d30) < 0.012f && std::fabs(d144) < 0.012f,
+              "30, 60 and 144 frames a second agree: tips at %.1f, %.1f, %.1f cm", 100.0f * r[0].tip_off[2],
+              100.0f * r[1].tip_off[2], 100.0f * r[2].tip_off[2]);
+        reset();
+    }
+
+    if (look) {
+        std::fprintf(f, "\nSTILLS\n");
+        const float kPi = 3.1415927f;
+        auto want = [&](const char* n) { return only.empty() || std::string(n).find(only) != std::string::npos; };
+        auto take = [&](const char* n, float yaw, float pitch, float dist, float up) {
+            if (!want(n)) return;
+            rig.yaw = yaw; rig.pitch = pitch; rig.dist = dist; rig.up = up;
+            rig.run(0.2f);
+            const bool ok = rig.shot(n);
+            const std::vector<engine::HairSystem::Report>& R = H.report();
+            std::fprintf(f, "%-14s %s", n, ok ? "" : "FAILED");
+            for (const engine::HairSystem::Report& q : R)
+                std::fprintf(f, " [%d of %d strands, stride %d, radius %.0f px, 1/%d, wet %.2f]", q.strands, q.total, q.stride, q.px,
+                             q.downscale, q.wet);
+            std::fprintf(f, "\n");
+            std::fflush(f);
+            if (!ok) ++fails;
+        };
+        const float hour = g_renderer.time_of_day();
+        if (only.empty() || want("day")) {
+            reset();
+            settle(2.0f);
+            take("day_front", kPi, 0.0f, 0.75f, 1.60f);
+            take("day_three", kPi * 0.78f, -0.05f, 0.75f, 1.60f);
+            take("day_left", -kPi * 0.5f, 0.0f, 0.75f, 1.60f);
+            take("day_right", kPi * 0.5f, 0.0f, 0.75f, 1.60f);
+            take("day_back", 0.0f, -0.05f, 0.75f, 1.60f);
+            take("day_top", 0.35f, -0.9f, 0.8f, 1.64f);
+            take("day_play", 0.35f, -0.2f, 4.5f, 1.55f);
+            take("day_far", 0.35f, -0.1f, 14.0f, 1.3f);
+        }
+        if (want("wind")) {
+            reset();
+            W.set_wind(12.0f);
+            settle(2.5f);
+            take("wind_front", kPi, 0.0f, 0.9f, 1.60f);
+            take("wind_side", -kPi * 0.5f, 0.0f, 0.9f, 1.60f);
+        }
+        if (want("run")) {
+            reset();
+            rig.speed = 5.0f;
+            rig.yaw = -kPi * 0.5f; rig.dist = 1.4f; rig.up = 1.5f; rig.pitch = 0.0f;
+            rig.run(1.0f, 1.0f / 60.0f, 0.0f, 5.0f);
+            rig.shot("run_side");
+            reset();
+            rig.yaw = kPi; rig.dist = 0.9f; rig.up = 1.6f;
+            rig.run(0.35f, 1.0f / 60.0f, 0.0f, 0.0f, 9.0f);
+            rig.yaw = g_char_yaw + kPi;
+            rig.shot("run_turn");
+        }
+        if (want("wet")) {
+            reset();
+            H.settings().wet = 1.0f;
+            settle(2.5f);
+            take("wet_front", kPi * 0.85f, 0.0f, 0.75f, 1.60f);
+            take("wet_back", 0.3f, 0.0f, 0.75f, 1.60f);
+            H.settings().wet = -1.0f;
+            H.set_wetness(me, 0.0f);
+        }
+        if (want("low")) {
+            // A low sun, before it and behind it.
+            reset();
+            g_renderer.set_time_of_day(17.6f);
+            settle(1.5f);
+            float sd[3], moon[3];
+            engine::Sky::light_dirs(17.6f, sd, moon);
+            const float to_sun = std::atan2(sd[0], sd[2]);
+            g_char_yaw = to_sun + kPi * 0.8f;
+            settle(1.5f);
+            take("low_back", to_sun, 0.02f, 0.75f, 1.60f);
+            take("low_front", to_sun + kPi, 0.02f, 0.75f, 1.60f);
+            g_renderer.set_time_of_day(hour);
+        }
+        if (want("night")) {
+            reset();
+            g_renderer.set_time_of_day(23.0f);
+            g_renderer.set_carried_torch(true);
+            settle(1.5f);
+            take("night_front", kPi, 0.0f, 0.75f, 1.60f);
+            take("night_back", 0.3f, 0.0f, 0.9f, 1.60f);
+            g_renderer.set_carried_torch(false);
+            g_renderer.set_time_of_day(hour);
+        }
+        if (!only.empty() && want("shimmer")) {
+            // Consecutive raw frames of a held pose in a light air, strands and
+            // then the sculpted hair: tools/profile/hair_shimmer.py reads them.
+            for (int on = 1; on >= 0; --on)
+                for (int near_ = 0; near_ < 2; ++near_) {
+                    reset();
+                    H.settings().on = on != 0;
+                    rig.yaw = 0.35f; rig.dist = near_ ? 1.4f : 4.5f; rig.up = 1.6f; rig.pitch = -0.1f;
+                    settle(1.5f);
+                    g_renderer.set_capture_raw(true);
+                    for (int i = 0; i < 8; ++i) {
+                        rig.t += 1.0f / 60.0f;
+                        engine::Camera c = g_camera;
+                        rig.camera(c);
+                        engine::ViewConstants v = {};
+                        fill_view(c, g_res_w, g_res_h, rig.t, v);
+                        std::string err;
+                        char p[96];
+                        std::snprintf(p, sizeof p, "build/hair_shimmer_%s_%s_%d.bmp", on ? "strands" : "sculpted", near_ ? "near" : "play", i);
+                        g_renderer.capture(v, p, err);
+                    }
+                    g_renderer.set_capture_raw(false);
+                }
+            H.settings().on = true;
+        }
+        if (want("sea")) {
+            // In the water: swimming with the head out, and wholly under, seen
+            // from over the surface and from beneath it.
+            reset();
+            const float sl = g_renderer.world().params().sea_level;
+            float best = 1e9f, at[2] = {home[0], home[2]};
+            for (int i = 0; i < 40000; ++i) {
+                const float r = 6.0f * std::sqrt(float(i)), a = 2.399963f * float(i);
+                const float x = home[0] + r * std::cos(a), z = home[2] + r * std::sin(a);
+                const float d = sl - g_renderer.world().height(x, z);
+                if (d > 3.0f && d < 6.0f && r < best) { best = r; at[0] = x; at[1] = z; break; }
+            }
+            std::fprintf(f, "in the sea %.0f m off\n", best);
+            g_feet[0] = at[0]; g_feet[2] = at[1];
+            rig.swim = true;
+            const float drop[2] = {1.30f, 2.0f};
+            for (int k = 0; k < 2; ++k) {
+                g_feet[1] = sl - drop[k];
+                rig.yaw = -kPi * 0.5f; rig.pitch = -0.35f; rig.dist = 2.0f; rig.up = drop[k] + 0.1f;
+                rig.run(2.5f);
+                take(k ? "sea_under" : "sea_swim", -kPi * 0.6f, -0.35f, 2.0f, drop[k] + 0.1f);
+            }
+            take("sea_eye_under", -kPi * 0.6f, 0.0f, 1.6f, 1.2f);
+        }
+        for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
+            const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+            if (K.hair.empty() || !(only.empty() || K.id.find(only) != std::string::npos)) continue;
+            reset();
+            const float s = K.scale;
+            const float at[3] = {home[0] + 4.0f, g_renderer.ground_below(home[0] + 4.0f, home[2], home[1] + 3.0f), home[2]};
+            const uint32_t id = g_creatures.spawn_at(int(k), at, 0.0f, 12.0 * 3600.0, 0);
+            const float keep[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            const float head = K.quadruped() ? K.body.height + 0.1f : 1.60f * s;
+            const float fore = K.quadruped() ? K.body.length * 0.75f : 0.0f;   // its head is ahead of its feet
+            // The camera is the rig's, about the creature's feet.
+            auto cam = [&](const char* tag, float yaw, float dist, bool shoot) {
+                engine::Camera c = g_camera;
+                for (int j = 0; j < (shoot ? 12 : 120); ++j) {
+                    rig.t += 1.0f / 60.0f;
+                    publish_character();
+                    publish_creatures(1.0f / 60.0f, at);
+                    c.yaw = yaw; c.pitch = 0.0f;
+                    float fw[3], r[3], u[3];
+                    c.basis(fw, r, u);
+                    c.x = at[0] - fw[0] * dist; c.y = at[1] + head - fw[1] * dist; c.z = at[2] + fore - fw[2] * dist;
+                    engine::ViewConstants v = {};
+                    fill_view(c, g_res_w, g_res_h, rig.t, v);
+                    g_renderer.render(v);
+                    if (shoot && j == 11) {
+                        std::string err;
+                        g_renderer.set_post_dt_override(0.0f);
+                        g_renderer.capture(v, ("build/hair_" + K.id + "_" + tag + ".bmp").c_str(), err);
+                        g_renderer.set_post_dt_override(-1.0f);
+                    }
+                }
+            };
+            cam("", kPi, 1.0f * s, false);
+            bool worn = false;
+            for (const engine::HairSystem::Report& q : H.report()) worn = worn || q.groom == g_kind_groom[k];
+            check(worn, "%s: its strands are up", K.id.c_str());
+            cam("front", kPi * (K.quadruped() ? 0.8f : 1.0f), (K.quadruped() ? 1.2f : 1.0f) * s, true);
+            cam("side", K.quadruped() ? kPi * 0.5f : -kPi * 0.6f, 1.0f * s, true);
+            cam("body", kPi * 0.85f, 3.0f * s, true);
+            g_creatures.kill(id);
+            publish_creatures(1.0f / 60.0f, at);
+            for (int j = 0; j < 3; ++j) g_feet[j] = keep[j];
+        }
+    }
+
+    if (cost) {
+        std::fprintf(f, "\nCOST at %d x %d\n", int(g_res_w), int(g_res_h));
+        reset();
+        settle(1.0f);
+        const struct { const char* n; float dist, up, pitch; } at[] = {{"close up", 0.75f, 1.6f, 0.0f}, {"in play", 4.5f, 1.55f, -0.2f}, {"far", 14.0f, 1.3f, -0.1f}};
+        for (const auto& q : at) {
+            rig.yaw = 0.35f; rig.dist = q.dist; rig.up = q.up; rig.pitch = q.pitch;
+            for (int on = 1; on >= 0; --on) {
+                H.settings().on = on != 0;
+                rig.run(0.4f);
+                // The live profile's own windows: the frame's true time with no
+                // barriers between passes, then pass by pass.
+                g_renderer.set_live_profile(true);
+                const double t0 = wall_s();
+                while (wall_s() - t0 < 2.2) {
+                    const double a = wall_s();
+                    rig.frame(1.0f / 60.0f);
+                    g_renderer.live_profile_tick(wall_s() - a);
+                }
+                const engine::Renderer::LiveGpu& lg = g_renderer.live_gpu();
+                std::fprintf(f, "%-9s hair %s: GPU frame %.3f ms\n", q.n, on ? "on " : "off", lg.frame_ms);
+                if (on)
+                    for (const auto& pass : lg.passes)
+                        if (pass.first.find("hair") != std::string::npos) std::fprintf(f, "    %-20s %.3f\n", pass.first.c_str(), pass.second.first);
+                g_renderer.set_live_profile(false);
+            }
+        }
+        H.settings().on = true;
+    }
+    std::fprintf(f, fails ? "\nFAILED: %d\n" : "\nALL PASSED: %d failed\n", fails);
+    std::fclose(f);
+    g_renderer.shutdown();
+    g_physics.shutdown();
+    return fails;
+}
+
+}  // namespace

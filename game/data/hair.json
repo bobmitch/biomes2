@@ -1,0 +1,138 @@
+{
+  "_note": "STRAND HAIR (docs/adr-029). A GROOM is a row here, and its strands are GROWN from the wearer's own skin at startup (engine/hair/groom.cpp), so a new style is numbers and no art. `parts` are the hair, a beard, a mane: each a `region` of skin -- corners of (degrees round from the front, metres over `centre`), the same both sides -- or, on a body with no face, a `band` along the ridge of `joints`. `length` is metres, by degrees round. `comb` is which way it lies until gravity takes over (`fall` metres). F12 reloads this file. A creature wears one by naming it (`hair` in creatures.json); `player` says what each pack wears.",
+  "player": {"male": "medium_waves", "female": "long_waves"},
+  "grooms": [
+    {"id": "medium_waves",
+     "_note": "The player's: medium length, parted a little to one side, off the face, over the tops of the ears, to the collar behind.",
+     "points": 17, "guides": 1000,
+     "parts": [
+       {"name": "hair", "strands": 48000,
+        "region": [[0, 0.052], [30, 0.050], [48, 0.036], [56, 0.0], [62, -0.022], [67, -0.010], [72, 0.0], [100, 0.0], [112, -0.035], [180, -0.060], [180, 0.12], [0, 0.12]],
+        "edge": 0.006,
+        "length": [[0, 0.17], [40, 0.15], [62, 0.09], [75, 0.105], [110, 0.12], [180, 0.115]],
+        "top_length": 0.175, "length_var": 0.18,
+        "part_x": 0.026,
+        "comb": {"side": 0.8, "back": 1.1, "down": 0.15}, "front_back": 1.0,
+        "lift": 0.9, "fall": 0.13, "turn": 34, "volume": 0.018,
+        "clumps": 340, "clump": 0.60, "wave": 0.0034, "wave_len": 0.080, "curl": 0.4, "frizz": 0.0016, "fly": 0.03}
+     ],
+     "colliders": [
+       {"a": "neck_01", "b": "Head", "ra": 0.058, "rb": 0.055},
+       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.055, "rb": 0.062},
+       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.055, "rb": 0.062},
+       {"a": "spine_03", "ra": 0.11}
+     ],
+     "look": {"colour": "#4c392b", "colour_var": 0.25, "grey": 0.0, "roughness": 0.38, "gloss": 0.5, "shift_deg": 2.5, "strand_um": 85, "tip": 0.35},
+     "physics": {"stiff_root": 90, "stiff_tip": 13, "stiff_fade": 0.6, "bend": 42, "drag": 5, "friction": 0.35, "gravity": 1.0}},
+
+    {"id": "long_waves",
+     "points": 17, "guides": 1000,
+     "parts": [
+       {"name": "hair", "strands": 48000,
+        "region": [[0, 0.052], [30, 0.050], [48, 0.036], [56, 0.0], [62, -0.018], [67, -0.008], [72, 0.0], [100, 0.0], [112, -0.035], [180, -0.060], [180, 0.12], [0, 0.12]],
+        "edge": 0.006,
+        "length": [[0, 0.32], [60, 0.27], [110, 0.27], [180, 0.26]],
+        "top_length": 0.36, "length_var": 0.12,
+        "part_x": 0.012,
+        "comb": {"side": 1.0, "back": 0.6, "down": 0.3}, "front_back": 0.6,
+        "lift": 0.8, "fall": 0.09, "turn": 38, "volume": 0.020,
+        "clumps": 260, "clump": 0.55, "wave": 0.0055, "wave_len": 0.095, "curl": 0.5, "frizz": 0.0018, "fly": 0.03}
+     ],
+     "colliders": [
+       {"a": "neck_01", "b": "Head", "ra": 0.052, "rb": 0.050},
+       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.050, "rb": 0.055},
+       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.050, "rb": 0.055},
+       {"a": "spine_03", "ra": 0.10}
+     ],
+     "look": {"colour": "#6d4426", "colour_var": 0.25, "roughness": 0.32, "strand_um": 80, "tip": 0.35},
+     "physics": {"stiff_root": 85, "stiff_tip": 11, "stiff_fade": 0.5, "bend": 36, "drag": 5, "friction": 0.35, "gravity": 1.0}},
+
+    {"id": "satyr_mane",
+     "_note": "The Satyr Lord's: a wild black mane to the shoulders and a beard to the chest.",
+     "points": 17, "guides": 1000, "extent": 0.34,
+     "parts": [
+       {"name": "mane", "strands": 36000,
+        "region": [[0, 0.060], [30, 0.056], [46, 0.036], [54, 0.0], [62, -0.030], [68, -0.012], [72, 0.0], [100, 0.0], [112, -0.040], [180, -0.075], [180, 0.12], [0, 0.12]],
+        "edge": 0.010,
+        "length": [[0, 0.30], [60, 0.26], [180, 0.28]], "top_length": 0.33, "length_var": 0.25,
+        "comb": {"side": 0.8, "back": 1.0, "down": 0.1}, "front_back": 1.2,
+        "lift": 1.4, "fall": 0.14, "turn": 26, "volume": 0.040,
+        "clumps": 240, "clump": 0.70, "wave": 0.0090, "wave_len": 0.060, "curl": 0.8, "frizz": 0.004, "fly": 0.06},
+       {"name": "beard", "strands": 14000,
+        "region": [[0, -0.088], [14, -0.084], [22, -0.060], [36, -0.052], [56, -0.028], [64, -0.028], [70, -0.050], [60, -0.095], [30, -0.135], [0, -0.150]],
+        "edge": 0.005,
+        "length": [[0, 0.20], [30, 0.15], [64, 0.05]], "length_var": 0.22,
+        "comb": {"side": 0.15, "fwd": 0.5, "down": 1.0},
+        "lift": 0.9, "fall": 0.06, "turn": 30, "volume": 0.016,
+        "clumps": 110, "clump": 0.70, "wave": 0.0060, "wave_len": 0.045, "curl": 0.8, "frizz": 0.003, "fly": 0.04},
+       {"name": "moustache", "strands": 2600,
+        "region": [[0, -0.056], [18, -0.058], [24, -0.080], [10, -0.070], [0, -0.068]],
+        "edge": 0.002, "length": 0.06, "length_var": 0.25,
+        "comb": {"side": 1.0, "fwd": 0.2, "down": 0.6},
+        "lift": 0.6, "fall": 0.03, "turn": 60, "volume": 0.006,
+        "clumps": 30, "clump": 0.7, "wave": 0.002, "wave_len": 0.03, "curl": 0.5, "frizz": 0.001, "fly": 0.04}
+     ],
+     "colliders": [
+       {"a": "neck_01", "b": "Head", "ra": 0.060, "rb": 0.055},
+       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.058, "rb": 0.065},
+       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.058, "rb": 0.065},
+       {"a": "spine_03", "ra": 0.13}
+     ],
+     "look": {"colour": "#2a1a12", "colour_var": 0.30, "roughness": 0.42, "strand_um": 100, "tip": 0.3},
+     "physics": {"stiff_root": 80, "stiff_tip": 14, "stiff_fade": 0.6, "bend": 46, "drag": 5, "friction": 0.45, "gravity": 0.9}},
+
+    {"id": "goat_beard",
+     "_note": "A billy's beard and the ridge down his neck: the BAND kind of region, on a body built from numbers.",
+     "joint": "head", "centre": [0, -0.02, 0.08], "extent": 0.36, "points": 13, "guides": 90,
+     "parts": [
+       {"name": "beard", "strands": 6500, "joints": ["head"],
+        "band": {"x": 0.022, "up": -0.55}, "edge": 0.008,
+        "length": 0.15, "length_var": 0.30,
+        "comb": {"back": 0.3, "down": 1.0},
+        "lift": 0.5, "fall": 0.04, "turn": 40, "volume": 0.004,
+        "clumps": 26, "clump": 0.75, "wave": 0.003, "wave_len": 0.06, "curl": 0.3, "frizz": 0.002, "fly": 0.05},
+       {"name": "ridge", "strands": 6500, "joints": ["neck"],
+        "band": {"x": 0.022, "up": 0.25}, "edge": 0.006,
+        "length": 0.075, "length_var": 0.25,
+        "comb": {"side": 0.25, "back": 1.0},
+        "lift": 1.1, "fall": 0.2, "turn": 26, "volume": 0.010,
+        "clumps": 70, "clump": 0.6, "wave": 0.0015, "wave_len": 0.05, "curl": 0.2, "frizz": 0.002, "fly": 0.05}
+     ],
+     "look": {"colour": "#3a2416", "colour_var": 0.3, "roughness": 0.45, "gloss": 0.5, "strand_um": 190, "tip": 0.3},
+     "physics": {"stiff_root": 95, "stiff_tip": 20, "stiff_fade": 0.7, "bend": 50, "drag": 5, "friction": 0.4, "gravity": 1.0}},
+
+    {"id": "old_grey",
+     "_note": "The stranger's: thin on top, long and grey, with a long beard.",
+     "points": 17, "guides": 700, "extent": 0.32,
+     "parts": [
+       {"name": "hair", "strands": 24000,
+        "region": [[0, 0.075], [30, 0.070], [50, 0.045], [56, 0.0], [62, -0.022], [67, -0.010], [72, 0.0], [100, 0.0], [112, -0.035], [180, -0.065], [180, 0.12], [0, 0.12]],
+        "edge": 0.012,
+        "length": [[0, 0.24], [60, 0.22], [180, 0.24]], "top_length": 0.26, "length_var": 0.2,
+        "comb": {"side": 0.7, "back": 1.0, "down": 0.4}, "front_back": 1.0,
+        "lift": 0.5, "fall": 0.08, "turn": 36, "volume": 0.012,
+        "clumps": 240, "clump": 0.65, "wave": 0.0035, "wave_len": 0.09, "curl": 0.3, "frizz": 0.0025, "fly": 0.06},
+       {"name": "beard", "strands": 14000,
+        "region": [[0, -0.088], [14, -0.084], [22, -0.060], [36, -0.052], [56, -0.028], [64, -0.028], [70, -0.050], [60, -0.095], [30, -0.135], [0, -0.150]],
+        "edge": 0.004,
+        "length": [[0, 0.22], [30, 0.16], [64, 0.04]], "length_var": 0.2,
+        "comb": {"side": 0.1, "fwd": 0.35, "down": 1.0},
+        "lift": 0.7, "fall": 0.05, "turn": 34, "volume": 0.012,
+        "clumps": 120, "clump": 0.65, "wave": 0.0035, "wave_len": 0.06, "curl": 0.4, "frizz": 0.002, "fly": 0.05},
+       {"name": "moustache", "strands": 2600,
+        "region": [[0, -0.056], [18, -0.058], [24, -0.080], [10, -0.070], [0, -0.068]],
+        "edge": 0.002, "length": 0.07, "length_var": 0.2,
+        "comb": {"side": 1.0, "fwd": 0.2, "down": 0.7},
+        "lift": 0.6, "fall": 0.03, "turn": 60, "volume": 0.006,
+        "clumps": 30, "clump": 0.7, "wave": 0.0015, "wave_len": 0.04, "curl": 0.3, "frizz": 0.001, "fly": 0.04}
+     ],
+     "colliders": [
+       {"a": "neck_01", "b": "Head", "ra": 0.058, "rb": 0.055},
+       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.055, "rb": 0.062},
+       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.055, "rb": 0.062},
+       {"a": "spine_03", "ra": 0.12}
+     ],
+     "look": {"colour": "#8d8880", "colour_var": 0.25, "grey": 0.45, "roughness": 0.38, "strand_um": 90, "tip": 0.35},
+     "physics": {"stiff_root": 80, "stiff_tip": 12, "stiff_fade": 0.55, "bend": 38, "drag": 5, "friction": 0.35, "gravity": 1.0}}
+  ]
+}

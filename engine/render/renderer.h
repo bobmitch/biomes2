@@ -780,6 +780,19 @@ public:
     // init (--character), and the caller poses it every frame.
     void set_character_pack(const std::string& path) { character_pack_ = path; }
     CharacterRenderer&     character() { return character_; }
+    // STRAND HAIR (docs/adr-029). The table (game/data/hair.json) is read before
+    // init; hair_groom grows a groom on a model the first time it is asked for
+    // (a tenth of a second or so) and gives its index, -1 with none.
+    HairSystem&            hair() { return hair_; }
+    const hair::HairTable& hair_table() const { return hair_table_; }
+    int                    hair_groom(const std::string& id, const CharacterModel& model);
+    int                    player_groom() const { return player_groom_; }
+    // F12: hair.json again, the player's groom grown afresh; the creatures' are
+    // asked for again by whoever keeps them. A table that fails is refused.
+    bool                   reload_hair(std::string& error);
+    // The bodies a creature reload is about to free: no groom is kept for them.
+    void                   hair_forget_bodies();
+    const std::string&     hair_note() const { return hair_note_; }
     // The canopy shell past the trees' draw distance (forest_map.h; --no-forest-shell).
     void set_forest_shell(bool on) { forest_on_ = on; }
     const TreeRenderer&    trees() const { return trees_; }
@@ -1890,6 +1903,16 @@ private:
     bool             forage_on_ = true;
     double           game_time_ = 14.0 * 3600.0;
     CharacterRenderer character_;
+    HairSystem       hair_;
+    hair::HairTable  hair_table_;
+    struct HairKey { std::string id; const CharacterModel* model; int groom; };
+    std::vector<HairKey> hair_keys_;
+    std::vector<uint32_t> hair_rgb_;
+    std::string      hair_note_;
+    int              player_groom_ = -1;
+    float            hair_t_ = -1.0f;
+    void prepare_hair(const ViewConstants& view);
+    void record_hair(int side);
     std::string      character_pack_ = "assets/models/packed/male.chr";
     TreeRenderer     trees_;
     GpuProfiler      prof_;

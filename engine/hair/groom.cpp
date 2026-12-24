@@ -1,0 +1,898 @@
+#include "engine/hair/groom.h"
+
+#include "engine/hair/hair_bsdf.h"
+#include "worldgen/assign/json_lite.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <thread>
+
+namespace engine {
+namespace hair {
+
+namespace {
+
+const float kPi = 3.14159265f;
+
+struct V3 { float x = 0, y = 0, z = 0; };
+inline V3 v3(float x, float y, float z) { V3 r; r.x = x; r.y = y; r.z = z; return r; }
+inline V3 v3(const float* p) { return v3(p[0], p[1], p[2]); }
+inline V3 operator+(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
+inline V3 operator-(V3 a, V3 b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+inline V3 operator*(V3 a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
+inline float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline V3 cross(V3 a, V3 b) { return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+inline float len(V3 a) { return std::sqrt(dot(a, a)); }
+inline V3 norm(V3 a) { const float l = len(a); return l > 1e-9f ? a * (1.0f / l) : v3(0, 1, 0); }
+inline float clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
+inline float smooth(float a, float b, float x) { const float t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); }
+inline V3 mix(V3 a, V3 b, float t) { return a + (b - a) * t; }
+
+struct Rng {
+    uint64_t s;
+    explicit Rng(uint64_t seed) : s(seed * 0x9E3779B97F4A7C15ull + 0xD1B54A32D192ED03ull) { next(); }
+    uint32_t next() {
+        s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
+        return uint32_t((s * 0x2545F4914F6CDD1Dull) >> 32);
+    }
+    float f() { return float(next() >> 8) * (1.0f / 16777216.0f); }   // [0, 1)
+    float s1() { return f() * 2.0f - 1.0f; }
+};
+
+void parallel(int n, const std::function<void(int, int)>& fn) {
+    const int hw = (std::max)(1, int(std::thread::hardware_concurrency()) - 1);
+    const int threads = (std::min)(hw, (std::max)(1, n));
+    if (threads <= 1) { fn(0, n); return; }
+    std::vector<std::thread> t;
+    std::atomic<int> at(0);
+    const int step = (std::max)(1, n / (threads * 6));
+    for (int k = 0; k < threads; ++k)
+        t.emplace_back([&] {
+            for (;;) {
+                const int a = at.fetch_add(step);
+                if (a >= n) return;
+                fn(a, (std::min)(n, a + step));
+            }
+        });
+    for (std::thread& x : t) x.join();
+}
+
+// The point of triangle abc nearest p, as barycentrics (Ericson).
+V3 closest(V3 p, V3 a, V3 b, V3 c, float w[3]) {
+    const V3 ab = b - a, ac = c - a, ap = p - a;
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) { w[0] = 1; w[1] = w[2] = 0; return a; }
+    const V3 bp = p - b;
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) { w[1] = 1; w[0] = w[2] = 0; return b; }
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) { const float v = d1 / (d1 - d3); w[0] = 1 - v; w[1] = v; w[2] = 0; return a + ab * v; }
+    const V3 cp = p - c;
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) { w[2] = 1; w[0] = w[1] = 0; return c; }
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) { const float v = d2 / (d2 - d6); w[0] = 1 - v; w[2] = v; w[1] = 0; return a + ac * v; }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        const float v = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        w[0] = 0; w[1] = 1 - v; w[2] = v;
+        return b + (c - b) * v;
+    }
+    const float den = 1.0f / (va + vb + vc), v = vb * den, u = vc * den;
+    w[0] = 1 - v - u; w[1] = v; w[2] = u;
+    return a + ab * v + ac * u;
+}
+
+// The distance to `tris` over a box: exact within a band of the surface, then
+// swept outward from it (which is all a push-out or a march ever reads).
+void bake_sdf(const CharacterModel& m, const std::vector<uint32_t>& tris, const float centre[3], float half,
+              float cell, Sdf& s) {
+    const int n = int(std::ceil(2.0f * half / cell)) + 1;
+    s.nx = s.ny = s.nz = n;
+    s.cell = cell;
+    for (int k = 0; k < 3; ++k) s.lo[k] = centre[k] - half;
+    const float kFar = 1e6f;
+    s.d.assign(size_t(n) * n * n, kFar);
+    const int band = 4;
+    parallel(n, [&](int z0, int z1) {
+        for (uint32_t t : tris) {
+            const CharacterVertex& A = m.vertices[m.indices[t * 3]];
+            const CharacterVertex& B = m.vertices[m.indices[t * 3 + 1]];
+            const CharacterVertex& C = m.vertices[m.indices[t * 3 + 2]];
+            int lo[3], hi[3];
+            for (int k = 0; k < 3; ++k) {
+                const float a = (std::min)(A.pos[k], (std::min)(B.pos[k], C.pos[k]));
+                const float b = (std::max)(A.pos[k], (std::max)(B.pos[k], C.pos[k]));
+                lo[k] = (std::max)(0, int(std::floor((a - s.lo[k]) / cell)) - band);
+                hi[k] = (std::min)(n - 1, int(std::ceil((b - s.lo[k]) / cell)) + band);
+            }
+            lo[2] = (std::max)(lo[2], z0);
+            hi[2] = (std::min)(hi[2], z1 - 1);
+            const V3 a = v3(A.pos), b = v3(B.pos), c = v3(C.pos);
+            for (int z = lo[2]; z <= hi[2]; ++z)
+                for (int y = lo[1]; y <= hi[1]; ++y)
+                    for (int x = lo[0]; x <= hi[0]; ++x) {
+                        const V3 p = v3(s.lo[0] + float(x) * cell, s.lo[1] + float(y) * cell, s.lo[2] + float(z) * cell);
+                        float w[3];
+                        const V3 q = closest(p, a, b, c, w);
+                        const float dist = len(p - q);
+                        float& out = s.d[(size_t(z) * n + y) * n + x];
+                        if (dist >= std::fabs(out)) continue;
+                        // Inside or out by the SMOOTH normal at the nearest point.
+                        const V3 nn = v3(A.nrm) * w[0] + v3(B.nrm) * w[1] + v3(C.nrm) * w[2];
+                        out = dot(p - q, nn) < 0.0f ? -dist : dist;
+                    }
+        }
+    });
+    // Outward: each unknown takes a known neighbour's distance and side, plus a
+    // step. Eight sweeps of a 6-neighbour chamfer.
+    const int step[3] = {1, n, n * n};
+    std::vector<uint8_t> known(s.d.size());
+    for (size_t i = 0; i < s.d.size(); ++i) known[i] = s.d[i] < kFar * 0.5f;
+    for (int pass = 0; pass < 4; ++pass) {
+        const bool fwd = (pass & 1) == 0;
+        for (int zi = 0; zi < n; ++zi)
+            for (int yi = 0; yi < n; ++yi)
+                for (int xi = 0; xi < n; ++xi) {
+                    const int c[3] = {fwd ? xi : n - 1 - xi, fwd ? yi : n - 1 - yi, fwd ? zi : n - 1 - zi};
+                    const size_t i = (size_t(c[2]) * n + c[1]) * n + c[0];
+                    if (known[i]) continue;
+                    float best = s.d[i];
+                    for (int k = 0; k < 3; ++k)
+                        for (int sg = -1; sg <= 1; sg += 2) {
+                            if (c[k] + sg < 0 || c[k] + sg >= n) continue;
+                            const float q = s.d[size_t(ptrdiff_t(i) + sg * ptrdiff_t(step[k]))];
+                            if (std::fabs(q) > kFar * 0.5f) continue;
+                            const float v = q < 0.0f ? q - cell : q + cell;
+                            if (std::fabs(v) < std::fabs(best)) best = v;
+                        }
+                    s.d[i] = best;
+                }
+    }
+}
+
+int find_joint(const CharacterModel& m, const std::string& n) {
+    for (size_t j = 0; j < m.joints.size(); ++j) if (m.joints[j].name == n) return int(j);
+    return -1;
+}
+
+// A joint's place in bind space: its inverse bind undone.
+V3 bind_pos(const CharacterJoint& J) {
+    // inv_bind = [R | t] with a uniform scale: p = -R^-1 t, by Cramer.
+    const float* m = J.inv_bind;
+    const V3 r0 = v3(m[0], m[1], m[2]), r1 = v3(m[4], m[5], m[6]), r2 = v3(m[8], m[9], m[10]);
+    const V3 c0 = cross(r1, r2), c1 = cross(r2, r0), c2 = cross(r0, r1);
+    const float det = dot(r0, c0);
+    const V3 t = v3(m[3], m[7], m[11]);
+    return (c0 * t.x + c1 * t.y + c2 * t.z) * (-1.0f / (std::fabs(det) > 1e-12f ? det : 1.0f));
+}
+
+bool hair_material(const CharacterModel& m, uint32_t mat) {
+    if ((mat & 0x80000000u) != 0u) return false;
+    const uint32_t k = mat & 0xFFFFu;
+    return k < m.materials.size() && m.materials[k].name.find("Hair") != std::string::npos;
+}
+bool eye_material(const CharacterModel& m, uint32_t mat) {
+    if ((mat & 0x80000000u) != 0u) return ((mat >> 24) & 0x7Fu) == 4u;
+    const uint32_t k = mat & 0xFFFFu;
+    return k < m.materials.size() && m.materials[k].name.find("Eye") != std::string::npos;
+}
+
+int main_joint(const CharacterVertex& v) {
+    int b = 0;
+    for (int k = 1; k < 4; ++k) if (v.weights[k] > v.weights[b]) b = k;
+    return v.joints[b];
+}
+
+// Signed distance (m, about) from a point of the (azimuth, height) chart to a
+// region's edge, positive inside. A degree is taken as the arc it is on a skull.
+float region_edge(const std::vector<std::pair<float, float> >& poly, float phi, float y) {
+    const float k = 0.0014f;   // metres a degree, at an 8 cm radius
+    bool in = false;
+    float best = 1e9f;
+    const size_t n = poly.size();
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        const float xi = poly[i].first * k, yi = poly[i].second, xj = poly[j].first * k, yj = poly[j].second;
+        const float px = phi * k;
+        if ((yi > y) != (yj > y) && px < (xj - xi) * (y - yi) / (yj - yi) + xi) in = !in;
+        // The chart is folded at the middle of the face and of the nape: those
+        // edges are not edges.
+        if ((poly[i].first <= 0.01f && poly[j].first <= 0.01f) ||
+            (poly[i].first >= 179.9f && poly[j].first >= 179.9f)) continue;
+        const float dx = xj - xi, dy = yj - yi;
+        const float t = clamp01(((px - xi) * dx + (y - yi) * dy) / (dx * dx + dy * dy + 1e-12f));
+        const float ex = px - xi - dx * t, ey = y - yi - dy * t;
+        best = (std::min)(best, std::sqrt(ex * ex + ey * ey));
+    }
+    return in ? best : -best;
+}
+
+float inside(const PartDef& P, const std::set<int>& joints, const CharacterVertex* tri[3], V3 p, V3 n, V3 c) {
+    if (!P.region.empty()) {
+        const V3 r = p - c;
+        const float phi = std::atan2(std::fabs(r.x), r.z) * 180.0f / kPi;
+        return region_edge(P.region, phi, r.y);
+    }
+    if (!joints.empty() && tri && !joints.count(main_joint(*tri[0])) && !joints.count(main_joint(*tri[1])) &&
+        !joints.count(main_joint(*tri[2])))
+        return -1.0f;
+    if (P.band_up >= 0.0f ? n.y < P.band_up : n.y > P.band_up) return -1.0f;
+    if (p.z < P.band_z0 || p.z > P.band_z1) return -1.0f;
+    return P.band_x - std::fabs(p.x);
+}
+
+// ---- the table ------------------------------------------------------------------
+
+void only(const jsonlite::Value& v, const char* what, std::initializer_list<const char*> keys) {
+    for (const auto& kv : v.obj) {
+        if (!kv.first.empty() && kv.first[0] == '_') continue;
+        bool ok = false;
+        for (const char* k : keys) ok = ok || kv.first == k;
+        if (!ok) throw std::runtime_error(std::string(what) + ": unknown key '" + kv.first + "'");
+    }
+}
+
+void num(const jsonlite::Value& v, const char* key, float& out, float lo, float hi) {
+    if (!v.has(key)) return;
+    out = float(v.number(key));
+    if (!(out >= lo && out <= hi)) throw std::runtime_error(std::string(key) + " is out of range");
+}
+void inum(const jsonlite::Value& v, const char* key, int& out, int lo, int hi) {
+    float f = float(out);
+    num(v, key, f, float(lo), float(hi));
+    out = int(f + 0.5f);
+}
+void vec3(const jsonlite::Value& v, const char* key, float out[3]) {
+    if (!v.has(key)) return;
+    const jsonlite::Array& a = v.array(key);
+    if (a.size() != 3) throw std::runtime_error(std::string(key) + " is [x, y, z]");
+    for (int k = 0; k < 3; ++k) out[k] = float(a[size_t(k)].num);
+}
+void pairs(const jsonlite::Value& v, const char* key, std::vector<std::pair<float, float> >& out) {
+    if (!v.has(key)) return;
+    out.clear();
+    for (const jsonlite::Value& e : v.array(key)) {
+        if (e.arr.size() != 2) throw std::runtime_error(std::string(key) + " is a list of pairs");
+        out.push_back(std::make_pair(float(e.arr[0].num), float(e.arr[1].num)));
+    }
+}
+float to_linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+
+PartDef read_part(const jsonlite::Value& v) {
+    PartDef p;
+    p.name = v.string("name");
+    only(v, p.name.c_str(), {"name", "strands", "region", "joints", "band", "edge", "length", "top_length",
+                             "length_var", "part_x", "comb", "front_back", "lift", "fall", "turn", "volume",
+                             "clumps", "clump", "wave", "wave_len", "curl", "frizz", "fly"});
+    inum(v, "strands", p.strands, 16, 65000);
+    pairs(v, "region", p.region);
+    if (!p.region.empty() && p.region.size() < 3) throw std::runtime_error(p.name + ": region needs three corners");
+    if (v.has("joints")) for (const jsonlite::Value& e : v.array("joints")) p.joints.push_back(e.str);
+    if (v.has("band")) {
+        const jsonlite::Value& b = v.at("band");
+        only(b, "band", {"x", "up", "z0", "z1"});
+        num(b, "x", p.band_x, 0.001f, 1.0f);
+        num(b, "up", p.band_up, -1.0f, 1.0f);
+        num(b, "z0", p.band_z0, -10.0f, 10.0f);
+        num(b, "z1", p.band_z1, -10.0f, 10.0f);
+    }
+    if (p.region.empty() == (p.band_x <= 0.0f)) throw std::runtime_error(p.name + ": a region or a band, one of them");
+    num(v, "edge", p.edge, 0.0f, 0.1f);
+    if (v.has("length") && v.at("length").type == jsonlite::Value::Number)
+        p.length.assign(1, std::make_pair(0.0f, float(v.number("length"))));
+    else
+        pairs(v, "length", p.length);
+    if (p.length.empty()) throw std::runtime_error(p.name + ": no length");
+    for (const auto& k : p.length) if (!(k.second > 0.002f && k.second < 2.0f)) throw std::runtime_error(p.name + ": length is out of range");
+    num(v, "top_length", p.top_length, 0.0f, 2.0f);
+    num(v, "length_var", p.length_var, 0.0f, 0.9f);
+    if (v.has("part_x")) { p.parted = true; num(v, "part_x", p.part_x, -1.0f, 1.0f); }
+    if (v.has("comb")) {
+        const jsonlite::Value& c = v.at("comb");
+        only(c, "comb", {"side", "back", "fwd", "down"});
+        p.comb_side = p.comb_back = p.comb_fwd = p.comb_down = 0.0f;
+        num(c, "side", p.comb_side, -5.0f, 5.0f);
+        num(c, "back", p.comb_back, -5.0f, 5.0f);
+        num(c, "fwd", p.comb_fwd, -5.0f, 5.0f);
+        num(c, "down", p.comb_down, -5.0f, 5.0f);
+    }
+    num(v, "front_back", p.front_back, 0.0f, 10.0f);
+    num(v, "lift", p.lift, 0.0f, 5.0f);
+    num(v, "fall", p.fall, 0.001f, 5.0f);
+    num(v, "turn", p.turn, 1.0f, 500.0f);
+    num(v, "volume", p.volume, 0.0f, 0.3f);
+    num(v, "clumps", p.clumps, 0.0f, 5000.0f);
+    num(v, "clump", p.clump, 0.0f, 1.0f);
+    num(v, "wave", p.wave, 0.0f, 0.1f);
+    num(v, "wave_len", p.wave_len, 0.005f, 1.0f);
+    num(v, "curl", p.curl, 0.0f, 1.0f);
+    num(v, "frizz", p.frizz, 0.0f, 0.05f);
+    num(v, "fly", p.fly, 0.0f, 1.0f);
+    return p;
+}
+
+}  // namespace
+
+float curve_at(const Curve& c, float x) {
+    if (c.empty()) return 0.0f;
+    if (x <= c.front().first) return c.front().second;
+    for (size_t i = 1; i < c.size(); ++i)
+        if (x <= c[i].first) {
+            const float t = (x - c[i - 1].first) / (std::max)(c[i].first - c[i - 1].first, 1e-6f);
+            return c[i - 1].second + (c[i].second - c[i - 1].second) * t;
+        }
+    return c.back().second;
+}
+
+int HairTable::find(const std::string& id) const {
+    for (size_t i = 0; i < grooms.size(); ++i) if (grooms[i].id == id) return int(i);
+    return -1;
+}
+
+bool HairTable::load(const char* path, std::string& error) {
+    HairTable t;
+    try {
+        const jsonlite::Value root = jsonlite::parse_file(path);
+        only(root, "hair.json", {"grooms", "player"});
+        for (const jsonlite::Value& v : root.array("grooms")) {
+            GroomDef g;
+            g.id = v.string("id");
+            only(v, g.id.c_str(), {"id", "joint", "centre", "extent", "points", "guides", "parts", "colliders", "look", "physics"});
+            if (t.find(g.id) >= 0) throw std::runtime_error("two grooms called " + g.id);
+            if (v.has("joint")) g.joint = v.string("joint");
+            vec3(v, "centre", g.centre);
+            num(v, "extent", g.extent, 0.02f, 1.5f);
+            inum(v, "points", g.points, 4, 24);
+            inum(v, "guides", g.guides, 8, 4096);
+            for (const jsonlite::Value& p : v.array("parts")) g.parts.push_back(read_part(p));
+            if (g.parts.empty()) throw std::runtime_error(g.id + ": no parts");
+            if (v.has("colliders"))
+                for (const jsonlite::Value& c : v.array("colliders")) {
+                    only(c, "colliders", {"a", "b", "oa", "ob", "ra", "rb"});
+                    ColliderDef d;
+                    d.a = c.string("a");
+                    d.b = c.has("b") ? c.string("b") : d.a;
+                    vec3(c, "oa", d.oa);
+                    vec3(c, "ob", d.ob);
+                    num(c, "ra", d.ra, 0.001f, 1.0f);
+                    d.rb = d.ra;
+                    num(c, "rb", d.rb, 0.001f, 1.0f);
+                    g.colliders.push_back(d);
+                }
+            if (g.colliders.size() > 8) throw std::runtime_error(g.id + ": at most 8 colliders");
+            if (v.has("look")) {
+                const jsonlite::Value& l = v.at("look");
+                only(l, "look", {"colour", "colour_var", "grey", "roughness", "gloss", "shift_deg", "strand_um", "tip"});
+                if (l.has("colour")) {
+                    const std::string s = l.string("colour");
+                    if (s.size() != 7 || s[0] != '#') throw std::runtime_error(g.id + ": colour is #rrggbb");
+                    for (int k = 0; k < 3; ++k)
+                        g.colour[k] = to_linear(float(std::stoi(s.substr(size_t(1 + 2 * k), 2), nullptr, 16)) / 255.0f);
+                }
+                num(l, "colour_var", g.colour_var, 0.0f, 1.0f);
+                num(l, "grey", g.grey, 0.0f, 1.0f);
+                num(l, "roughness", g.roughness, 0.1f, 1.0f);
+                num(l, "gloss", g.gloss, 0.0f, 3.0f);
+                num(l, "shift_deg", g.shift_deg, -10.0f, 10.0f);
+                num(l, "strand_um", g.strand_um, 10.0f, 5000.0f);
+                num(l, "tip", g.tip, 0.0f, 1.0f);
+            }
+            if (v.has("physics")) {
+                const jsonlite::Value& p = v.at("physics");
+                only(p, "physics", {"stiff_root", "stiff_tip", "stiff_fade", "bend", "drag", "friction", "gravity"});
+                num(p, "stiff_root", g.stiff_root, 0.0f, 2000.0f);
+                num(p, "stiff_tip", g.stiff_tip, 0.0f, 2000.0f);
+                num(p, "stiff_fade", g.stiff_fade, 0.01f, 10.0f);
+                num(p, "bend", g.bend, 0.0f, 2000.0f);
+                num(p, "drag", g.drag, 0.0f, 200.0f);
+                num(p, "friction", g.friction, 0.0f, 1.0f);
+                num(p, "gravity", g.gravity, 0.0f, 3.0f);
+            }
+            t.grooms.push_back(g);
+        }
+        if (root.has("player"))
+            for (const auto& kv : root.at("player").obj) {
+                if (!kv.first.empty() && kv.first[0] == '_') continue;
+                if (t.find(kv.second.str) < 0) throw std::runtime_error("player." + kv.first + ": no groom " + kv.second.str);
+                t.player.push_back(std::make_pair(kv.first, kv.second.str));
+            }
+    } catch (const std::exception& ex) {
+        error = std::string(path) + ": " + ex.what();
+        return false;
+    }
+    *this = t;
+    return true;
+}
+
+float Sdf::at(const float p[3], float grad[3]) const {
+    if (nx < 2) { if (grad) { grad[0] = grad[2] = 0; grad[1] = 1; } return 1e3f; }
+    float f[3];
+    int i[3];
+    const int n[3] = {nx, ny, nz};
+    float off = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        float x = (p[k] - lo[k]) / cell;
+        const float c = (std::min)((std::max)(x, 0.0f), float(n[k] - 1) - 1e-3f);
+        off += (x - c) * (x - c);
+        i[k] = int(c);
+        f[k] = c - float(i[k]);
+    }
+    auto D = [&](int dx, int dy, int dz) { return d[(size_t(i[2] + dz) * ny + (i[1] + dy)) * nx + (i[0] + dx)]; };
+    const float a00 = D(0, 0, 0), a10 = D(1, 0, 0), a01 = D(0, 1, 0), a11 = D(1, 1, 0);
+    const float b00 = D(0, 0, 1), b10 = D(1, 0, 1), b01 = D(0, 1, 1), b11 = D(1, 1, 1);
+    auto L = [](float a, float b, float t) { return a + (b - a) * t; };
+    const float lo2 = L(L(a00, a10, f[0]), L(a01, a11, f[0]), f[1]), hi2 = L(L(b00, b10, f[0]), L(b01, b11, f[0]), f[1]);
+    if (grad) {
+        grad[0] = L(L(a10 - a00, a11 - a01, f[1]), L(b10 - b00, b11 - b01, f[1]), f[2]);
+        grad[1] = L(L(a01 - a00, a11 - a10, f[0]), L(b01 - b00, b11 - b10, f[0]), f[2]);
+        grad[2] = hi2 - lo2;
+        const float g = std::sqrt(grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2]);
+        for (int k = 0; k < 3; ++k) grad[k] = g > 1e-9f ? grad[k] / g : (k == 1 ? 1.0f : 0.0f);
+    }
+    return L(lo2, hi2, f[2]) + std::sqrt(off) * cell;
+}
+
+void sculpted_hair(const CharacterModel& m, std::vector<uint8_t>& tri) {
+    const size_t nt = m.indices.size() / 3;
+    tri.assign(nt, 0);
+    std::vector<int> up(m.vertices.size());
+    for (size_t i = 0; i < up.size(); ++i) up[i] = int(i);
+    std::function<int(int)> root = [&](int a) { while (up[size_t(a)] != a) { up[size_t(a)] = up[size_t(up[size_t(a)])]; a = up[size_t(a)]; } return a; };
+    std::map<std::vector<int>, int> weld;
+    for (size_t i = 0; i < m.vertices.size(); ++i) {
+        if (!hair_material(m, m.vertices[i].material)) continue;
+        const float* p = m.vertices[i].pos;
+        const std::vector<int> key = {int(std::lround(p[0] * 1e5f)), int(std::lround(p[1] * 1e5f)), int(std::lround(p[2] * 1e5f))};
+        const auto it = weld.find(key);
+        if (it == weld.end()) weld[key] = int(i);
+        else up[size_t(root(int(i)))] = root(it->second);
+    }
+    for (size_t t = 0; t < nt; ++t) {
+        const uint32_t* ix = &m.indices[t * 3];
+        if (!hair_material(m, m.vertices[ix[0]].material)) continue;
+        up[size_t(root(int(ix[1])))] = root(int(ix[0]));
+        up[size_t(root(int(ix[2])))] = root(int(ix[0]));
+    }
+    std::map<int, std::pair<float, float> > y;
+    for (size_t i = 0; i < m.vertices.size(); ++i) {
+        if (!hair_material(m, m.vertices[i].material)) continue;
+        const float v = m.vertices[i].pos[1];
+        auto it = y.find(root(int(i)));
+        if (it == y.end()) y[root(int(i))] = std::make_pair(v, v);
+        else { it->second.first = (std::min)(it->second.first, v); it->second.second = (std::max)(it->second.second, v); }
+    }
+    for (size_t t = 0; t < nt; ++t) {
+        const uint32_t a = m.indices[t * 3];
+        if (!hair_material(m, m.vertices[a].material)) continue;
+        const std::pair<float, float>& r = y[root(int(a))];
+        if (r.second - r.first > 0.03f) tri[t] = 1;
+    }
+}
+
+void scalp_cover(const GroomDef& def, const CharacterModel& m, std::vector<uint8_t>& cover) {
+    cover.assign(m.vertices.size(), 0);
+    const int hj = find_joint(m, def.joint);
+    if (hj < 0) return;
+    const V3 c = bind_pos(m.joints[size_t(hj)]) + v3(def.centre);
+    for (size_t i = 0; i < m.vertices.size(); ++i) {
+        const CharacterVertex& v = m.vertices[i];
+        if (hair_material(m, v.material) || eye_material(m, v.material) || main_joint(v) != hj) continue;
+        float best = 0.0f;
+        for (const PartDef& P : def.parts) {
+            if (P.region.empty()) continue;
+            best = (std::max)(best, smooth(-0.004f, 0.008f, inside(P, std::set<int>(), nullptr, v3(v.pos), v3(v.nrm), c)));
+        }
+        cover[i] = uint8_t(best * 255.0f + 0.5f);
+    }
+}
+
+void groom_optics(const GroomDef& def, GroomMesh& out) {
+    // The colour a mass of hair shows to the absorption that makes it (Chiang
+    // et al. 2016, equation 9, at an azimuthal roughness of 0.3).
+    for (int k = 0; k < 3; ++k) {
+        const float c = (std::min)((std::max)(def.colour[k], 0.002f), 0.95f);
+        const float l = std::log(c) / 5.888f;
+        out.sigma[k] = l * l;
+    }
+    // What a hair passes FORWARD and sends BACK of light met square on, the
+    // eye's direction averaged by reciprocity: the lobes over each half of the
+    // sphere.
+    const float beta = def.roughness * def.roughness, sm = 1.0f - def.roughness;
+    const float shift = def.shift_deg * kPi / 180.0f;
+    float f[3] = {0, 0, 0}, b[3] = {0, 0, 0};
+    const int nt = 64, np = 128;
+    for (int i = 0; i < nt; ++i) {
+        const float th = -0.5f * kPi + (float(i) + 0.5f) * kPi / float(nt);
+        for (int j = 0; j < np; ++j) {
+            const float ph = (float(j) + 0.5f) * 2.0f * kPi / float(np);
+            const HbLobes l = hb_lobes(std::sin(th), 0.0f, std::cos(ph), beta, 0.0f, shift, sm);
+            const float dw = std::cos(th) * std::cos(th) * (kPi / float(nt)) * (2.0f * kPi / float(np));
+            for (int k = 0; k < 3; ++k) (std::cos(ph) < 0.0f ? f : b)[k] += hb_channel(l, out.sigma[k]) * dw;
+        }
+    }
+    for (int k = 0; k < 3; ++k) {
+        const float s = (std::max)(1.0f, (f[k] + b[k]) / 0.98f);
+        out.a_f[k] = f[k] / s;
+        out.a_b[k] = b[k] / s;
+    }
+}
+
+bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, std::string& error) {
+    const auto t0 = std::chrono::steady_clock::now();
+    out = GroomMesh();
+    const int hj = find_joint(m, def.joint);
+    if (hj < 0) { error = def.id + ": the model has no joint " + def.joint; return false; }
+    const V3 C = bind_pos(m.joints[size_t(hj)]) + v3(def.centre);
+    const float cc[3] = {C.x, C.y, C.z};
+    std::memcpy(out.centre, cc, sizeof cc);
+
+    // ---- the skin: every triangle near the groom that is not hair or eye ------
+    const size_t nt = m.indices.size() / 3;
+    std::vector<uint32_t> skin, rigid;
+    // What moves with the groom's joint: itself and anything parented under it.
+    std::vector<uint8_t> under(m.joints.size(), 0);
+    for (size_t j = 0; j < m.joints.size(); ++j)
+        under[j] = int(j) == hj || (m.joints[j].parent >= 0 && under[size_t(m.joints[j].parent)]);
+    for (size_t t = 0; t < nt; ++t) {
+        const CharacterVertex* v[3] = {&m.vertices[m.indices[t * 3]], &m.vertices[m.indices[t * 3 + 1]],
+                                       &m.vertices[m.indices[t * 3 + 2]]};
+        if (hair_material(m, v[0]->material) || eye_material(m, v[0]->material)) continue;
+        bool near = false;
+        for (int k = 0; k < 3; ++k) near = near || len(v3(v[k]->pos) - C) < def.extent * 1.8f;
+        if (!near) continue;
+        skin.push_back(uint32_t(t));
+        int w = 0;
+        for (int k = 0; k < 3; ++k) for (int q = 0; q < 4; ++q) if (under[v[k]->joints[q]]) w += v[k]->weights[q];
+        if (w > 382) rigid.push_back(uint32_t(t));   // over half its weight
+    }
+    if (skin.empty()) { error = def.id + ": no skin near " + def.joint; return false; }
+    Sdf body;   // everything, as it stands in the bind pose: what the strands are grown round
+    const float cell = def.extent / 45.0f;
+    bake_sdf(m, skin, cc, def.extent, cell, body);
+    bake_sdf(m, rigid.empty() ? skin : rigid, cc, def.extent, cell, out.sdf);
+
+    // ---- roots ------------------------------------------------------------------
+    struct Root { V3 p, n; uint8_t j[4], w[4]; float phi, y, edge; int part; };
+    std::vector<Root> roots;
+    std::vector<int> part_first;
+    for (size_t pi = 0; pi < def.parts.size(); ++pi) {
+        const PartDef& P = def.parts[pi];
+        part_first.push_back(int(roots.size()));
+        std::set<int> js;
+        for (const std::string& n : P.joints) {
+            const int j = find_joint(m, n);
+            if (j < 0) { error = def.id + "." + P.name + ": the model has no joint " + n; return false; }
+            js.insert(j);
+        }
+        // Triangles that may hold a root, by area.
+        std::vector<uint32_t> cand;
+        std::vector<double> acc;
+        double sum = 0.0;
+        for (uint32_t t : skin) {
+            const CharacterVertex* v[3] = {&m.vertices[m.indices[t * 3]], &m.vertices[m.indices[t * 3 + 1]],
+                                           &m.vertices[m.indices[t * 3 + 2]]};
+            bool any = false;
+            for (int k = 0; k < 3; ++k)
+                any = any || inside(P, js, v, v3(v[k]->pos), v3(v[k]->nrm), C) > -0.03f;
+            if (!any) continue;
+            sum += 0.5 * double(len(cross(v3(v[1]->pos) - v3(v[0]->pos), v3(v[2]->pos) - v3(v[0]->pos))));
+            cand.push_back(t);
+            acc.push_back(sum);
+        }
+        if (cand.empty()) { error = def.id + "." + P.name + ": its region holds no skin"; return false; }
+        Rng r(0x4A17 + pi * 7919);
+        int made = 0;
+        for (int tries = 0; made < P.strands && tries < P.strands * 60; ++tries) {
+            const double u = double(r.f()) * sum;
+            const size_t ci = size_t(std::lower_bound(acc.begin(), acc.end(), u) - acc.begin());
+            const uint32_t t = cand[(std::min)(ci, cand.size() - 1)];
+            const CharacterVertex* v[3] = {&m.vertices[m.indices[t * 3]], &m.vertices[m.indices[t * 3 + 1]],
+                                           &m.vertices[m.indices[t * 3 + 2]]};
+            float a = r.f(), b = r.f();
+            if (a + b > 1.0f) { a = 1.0f - a; b = 1.0f - b; }
+            const float w[3] = {1.0f - a - b, a, b};
+            Root R;
+            R.p = v3(v[0]->pos) * w[0] + v3(v[1]->pos) * w[1] + v3(v[2]->pos) * w[2];
+            R.n = norm(v3(v[0]->nrm) * w[0] + v3(v[1]->nrm) * w[1] + v3(v[2]->nrm) * w[2]);
+            const float e = inside(P, js, v, R.p, R.n, C) + P.edge * r.s1();
+            if (e <= 0.0f) continue;
+            R.edge = e;
+            const V3 rel = R.p - C;
+            R.phi = std::atan2(std::fabs(rel.x), rel.z) * 180.0f / kPi;
+            R.y = rel.y;
+            R.part = int(pi);
+            // The nearest corner's skinning: on a skull they are all the same.
+            const int big = w[0] >= w[1] && w[0] >= w[2] ? 0 : (w[1] >= w[2] ? 1 : 2);
+            std::memcpy(R.j, v[big]->joints, 4);
+            std::memcpy(R.w, v[big]->weights, 4);
+            roots.push_back(R);
+            ++made;
+        }
+    }
+    part_first.push_back(int(roots.size()));
+    const int N = int(roots.size()), P = def.points;
+    if (N < 16 || N > 65535 || N * P >= (1 << 22)) { error = def.id + ": too few or too many strands"; return false; }
+
+    // ---- growth -------------------------------------------------------------------
+    // The curve a root's hair lies along, before clumps, waves and frizz.
+    auto grow = [&](const Root& R, uint64_t seed, std::vector<V3>& pts) -> float {
+        const PartDef& D = def.parts[size_t(R.part)];
+        Rng r(seed);
+        // How high on the region: the crown's hair lies over everything else's.
+        float lo = 1e9f, hi = -1e9f;
+        for (const auto& k : D.region) { lo = (std::min)(lo, k.second); hi = (std::max)(hi, k.second); }
+        const float up = D.region.empty() ? 0.5f : smooth(lo, (std::min)(hi, 0.085f), R.y);
+        float L = curve_at(D.length, R.phi);
+        if (D.top_length > 0.0f) L += (D.top_length - L) * smooth(0.35f, 1.0f, up);
+        L *= 1.0f + D.length_var * r.s1();
+        // ... lying flatter beside a parting, or the head has two humps.
+        const float by_part = D.parted ? 0.35f + 0.65f * smooth(0.0f, 0.035f, std::fabs(R.p.x - C.x - D.part_x)) : 1.0f;
+        const float off = 0.0015f + D.volume * by_part * (0.12f + 0.88f * up) * (0.45f + 0.55f * r.f());
+        const float side = R.p.x - C.x >= (D.parted ? D.part_x : 0.0f) ? 1.0f : -1.0f;
+        const float front = smooth(0.0f, 0.075f, R.p.z - C.z);
+        const V3 X = v3(1, 0, 0), Y = v3(0, 1, 0), Z = v3(0, 0, 1);
+        // A parting runs from the brow to the crown. Behind it the hair falls
+        // back and down from the whorl, sideways only as far as it is round the
+        // side -- combed apart all the way down, it bares the nape.
+        const float at_back = D.parted ? smooth(0.0f, -0.055f, R.p.z - C.z) : 1.0f;
+        const float sd = side + (std::min)((std::max)((R.p.x - C.x) / 0.08f, -1.0f), 1.0f) * at_back - side * at_back;
+        const V3 comb = X * (sd * D.comb_side) - Z * (D.comb_back + D.front_back * front) + Z * D.comb_fwd - Y * D.comb_down;
+        V3 flat = comb - R.n * dot(comb, R.n);
+        V3 dir = norm(R.n * D.lift + norm(flat));
+        const int steps = 72;
+        const float ds = L / float(steps);
+        V3 p = R.p;
+        std::vector<V3> fine(size_t(steps) + 1);
+        fine[0] = p;
+        for (int i = 1; i <= steps; ++i) {
+            const float l = ds * float(i);
+            const float g = smooth(0.0f, 1.0f, l / D.fall);
+            V3 want = comb * (1.0f - g) - Y * (0.35f + 1.4f * g);
+            // Hair that would hang over the face goes round it.
+            const V3 rel = p - C;
+            if (!D.region.empty() && D.comb_fwd <= 0.0f && rel.z > 0.025f && rel.y < 0.05f && std::fabs(rel.x) < 0.075f)
+                want = want + X * (side * 1.6f) - Z * 0.5f;
+            dir = norm(dir + (norm(want) - dir) * clamp01(D.turn * ds));
+            V3 q = p + dir * ds;
+            float gr[3];
+            const float qf[3] = {q.x, q.y, q.z};
+            const float dist = body.at(qf, gr);
+            const float keep = off * smooth(0.0f, 0.03f, l) + 0.0008f;
+            if (dist < keep) q = q + v3(gr) * (keep - dist);
+            const V3 mv = q - p;
+            if (len(mv) > 1e-7f) dir = norm(mv);
+            p = p + dir * ds;
+            fine[size_t(i)] = p;
+        }
+        pts.resize(size_t(P));
+        for (int i = 0; i < P; ++i) {
+            const float s = float(i) * float(steps) / float(P - 1);
+            const int a = (std::min)(int(s), steps - 1);
+            pts[size_t(i)] = mix(fine[size_t(a)], fine[size_t(a) + 1], s - float(a));
+        }
+        return L;
+    };
+
+    std::vector<V3> pos(size_t(N) * P);
+    std::vector<V3> clean(size_t(N) * P);
+    // Every strand's own clean curve first: the clumps' centres and the guides
+    // are strands like any other.
+    parallel(N, [&](int a, int b) {
+        std::vector<V3> pts;
+        for (int s = a; s < b; ++s) {
+            grow(roots[size_t(s)], uint64_t(s) * 31u + 7u, pts);
+            std::memcpy(&clean[size_t(s) * P], pts.data(), size_t(P) * sizeof(V3));
+        }
+    });
+    // A strand's shape as the search below sees it: root, middle, tip.
+    auto key = [&](int s, V3 k[3]) {
+        k[0] = clean[size_t(s) * P] * 1.6f;
+        k[1] = clean[size_t(s) * P + size_t(P) / 2];
+        k[2] = clean[size_t(s) * P + size_t(P) - 1] * 0.8f;
+    };
+    auto far2 = [](const V3 a[3], const V3 b[3]) {
+        float d = 0.0f;
+        for (int i = 0; i < 3; ++i) { const V3 e = a[i] - b[i]; d += dot(e, e); }
+        return d;
+    };
+    // Clumps: the first `clumps` strands of a part are its centres, and a strand
+    // belongs to the one whose shape is nearest its own.
+    parallel(N, [&](int a, int b) {
+        for (int s = a; s < b; ++s) {
+            const Root& R = roots[size_t(s)];
+            const PartDef& D = def.parts[size_t(R.part)];
+            const int first = part_first[size_t(R.part)], n = part_first[size_t(R.part) + 1] - first;
+            const int nc = (std::min)(int(D.clumps), n);
+            Rng r(uint64_t(s) * 977u + 13u);
+            int c = s;
+            if (nc > 0) {
+                V3 ks[3];
+                key(s, ks);
+                float best = 1e9f;
+                for (int k = first; k < first + nc; ++k) {
+                    V3 kk[3];
+                    key(k, kk);
+                    const float d = far2(ks, kk);
+                    if (d < best) { best = d; c = k; }
+                }
+            }
+            const bool loner = r.f() < D.fly;
+            const float pull = loner ? 0.1f : D.clump * (0.7f + 0.6f * r.f());
+            Rng rc(uint64_t(c) * 131u + 5u);
+            // Neighbouring locks wave nearly in step: with a phase each to itself
+            // the highlight broke into spots like a hide's.
+            const V3 cr = roots[size_t(c)].p - C;
+            const float phase = 34.0f * cr.x + 19.0f * cr.y + 29.0f * cr.z + rc.f() * 1.7f + r.s1() * (loner ? 3.0f : 0.4f);
+            const float lam = D.wave_len * (0.85f + 0.3f * rc.f());
+            const float amp = D.wave * (0.6f + 0.8f * rc.f());
+            const V3 fz = v3(r.s1(), r.s1(), r.s1()), fz2 = v3(r.s1(), r.s1(), r.s1());
+            const float fk = D.frizz * (loner ? 3.5f : 1.0f);
+            float l = 0.0f;
+            for (int i = 0; i < P; ++i) {
+                const float t = float(i) / float(P - 1);
+                const V3 own = clean[size_t(s) * P + i], ctr = clean[size_t(c) * P + i];
+                if (i > 0) l += len(own - clean[size_t(s) * P + i - 1]);
+                V3 p = mix(own, ctr, clamp01(pull) * std::pow(t, 0.8f));
+                const V3 tg = norm(clean[size_t(c) * P + (std::min)(i + 1, P - 1)] - clean[size_t(c) * P + (std::max)(i - 1, 0)]);
+                const V3 rad = p - C;
+                const V3 b1 = norm(cross(tg, norm(rad))), b2 = cross(b1, tg);
+                const float w = amp * smooth(0.0f, 0.05f, l);
+                const float an = 6.2831853f * l / lam + phase;
+                p = p + b1 * (w * std::sin(an)) + b2 * (w * D.curl * std::cos(an));
+                p = p + (fz * std::sin(5.0f * t + 6.0f * fz2.x) + fz2 * std::sin(11.0f * t + 6.0f * fz.x)) * (fk * t);
+                if (i == 0) p = own;
+                else {
+                    float g[3];
+                    const float q[3] = {p.x, p.y, p.z};
+                    const float d = body.at(q, g);
+                    if (d < 0.0012f) p = p + v3(g) * (0.0012f - d);
+                }
+                pos[size_t(s) * P + i] = p;
+            }
+        }
+    });
+
+    // ---- random order, so any prefix is the whole head thinned (decision 8) ------
+    std::vector<int> order(static_cast<size_t>(N));
+    for (int i = 0; i < N; ++i) order[size_t(i)] = i;
+    {
+        Rng r(20261224);
+        for (int i = N - 1; i > 0; --i) std::swap(order[size_t(i)], order[size_t(r.next() % uint32_t(i + 1))]);
+    }
+
+    // ---- guides: clean curves, spread over the parts by their share of the hair ---
+    std::vector<int> guide;
+    std::vector<int> guide_part;
+    const int G = (std::min)(def.guides, N / 4);
+    for (int i = 0; i < G; ++i) guide.push_back(order[size_t(i)]);
+    // A part too small to have been given one still needs three.
+    for (size_t pi = 0; pi + 1 < part_first.size(); ++pi) {
+        int have = 0;
+        for (int g : guide) have += roots[size_t(g)].part == int(pi);
+        for (int k = 0; have < 3 && k < part_first[pi + 1] - part_first[pi]; ++k, ++have) guide.push_back(part_first[pi] + k);
+    }
+    const int NG = int(guide.size());
+
+    // ---- the skinning palette -------------------------------------------------------
+    std::map<int, int> pal;
+    pal[hj] = 0;
+    out.palette.push_back(hj);
+    auto joint_of = [&](int j) {
+        auto it = pal.find(j);
+        if (it != pal.end()) return it->second;
+        if (out.palette.size() >= 16) return 0;
+        const int k = int(out.palette.size());
+        out.palette.push_back(j);
+        pal[j] = k;
+        return k;
+    };
+    for (const ColliderDef& c : def.colliders)
+        for (const std::string* n : {&c.a, &c.b}) {
+            const int j = find_joint(m, *n);
+            if (j < 0) { error = def.id + ": a collider names no joint of the model: " + *n; return false; }
+            joint_of(j);
+            const bool first = n == &c.a;
+            const V3 e = bind_pos(m.joints[size_t(j)]) + v3(first ? c.oa : c.ob);
+            out.collider_joints.push_back(j);
+            const float r = first ? c.ra : c.rb;
+            for (float v : {e.x, e.y, e.z, r}) out.collider_ends.push_back(v);
+        }
+    auto pack_skin = [&](const Root& R, uint32_t o[2]) {
+        o[0] = o[1] = 0;
+        for (int k = 0; k < 4; ++k) {
+            o[0] |= uint32_t(R.w[k] ? joint_of(R.j[k]) : 0) << (8 * k);
+            o[1] |= uint32_t(R.w[k]) << (8 * k);
+        }
+    };
+
+    out.strands = N;
+    out.points = P;
+    out.guides = NG;
+    out.guide_rest.resize(size_t(NG) * P * 4);
+    out.guide_info.resize(size_t(NG) * 2);
+    for (int g = 0; g < NG; ++g) {
+        const int s = guide[size_t(g)];
+        for (int i = 0; i < P; ++i) {
+            const V3 p = clean[size_t(s) * P + i];
+            float* o = &out.guide_rest[(size_t(g) * P + i) * 4];
+            o[0] = p.x; o[1] = p.y; o[2] = p.z;
+            o[3] = i + 1 < P ? len(clean[size_t(s) * P + i + 1] - p) : 0.0f;
+        }
+        pack_skin(roots[size_t(s)], &out.guide_info[size_t(g) * 2]);
+    }
+
+    float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (const V3& p : pos) {
+        const float q[3] = {p.x, p.y, p.z};
+        for (int k = 0; k < 3; ++k) { lo[k] = (std::min)(lo[k], q[k]); hi[k] = (std::max)(hi[k], q[k]); }
+    }
+    out.size = 0.0f;
+    for (int k = 0; k < 3; ++k) { out.lo[k] = lo[k]; out.size = (std::max)(out.size, hi[k] - lo[k]); }
+    out.size += 1e-4f;
+    out.radius = 0.0f;
+    for (const V3& p : pos) out.radius = (std::max)(out.radius, len(p - C));
+
+    out.rest.resize(size_t(N) * P * 2);
+    out.info.resize(size_t(N) * 4);
+    for (int i = 0; i < N; ++i) pack_skin(roots[size_t(order[size_t(i)])], &out.info[size_t(i) * 4 + 2]);
+    parallel(N, [&](int a, int b) {
+        for (int i = a; i < b; ++i) {
+            const int s = order[size_t(i)];
+            for (int k = 0; k < P; ++k) {
+                const V3 p = pos[size_t(s) * P + k];
+                auto q = [&](float v, float l) { return uint32_t(clamp01((v - l) / out.size) * 65535.0f + 0.5f); };
+                const float t = float(k) / float(P - 1);
+                const float w = 1.0f + (def.tip - 1.0f) * smooth(0.35f, 1.0f, t);
+                uint32_t* o = &out.rest[(size_t(i) * P + k) * 2];
+                o[0] = q(p.x, out.lo[0]) | q(p.y, out.lo[1]) << 16;
+                o[1] = q(p.z, out.lo[2]) | uint32_t(clamp01(w) * 65535.0f + 0.5f) << 16;
+            }
+            // The three guides of its own part whose rest shape is nearest.
+            V3 ks[3];
+            key(s, ks);
+            float bd[3] = {1e9f, 1e9f, 1e9f};
+            int bi[3] = {0, 0, 0};
+            for (int g = 0; g < NG; ++g) {
+                if (roots[size_t(guide[size_t(g)])].part != roots[size_t(s)].part) continue;
+                V3 kg[3];
+                key(guide[size_t(g)], kg);
+                const float d = far2(ks, kg);
+                if (d >= bd[2]) continue;
+                int at = 2;
+                while (at > 0 && d < bd[at - 1]) { bd[at] = bd[at - 1]; bi[at] = bi[at - 1]; --at; }
+                bd[at] = d;
+                bi[at] = g;
+            }
+            float w[3], sum = 0.0f;
+            for (int k = 0; k < 3; ++k) { w[k] = 1.0f / (bd[k] + 2e-5f); sum += w[k]; }
+            const uint32_t w0 = uint32_t(w[0] / sum * 255.0f + 0.5f), w1 = uint32_t(w[1] / sum * 255.0f + 0.5f);
+            uint32_t* o = &out.info[size_t(i) * 4];
+            o[0] = uint32_t(bi[0]) | uint32_t(bi[1]) << 16;
+            o[1] = uint32_t(bi[2]) | w0 << 16 | (std::min)(w1, 255u - w0) << 24;
+        }
+    });
+
+    groom_optics(def, out);
+    out.build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    double total = 0.0;
+    for (int s = 0; s < N; ++s)
+        for (int i = 1; i < P; ++i) total += double(len(pos[size_t(s) * P + i] - pos[size_t(s) * P + i - 1]));
+    char b[320];
+    std::snprintf(b, sizeof b, "%s: %d strands of %d points, %d guides, %zu joints, mean length %.1f cm, radius %.2f m; "
+                               "a hair passes on %.2f %.2f %.2f and sends back %.3f %.3f %.3f; grown in %.0f ms",
+                  def.id.c_str(), N, P, NG, out.palette.size(), 100.0 * total / N, out.radius, out.a_f[0], out.a_f[1],
+                  out.a_f[2], out.a_b[0], out.a_b[1], out.a_b[2], out.build_ms);
+    out.note = b;
+    return true;
+}
+
+}  // namespace hair
+}  // namespace engine

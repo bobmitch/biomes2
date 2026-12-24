@@ -322,6 +322,8 @@ if(BIOMES2_ENGINE)
     engine/guide/guide.cpp
     engine/character/ragdoll.cpp
     engine/character/character_renderer.cpp
+    engine/hair/groom.cpp
+    engine/hair/hair_system.cpp
     engine/ui/ui.cpp
     engine/ui/ui_render_d3d12.cpp
     engine/ui/script_api.cpp

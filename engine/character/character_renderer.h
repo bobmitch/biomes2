@@ -22,6 +22,7 @@
 #define ENGINE_CHARACTER_RENDERER_H
 
 #include "engine/character/character_model.h"
+#include "engine/hair/hair_system.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -95,6 +96,18 @@ public:
                        const std::vector<int>& models, size_t n, const std::vector<float>* fades = nullptr,
                        const std::vector<uint64_t>* ids = nullptr);
     size_t creatures() const { return creature_n_; }
+    // STRAND HAIR (docs/adr-029). Which groom (HairSystem's index, -1 none) the
+    // player and each creature wears; after set_pose / set_creatures. Then
+    // hair_bodies() is what HairSystem::set_bodies wants, and strands_on() says
+    // which of them really have it this frame: those bodies' SCULPTED hair is
+    // left out of the draw and their scalp takes the hair's colour.
+    void set_player_groom(int groom) { player_groom_ = groom; }
+    void set_creature_grooms(const std::vector<int>& g) { creature_grooms_ = g; }
+    void hair_bodies(std::vector<HairSystem::Body>& out) const;
+    void strands_on(const HairSystem& hair, const std::vector<uint32_t>& groom_rgb);
+    static const uint64_t kPlayerHairId = 1;
+    // Before init: the groom whose region the pack's scalp is shaded under.
+    void set_scalp(const hair::GroomDef* g) { scalp_def_ = g; }
     // Whether a creature's root joint is within r of p.
     bool creature_near(const float p[3], float r) const;
     // Changes whenever a joint has moved 3 mm since the last change.
@@ -131,6 +144,7 @@ private:
         D3D12_VERTEX_BUFFER_VIEW vbv = {};
         D3D12_INDEX_BUFFER_VIEW ibv = {};
         UINT indices = 0;
+        UINT bald = 0;        // of them, those before the sculpted hair (all, for a body with none)
         size_t joints = 0;
         float height = 0.0f;
         float reach = 0.0f;   // the furthest vertex from the model's origin
@@ -159,6 +173,12 @@ private:
     std::unordered_map<uint64_t, std::vector<float>> prev_creature_;
     std::vector<uint64_t> creature_ids_;
     size_t creature_n_ = 0;
+    int player_groom_ = -1;
+    std::vector<int> creature_grooms_;
+    uint32_t strand_rgb_[kMaxBodies] = {};      // 0 none, else the hair's sRGB | 1
+    const hair::GroomDef* scalp_def_ = nullptr;
+    float room_[kMaxBodies][7] = {};            // set_body_light's, last frame's
+    static uint64_t hair_id(uint64_t creature) { return creature * 2u + 16u; }
     UINT bodies_[kFrames] = {0, 0};   // blocks written this frame (the player's is block 0)
     std::vector<float> joints_, committed_;   // joint positions, now and at the last serial
     float bound_c_[3] = {0, 0, 0}, bound_r_ = 0.0f;

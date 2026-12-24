@@ -1,0 +1,374 @@
+// ---------------------------------------------------------------------------
+// Strand hair: the guides' motion, the strands that follow them, and the
+// density volume (docs/adr-029 decisions 2 to 4).
+//
+//   cs_vgrid_clear / cs_vgrid_splat   the guides' velocities on a 24^3 grid, for
+//                                     the friction between neighbours
+//   cs_sim        a thread a guide: integrate, sweep the constraints root to tip,
+//                 `substeps` times; then each point's place and frame
+//   cs_strands    a thread a point of a drawn strand, from its three guides
+//   cs_dens_*     strands into the 64^3 volume: hairs crossed per metre
+// ---------------------------------------------------------------------------
+#include "engine/render/shaders/hair_common.hlsli"
+
+StructuredBuffer<uint2>  s_rest      : register(t0, space1);   // strands x points
+StructuredBuffer<uint4>  s_info      : register(t1, space1);
+StructuredBuffer<float4> s_grest     : register(t2, space1);   // guides x points
+StructuredBuffer<uint2>  s_ginfo     : register(t3, space1);
+StructuredBuffer<Bone>   s_bones     : register(t4, space1);   // 16 now, 16 last frame
+StructuredBuffer<float>  s_sdf       : register(t5, space1);
+Texture3D<float>         t_density   : register(t62);
+SamplerState             s_lin       : register(s3);
+
+RWStructuredBuffer<float4> u_guide  : register(u0, space1);    // guides x points x 3: place, velocity, frame
+RWStructuredBuffer<float4> u_pos    : register(u1, space1);    // this frame's strands; w a point's width, 0..1
+RWStructuredBuffer<int>    u_grid   : register(u3, space1);    // density, fixed point
+RWStructuredBuffer<int>    u_vgrid  : register(u7, space1);    // 24^3 x 4: velocity x weight, weight
+RWTexture3D<float>         u_density : register(u8, space1);
+
+static const float kDens = 256.0f;
+static const float kVel = 1024.0f;
+static const float kSolid = 600.0f;      // what the skull is worth, hairs a metre
+
+Bone skin_of(uint2 info, float a) {
+    Bone o;
+    o.r0 = o.r1 = o.r2 = 0.0f;
+    [unroll] for (uint k = 0u; k < 4u; ++k) {
+        const float w = float((info.y >> (8u * k)) & 255u) * (1.0f / 255.0f);
+        const uint j = (info.x >> (8u * k)) & 15u;
+        const Bone n = s_bones[j], p = s_bones[16u + j];
+        o.r0 += w * lerp(p.r0, n.r0, a);
+        o.r1 += w * lerp(p.r1, n.r1, a);
+        o.r2 += w * lerp(p.r2, n.r2, a);
+    }
+    return o;
+}
+
+float4 bone_quat(Bone b) {
+    // The rotation of a uniformly scaled matrix.
+    const float s = rsqrt(max(dot(b.r0.xyz, b.r0.xyz), 1e-12f));
+    const float3 x = b.r0.xyz * s, y = b.r1.xyz * s, z = b.r2.xyz * s;   // rows
+    const float t = x.x + y.y + z.z;
+    float4 q;
+    if (t > 0.0f) q = float4(z.y - y.z, x.z - z.x, y.x - x.y, 1.0f + t);
+    else if (x.x > y.y && x.x > z.z) q = float4(1.0f + x.x - y.y - z.z, x.y + y.x, x.z + z.x, z.y - y.z);
+    else if (y.y > z.z) q = float4(x.y + y.x, 1.0f + y.y - x.x - z.z, y.z + z.y, x.z - z.x);
+    else q = float4(x.z + z.x, y.z + z.y, 1.0f + z.z - x.x - y.y, y.x - x.y);
+    return normalize(q);
+}
+
+float3 to_bind(float3 p) {
+    const float4 h = float4(p, 1.0f);
+    return float3(dot(h_inv0, h), dot(h_inv1, h), dot(h_inv2, h));
+}
+
+// The baked field, metres in the WORLD's scale, and which way is out.
+float sdf_at(float3 p, out float3 n) {
+    const float3 x = (to_bind(p) - h_sdf.xyz) / h_sdf.w;
+    const float top = float(h_sdf_n.x) - 1.001f;
+    n = float3(0.0f, 1.0f, 0.0f);
+    if (any(x < 0.0f) || any(x > top)) return 1.0f;
+    const uint3 i = uint3(x);
+    const float3 f = x - float3(i);
+    const uint N = h_sdf_n.x, b = (i.z * N + i.y) * N + i.x;
+    const float a00 = s_sdf[b], a10 = s_sdf[b + 1u], a01 = s_sdf[b + N], a11 = s_sdf[b + N + 1u];
+    const uint c = b + N * N;
+    const float b00 = s_sdf[c], b10 = s_sdf[c + 1u], b01 = s_sdf[c + N], b11 = s_sdf[c + N + 1u];
+    const float lo = lerp(lerp(a00, a10, f.x), lerp(a01, a11, f.x), f.y);
+    const float hi = lerp(lerp(b00, b10, f.x), lerp(b01, b11, f.x), f.y);
+    const float3 g = float3(lerp(lerp(a10 - a00, a11 - a01, f.y), lerp(b10 - b00, b11 - b01, f.y), f.z),
+                            lerp(lerp(a01 - a00, a11 - a10, f.x), lerp(b01 - b00, b11 - b10, f.x), f.z), hi - lo);
+    // Back to the world's axes: the inverse's transpose, which is the head's
+    // own rotation.
+    const float3 w = h_inv0.xyz * g.x + h_inv1.xyz * g.y + h_inv2.xyz * g.z;
+    n = w * rsqrt(max(dot(w, w), 1e-12f));
+    return lerp(lo, hi, f.z) * h_phys.w;
+}
+
+// Out of the head, the neck and the shoulders; 1 if it touched.
+float collide(inout float3 p, float skin) {
+    float hit = 0.0f;
+    float3 n;
+    const float d = sdf_at(p, n);
+    if (d < skin) { p += n * (skin - d); hit = 1.0f; }
+    [loop] for (uint c = 0u; c < h_sdf_n.y; ++c) {
+        const float4 a = h_cap[c * 2u], b = h_cap[c * 2u + 1u];
+        const float3 ab = b.xyz - a.xyz, ap = p - a.xyz;
+        const float t = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-8f));
+        const float3 q = ap - ab * t;
+        const float l = length(q), r = lerp(a.w, b.w, t) + skin;
+        if (l < r) { p += q * ((r - l) / max(l, 1e-6f)); hit = 1.0f; }
+    }
+    return hit;
+}
+
+float3 dens_uvw(float3 p, out bool inside) {
+    const float3 x = (p - h_grid.xyz) / (h_grid.w * float(HAIR_GRID));
+    inside = all(x > 0.0f) && all(x < 1.0f);
+    const float m = 0.5f / float(HAIR_GRID);
+    const float3 c = clamp(x, m, 1.0f - m);
+    return float3(c.xy, (c.z + float(h_n2.z)) * (1.0f / 8.0f));   // HairSystem::kMaxBodies slices
+}
+float density_at(float3 p) {
+    bool in_;
+    const float3 uvw = dens_uvw(p, in_);
+    return in_ ? t_density.SampleLevel(s_lin, uvw, 0.0f) : 0.0f;
+}
+
+float vn(float3 p) {
+    const float3 i = floor(p), f = p - i, u = f * f * (3.0f - 2.0f * f);
+    const uint3 c = uint3(int3(i) + 4096);
+    float r[8];
+    [unroll] for (uint k = 0u; k < 8u; ++k) {
+        const uint3 q = c + uint3(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        r[k] = hair_rand(q.x * 73856093u ^ q.y * 19349663u ^ q.z * 83492791u);
+    }
+    return lerp(lerp(lerp(r[0], r[1], u.x), lerp(r[2], r[3], u.x), u.y),
+                lerp(lerp(r[4], r[5], u.x), lerp(r[6], r[7], u.x), u.y), u.z) * 2.0f - 1.0f;
+}
+
+// ---- the neighbours' velocity ---------------------------------------------------
+
+[numthreads(64, 1, 1)]
+void cs_vgrid_clear(uint3 id : SV_DispatchThreadID) {
+    if (id.x < uint(HAIR_VGRID * HAIR_VGRID * HAIR_VGRID * 4)) u_vgrid[id.x] = 0;
+}
+
+float3 vgrid_x(float3 p) {
+    const float cell = h_grid.w * float(HAIR_GRID) / float(HAIR_VGRID);
+    return clamp((p - h_grid.xyz) / cell - 0.5f, 0.0f, float(HAIR_VGRID) - 1.001f);
+}
+
+[numthreads(64, 1, 1)]
+void cs_vgrid_splat(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= h_n.z * h_n.y) return;
+    const float3 p = u_guide[id.x * 3u].xyz, v = u_guide[id.x * 3u + 1u].xyz;
+    const float3 x = vgrid_x(p);
+    const uint3 i = uint3(x);
+    const float3 f = x - float3(i);
+    [unroll] for (uint k = 0u; k < 8u; ++k) {
+        const uint3 d = uint3(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        const float3 w3 = lerp(1.0f - f, f, float3(d));
+        const float w = w3.x * w3.y * w3.z;
+        const uint3 c = i + d;
+        const uint b = ((c.z * HAIR_VGRID + c.y) * HAIR_VGRID + c.x) * 4u;
+        InterlockedAdd(u_vgrid[b], int(v.x * w * kVel));
+        InterlockedAdd(u_vgrid[b + 1u], int(v.y * w * kVel));
+        InterlockedAdd(u_vgrid[b + 2u], int(v.z * w * kVel));
+        InterlockedAdd(u_vgrid[b + 3u], int(w * kVel));
+    }
+}
+
+float4 vgrid_at(float3 p) {
+    const float3 x = vgrid_x(p);
+    const uint3 i = uint3(x);
+    const float3 f = x - float3(i);
+    float4 s = 0.0f;
+    [loop] for (uint k = 0u; k < 8u; ++k) {
+        const uint3 d = uint3(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        const float3 w3 = lerp(1.0f - f, f, float3(d));
+        const uint3 c = i + d;
+        const uint b = ((c.z * HAIR_VGRID + c.y) * HAIR_VGRID + c.x) * 4u;
+        s += w3.x * w3.y * w3.z * float4(u_vgrid[b], u_vgrid[b + 1u], u_vgrid[b + 2u], u_vgrid[b + 3u]);
+    }
+    return s.w > 1.0f ? float4(s.xyz / s.w, 1.0f) : 0.0f;
+}
+
+// ---- the guides -------------------------------------------------------------------
+
+groupshared float3 g_p[16 * 24];
+groupshared float3 g_v[16 * 24];
+groupshared float3 g_o[16 * 24];
+groupshared float3 g_c[16 * 24];     // what keeping its length moved a point by
+
+[numthreads(16, 1, 1)]
+void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+    const uint g = id.x, P = h_n.y;
+    if (g >= h_n.z) return;
+    const uint L = lane * HAIR_MAX_POINTS, base = g * P;
+    const uint2 info = s_ginfo[g];
+    const bool fresh = h_org_prev.w < 0.5f;
+    const uint subs = h_sdf_n.z, sweeps = h_sdf_n.w;
+    const float h = h_accel.w, wet = h_phys.z;
+    uint i;
+    [loop] for (i = 0u; i < P; ++i) {
+        if (fresh) {
+            const Bone b = skin_of(info, 1.0f);
+            g_p[L + i] = bone_point(b, s_grest[base + i].xyz);
+            g_v[L + i] = 0.0f;
+        } else {
+            g_p[L + i] = u_guide[(base + i) * 3u].xyz;
+            g_v[L + i] = u_guide[(base + i) * 3u + 1u].xyz;
+        }
+    }
+    const float wind = length(h_wind.xyz);
+    const float3 up_wind = wind > 0.05f ? -h_wind.xyz / wind : float3(0.0f, 1.0f, 0.0f);
+    [loop] for (uint s = 0u; s < subs; ++s) {
+        const Bone b = skin_of(info, fresh ? 1.0f : float(s + 1u) / float(subs));
+        // ---- forces
+        [loop] for (i = 2u; i < P; ++i) {
+            float3 p = g_p[L + i], v = g_v[L + i];
+            g_o[L + i] = p;
+            // Under the water: the hair is weightless and the water carries it.
+            const bool under = h_water.y > 0.5f && p.y < h_water.x;
+            // How much of the wind reaches it: the hair and the head upwind.
+            const float thick = density_at(p + up_wind * 0.012f) + density_at(p + up_wind * 0.03f);
+            const float open = lerp(0.06f, 1.0f, exp(-0.018f * min(thick, 300.0f)));
+            const float3 w0 = (p + h_origin.xyz - floor(h_origin.xyz * (1.0f / 64.0f)) * 64.0f) * 7.0f;
+            const float3 q = w0 - h_wind.xyz * (h_origin.w * 1.7f);
+            const float3 turb = float3(vn(q), vn(q + 31.7f), vn(q + 67.3f));
+            float3 air = (h_wind.xyz + turb * (wind * h_wind.w)) * open;
+            float drag = h_phys.x * lerp(1.0f, 0.45f, wet);
+            float3 acc = h_accel.xyz;
+            if (under) {
+                air = -0.35f * (h_wind.xyz) * 0.0f + turb * 0.12f;
+                drag = 9.0f;
+                acc = acc - float3(0.0f, -9.81f, 0.0f) * 0.97f;
+            }
+            v += acc * h;
+            v = lerp(air, v, exp(-drag * h));
+            const float4 nb = vgrid_at(p);
+            v = lerp(v, nb.xyz, nb.w * (1.0f - pow(abs(1.0f - h_phys.y), h * 60.0f)));
+            g_p[L + i] = p + v * h;
+        }
+        g_p[L] = bone_point(b, s_grest[base].xyz);
+        g_p[L + 1u] = bone_point(b, s_grest[base + 1u].xyz);
+        g_o[L + 1u] = g_p[L + 1u];
+        // ---- constraints, root to tip
+        [loop] for (i = 0u; i < P; ++i) g_c[L + i] = 0.0f;
+        const float kb = 1.0f - exp(-(h_stiff.w * h) * (h_stiff.w * h) / float(sweeps));
+        [loop] for (uint it = 0u; it < sweeps; ++it) {
+            float4 turn = float4(0.0f, 0.0f, 0.0f, 1.0f);
+            float3 r0 = g_p[L], r1 = g_p[L + 1u];     // the rest pose, where the head has it now
+            [loop] for (i = 1u; i + 1u < P; ++i) {
+                const float4 gr = s_grest[base + i];
+                const float3 r2 = bone_point(b, s_grest[base + i + 1u].xyz);
+                const float3 a = g_p[L + i - 1u], c = g_p[L + i];
+                float3 n = g_p[L + i + 1u];
+                // Bend: the rest segment carried down the strand's own frame.
+                turn = normalize(qmul(qarc(qrot(turn, r1 - r0), c - a), turn));
+                n = lerp(n, c + qrot(turn, r2 - r1), kb);
+                // Shape: towards where the groom would have it.
+                const float t = float(i + 1u) / float(P - 1u);
+                const float w = lerp(h_stiff.x, h_stiff.y, saturate(t / h_stiff.z)) * h * lerp(1.0f, 0.75f, wet);
+                n = lerp(n, r2, 1.0f - exp(-w * w / float(sweeps)));
+                // Out of the body, then its own length again.
+                collide(n, 0.0015f + 0.002f * t);
+                const float3 d = n - c, m = c + d * (gr.w * h_phys.w / max(length(d), 1e-6f));
+                g_c[L + i + 1u] += m - n;
+                g_p[L + i + 1u] = m;
+                r0 = r1;
+                r1 = r2;
+            }
+        }
+        // ---- what that did to its speed. A length kept by moving only the outer
+        // point makes that point massless, and its parent never feels the pull:
+        // a chain of whips, which never comes to rest. So the parent's speed is
+        // given the reaction (Mueller, Kim and Chentanez 2012, "Fast simulation
+        // of inextensible hair and fur").
+        [loop] for (i = 2u; i < P; ++i) {
+            float3 p = g_p[L + i];
+            const float hit = collide(p, 0.0012f);
+            g_p[L + i] = p;
+            float3 v = (p - g_o[L + i]) / h;
+            if (i + 1u < P) v -= g_c[L + i + 1u] * (0.9f / h);
+            v *= lerp(1.0f, 0.75f, hit);
+            const float sp = length(v);
+            g_v[L + i] = sp > 6.0f ? v * (6.0f / sp) : v;
+        }
+    }
+    // ---- each point's place, speed, and frame: the turn from bind space to here
+    const Bone b1 = skin_of(info, 1.0f);
+    const float4 qb = bone_quat(b1);
+    float4 turn2 = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    [loop] for (i = 0u; i < P; ++i) {
+        const uint j = min(i, P - 2u);
+        const float3 rest = qrot(qb, s_grest[base + j + 1u].xyz - s_grest[base + j].xyz);
+        turn2 = normalize(qmul(qarc(qrot(turn2, rest), g_p[L + j + 1u] - g_p[L + j]), turn2));
+        u_guide[(base + i) * 3u] = float4(g_p[L + i], 0.0f);
+        u_guide[(base + i) * 3u + 1u] = float4(g_v[L + i], 0.0f);
+        u_guide[(base + i) * 3u + 2u] = qmul(turn2, qb);
+    }
+}
+
+// ---- the strands ------------------------------------------------------------------
+
+float3 rest_point(uint2 r, out float width) {
+    width = float(r.y >> 16) * (1.0f / 65535.0f);
+    return h_box.xyz + float3(r.x & 0xFFFFu, r.x >> 16, r.y & 0xFFFFu) * (h_box.w / 65535.0f);
+}
+
+[numthreads(64, 1, 1)]
+void cs_strands(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
+    const uint x = (grp.y * 16384u + grp.x) * 64u + gi, P = h_n.y;
+    const uint s = x / P, i = x - s * P;
+    if (s >= h_n.x) return;
+    const uint4 info = s_info[s];
+    float width;
+    const float3 r = rest_point(s_rest[x], width);
+    if (i == 0u) {
+        u_pos[x] = float4(bone_point(skin_of(info.zw, 1.0f), r), width);
+        return;
+    }
+    const uint3 g = uint3(info.x & 0xFFFFu, info.x >> 16, info.y & 0xFFFFu);
+    float3 w = float3((info.y >> 16) & 255u, info.y >> 24, 0.0f) * (1.0f / 255.0f);
+    w.z = saturate(1.0f - w.x - w.y);
+    // WET hair hangs in strings: each strand gives itself to one guide and is
+    // drawn in to it, more towards the tip.
+    const float t = float(i) / float(P - 1u), wet = h_phys.z;
+    w = lerp(w, float3(1.0f, 0.0f, 0.0f), wet * smoothstep(0.0f, 0.5f, t) * 0.85f);
+    const float draw_in = h_phys.w * (1.0f - 0.72f * wet * smoothstep(0.05f, 0.7f, t));
+    float3 p = 0.0f;
+    [unroll] for (uint k = 0u; k < 3u; ++k) {
+        const uint q = g[k] * P + i;
+        const float3 d = r - s_grest[q].xyz;
+        p += w[k] * (u_guide[q * 3u].xyz + qrot(u_guide[q * 3u + 2u], d) * draw_in);
+    }
+    u_pos[x] = float4(p, width);
+}
+
+// ---- the density volume -------------------------------------------------------------
+
+[numthreads(64, 1, 1)]
+void cs_dens_clear(uint3 id : SV_DispatchThreadID) {
+    if (id.x < uint(HAIR_GRID * HAIR_GRID * HAIR_GRID)) u_grid[id.x] = 0;
+}
+
+// Up to 6,000 of the drawn strands stand for them all.
+[numthreads(64, 1, 1)]
+void cs_dens_splat(uint3 id : SV_DispatchThreadID) {
+    const uint P = h_n.y, n = min(h_n.x, 6000u);
+    const uint s = id.x / P, i = id.x - s * P;
+    if (s >= n || i + 1u >= P) return;
+    const float4 a = u_pos[id.x], b = u_pos[id.x + 1u];
+    const float3 p = 0.5f * (a.xyz + b.xyz);
+    const float area = length(b.xyz - a.xyz) * h_org_cam.w * 0.5f * (a.w + b.w) * (float(h_n.x) / float(n));
+    const float per_m = area / (h_grid.w * h_grid.w * h_grid.w);
+    const float3 x = clamp((p - h_grid.xyz) / h_grid.w - 0.5f, 0.0f, float(HAIR_GRID) - 1.001f);
+    const uint3 c = uint3(x);
+    const float3 f = x - float3(c);
+    [unroll] for (uint k = 0u; k < 8u; ++k) {
+        const uint3 d = uint3(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        const float3 w3 = lerp(1.0f - f, f, float3(d));
+        const uint3 q = c + d;
+        InterlockedAdd(u_grid[(q.z * HAIR_GRID + q.y) * HAIR_GRID + q.x], int(per_m * w3.x * w3.y * w3.z * kDens + 0.5f));
+    }
+}
+
+[numthreads(4, 4, 4)]
+void cs_dens_resolve(uint3 id : SV_DispatchThreadID) {
+    float d = float(u_grid[(id.z * HAIR_GRID + id.y) * HAIR_GRID + id.x]) * (1.0f / kDens);
+    const float3 p = h_grid.xyz + (float3(id) + 0.5f) * h_grid.w;
+    float3 n;
+    // The skull, and the neck and shoulders: solid, from a cell inside them, so
+    // the roots lying on them are not in it.
+    float in_ = sdf_at(p, n);
+    [loop] for (uint c = 0u; c < h_sdf_n.y; ++c) {
+        const float4 a = h_cap[c * 2u], b = h_cap[c * 2u + 1u];
+        const float3 ab = b.xyz - a.xyz, ap = p - a.xyz;
+        const float t = saturate(dot(ap, ab) / max(dot(ab, ab), 1e-8f));
+        in_ = min(in_, length(ap - ab * t) - lerp(a.w, b.w, t));
+    }
+    if (in_ < -0.9f * h_grid.w) d += kSolid;
+    u_density[id + uint3(0u, 0u, h_n2.z * HAIR_GRID)] = d;
+}

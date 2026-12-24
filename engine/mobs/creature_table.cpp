@@ -230,6 +230,7 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             num("scale", k.scale);
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
             num("tempo", k.tempo);
+            if (e.has("hair")) k.hair = e.string("hair");
             if (k.tempo < 0.1f || k.tempo > 4.0f) throw std::runtime_error(k.id + ": tempo must be in [0.1, 4]");
             num("walk_speed", k.walk_speed);
             num("run_speed", k.run_speed);
