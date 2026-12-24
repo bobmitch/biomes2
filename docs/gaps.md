@@ -1668,9 +1668,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   generous or mean against windups of 0.6 to 1 s is a guess.
 - **`--build-test` fails 3, 25f and 31c** on 5df4465 as well as now: the hut's reverb,
   and two pictures that no longer hold still between captures. Not looked into.
-- **`--fell` fails its shove check**, and did before ADR-030 (the same on 5df4465):
-  phase 4 finds the whole bole at 0 kg and never touches it, so phase 8 has nothing to
-  compare with. Not looked into.
 - **Nothing SHOWS a creature committing**: its windup looks the same before and after,
   so the moment to step is learnt by its timing alone.
 - **`--mimic-test`'s hillside check fails** (65 of 71 placements seen), the same before
