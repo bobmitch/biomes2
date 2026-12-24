@@ -101,6 +101,9 @@ public:
     static const UINT kFrames = 2;
     static const UINT kMaxDrawn = 16384;
     static constexpr float kDrawDist = 160.0f;    // metres, flat
+    // How far a block of stone keeps its fine mesh, from the eye to its middle.
+    static constexpr float kStoneNear = 16.0f;
+    void set_stone_near(float m) { stone_near_ = m; }
 
     bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
               const PieceTable* table, std::string& error);
@@ -157,13 +160,16 @@ public:
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-    struct Model { uint32_t first, count, base; };   // index range and base vertex
+    // Index range and base vertex; then the mesh from afar and the one a caster
+    // draws, which are the same as the first for every type but a block.
+    struct Model { uint32_t first, count, base, far_first, far_count, cast_first, cast_count; };
     // A PIECE OUT OF THE CAMERA'S FRUSTUM STILL CASTS A SHADOW, so one
     // range serves two passes: the instances in the frustum are written
     // FIRST, `count` of them for the camera, and `shadow` is all of them
     // (the deferred ones follow), for the cascades and the local lights'
     // faces. shadow >= count, always.
-    struct Group { uint32_t model, first, count, shadow; };
+    // Of the camera's, the first `fine` draw the near mesh and the rest the far.
+    struct Group { uint32_t model, first, count, shadow, fine; };
     // One more model after the piece types: a unit bar, scaled per
     // instance into the edge markers.
     uint32_t bar_model() const { return uint32_t(models_.size()) - 1; }
@@ -187,6 +193,8 @@ private:
     // when the map's generation moves.
     std::vector<uint16_t> straw_;
     uint64_t straw_gen_ = ~0ull;
+    float stone_near_ = kStoneNear;
+    std::vector<BuildGpu> mid_;        // in the frustum, past the near mesh's reach
     std::vector<BuildGpu> defer_;
     std::vector<BuildExtra> extras_;   // this model's pieces outside the frustum, appended after the rest
     // Each extra's pose as last drawn, by its place in the list: a raft's

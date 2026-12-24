@@ -3847,6 +3847,10 @@ world under the player with no screen.
   the furnace beside him. He stands where he arrived and never moves.
 - **`masonry` is granted by nothing**, so the stone blocks are free-build only, and
   their costs in loose stones are guesses.
+- **The stone's wear is drawn only**: a stone stands up to 8 mm proud of the box
+  physics has, and a type's joints fall in the same places in every block of it
+  (the chips, depths and tones differ). An upright joint between two pieces runs
+  unbroken up a wall, since each piece ends on whole joints.
 - **The Warden, Dionysus and Hephaestus are all the player's mesh**, scaled and
   tinted. Hephaestus is said to be lame and does not limp; there is no orchard round
   the stranger's hut, and he talks of one.
