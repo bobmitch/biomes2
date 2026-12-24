@@ -68,6 +68,23 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
     std::string why;
     if (!model_.load(pack, why)) { note_ = why; return true; }
     if (model_.joints.size() > kMaxJoints) { note_ = pack + ": too many joints"; return true; }
+    // The sculpted hair last in the indices, so a body with strands stops
+    // before it; and each vertex's share of scalp in its material's spare bits.
+    UINT bald = UINT(model_.indices.size());
+    {
+        std::vector<uint8_t> tri, cover;
+        hair::sculpted_hair(model_, tri);
+        std::vector<uint32_t> ix, hx;
+        for (size_t t = 0; t < tri.size(); ++t)
+            for (int k = 0; k < 3; ++k) (tri[t] ? hx : ix).push_back(model_.indices[t * 3 + size_t(k)]);
+        bald = UINT(ix.size());
+        ix.insert(ix.end(), hx.begin(), hx.end());
+        model_.indices.swap(ix);
+        if (scalp_def_) {
+            hair::scalp_cover(*scalp_def_, model_, cover);
+            for (size_t i = 0; i < cover.size(); ++i) model_.vertices[i].material |= uint32_t(cover[i]) << 16;
+        }
+    }
 
     const UINT nm = UINT(model_.materials.size()), size = model_.tex_size, mips = model_.tex_mips;
     const UINT64 vbytes = model_.vertices.size() * sizeof(CharacterVertex), ibytes = model_.indices.size() * 4;
@@ -203,6 +220,7 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
     meshes_[0].vbv = vbv_;
     meshes_[0].ibv = ibv_;
     meshes_[0].indices = UINT(model_.indices.size());
+    meshes_[0].bald = bald;
     meshes_[0].joints = model_.joints.size();
     meshes_[0].height = model_.height;
     ready_ = true;
@@ -328,7 +346,7 @@ int CharacterRenderer::add_model(const CharacterModel& m, std::string& error) {
     me.ibv.BufferLocation = me.ib->GetGPUVirtualAddress();
     me.ibv.SizeInBytes = UINT(ibytes);
     me.ibv.Format = DXGI_FORMAT_R32_UINT;
-    me.indices = UINT(m.indices.size());
+    me.indices = me.bald = UINT(m.indices.size());
     me.joints = m.joints.size();
     me.height = m.height;
     for (const CharacterVertex& v : m.vertices)
@@ -440,7 +458,38 @@ bool CharacterRenderer::creature_near(const float p[3], float r) const {
     return false;
 }
 
+void CharacterRenderer::hair_bodies(std::vector<HairSystem::Body>& out) const {
+    out.clear();
+    auto add = [&](UINT b, uint64_t id, int groom, const float* bones, size_t joints) {
+        HairSystem::Body h;
+        h.id = id;
+        h.groom = groom;
+        h.bones = bones;
+        h.joints = joints;
+        if (room_[b][4] != 0.0f || room_[b][5] != 0.0f || room_[b][6] != 0.0f) {
+            std::memcpy(h.room, room_[b], sizeof h.room);
+            std::memcpy(h.lamp, room_[b] + 4, sizeof h.lamp);
+        }
+        out.push_back(h);
+    };
+    if (visible_ && player_groom_ >= 0) add(0, kPlayerHairId, player_groom_, pose_.data(), model_.joints.size());
+    for (size_t i = 0; i < creature_n_ && i < creature_grooms_.size(); ++i)
+        if (creature_grooms_[i] >= 0 && i < creature_ids_.size() && creature_ids_[i] != 0)
+            add(UINT(i + 1), hair_id(creature_ids_[i]), creature_grooms_[i], &creature_bones_[creature_off_[i]],
+                meshes_[size_t(creature_models_[i])].joints);
+}
+
+void CharacterRenderer::strands_on(const HairSystem& hair, const std::vector<uint32_t>& rgb) {
+    std::memset(strand_rgb_, 0, sizeof strand_rgb_);
+    auto colour = [&](int g) { return (g >= 0 && size_t(g) < rgb.size() ? rgb[size_t(g)] : 0u) | 1u; };
+    if (visible_ && player_groom_ >= 0 && hair.wearing(kPlayerHairId)) strand_rgb_[0] = colour(player_groom_);
+    for (size_t i = 0; i < creature_n_ && i < creature_grooms_.size() && i < creature_ids_.size(); ++i)
+        if (creature_grooms_[i] >= 0 && creature_ids_[i] != 0 && hair.wearing(hair_id(creature_ids_[i])))
+            strand_rgb_[i + 1] = colour(creature_grooms_[i]);
+}
+
 void CharacterRenderer::prepare(UINT frame) {
+    std::memset(room_, 0, sizeof room_);   // set_body_light's for this frame come after
     drawn_[frame] = false;
     bodies_[frame] = 0;
     if (!pipes_) return;
@@ -467,7 +516,8 @@ void CharacterRenderer::prepare(UINT frame) {
         // The open air's light until set_body_light says otherwise: all of
         // the sky and bounce, no lamp.
         t[3] = 1.0f;
-        t[4] = t[5] = t[6] = t[7] = 0.0f;
+        t[4] = t[5] = t[6] = 0.0f;
+        t[7] = float(strand_rgb_[b] & 0xFFFFFFu);   // r1.w: strand hair's colour under it, 0 none
         t[8] = t[10] = 0.0f;
         t[9] = 1.0f;
         t[11] = fade;      // r2.w: the share of its pixels thrown away
@@ -542,6 +592,8 @@ bool CharacterRenderer::body_point(UINT frame, UINT b, float out[3]) const {
 void CharacterRenderer::set_body_light(UINT frame, UINT b, float open, const float emit[3], const float dir[3]) {
     if (!pipes_ || b >= bodies_[frame]) return;
     float* t = bones_cpu_[frame] + size_t(b) * size_t(kBlockRecords) * 12 + size_t(kMaxJoints - 1) * 12;
+    const float keep[7] = {open, emit[0], emit[1], emit[2], dir[0], dir[1], dir[2]};
+    std::memcpy(room_[b], keep, sizeof keep);
     t[3] = open;
     t[4] = emit[0];
     t[5] = emit[1];
@@ -571,7 +623,7 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
             bound = mi;
         }
         cmd->SetGraphicsRootShaderResourceView(1, base + stride * b);
-        cmd->DrawIndexedInstanced(me.indices, 1, 0, 0, 0);
+        cmd->DrawIndexedInstanced(strand_rgb_[b] ? me.bald : me.indices, 1, 0, 0, 0);
         // What the player holds, with the same block bound (ADR-025).
         const int hm = b == 0 ? held_draw_[frame] : -1;
         if (hm >= 0 && size_t(hm) < meshes_.size()) {

@@ -48,6 +48,9 @@ struct CreatureKind {
     // it: feet keep to the ground, so a big body's walk slows by its stride
     // (3x the scale at 1.5x the speed is half the steps).
     float tempo = 1.0f;
+    // STRAND HAIR (docs/adr-029): a groom of game/data/hair.json, grown on this
+    // kind's own body; none for almost everything, which its shader does for.
+    std::string hair;
     // Perception (engine/mobs/perception.h).
     float hear_range_m = 20.0f, hear_threshold_db = 34.0f;
     float view_range_m = 50.0f, view_cone_deg = 45.0f, dark_gain = 1.0f;

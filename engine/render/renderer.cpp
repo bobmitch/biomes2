@@ -187,7 +187,10 @@ const UINT kWaterSceneSrv = 79, kWaterDepthSrv = 80, kPuddleSrv = Clouds::kHeapE
            // own table.
            kPlantCardsSrv = kWhiteUav + 1,
            kLeafColourSrv = kPlantCardsSrv + 2,   // the trees' photographed leaves' colour (TreeRenderer), t9 in their table
-           kHeapSlots = kLeafColourSrv + 1;
+           // strand hair's density volume (HairSystem, docs/adr-029): SRV, UAV.
+           kHairSrv = kLeafColourSrv + 1, kHairUav = kLeafColourSrv + 2,
+           kHairBodySrv = kHairUav + 1, kHairBodyUav = kHairUav + 2,   // ... and of the body it lies on
+           kHeapSlots = kHairBodyUav + 1;
 static_assert(build::BuildLightmap::kW == 4096 && build::BuildLightmap::kH == 4096,
               "kLmW / kLmH in build.hlsl unpack the tile origin with these");
 static_assert(NearField::kFirst == CharacterRenderer::kSrvB + 1, "the near field follows the character's textures");
@@ -1952,6 +1955,9 @@ void Renderer::record_shadows(const ViewConstants& view) {
         if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
         if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         if (mode_ != Mode::Wireframe) character_.record_shadow(cmd_.Get(), UINT(frame_));
+        // The hair casts into the two cascades fine enough to hold a head.
+        if (c < 2 && mode_ != Mode::Wireframe)
+            hair_.record_cast(cmd_.Get(), cascades_[c].vp, 2.0f / float(cascade_res_[c]));
         {
             static const char* kLabel[4] = {"shadow c0 terrain + rocks", "shadow c1 terrain + rocks",
                                             "shadow c2 terrain + rocks", "shadow c3 terrain + rocks"};
@@ -2562,7 +2568,7 @@ void Renderer::record_fog() {
     cmd_->SetComputeRootDescriptorTable(7, at(35));
     cmd_->SetComputeRootDescriptorTable(8, at(kFogOpenUav));
     cmd_->SetComputeRootDescriptorTable(9, at(kFogOpenAvgUav));
-    if (fog_open_avg_read_) { tr(fog_open_avg_.Get(), nps, ua); fog_open_avg_read_ = false; }
+    if (fog_open_avg_read_) { tr(fog_open_avg_.Get(), nps | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, ua); fog_open_avg_read_ = false; }
     cmd_->SetPipelineState(fog_inject_pso_.Get());
     cmd_->Dispatch((kFogX + 7) / 8, (kFogY + 7) / 8, kFogZ);
     tr(fog_inject_[cur].Get(), ua, nps);
@@ -2571,7 +2577,7 @@ void Renderer::record_fog() {
     cmd_->Dispatch((kFogX + 7) / 8, (kFogY + 7) / 8, 1);
     if (post_queries_) cmd_->EndQuery(post_queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(frame_) * 5 + 3);
     tr(fog_integrated_.Get(), ua, nps);
-    tr(fog_open_avg_.Get(), ua, nps);
+    tr(fog_open_avg_.Get(), ua, nps | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);   // the hair's pass reads it too
     fog_open_avg_read_ = true;
 
     tr(shadow_map_.Get(), ps | nps, ps);
@@ -3635,6 +3641,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         // movement does not redraw a cached face (only the player's does).
         if (d.body || character_.creature_near(d.pos, d.range + 2.0f)) {
             character_.record_light_shadow(cmd_.Get(), UINT(frame_), d.pos, d.clear);
+            hair_.record_cast(cmd_.Get(), d.vp, 2.0f / float(d.asize), d.pos, d.range, d.clear);
             ++light_stats_.body_faces;
         }
         if (trees_on_ && trees_.ready()) {
@@ -4547,9 +4554,31 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     if (!create_fog(error)) return false;
     startup_log().push_back(std::make_pair(std::string("phase: mist map + volumes"), startup_now_ms() - t0));
     t0 = startup_now_ms();
+    // Strand hair's table first: the pack's scalp is shaded under its region.
+    {
+        std::string err;
+        if (!hair_table_.load("game/data/hair.json", err)) hair_note_ = "strand hair OFF -- " + err;
+        const int d = hair_table_.find(player_hair());
+        if (d >= 0) character_.set_scalp(&hair_table_.grooms[size_t(d)]);
+    }
     if (!character_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), srv_heap_.Get(), character_pack_, error))
         return false;
     startup_log().push_back(std::make_pair("phase: character -- " + character_.note(), startup_now_ms() - t0));
+    // A failure here is a line in startup.txt and the sculpted hair, not an
+    // engine that does not start.
+    t0 = startup_now_ms();
+    if (!hair_table_.grooms.empty()) {
+        std::string err;
+        const UINT air[5] = {10, 11, 32, kFogOpenAvgSrv, kHazeShadowSrv};
+        if (!hair_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kHairSrv, kHairUav, kHairBodySrv, kHairBodyUav, 3, Clouds::kShadowSrv,
+                        NearField::kSrvVis, air, mesh_root_.Get(), err)) {
+            hair_note_ = "strand hair OFF -- " + err;
+        } else if (character_.ready()) {
+            if (!player_hair().empty()) player_groom_ = hair_groom(player_hair(), character_.model());
+            character_.set_player_groom(player_groom_);
+        }
+    }
+    startup_log().push_back(std::make_pair("phase: strand hair -- " + hair_note_, startup_now_ms() - t0));
 
     // The highest shader model the device and the D3D12 runtime offer: FSR 4
     // needs 6.6 (its network is cs_6_6), and Windows 10's own runtime may stop
@@ -5565,6 +5594,143 @@ void Renderer::record_translucent() {
     prof_.mark(cmd_.Get(), "particles translucent");
 }
 
+std::string Renderer::player_hair() const {
+    if (hair_table_.find(hair_style_) >= 0) return hair_style_;
+    std::string name = character_pack_.substr(character_pack_.find_last_of("/\\") + 1);
+    name = name.substr(0, name.find('.'));
+    for (const auto& p : hair_table_.player) if (p.first == name) return p.second;
+    return std::string();
+}
+
+int Renderer::hair_groom(const std::string& id, const CharacterModel& model) {
+    if (!hair_.ready()) return -1;
+    for (const HairKey& k : hair_keys_) if (k.id == id && k.model == &model) return k.groom;
+    const int d = hair_table_.find(id);
+    int g = -1;
+    std::string err;
+    if (d < 0) err = "no groom called " + id;
+    else {
+        const hair::GroomDef& def = hair_table_.grooms[size_t(d)];
+        hair::GroomMesh mesh;
+        if (hair::build_groom(def, model, mesh, err)) {
+            g = hair_.add_groom(def, mesh, err);
+            if (g >= 0) {
+                // Its own skin to lie on. Without it, only the skull keeps hair out.
+                hair::BodySurface skin;
+                std::string why;
+                const int s = hair::add_surface(model, model, def.joint, skin, why) ? hair_.add_surface(skin, why) : -1;
+                hair_skin_.resize(size_t(g) + 1, -1);
+                hair_skin_[size_t(g)] = s;
+                mesh.note += s >= 0 ? "; lies on " + std::to_string(skin.points.size()) + " points of skin" : "; NO SKIN to lie on: " + why;
+                uint32_t rgb = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const float c = def.colour[k];
+                    const float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+                    rgb |= uint32_t((std::min)((std::max)(s, 0.0f), 1.0f) * 255.0f + 0.5f) << (16 - 8 * k);
+                }
+                hair_rgb_.resize(size_t(g) + 1, 0u);
+                hair_rgb_[size_t(g)] = rgb;
+                hair_note_ += (hair_note_.empty() ? "" : "; ") + mesh.note;
+            }
+        }
+    }
+    if (g < 0) hair_note_ += (hair_note_.empty() ? "" : "; ") + ("NOT grown: " + err);
+    hair_keys_.push_back({id, &model, g});
+    return g;
+}
+
+void Renderer::hair_forget_bodies() {
+    hair_keys_.erase(std::remove_if(hair_keys_.begin(), hair_keys_.end(),
+                                    [&](const HairKey& k) { return k.model != &character_.model(); }),
+                     hair_keys_.end());
+}
+
+// Each groom is grown again as a new one: the old one's buffers may still be
+// drawn, and are kept until the engine closes (tens of megabytes a reload).
+bool Renderer::reload_hair(std::string& error) {
+    hair::HairTable t;
+    if (!t.load("game/data/hair.json", error)) return false;
+    hair_table_ = t;
+    hair_keys_.clear();
+    player_groom_ = -1;
+    hair_note_.clear();
+    hair_.clear_bodies();
+    if (character_.ready() && !player_hair().empty()) player_groom_ = hair_groom(player_hair(), character_.model());
+    character_.set_player_groom(player_groom_);
+    return true;
+}
+
+void Renderer::prepare_hair(const ViewConstants& view) {
+    if (!hair_.ready()) return;
+    static std::vector<HairSystem::Body> bodies;
+    if (mode_ == Mode::Wireframe) bodies.clear();
+    else character_.hair_bodies(bodies);
+    for (HairSystem::Body& b : bodies) b.surface = b.groom >= 0 && size_t(b.groom) < hair_skin_.size() ? hair_skin_[size_t(b.groom)] : -1;
+    hair_.set_bodies(bodies);
+    HairSystem::Frame f;
+    f.index = UINT(frame_);
+    f.number = post_frame_ + 1;
+    {
+        ViewConstants vr = view;
+        vr.cam_pos[0] = vr.cam_pos[1] = vr.cam_pos[2] = 0.0f;
+        build_view_proj(vr, f.view_proj);
+    }
+    for (int k = 0; k < 3; ++k) f.cam[k] = view.cam_pos[k];
+    f.tan_half = view.tan_half_fov;
+    f.near_m = kNearPlane;
+    f.far_m = kFarPlane;
+    f.w = rw_ ? rw_ : 1;
+    f.h = rh_ ? rh_ : 1;
+    f.dt = hair_t_ < 0.0f ? 0.0f : view.time - hair_t_;
+    hair_t_ = view.time;
+    if (post_dt_override_ >= 0.0f) f.dt = post_dt_override_;
+    f.still = exposure_snap_ && post_dt_override_ < 0.0f;
+    f.time = view.time;
+    f.wind_dir[0] = weather_now_.wind_dir[0];
+    f.wind_dir[1] = weather_now_.wind_dir[1];
+    f.wind_speed = weather_now_.wind_speed;
+    f.gust = weather_now_.gust;
+    f.drift[0] = weather_now_.drift[0];
+    f.drift[1] = weather_now_.drift[1];
+    // What a cave leaves of the wind; a building's share is each body's own.
+    const float open = hfgi_on_ ? hfgi_.camera_open() : 1.0f;
+    f.shelter = (std::min)(1.0f, 0.05f + 1.6f * open);
+    f.rain = rain_intensity() * f.shelter;
+    clouds_.shadow_params(f.cloud);
+    if (!(clouds_on_ && clouds_.ready())) f.cloud[2] = 0.0f;
+    if (water_)
+        f.water_at = [this, &view](float x, float z) {
+            const float sl = world_.params().sea_level, g = world_.height(x, z);
+            return sl + ww_sea_at(x, z, view.time, sea_, swash_, sl - g, g - (sl - 2.0f));
+        };
+    hair_.prepare(f);
+    character_.strands_on(hair_, hair_rgb_);
+    hair_.record_sim(cmd_.Get(), &prof_);
+}
+
+// The hair's layers over the lit scene, which is a render target now; the depth
+// is readable before and after.
+void Renderer::record_hair(int side) {
+    const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_BARRIER rb = {};
+    rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    rb.Transition.pResource = depth_.Get();
+    rb.Transition.StateBefore = read;
+    rb.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    cmd_->ResourceBarrier(1, &rb);
+    const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_CPU_DESCRIPTOR_HANDLE scene = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart(), motion = scene;
+    scene.ptr += SIZE_T(2) * rinc;
+    motion.ptr += SIZE_T(4) * rinc;
+    bind_shader_heaps(cmd_.Get());
+    hair_.record_resolve(cmd_.Get(), shadow_cb_[frame_]->GetGPUVirtualAddress(), post_cb_[frame_]->GetGPUVirtualAddress(), side, scene, motion,
+                         dsv_heap_->GetCPUDescriptorHandleForHeapStart());
+    std::swap(rb.Transition.StateBefore, rb.Transition.StateAfter);
+    cmd_->ResourceBarrier(1, &rb);
+}
+
 // Rain (ADR-005 C3) onto the lit scene, after the sea and before TAA. The
 // scene is a render target and the depth readable when this runs.
 void Renderer::record_rain() {
@@ -5913,6 +6079,18 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // The motion target stays a render target until the sea has drawn into
     // it (record_water); cs_motion turns it into a read below.
 
+    // STRAND HAIR against the finished opaque depth: its layers, then its light
+    // (docs/adr-029). It is laid over the scene once the sea is in, below.
+    const bool hair = !wire && hair_.any_visible();
+    if (hair) {
+        const D3D12_RESOURCE_STATES ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        tr(shadow_map_.Get(), ps, read);
+        tr(light_atlas_.Get(), ps, read);
+        hair_.record_raster(cmd_.Get(), shadow_cb_[frame_]->GetGPUVirtualAddress(), &prof_);
+        tr(shadow_map_.Get(), read, ps);
+        tr(light_atlas_.Get(), read, ps);
+    }
+
     bind_shader_heaps(cmd_.Get());
     const UINT inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_GPU_DESCRIPTOR_HANDLE srvs = srv_heap_->GetGPUDescriptorHandleForHeapStart();
@@ -5959,15 +6137,29 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // the shipping world pays nothing for a pool walk nobody can see.
     const bool trans = !wire && particles_on_ && particles_.ready() && particles_.translucent_ready() &&
                        (particles_.any_translucent() || (!cam_under_ && particles_.any_spray()));
+    // Hair UNDER the water goes in first, to be seen through it, the rest over the
+    // sea -- and with the eye under too, all of it after the water between
+    // (cs_underwater), which it lays over itself.
+    const bool hair_last = hair && cam_under_ && water_pending_;
+    const bool hair_wet = hair && !hair_last && water_pending_ && hair_.any_in_water();
+    if (hair_wet) {
+        tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        record_hair(1);
+        tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
     if (water_pending_) {
         record_water();
         prof_.mark(cmd_.Get(), "sea");
-    } else if (rain || bolt || trans) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    } else if (rain || bolt || trans || hair) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (hair && !hair_last) {
+        record_hair(hair_wet ? 2 : 0);
+        prof_.mark(cmd_.Get(), "hair: resolve");
+    }
     // FSR's masks (ADR-024 phase 4): the scene after the sea and before what
     // is drawn OVER it -- smoke and dust, rain, the bolt -- so cs_fsr_masks
     // can tell what those changed.
     if (fsr_masks_now_) {
-        const D3D12_RESOURCE_STATES st = (water_pending_ || rain || bolt || trans)
+        const D3D12_RESOURCE_STATES st = (water_pending_ || rain || bolt || trans || hair)
                                              ? D3D12_RESOURCE_STATE_RENDER_TARGET
                                              : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         tr(scene_.Get(), st, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -5985,7 +6177,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         record_lightning();
         prof_.mark(cmd_.Get(), "lightning bolt");
     }
-    if (water_pending_ || rain || bolt || trans) {
+    if (water_pending_ || rain || bolt || trans || hair) {
         // Back to the post chain's bindings, which TAA and the meter use.
         bind_shader_heaps(cmd_.Get());
         cmd_->SetComputeRootSignature(post_root_.Get());
@@ -6004,7 +6196,14 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
             cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
             prof_.mark(cmd_.Get(), "underwater");
             uavb(scene_.Get());
-            tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+            if (hair_last) {
+                tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                record_hair(0);
+                prof_.mark(cmd_.Get(), "hair: resolve");
+                tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
+            } else {
+                tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+            }
         } else {
             tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
         }
@@ -6188,6 +6387,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     if (out_upscaled()) tr(upscaled_.Get(), read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     motion_prev_valid_ = true;
     motion_prev_time_ = cur_time_;
+    hair_.frame_done();
 
     hist_valid_ = taa_on_ && !wire;
     hist_cur_ ^= 1u;
@@ -6499,6 +6699,9 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
                         have_ghost_ ? &ghost_copy_ : nullptr,
                         build_lm_on_ ? &build_lm_ : nullptr);
     }
+    // The strand hair moves with the pose it was just given, before anything
+    // draws a shadow; and says which bodies are drawn without their sculpted hair.
+    prepare_hair(view);
     // The character's pose for this frame, before the cascades draw it.
     character_.prepare(UINT(frame_));
     // Local lights (ADR-004 L3): their list, their clusters and their shadow
@@ -6695,6 +6898,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         if (invert4(rel, inv))
             for (int i = 0; i < 16; ++i) inv_rel_[i] = float(inv[i]);
     }
+    hair_.set_view(vp_rel_);
     for (int k = 0; k < 3; ++k) {
         cur_cam_[k] = view.cam_pos[k];
         cur_fwd_[k] = view.cam_fwd[k];

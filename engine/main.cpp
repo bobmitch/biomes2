@@ -4235,6 +4235,7 @@ std::unordered_map<uint32_t, engine::CharacterAnimator> g_mob_anim;
 // index; 0 the player's pack, -1 not drawn), the CPU copy its animators
 // point at, and its rig; per live quadruped its animator.
 std::vector<int> g_kind_model;
+std::vector<int> g_kind_groom;   // its strand hair (HairSystem's index), -1 none
 std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;
 std::vector<engine::QuadRig> g_kind_rig;
 std::unordered_map<uint32_t, engine::QuadAnimator> g_mob_quad;
@@ -5178,6 +5179,8 @@ void publish_creatures(float dt, const float from[3]) {
     // last pose for the motion vectors: a creature's serial, a ragdoll's
     // creature with the top bit set, the guide's own.
     static std::vector<uint64_t> ids;
+    static std::vector<int> grooms;   // strand hair, by kind (docs/adr-029)
+    grooms.clear();
     bones.clear();
     tints.clear();
     models.clear();
@@ -5239,6 +5242,7 @@ void publish_creatures(float dt, const float from[3]) {
         bones.insert(bones.end(), one.begin(), one.end());
         models.push_back(K.quadruped() ? mi : 0);
         ids.push_back(m.serial);
+        grooms.push_back(size_t(m.kind) < g_kind_groom.size() ? g_kind_groom[size_t(m.kind)] : -1);
         ++drawn;
     }
     // THE BODIES of quadrupeds killed a moment ago: rolled onto their side,
@@ -5267,6 +5271,7 @@ void publish_creatures(float dt, const float from[3]) {
         tints.insert(tints.end(), k.saddle, k.saddle + 3);
         models.push_back(k.model);
         ids.push_back((uint64_t(1) << 63) | uint64_t(k.id));
+        grooms.push_back(size_t(k.kind) < g_kind_groom.size() ? g_kind_groom[size_t(k.kind)] : -1);
         ++drawn;
     }
     // The guide's bodies (ADR-022): posed by whoever owns them, drawn here.
@@ -5325,6 +5330,8 @@ void publish_creatures(float dt, const float from[3]) {
     for (auto it = g_mob_quad.begin(); it != g_mob_quad.end();)
         it = seen.count(it->first) ? std::next(it) : g_mob_quad.erase(it);
     cr.set_creatures(bones, tints, models, drawn, &fades, &ids);
+    grooms.resize(drawn, -1);
+    cr.set_creature_grooms(grooms);
 }
 
 // The eagle's body (ADR-022 phase 3), once: from guide.json's numbers, handed
@@ -5353,6 +5360,25 @@ void build_guide_model() {
     }
 }
 
+// STRAND HAIR for the kinds whose row asks for it (docs/adr-029), grown on the
+// body built for it, or on the player's pack.
+void grow_kind_grooms() {
+    const engine::CharacterRenderer& cr = g_renderer.character();
+    const size_t nk = g_creature_table.kinds.size();
+    g_kind_groom.assign(nk, -1);
+    for (size_t k = 0; k < nk; ++k) {
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+        if (K.hair.empty()) continue;
+        const engine::CharacterModel* m = K.quadruped() ? g_kind_quad[k].get() : (cr.ready() ? &cr.model() : nullptr);
+        if (m) g_kind_groom[k] = g_renderer.hair_groom(K.hair, *m);
+        if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+            std::fprintf(sf, "           %s: strand hair %s%s\n", K.id.c_str(), K.hair.c_str(),
+                         g_kind_groom[k] < 0 ? " NOT grown" : "");
+            std::fclose(sf);
+        }
+    }
+}
+
 // Each kind's body (ADR-017 decision 5): a quadruped's model is BUILT from
 // its row and handed to the renderer, which keeps every model it is given
 // (the GPU may still be drawing an old one), so a reload only adds.
@@ -5361,6 +5387,7 @@ void build_creature_models() {
     g_mob_quad.clear();
     const size_t nk = g_creature_table.kinds.size();
     g_kind_model.assign(nk, 0);
+    g_renderer.hair_forget_bodies();
     g_kind_quad.clear();
     g_kind_quad.resize(nk);
     g_kind_rig.assign(nk, engine::QuadRig());
@@ -5390,6 +5417,7 @@ void build_creature_models() {
         engine::ragdoll_def_quadruped(*m, g_kind_rig[k], K.body, g_kind_ragdef[k]);
         g_kind_quad[k] = std::move(m);
     }
+    grow_kind_grooms();
     // The humanoids share the player's pack, and so one ragdoll.
     if (cr.ready()) engine::ragdoll_def_humanoid(cr.model(), g_human_ragdef);
     // How many chunks may lie about at once (ADR-018 decision 6).
@@ -9419,6 +9447,8 @@ void apply_display(HWND hwnd, engine::ui::DisplayState d) {
     }
 }
 
+#include "engine/hair/hair_test.inl"
+
 void register_tunables() {
     using engine::ui::Tunable;
     using engine::ui::TunableKind;
@@ -9496,6 +9526,22 @@ void register_tunables() {
     // as pop-in, against what the denser cards cost.
     range("plant_detail", G, "Bush detail distance", 15.0f, 120.0f, 5.0f, "m",
           [&] { return R.undergrowth().look.detail_m; }, [&](float v) { R.undergrowth().look.detail_m = v; });
+    toggle("hair", G, "Strand hair", [&] { return R.hair().settings().on; }, [&](bool b) { R.hair().settings().on = b; });
+    range("hair_density", G, "Strand hair density", 0.25f, 2.0f, 0.05f, "x",
+          [&] { return R.hair().settings().density; }, [&](float v) { R.hair().settings().density = v; });
+    // Counts only where a head fills the view: at half size, or a quarter, to fit.
+    choice("hair_detail", G, "Strand hair close-up detail", {"Low", "Medium", "High (full resolution)"},
+           [&] { return float(R.hair().settings().detail); }, [&](float v) { R.hair().settings().detail = int(v); });
+    range("hair_shadow", "Hair", "Self shadow", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.hair().settings().self_shadow; }, [&](float v) { R.hair().settings().self_shadow = v; });
+    range("hair_ambient", "Hair", "Sky light", 0.0f, 3.0f, 0.05f, "x",
+          [&] { return R.hair().settings().ambient; }, [&](float v) { R.hair().settings().ambient = v; });
+    range("hair_wind", "Hair", "Wind", 0.0f, 4.0f, 0.05f, "x",
+          [&] { return R.hair().settings().wind; }, [&](float v) { R.hair().settings().wind = v; });
+    range("hair_water", "Hair", "Water's eddies", 0.0f, 4.0f, 0.05f, "x",
+          [&] { return R.hair().settings().water; }, [&](float v) { R.hair().settings().water = v; });
+    range("hair_wet", "Hair", "Wetness (-1 the weather's)", -1.0f, 1.0f, 0.05f, "",
+          [&] { return R.hair().settings().wet; }, [&](float v) { R.hair().settings().wet = v; });
     range("plant_scatter", "Plants", "Light through a bush", 0.0f, 3.0f, 0.05f, "x",
           [&] { return R.undergrowth().look.scatter; }, [&](float v) { R.undergrowth().look.scatter = v; });
     range("plant_through", "Plants", "Light through a leaf", 0.0f, 3.0f, 0.05f, "x",
@@ -10519,6 +10565,7 @@ void watch_data_files() {
     g_watch.watch("pieces", "game/data/pieces.json");
     g_watch.watch("creatures", "game/data/creatures.json");
     g_watch.watch("particles", "game/data/particles.json");
+    g_watch.watch("hair", "game/data/hair.json");
     g_watch.watch("audio", "game/data/audio.json");
     // ADR-015 phase 5: what a site means and the rules of progress, one key
     // -- the script reads the table, so the two go in together.
@@ -10761,6 +10808,10 @@ int reload_data(std::vector<std::string>& lines) {
         else if (key == "pieces") ok = reload_pieces(note);
         else if (key == "creatures") ok = reload_creatures(note);
         else if (key == "particles") ok = reload_particle_table(note);
+        else if (key == "hair") {
+            ok = g_renderer.reload_hair(note);
+            if (ok) { grow_kind_grooms(); note = g_renderer.hair_note(); }
+        }
         else if (key == "audio") ok = reload_audio(note);
         else if (key == "progression") {
             // Phase 0's rule: what will not load is refused and the old one
@@ -26009,7 +26060,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           mode_dig_stress || sea_shot ||
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
                           craft_mode || skills_mode || audio_mode || build_mode || stress_mode ||
-                          std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos;
+                          std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos ||
+                          std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos;
 
     // THE MAIN MENU: a window opens on it unless it is reproducing a
     // snapshot, standing at a --cam, entering a session (--enter) or told
@@ -26089,6 +26141,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) name.clear();
             if (!name.empty()) g_renderer.set_character_pack("assets/models/packed/" + name + ".chr");
         }
+        // --hair-style <id>: the player in any groom of hair.json, to try one on.
+        char style[64] = {};
+        const size_t hs = cl.find("--hair-style ");
+        if (hs != std::string::npos && std::sscanf(cl.c_str() + hs + 13, "%63s", style) == 1) g_renderer.set_hair_style(style);
     }
     // THE PIECE TABLE BEFORE THE RENDERER, for one reason: the scans the
     // pieces wear have to be in the texture arrays, which are built once
@@ -26937,6 +26993,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // <k> through a leaf, --plant-gloss <k>; --plant-debug 1 those two
         // terms alone, 2 how deep in its crown a leaf is, up the light.
         if (c2.find("--no-undergrowth") != std::string::npos) g_renderer.set_undergrowth(false);
+        // Strand hair (docs/adr-029): off, how much of it, how wet, and a view:
+        // 1 each strand its own colour, 2 how much of each pixel it covers.
+        {
+            engine::HairSystem::Settings& S = g_renderer.hair().settings();
+            float dbg = 0.0f, detail = float(S.detail);
+            const struct { const char* f; float* v; } dial[] = {{"--hair-detail ", &detail}, {"--hair-density ", &S.density}, {"--hair-wet ", &S.wet}, {"--hair-debug ", &dbg},
+                                                                {"--hair-shadow ", &S.self_shadow}, {"--hair-ambient ", &S.ambient},
+                                                                {"--hair-wind ", &S.wind}};
+            for (const auto& d : dial) {
+                const size_t at = c2.find(d.f);
+                if (at != std::string::npos) *d.v = float(std::atof(c2.c_str() + at + std::strlen(d.f)));
+            }
+            S.debug = int(dbg);
+            S.detail = int(detail);
+            if (c2.find("--hair-rigid") != std::string::npos) S.sim = false;
+            if (c2.find("--no-hair") != std::string::npos) S.on = false;
+        }
         {
             engine::UndergrowthLook& L = g_renderer.undergrowth().look;
             const struct { const char* f; float* v; } dial[] = {{"--plant-scatter ", &L.scatter}, {"--plant-through ", &L.through},
@@ -45464,6 +45537,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_physics.shutdown();
         return fails;
     }
+
+    if (std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos)
+        return hair_test(cmdline ? cmdline : "");
 
     if (std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos) {
         // --pose-sheet: the character in fixed poses from fixed cameras, to

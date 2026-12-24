@@ -73,6 +73,11 @@ struct VSOut {
     // positions, unjittered, the vertex skinned by both poses.
     float4 mv_now  : TEXCOORD9;
     float4 mv_prev : TEXCOORD10;
+    // STRAND HAIR (docs/adr-029): how much of the skin here is scalp under it,
+    // and the hair's colour -- a parting shows skin in the shade of a thousand
+    // roots, not a bald head. 0 on a body with none.
+    float  scalp : TEXCOORD11;
+    nointerpolation float3 hair : TEXCOORD12;
 };
 
 void skin(VSIn v, out float3 p, out float3 n) {
@@ -114,6 +119,9 @@ VSOut vs_character(VSIn v) {
     o.room = float4(g_bones[kTintBone].r0.w, g_bones[kTintBone].r1.xyz);
     o.lamp_dir = g_bones[kTintBone].r2.xyz;
     o.fade = g_bones[kTintBone].r2.w;
+    const uint hc = uint(g_bones[kTintBone].r1.w + 0.5f);
+    o.scalp = (hc != 0u && (v.mat & 0x80000000u) == 0u) ? float((v.mat >> 16) & 0xFFu) * (1.0f / 255.0f) : 0.0f;
+    o.hair = float3((hc >> 16) & 0xFFu, (hc >> 8) & 0xFFu, hc & 0xFFu) * (1.0f / 255.0f);
     return o;
 }
 
@@ -363,7 +371,7 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
             const float3 p = T * inv * tn.x + B * inv * tn.y + n * tz;
             if (dot(p, p) > 1e-8f) ns = normalize(p);
         }
-        albedo = a.rgb * i.tint;
+        albedo = lerp(a.rgb * i.tint, srgb_to_linear(i.hair) * 0.9f, i.scalp * 0.8f);
         rough = clamp(b.z, 0.08f, 1.0f);
     }
     // Rain: cloth and skin are porous-ish; between soil and rock.

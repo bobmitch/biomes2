@@ -3861,3 +3861,41 @@ world under the player with no screen.
   a pick opens a way in. Left as a second way to play it.
 - **Which camp is chosen by the first player to be told** in a world, by what THEY
   have explored.
+
+## Strand hair (ADR-029, built 2026-12-24; what is left) [Strand hair]
+
+- **A head filling the view is dear with close-up detail on High**: +9.9 ms at 4K
+  native, 8.2 of it `cs_raster` writing 60,000 strands at every pixel (Medium 4.5, Low
+  2.6). About 2 ms in play, and accepted. Not tried: a rectangle fitted to the hair
+  and not to its reach (the one drawn is several times the hair's own area), fewer
+  strands where they are wider than a pixel, strands behind the head left out.
+- **Additive glows in front of hair are painted over by it**: flames and sparks draw
+  with the scene, hair after the composite. A torch held between the eye and the
+  head loses its flame there. Smoke and rain draw after, and are right.
+- **Near clouds are not laid over it** (the one term of the composite's air it
+  leaves out); only a head inside or behind a cloud would show it.
+- **No volume force between strands**, so nothing but the shape constraint keeps
+  hair from thinning to a sheet under a strong steady wind.
+- **What the hair lies on is the skin alone, so far**: garments go in through
+  `hair::add_surface` and `HairSystem::wear`, tested with a made-up jerkin, and
+  nothing in the game wears anything yet. A HAT also has to flatten the hair under
+  it, which being kept out of a surface does not do; and a cape moved by cloth
+  physics is not skinned to joints, so its points would have to come from there.
+- **Fingers are thinner than a cell** (1.4 cm) of the body's field and pass through
+  hair; palms, arms and shoulders do not. Nor is a held tool in it.
+- **A strand is kept out where it is, not carried round**: 0.1% of the drawn points
+  are still over 2 mm in while swimming, 0.02% standing.
+- **A re-grown groom's old buffers are kept until the engine closes** (tens of MB
+  an F12 of hair.json).
+- **Several heads close up have not been timed.** Eight at most wear strands, the
+  largest on screen first.
+- **No braids, no tied hair, no tool to draw a style with**: a region, a comb and
+  waves do a head, a beard and a mane.
+- **Stills with FSR at 67% have dark rims** round leaves and pollen against the sky.
+  Found while testing this, and there without it: the same with HEAD's post.hlsl
+  and no hair. Not looked into; not checked in the window.
+- **A few long strands on a shoulder still twitch**: 5 guides of 1,200 moved over a
+  millimetre in half a second under a still head (76 before contact damped them).
+- **Blotches where thin hair lies on the temple, at 4K from 0.75 m**: probably the
+  sun's shadow map, one texel to many pixels there. Not the layers' depth: a bit
+  more of it changed nothing. The play camera stops at 1.2 m.
