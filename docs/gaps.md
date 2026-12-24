@@ -1306,8 +1306,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   much may be built. [Building]
 - **Clothing is numbers, not a look.** Wool and leather clothes give armour
   and cost stamina, and nothing is drawn on the character: the body is the
-  packed CC0 mesh with no attachment points for garments. The spear is a
-  melee thrust on the axe's swing clip, not thrown and picked up; there is
+  packed CC0 mesh with no attachment points for garments. There is
   no bow, no arrows and no feathers. Armour applies to creature blows
   only (a falling tree's per-frame blow is left alone on purpose). The
   tanning rack is drawn plainly, and a station's panel is the inventory's
@@ -1660,6 +1659,21 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
        default camera sits 4.5 m behind the player.
 
   [The player character]
+
+## Moves (ADR-030; built 2026-12-24, what is left)
+
+- **The thrust has not been played since it was retuned** (0.30 s, a 1 m step).
+- **An attack is not committed**: the blow is aimed by the camera as it LANDS, and
+  walking, turning and jumping go on through it. There is no dodge, block or stagger.
+- **Looking 40 degrees up or down, a thrown thing starts 0.2 to 0.4 m from the
+  drawn hand** (0.1 m level): the throw starts from the head's line, the arm turns
+  about the shoulders.
+- **The feet are placed on level ground**: a lunge along a steep slope floats or
+  buries one (no foot IK anywhere).
+- **The off arm belongs to the move.** A shield needs a layer that takes it back.
+- **Only the spear and the torch use it.** The picks still swing the sword slash;
+  a two-handed one needs the left hand held to the haft.
+- **Creatures cannot make one**: their blows name no move.
 
 ## UI and scripting
 

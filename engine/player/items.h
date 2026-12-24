@@ -88,6 +88,9 @@ struct ToolStats {
     float recover_s = 0.32f;   // ... and after that, before the next swing
     std::string anim = "Sword_Attack";   // the clip the upper body plays
     float anim_s = 0.0f;       // how much of that clip to play, 0 for all
+    // A MOVE instead of a clip (game/data/moves.json, docs/adr-030), fitted to
+    // impact_s and recover_s; it may carry the body forward (its `travel`).
+    std::string move;
     // The material tier: an AXE bites into wood whose species `hardness`
     // (archetypes.json) is at most this -- 1 wood, 2 stone, 3 copper; a PICK
     // breaks an ore node whose harvest `tool_tier` is at most this. 0 is no
@@ -193,6 +196,12 @@ struct ThrowStats {
     std::string use_skill;       // trained by a hit, and its stamina (skills.json)
     std::string anim = "Punch_Cross";
     float anim_s = 0.0f;
+    // THE ARM (docs/adr-030): with a `move` the thing leaves the hand when the
+    // arm has come through. A quick throw pulls back over draw_s and lets go
+    // release_s after; aimed, the arm draws with the strength and a click lets
+    // go in release_s. No move: it goes on the click, and `anim` plays.
+    std::string move;
+    float draw_s = 0.2f, release_s = 0.08f;
 };
 
 struct ItemDef {

@@ -25,6 +25,7 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));
     if (t.has("anim")) out.anim = t.string("anim");
     if (t.has("anim_s")) out.anim_s = float(t.number("anim_s"));
+    if (t.has("move")) out.move = t.string("move");
     if (t.has("sneak_mult")) out.sneak_mult = float(t.number("sneak_mult"));
     if (out.sneak_mult < 1.0f || out.sneak_mult > 50.0f)
         throw std::runtime_error(who + ": tool sneak_mult is 1 to 50");
@@ -190,7 +191,7 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     const std::string who = id + ": throw";
     held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "stamina", "mass_kg",
                        "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
-                       "auto_pickup", "damage_by_speed"});
+                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s"});
     t.has = true;
     auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
     if (v.has("speed_ms")) {
@@ -211,6 +212,11 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     num("anim_s", t.anim_s);
     num("quick", t.quick);
     num("recover_s", t.recover_s);
+    num("draw_s", t.draw_s);
+    num("release_s", t.release_s);
+    if (v.has("move")) t.move = v.string("move");
+    if (t.draw_s < 0.0f || t.draw_s > 2.0f || t.release_s < 0.0f || t.release_s > 1.0f)
+        throw std::runtime_error(who + ": draw_s is 0 to 2 seconds, release_s 0 to 1");
     if (v.has("auto_pickup")) t.auto_pickup = v.boolean("auto_pickup");
     if (v.has("damage_by_speed")) t.damage_by_speed = v.boolean("damage_by_speed");
     if (v.has("flight")) {

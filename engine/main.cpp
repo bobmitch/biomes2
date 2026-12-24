@@ -221,6 +221,7 @@ const float kEyeAboveFeet = 1.60f;
 // where it is going. A ray through physics (terrain, trunks, rocks) and the
 // terrain height pull the camera in so it never sits inside a hill.
 engine::CharacterAnimator g_anim;
+engine::MoveTable g_moves;       // game/data/moves.json (docs/adr-030)
 engine::AnimLibrary g_anim_lib;   // the Universal Animation Library, retargeted
 // ADR-025: what the player holds, drawn in the hand -- the model the renderer
 // draws through the grip socket's record (-1: none built), and a flag that
@@ -304,6 +305,13 @@ void zoom(float notches) {
     if (g_cam_dist > kCamDistMax) g_cam_dist = kCamDistMax;
 }
 
+// The move the player is making this frame and how far through it (after the
+// swing and the throw, below), how much of the body's way was the move's own,
+// and whether it holds the facing to the look.
+const engine::Move* move_now(float& u);
+bool  move_faces();
+float g_lunge_speed = 0.0f;       // m/s a thrust added to the walk this frame
+
 // After physics has moved the capsule: the character's speed, facing and
 // pose. (vx, vz) is the velocity asked for, which decides the facing.
 void update_character(float dt, float t, float vx, float vz) {
@@ -313,6 +321,8 @@ void update_character(float dt, float t, float vx, float vz) {
         const float dx = g_feet[0] - g_prev_feet[0], dz = g_feet[2] - g_prev_feet[2];
         speed = std::sqrt(dx * dx + dz * dz) / dt;
         if (speed > 30.0f) speed = 0.0f;   // a teleport, not a stride
+        // A thrust's step is the move's, not a stride of the walk.
+        speed = (std::max)(0.0f, speed - g_lunge_speed);
     }
     const float vy = (g_have_prev_feet && dt > 1e-5f) ? (g_feet[1] - g_prev_feet[1]) / dt : 0.0f;
     for (int k = 0; k < 3; ++k) g_prev_feet[k] = g_feet[k];
@@ -326,7 +336,7 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_yaw = raft->yaw;
     }
     if (raft) {
-    } else if (first_person() || g_throw.aiming()) {
+    } else if (first_person() || g_throw.aiming() || move_faces()) {
         g_char_yaw = g_camera.yaw;
     } else if (vx * vx + vz * vz > 0.01f) {
         // Turn towards the way we are going, the short way round, quickly.
@@ -348,6 +358,12 @@ void update_character(float dt, float t, float vx, float vz) {
     in.held = held_in_hand();
     in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
+    in.move = move_now(in.move_u);
+    in.aim_pitch = g_camera.pitch;
+    {
+        const int it = held_item_now();
+        in.held_mid = it >= 0 && size_t(it) * 3 + 1 < g_thrown_mid.size() ? g_thrown_mid[size_t(it) * 3 + 1] : 0.0f;
+    }
     g_anim.update(in);
 }
 
@@ -1229,6 +1245,7 @@ void sync_sea(float t) {
 // Defined below, with the survival globals it reads; declared here because
 // every path that steps physics goes through step_window_physics.
 void push_frame(float dt);
+void lunge_frame(float dt, float& vx, float& vz);
 
 void step_window_physics(float dt, float t, float vx, float vz, bool jump, float swim) {
     sync_physics_terrain();
@@ -1240,6 +1257,7 @@ void step_window_physics(float dt, float t, float vx, float vz, bool jump, float
     // whatever the key says -- and the slow walk and the crouch's animation
     // follow what physics says, not what was asked.
     g_crouch = g_physics.set_character_crouched(g_crouch);
+    lunge_frame(dt, vx, vz);
     g_physics.update(dt, vx, vz, jump, swim);
     g_physics.character_position(g_feet);
 }
@@ -5482,8 +5500,10 @@ bool equip_item(const char* id) {
 bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUse::None; }
 
 // Something in the right hand, to be drawn there and gripped (ADR-025).
+bool throw_hand_empty();
 int held_item_now() {
     if (g_held_force_item >= 0) return g_held_force_item;
+    if (throw_hand_empty()) return -1;      // it has just left the hand: the next is not in it yet
     if (!g_surv_ok || g_surv.hand() == engine::player::ToolUse::None) return -1;
     const int slot = g_surv.equipped();
     if (slot < 0) return -1;
@@ -7793,19 +7813,106 @@ void throw_arc_marks(const ThrowArc& a, engine::build::Ghost& g) {
 uint64_t g_thrown_hits = 0;                              // this session, for --throw-test
 std::unordered_map<uint32_t, uint32_t> g_thrown_light;   // drop id -> light id
 
+// THE ARM BEHIND A THROW AND A THRUST (docs/adr-030). A click starts it and
+// the thing leaves the hand when the arm has come through (`left`, seconds);
+// then the follow-through. Session state: nothing here is saved.
+struct ThrowArm {
+    float draw = 0.0f;        // 0 the arm down, 1 fully drawn: aiming
+    bool  on = false;         // thrown, not yet let go
+    bool  quick = false;
+    int   item = -1;
+    float charge = 0.0f, t = 0.0f, len = 0.0f, u0 = -1.0f;
+    float follow = -1.0f, follow_s = 0.0f;   // seconds since it left the hand
+    std::string move;         // of the follow-through: the hand is empty by then
+} g_arm;
+
+bool throw_hand_empty() { return g_arm.follow >= 0.0f && g_arm.follow < 0.7f * g_arm.follow_s; }
+bool throw_arm_busy() { return g_arm.on || g_arm.follow >= 0.0f; }
+
+const engine::Move* move_now(float& u) {
+    if (g_arm.on && g_items.valid(g_arm.item)) {
+        const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
+        const engine::Move* m = g_moves.find(t.move);
+        if (!m) return nullptr;
+        if (g_arm.quick && g_arm.t < t.draw_s) u = -1.0f + (m->drawn + 1.0f) * g_arm.t / t.draw_s;
+        else {
+            const float from = g_arm.quick ? m->drawn : g_arm.u0, t0 = g_arm.quick ? t.draw_s : 0.0f;
+            const float span = g_arm.len - t0;
+            const float k = span > 1e-4f ? (g_arm.t - t0) / span : 1.0f;
+            u = from * (1.0f - (k > 1.0f ? 1.0f : k));
+        }
+        return m;
+    }
+    if (g_arm.follow >= 0.0f) {
+        u = g_arm.follow_s > 1e-4f ? (std::min)(1.0f, g_arm.follow / g_arm.follow_s) : 1.0f;
+        return g_moves.find(g_arm.move);
+    }
+    if (g_swing.busy() && !g_swing.tool().move.empty()) {
+        const engine::player::ToolStats& t = g_swing.tool();
+        u = engine::strike_u(g_swing.time(), t.impact_s, t.recover_s);
+        return g_moves.find(t.move);
+    }
+    if (g_throw.aiming() && throwable_in_hand() >= 0) {
+        const engine::Move* m = g_moves.find(g_items[throwable_in_hand()].thrown.move);
+        if (m) u = -1.0f + (m->drawn + 1.0f) * g_arm.draw;
+        return m;
+    }
+    return nullptr;
+}
+
+// The body goes with the look until the blow or the throw has gone.
+bool move_faces() {
+    float u = 1.0f;
+    return move_now(u) && u < 0.35f;
+}
+
+// A THRUST CARRIES THE BODY (moves.json `travel`): the way it covers between
+// this frame's start and end, whatever the frame rate, as a speed along the
+// look. A walk that is already that fast forward gets none on top; one going
+// backwards is still carried. Not over an edge, in the water or off the ground.
+void lunge_frame(float dt, float& vx, float& vz) {
+    g_lunge_speed = 0.0f;
+    if (dt <= 1e-5f || !g_swing.busy() || g_swing.tool().move.empty()) return;
+    const engine::player::ToolStats& t = g_swing.tool();
+    const engine::Move* m = g_moves.find(t.move);
+    if (!m || !m->track[engine::kMvTravel].has() || !g_physics.character_supported() || g_physics.character_held() ||
+        g_physics.medium() == engine::Medium::Swimming)
+        return;
+    const float a = m->travel(engine::strike_u(g_swing.time(), t.impact_s, t.recover_s));
+    const float b = m->travel(engine::strike_u(g_swing.time() + dt, t.impact_s, t.recover_s));
+    const float dx = std::sin(g_camera.yaw), dz = std::cos(g_camera.yaw);
+    const float walk = (std::max)(0.0f, vx * dx + vz * dz);
+    const float add = (b - a) / dt * (g_crouch ? 0.5f : 1.0f) - walk;
+    if (add <= 0.0f) return;
+    const float foot[3] = {g_feet[0] + dx * 0.55f, g_feet[1] + 0.6f, g_feet[2] + dz * 0.55f}, down[3] = {0.0f, -1.0f, 0.0f};
+    int prop = 0;
+    if (g_physics.probe_ray(foot, down, 1.9f, prop) < 0.0f) return;
+    vx += dx * add;
+    vz += dz * add;
+    g_lunge_speed = add;
+}
+
+// The player's swing begun: its clock, the facing, and its clip or its move.
+void start_swing(const engine::player::ToolStats& tool) {
+    if (!g_swing.begin(tool) || !g_walk) return;
+    g_char_yaw = g_camera.yaw;
+    if (tool.move.empty() || !g_moves.find(tool.move)) g_anim.trigger_action(tool.anim.c_str(), tool.anim_s);
+}
+
 // LET GO. The thing leaves the bag and flies; another of the same in the bag
 // comes to hand, so a bundle of torches can be thrown one after another. The
 // drop's id, 0 if nothing was thrown.
-uint32_t throw_release(bool quick = false) {
+// `charge` under 0: what the aim has reached. `paid`: its stamina went on the click.
+uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = false) {
     const int item = throwable_in_hand();
     if (item < 0) return 0;
     const engine::player::ThrowStats t = g_items[item].thrown;
-    if (g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
+    if (!paid && g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
         hud_say("Too tired to throw");
         return 0;
     }
     float from[3], vel[3], rot[4], spin[3];
-    throw_launch(t, quick ? engine::player::charge_for(t, t.quick) : g_throw.charge(), from, vel, quick);
+    throw_launch(t, quick ? engine::player::charge_for(t, t.quick) : (charge < 0.0f ? g_throw.charge() : charge), from, vel, quick);
     throw_turn(t, rot, spin);
     float head[3];
     chop_origin(head);
@@ -7826,10 +7933,39 @@ uint32_t throw_release(bool quick = false) {
     g_throw.cancel();
     if (g_walk) {
         g_char_yaw = g_camera.yaw;
-        g_anim.trigger_action(t.anim.c_str(), t.anim_s);
+        if (!g_moves.find(t.move)) g_anim.trigger_action(t.anim.c_str(), t.anim_s);
+    }
+    g_arm = ThrowArm();
+    if (g_moves.find(t.move)) {
+        g_arm.follow = 0.0f;
+        g_arm.follow_s = t.recover_s;
+        g_arm.move = t.move;
     }
     sound("throw", from);
     return id;
+}
+
+// The click: the arm starts, or with no move the thing goes at once.
+void throw_begin(bool quick) {
+    const int item = throwable_in_hand();
+    if (item < 0) return;
+    const engine::player::ThrowStats& t = g_items[item].thrown;
+    const engine::Move* m = g_moves.find(t.move);
+    if (!m) { throw_release(quick); return; }
+    if (g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
+        hud_say("Too tired to throw");
+        return;
+    }
+    const float draw = quick ? 0.0f : g_arm.draw;
+    g_arm = ThrowArm();
+    g_arm.on = true;
+    g_arm.quick = quick;
+    g_arm.item = item;
+    g_arm.draw = draw;
+    g_arm.charge = g_throw.charge();
+    g_arm.u0 = -1.0f + (m->drawn + 1.0f) * draw;
+    // Clicked before the arm was half way back, it gets there first.
+    g_arm.len = t.release_s + (quick ? t.draw_s : (std::max)(0.0f, 0.5f - draw) * t.draw_s);
 }
 
 // A frame of the AIM: the strength building, the arc, and the click.
@@ -7837,14 +7973,30 @@ void throw_frame(float dt) {
     static bool drawn = false;
     if (g_throw.aiming() && !throw_ready()) g_throw.cancel();
     g_throw_wait = (std::max)(0.0f, g_throw_wait - dt);
-    if (g_throw.aiming()) {
-        g_throw.update(dt, g_items[throwable_in_hand()].thrown.charge_s);
-        if (g_want_throw && g_throw_wait <= 0.0f) throw_release();
-    } else if (g_want_quick && throw_quick_ready() && g_throw_wait <= 0.0f && !g_swing.busy()) {
-        throw_release(true);
+    if (g_arm.follow >= 0.0f) {
+        g_arm.follow += dt;
+        if (g_arm.follow >= g_arm.follow_s) g_arm = ThrowArm();
+    }
+    if (g_arm.on) {
+        g_arm.t += dt;
+        // Put away, or no longer somewhere it can be thrown from: it is not.
+        if (!throw_ready() || throwable_in_hand() != g_arm.item) g_arm = ThrowArm();
+        else if (g_arm.t >= g_arm.len) throw_release(g_arm.quick, g_arm.charge, true);
+    } else if (g_throw.aiming()) {
+        const engine::player::ThrowStats& t = g_items[throwable_in_hand()].thrown;
+        g_throw.update(dt, t.charge_s);
+        // THE ARM DRAWS WITH THE STRENGTH, up and half way back at once.
+        if (!throw_arm_busy() && !g_swing.busy()) {
+            const float want = 0.5f + 0.5f * g_throw.charge(), step = t.draw_s > 1e-3f ? dt / t.draw_s : 1.0f;
+            g_arm.draw += (std::max)(-step, (std::min)(step, want - g_arm.draw));
+        }
+        if (g_want_throw && g_throw_wait <= 0.0f) throw_begin(false);
+    } else {
+        g_arm.draw = 0.0f;
+        if (g_want_quick && throw_quick_ready() && g_throw_wait <= 0.0f && !g_swing.busy()) throw_begin(true);
     }
     g_want_throw = g_want_quick = false;
-    const bool show = g_throw.aiming() && g_items[throwable_in_hand()].thrown.arc;
+    const bool show = g_throw.aiming() && !g_arm.on && g_items[throwable_in_hand()].thrown.arc;
     if (show) {
         float from[3], vel[3];
         throw_launch(g_items[throwable_in_hand()].thrown, g_throw.charge(), from, vel);
@@ -8049,6 +8201,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     if (g_surv.dead()) {
         die_and_wake();
         g_swing.clear();          // a swing in flight dies with them
+        g_arm = ThrowArm();
         drain_survival_messages();
         hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
@@ -10562,6 +10715,7 @@ void watch_data_files() {
     // table nobody has checked against the items it now refers to.
     g_watch.watch("items", "game/data/items.json");
     g_watch.watch("items", "game/data/recipes.json");
+    g_watch.watch("moves", "game/data/moves.json");
     g_watch.watch("pieces", "game/data/pieces.json");
     g_watch.watch("creatures", "game/data/creatures.json");
     g_watch.watch("particles", "game/data/particles.json");
@@ -10585,11 +10739,31 @@ void watch_data_files() {
     watch_glob("minds", "game/scripts/creatures", "*.lua");
 }
 
+// The moves (docs/adr-030), in place of what was there if they load; and every
+// move an item names must be one. The animator holds a pointer into the table.
+std::string moves_unknown(const engine::MoveTable& t, const engine::player::ItemTable& items) {
+    for (int i = 0; i < items.size(); ++i)
+        for (const std::string& m : {items[i].tool.move, items[i].thrown.move})
+            if (!m.empty() && !t.find(m)) return items[i].id + ": no move '" + m + "' in moves.json";
+    return "";
+}
+bool load_moves(std::string& note) {
+    engine::MoveTable fresh;
+    if (!fresh.load("game/data/moves.json", note)) return false;
+    const std::string bad = moves_unknown(fresh, g_items);
+    if (!bad.empty()) { note = bad; return false; }
+    g_anim.drop_move();
+    g_moves = fresh;
+    note = std::to_string(g_moves.moves.size()) + " moves";
+    return true;
+}
+
 // Items and recipes together (rule 1 above). True if the pair went in.
 bool reload_items(std::string& note) {
     engine::player::ItemTable fresh;
     std::string err;
     if (!fresh.load("game/data/items.json", err)) { note = err; return false; }
+    if (!g_moves.moves.empty() && !moves_unknown(g_moves, fresh).empty()) { note = moves_unknown(g_moves, fresh); return false; }
     engine::player::RecipeTable fresh_r;
     if (!fresh_r.load("game/data/recipes.json", fresh, err)) { note = err; return false; }
     if (g_creatures_ok) {
@@ -10805,6 +10979,7 @@ int reload_data(std::vector<std::string>& lines) {
         std::string note;
         bool ok = false;
         if (key == "items") ok = reload_items(note);
+        else if (key == "moves") ok = load_moves(note);
         else if (key == "pieces") ok = reload_pieces(note);
         else if (key == "creatures") ok = reload_creatures(note);
         else if (key == "particles") ok = reload_particle_table(note);
@@ -13212,6 +13387,26 @@ int run_throw_test() {
         check(std::fabs(half - 0.5f) < 1e-4f && full == 1.0f && std::fabs(a.charge() - 0.7f) < 1e-4f, buf);
         a.cancel();
         check(!a.aiming() && a.charge() == 0.0f, "A2 cancelled, it is over");
+        // A3. moves.json's rules (docs/adr-030), and its curve.
+        auto moves = [&](const char* row, engine::MoveTable& T, std::string& e) {
+            FILE* o = std::fopen("build/throw_test_moves.json", "w");
+            if (o) { std::fprintf(o, "{\"moves\": [%s]}", row); std::fclose(o); }
+            e.clear();
+            return T.load("build/throw_test_moves.json", e);
+        };
+        engine::MoveTable T;
+        const bool m0 = moves("{\"id\": \"a\", \"tracks\": {\"hand\": [[-1, 0, 0, 0], [0, 0, 0, 0.6], [0.2, 0, 0, 0.6], [1, 0, 0, 0]]}},"
+                              "{\"id\": \"b\", \"like\": \"a\", \"tracks\": {\"twist\": [[0, 5]]}}", T, err);
+        float lo = 1e9f, hi = -1e9f, x[3] = {0, 0, 0};
+        for (int i = 0; m0 && i <= 200; ++i) { T.moves[1].track[engine::kMvHand].eval(float(i) * 0.01f - 1.0f, x); lo = (std::min)(lo, x[2]); hi = (std::max)(hi, x[2]); }
+        check(m0 && T.moves.size() == 2 && lo >= -1e-5f && hi <= 0.6f + 1e-5f, "A3 a move is read, another made like it, and the curve goes past no key " + err);
+        const char* bad[] = {"{\"id\": \"a\", \"tracks\": {\"hnad\": [[0, 0, 0, 0]]}}", "{\"id\": \"a\", \"tracks\": {\"hand\": [[0, 0, 0]]}}",
+                             "{\"id\": \"a\", \"tracks\": {\"hand\": [[0, 0, 0, 0], [-0.5, 0, 0, 0]]}}", "{\"id\": \"a\", \"like\": \"z\"}",
+                             "{\"id\": \"a\", \"tracks\": {\"hand\": [[0, 0, 0, 90]]}}", "{\"id\": \"a\", \"tracks\": {}}"};
+        int refused = 0;
+        for (const char* b : bad) refused += moves(b, T, err) ? 0 : 1;
+        check(refused == 6, "A3 a mistyped track, a short key, keys out of order, a stranger to be like, a hand 90 m off and no hand are refused");
+        std::remove("build/throw_test_moves.json");
     }
 
     // ---- B. a torch at the spawn --------------------------------------------
@@ -13283,6 +13478,19 @@ int run_throw_test() {
         const int n = int(charge * g_items[torch].thrown.charge_s / dt + 0.5f);
         for (int i = 0; i < n; ++i) tick();
     };
+    // The click, through the window's own frame, to the thing leaving the
+    // hand (docs/adr-030); how long that took, or -1 if nothing went.
+    auto click = [&](bool quick) -> float {
+        const size_t had = D.drops().size();
+        (quick ? g_want_quick : g_want_throw) = true;
+        throw_frame(0.0f);
+        for (int i = 0; i < 60; ++i) {
+            if (D.drops().size() > had) return float(i) * dt;
+            if (!g_arm.on) return -1.0f;
+            tick();
+        }
+        return -1.0f;
+    };
 
     // B1. It lands where the arc said, whichever way and however hard.
     uint32_t last = 0;
@@ -13303,8 +13511,7 @@ int run_throw_test() {
             throw_arc(from, vel, a);
             if (!a.landed) continue;
             ++tried;
-            g_want_throw = true;            // the click
-            throw_frame(0.0f);
+            click(false);
             if (D.drops().empty()) continue;
             last = D.drops().back().id;
             float hit[3] = {0, 0, 0};
@@ -13677,8 +13884,7 @@ int run_throw_test() {
             ThrowArc a;
             throw_arc(from, vel, a, D.held_reach("spear"));
             if (!a.landed || a.creature || a.end[1] < 0.3f) continue;
-            g_want_quick = true;             // the click
-            throw_frame(0.0f);
+            click(true);
             if (D.drops().empty()) continue;
             ++thrown;
             const uint32_t id = D.drops().back().id;
@@ -13915,22 +14121,292 @@ int run_throw_test() {
         while (g_surv.inventory().count_of(spear) < 2 && g_surv.give(spear, 1) == 0) {}
         equip_item("spear");
         g_camera.pitch = 0.1f;
-        g_want_quick = true;
-        throw_frame(0.0f);
+        click(true);
         const size_t one = D.drops().size();
         g_want_quick = true;
         throw_frame(1.0f / 60.0f);
+        const bool idle = !g_arm.on;
         const size_t still_one = D.drops().size();
         wait(t.recover_s + 0.1f);
-        g_want_quick = true;
-        throw_frame(0.0f);
+        click(true);
         std::snprintf(buf, sizeof buf, "G6 two spears: %zu thrown, %zu after a second click at once, %zu once recovered", one, still_one,
                       D.drops().size());
-        check(one == 1 && still_one == 1 && D.drops().size() == 2, buf);
+        check(one == 1 && idle && still_one == 1 && D.drops().size() == 2, buf);
+
+        // ---- H. the arm behind it (docs/adr-030) ------------------------------
+        std::fprintf(f, "\nH. the arm: the wind-up, letting go, and the thrust's step\n");
+        const engine::Move* tm = g_moves.find(t.move);
+        const engine::player::ToolStats thrust = g_items[spear].tool;
+        const engine::Move* sm = g_moves.find(thrust.move);
+        check(tm && sm, "H the spear's throw and thrust are moves (moves.json)");
+        auto ready = [&]() {
+            g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+            D.clear();
+            g_throw.cancel();
+            g_arm = ThrowArm();
+            wait(1.5f);
+            if (g_surv.inventory().count_of(spear) == 0) g_surv.give(spear, 1);
+            equip_item("spear");
+            g_camera.yaw = 0.4f;
+            g_camera.pitch = 0.1f;
+        };
+        ready();
+        const float took_q = click(true);
+        const bool gone = held_item_now() < 0;
+        float u = -2.0f;
+        const bool follows = move_now(u) == tm && u >= 0.0f && u < 0.1f;
+        std::snprintf(buf, sizeof buf, "H1 a quick throw leaves the hand %.3f s after the click (%.2f back, %.2f through), the hand then empty (%d) and following through (%d)",
+                      took_q, t.draw_s, t.release_s, int(gone), int(follows));
+        check(std::fabs(took_q - t.draw_s - t.release_s) < 1.6f * dt && gone && follows, buf);
+        ready();
+        g_throw.begin();
+        float d_at[3] = {0, 0, 0};
+        const float at_s[3] = {t.draw_s * 0.5f, t.charge_s * 0.5f, t.charge_s + 0.05f};
+        float held_s = 0.0f;
+        for (int c = 0; c < 3; ++c) { while (held_s < at_s[c]) { tick(); held_s += dt; } d_at[c] = g_arm.draw; }
+        const float took_a = click(false);
+        std::snprintf(buf, sizeof buf, "H2 aiming, the arm is %.2f, %.2f, %.2f of the way back after %.2f, %.2f, %.2f s; a click then lets go in %.3f s",
+                      d_at[0], d_at[1], d_at[2], at_s[0], at_s[1], at_s[2], took_a);
+        check(d_at[0] > 0.2f && d_at[0] < 0.55f && std::fabs(d_at[1] - 0.75f) < 0.05f && d_at[2] > 0.99f &&
+                  took_a > 0.0f && std::fabs(took_a - t.release_s) < 1.6f * dt, buf);
+        ready();
+        g_throw.begin();
+        for (int i = 0; i < 40; ++i) tick();
+        g_want_throw = true;
+        throw_frame(0.0f);
+        g_throw.cancel();                       // the right button let go as the arm comes through
+        for (int i = 0; i < 12; ++i) tick();
+        const bool went = D.drops().size() == 1;
+        ready();
+        g_want_quick = true;
+        throw_frame(0.0f);
+        for (int i = 0; i < 6; ++i) tick();
+        g_surv.use_slot(g_surv.equipped());     // put away half way back
+        for (int i = 0; i < 40; ++i) tick();
+        check(went && D.drops().empty() && g_surv.inventory().count_of(spear) == 1,
+              "H3 letting the aim go does not stop a throw already coming through; putting the spear away does");
+        // H4. THE THRUST carries the body its `travel`, whichever way it faces,
+        // and the blow lands on time. A walk already faster gets nothing on top.
+        auto thrust_go = [&](float yaw, float walk, float& landed) {
+            g_camera.yaw = yaw;
+            g_camera.pitch = 0.0f;
+            const float a[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            const float fx = std::sin(yaw), fz = std::cos(yaw);
+            g_swing.clear();
+            start_swing(thrust);
+            landed = -1.0f;
+            for (int i = 0; g_swing.busy() && i < 120; ++i) {
+                step_window_physics(dt, tsim, fx * walk, fz * walk, false, 0.0f);
+                update_character(dt, tsim, fx * walk, fz * walk);
+                tsim += dt;
+                if (g_swing.update(dt)) landed = float(i + 1) * dt;
+            }
+            return (g_feet[0] - a[0]) * fx + (g_feet[2] - a[2]) * fz;
+        };
+        std::vector<float> ways;
+        float when = 0.0f, late = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            ready();
+            ways.push_back(thrust_go(float(k) * 0.7853982f, 0.0f, when));
+            late = (std::max)(late, std::fabs(when - thrust.impact_s));
+        }
+        std::sort(ways.begin(), ways.end());
+        ready();
+        const float run = thrust_go(0.4f, kJogSpeed, when);
+        const float plain = kJogSpeed * (thrust.impact_s + thrust.recover_s);
+        const float way = sm ? sm->travel(1.0f) : 0.0f;
+        std::snprintf(buf, sizeof buf, "H4 a thrust carries the body %.2f to %.2f m over eight ways round (its travel %.2f), the blow within %.3f s of its time; at a jog %.2f m against %.2f without",
+                      ways.front(), ways.back(), way, late, run, plain);
+        check(way > 0.3f && std::fabs(ways[4] - way) < 0.08f && ways.back() < way + 0.08f && late < 1.6f * dt && run < plain + 0.25f, buf);
+        // H5. Not over an edge.
+        {
+            ready();
+            const float ey = g_feet[1];
+            float n = 0.0f;
+            const float px = home[0] + 3.4f, pz = home[2];
+            for (int i = 0; i < 2; ++i) g_renderer.dig(px, ey - 1.5f - float(i), pz, 3.0f, -4.0f, 1);
+            for (int i = 0; i < 40; ++i) { tick(); frame(); }
+            // Walk to the brink and stop there.
+            for (int i = 0; i < 200; ++i) {
+                const float foot[3] = {g_feet[0] + 0.55f, g_feet[1] + 0.6f, g_feet[2]}, down[3] = {0.0f, -1.0f, 0.0f};
+                int prop = 0;
+                if (g_physics.probe_ray(foot, down, 1.9f, prop) < 0.0f) break;
+                step_window_physics(dt, tsim, 1.0f, 0.0f, false, 0.0f);
+                tsim += dt;
+            }
+            const float brink = g_feet[0] - home[0], by = g_feet[1];
+            n = thrust_go(1.5707963f, 0.0f, when);
+            std::snprintf(buf, sizeof buf, "H5 at the brink of a pit %.2f m off, it steps %.2f m and stays up (%.2f m down)", brink, n, by - g_feet[1]);
+            check(brink < 3.0f && std::fabs(n) < 0.12f && by - g_feet[1] < 0.3f, buf);
+        }
+        g_swing.clear();
     }
     D.clear();
     g_captured = was_captured;
     return finish();
+}
+
+// --move-sheet [id] [--move-frames <n>] [--move-pitch <rad>] [--move-numbers] [--move-view v]
+// (docs/adr-030): every move of moves.json, or the one named, by the item that
+// uses it and at that item's own timing: build/move_<id>_<view>_<nn>.bmp from
+// the right, from ahead and from over the shoulder, for tools/profile/
+// move_strip.py to lay out as strips and slow GIFs, and build/move_sheet[_<id>].txt
+// -- where the fist and the point are, what the joints were asked for, and how
+// near the hand a throw lets go. Exit code = what is out of reach or bounds.
+int run_move_sheet(const std::string& cl) {
+    char tok[96] = {};
+    std::string only;
+    if (std::sscanf(cl.c_str() + cl.find("--move-sheet") + 12, " %95s", tok) == 1 && tok[0] != '-') only = tok;
+    int frames = 16;
+    float pitch = 0.0f;
+    size_t at = cl.find("--move-frames");
+    if (at != std::string::npos) std::sscanf(cl.c_str() + at + 13, " %d", &frames);
+    if ((at = cl.find("--move-pitch")) != std::string::npos) std::sscanf(cl.c_str() + at + 12, " %f", &pitch);
+    const bool numbers = cl.find("--move-numbers") != std::string::npos;
+    std::string view;      // --move-view side|front|play: one alone, so they can run at once
+    if ((at = cl.find("--move-view")) != std::string::npos && std::sscanf(cl.c_str() + at + 11, " %95s", tok) == 1) view = tok;
+    FILE* f = std::fopen(("build/move_sheet" + (only.empty() ? "" : "_" + only) + (view.empty() ? "" : "_" + view) + ".txt").c_str(), "w");
+    if (!f) return 1;
+    int fails = 0;
+    g_walk = true;
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    load_world_for_test();
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    for (int i = 0; i < 90; ++i) step_window_physics(1.0f / 60.0f, 0.0f, 0.0f, 0.0f, false, 0.0f);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    for (const engine::Move& m : g_moves.moves) {
+        if (!only.empty() && m.id != only) continue;
+        int item = -1;
+        bool thrown = false;
+        for (int i = 0; i < g_items.size() && item < 0; ++i) {
+            if (g_items[i].tool.move == m.id) item = i;
+            else if (g_items[i].thrown.move == m.id) { item = i; thrown = true; }
+        }
+        if (item < 0) { std::fprintf(f, "%s: no item uses it\n", m.id.c_str()); continue; }
+        const engine::player::ThrowStats& T = g_items[item].thrown;
+        const engine::player::ToolStats& W = g_items[item].tool;
+        const float before = thrown ? T.draw_s + T.release_s : W.impact_s, after = thrown ? T.recover_s : W.recover_s;
+        auto u_at = [&](float t) {
+            if (!thrown) return engine::strike_u(t, before, after);
+            if (t < T.draw_s) return -1.0f + (m.drawn + 1.0f) * t / T.draw_s;
+            if (t < before) return m.drawn * (1.0f - (t - T.draw_s) / T.release_s);
+            return (std::min)(1.0f, (t - before) / after);
+        };
+        const float reach = g_renderer.drops().held_reach(g_items[item].id) + g_thrown_mid[size_t(item) * 3 + 1];
+        std::fprintf(f, "\n%s, by the %s: %.2f s to the moment, %.2f s after; its point %.2f m past the fist\n", m.id.c_str(),
+                     g_items[item].id.c_str(), before, after, reach);
+        engine::LocomotionInput in;
+        in.held = true;
+        in.hold_anim = nullptr;
+        float fist[3], tip[3], last_tip[3] = {0, 0, 0};
+        auto pose = [&](float t, float dt) {
+            const float u = u_at(t);
+            g_feet[0] = home[0];
+            g_feet[2] = home[2] + m.travel(u);
+            g_held_force_item = thrown && u > 0.0f ? -1 : item;
+            in.dt = dt;
+            in.held = g_held_force_item >= 0;
+            in.move = &m;
+            in.move_u = u;
+            in.aim_pitch = pitch;
+            in.held_mid = g_thrown_mid[size_t(item) * 3 + 1];
+            g_anim.update(in);
+            float s[12];
+            if (g_anim.held_matrix(g_feet, 0.0f, s))
+                for (int k = 0; k < 3; ++k) {
+                    const float grip = m.value(engine::kMvBalance, u) * in.held_mid;
+                    tip[k] = s[k * 4 + 1] * reach + s[k * 4 + 3];
+                    fist[k] = s[k * 4 + 1] * grip + s[k * 4 + 3];
+                }
+        };
+        auto settle = [&]() {
+            in = engine::LocomotionInput();
+            in.held = true;
+            in.dt = 0.05f;
+            g_anim.drop_move();
+            for (int i = 0; i < 60; ++i) { in.time = float(i) * 0.05f; g_anim.update(in); }
+        };
+        // The numbers, finely; then the pictures.
+        settle();
+        const float step = 1.0f / 240.0f;
+        float fastest = 0.0f, fastest_t = 0.0f, at_blow = 0.0f, far_tip = 0.0f;
+        std::fprintf(f, "   t      u     fist (right, up, fwd)    point (right, up, fwd)   elbow  roll  lean  short  foot\n");
+        int row = 0, said = 0;
+        float arm_m = 0.0f;
+        for (float t = 0.0f; t <= before + after + 1e-4f; t += step, ++row) {
+            pose(t, step);
+            const engine::MoveReport& r = g_anim.move_report();
+            arm_m = (std::max)(arm_m, r.arm);
+            float v = 0.0f;
+            for (int k = 0; k < 3; ++k) v += (tip[k] - last_tip[k]) * (tip[k] - last_tip[k]);
+            v = row ? std::sqrt(v) / step : 0.0f;
+            std::memcpy(last_tip, tip, sizeof tip);
+            const bool holding = !thrown || t <= before;
+            if (holding && v > fastest) { fastest = v; fastest_t = t; }
+            if (std::fabs(t - before) < 0.5f * step) at_blow = v;
+            if (holding) far_tip = (std::max)(far_tip, tip[2] - g_feet[2]);
+            if (r.weight > 0.95f && (r.reach_short > 0.06f || r.foot_short > 0.05f || r.elbow_deg < 25.0f)) {
+                ++fails;
+                if (++said <= 3) std::fprintf(f, "%5.3f OUT OF BOUNDS: elbow %.0f, hand short %.2f, foot short %.2f\n", t, r.elbow_deg,
+                                          r.reach_short, r.foot_short);
+            }
+            if (row % 6 == 0)
+                std::fprintf(f, "%5.3f %6.2f  %6.2f %5.2f %6.2f     %6.2f %5.2f %6.2f     %4.0f  %4.0f  %4.0f  %5.2f %5.2f\n", t, u_at(t),
+                             home[0] - fist[0], fist[1] - g_feet[1], fist[2] - g_feet[2], home[0] - tip[0], tip[1] - g_feet[1],
+                             tip[2] - g_feet[2], r.elbow_deg, r.roll_deg, r.tilt_deg, r.reach_short, r.foot_short);
+        }
+        std::fprintf(f, "arm %.4f m; the point: fastest %.1f m/s at %.3f s, %.1f at the moment (%.3f); at most %.2f m ahead of the feet, carried %.2f\n",
+                     arm_m, fastest, fastest_t, at_blow, before, far_tip, m.travel(1.0f));
+        if (thrown) {
+            settle();
+            for (float t = 0.0f; t <= before; t += step) pose(t, step);
+            const int keep = g_held_force_item;
+            g_camera.yaw = 0.0f;
+            g_camera.pitch = pitch;
+            float from[3], vel[3];
+            throw_launch(T, 0.5f, from, vel);
+            const float d[3] = {fist[0] - from[0], fist[1] - from[1], fist[2] - from[2]};
+            std::fprintf(f, "let go %.2f m from where the throw starts (right %.2f, up %.2f, fwd %.2f)\n",
+                         std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), -d[0], d[1], d[2]);
+            g_held_force_item = keep;
+        }
+        if (numbers) continue;
+        const struct { const char* name; float yaw, pitch, dist, up; } views[] = {
+            {"side", 1.5707963f, -0.05f, 2.7f, 0.95f}, {"front", 2.4f, -0.08f, 2.7f, 0.95f}, {"play", -0.2f, -0.22f, 4.5f, 1.45f}};
+        for (const auto& w : views) {
+            if (!view.empty() && view != w.name) continue;
+            settle();
+            float t = 0.0f;
+            for (int k = 0; k < frames; ++k) {
+                const float want = (before + after) * float(k) / float((std::max)(1, frames - 1));
+                while (t < want) { const float d = (std::min)(step, want - t); t += d; pose(t, d); if (d < 1e-6f) break; }
+                if (k == 0) pose(0.0f, 0.0f);
+                g_char_yaw = 0.0f;
+                publish_character();
+                engine::Camera c = g_camera;
+                c.yaw = w.yaw;
+                c.pitch = w.pitch;
+                float fw[3], r[3], u[3];
+                c.basis(fw, r, u);
+                c.x = home[0] - fw[0] * w.dist;
+                c.y = home[1] + w.up - fw[1] * w.dist;
+                c.z = home[2] + 0.45f - fw[2] * w.dist;
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, 0.0f, v);
+                char path[200];
+                std::snprintf(path, sizeof path, "build/move_%s_%s_%02d.bmp", m.id.c_str(), w.name, k);
+                std::string err;
+                g_renderer.capture(v, path, err);
+                if (!err.empty()) { std::fprintf(f, "%s: %s\n", path, err.c_str()); ++fails; }
+            }
+        }
+    }
+    std::fprintf(f, "\n%d out of bounds\n", fails);
+    std::fclose(f);
+    g_held_force_item = -1;
+    g_renderer.shutdown();
+    g_physics.shutdown();
+    return fails;
 }
 
 // --combat-test (ADR-007's "Later": combat): blows both ways. Section A is
@@ -26061,6 +26537,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
                           craft_mode || skills_mode || audio_mode || build_mode || stress_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos ||
+                          std::string(cmdline ? cmdline : "").find("--move-sheet") != std::string::npos ||
                           std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos;
 
     // THE MAIN MENU: a window opens on it unless it is reproducing a
@@ -26447,6 +26924,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     {
         std::string err;
         g_surv_ok = g_items.load("game/data/items.json", err);
+        {
+            std::string note;      // with none, a tool with a move plays its clip
+            const bool ok = load_moves(note);
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                std::fprintf(sf, "          moves -- %s%s\n", ok ? "" : "NOT loaded: ", note.c_str());
+                std::fclose(sf);
+            }
+        }
         std::string rerr;
         if (g_surv_ok) {
             g_surv.init(&g_items);
@@ -45541,6 +46026,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     if (std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos)
         return hair_test(cmdline ? cmdline : "");
 
+    if (std::string(cmdline ? cmdline : "").find("--move-sheet") != std::string::npos)
+        return run_move_sheet(cmdline ? cmdline : "");
+
     if (std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos) {
         // --pose-sheet: the character in fixed poses from fixed cameras, to
         // judge the procedural animation without playing. Stands it at spawn,
@@ -46630,6 +47118,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_want_chop = false;
         }
         if (g_swing.take_buffered()) g_want_chop = true;
+        if (throw_arm_busy()) g_want_chop = false;   // the arm is in the middle of a throw
         if (g_want_chop && g_surv_run) {
             // The axe or a club: a weapon fights but fells nothing (that
             // part is land_swing's). Empty hands PUNCH. A torch or a hammer
@@ -46651,11 +47140,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // looks and its upper body plays the tool's clip over whatever
             // the legs are doing. What it hits is settled at the impact.
             const engine::player::ToolStats tool = hand_tool();
-            g_swing.begin(tool);
-            if (g_walk) {
-                g_char_yaw = g_camera.yaw;
-                g_anim.trigger_action(tool.anim.c_str(), tool.anim_s);
-            }
+            start_swing(tool);
         }
         if (g_want_pick) {
             g_want_pick = false;

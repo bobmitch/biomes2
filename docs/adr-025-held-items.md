@@ -157,7 +157,7 @@ Not part of phases 1-3; each is its own call when it is wanted.
   A FIRST-PERSON VIEW-MODEL (arms or just the tool, drawn at a fixed place
   relative to the camera) is a separate piece of work. Valheim has no first
   person, so it may never be wanted.
-- **The spear swings like a sword.** It wants a THRUST, and the library has
+- **The spear swings like a sword** (DONE: docs/adr-030-moves.md). It wants a THRUST, and the library has
   none. Options: a procedural thrust (the arm driven forward along the view
   over the swing), `Punch_Jab` scaled up, or a clip from another CC0 set
   retargeted as UAL is. The swing volume's narrow 40-degree wedge already
