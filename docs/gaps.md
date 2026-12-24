@@ -3523,8 +3523,8 @@ assert them on what felling ASKED the particle layer for (`FxStats`).
   with the lift is the lever if it reads wrong.
 - **The spawn-anchored engine tests moved with the ground again** (v40's
   quotas moved seed 0's start 30 m): `--build-test` 21b and 25f,
-  `--nav-report` H2's stair, `--move-test`'s unseen log and `--fell`
-  phase 8's jog-against-bole kick fail at the new spawn, and fail as well
+  `--nav-report` H2's stair and `--move-test`'s unseen log (and `--fell`
+  phase 8, fixed 2026-12-24) fail at the new spawn, and fail as well
   (some differently) with `BIOMES_L0="mountains=0"`, whose spawn is
   elsewhere again -- weathervanes, not the mountains. Four others that
   failed for the same reason were TEST bugs and are fixed: `--fell` chose
@@ -3791,15 +3791,6 @@ hung up on a neighbour before it reached the tree it was aimed at. Six of six
 passed alone. Which frame the neighbours' colliders stream in is the likely
 difference; not run down.
 
-## `--fell` phase 8 fails about half the time (2026-12-22)
-
-"Walked into at a sprint": the player steps over the half without a contact
-(4.4 m of trunk is only ~25 cm thick, under Jolt's 0.4 m step-up), so no knock
-lands and the piece reads as 0 kg. 3 of 6 runs on main at 6735c2b, 3 of 6 on
-the branch after it. Nothing stands on the run-up (probed). It wants a
-thicker subject, or the approach counted as a clamber. Phase 11's rolling log
-threw nothing in 1 run of those 12.
-
 ## Throwing (ADR-027 phases 1 and 2, built 2026-12-22; what is left)
 
 - **Not played.** The charge, the speeds (7 to 22 m/s, about 4 to 17 m level),
@@ -3857,8 +3848,12 @@ same checks fail, most with the same numbers:
 - **`--smoke-test`**: the plume does not reach open air above the ground.
 - **`--ship-test`**: her wake trims her 4.2 degrees (limit 4), and no slam hard
   enough to photograph (0.74).
-- **`--fell-chain`**: its burst count.
-- `--build-test` (four), `--mimic-test` 5 and `--fell` phase 8 are logged above.
+- **`--fell-chain`**: the pair it picks, not the burst count alone. A 31.6 m
+  faller aimed at a 7.5 m tree 20.6 m off never reaches it: three runs gave 0
+  blows, 0 blows, and 3 (one tree down, two logs broken, but nothing struck
+  that HELD, which it also asserts). The picker looks at trunks and not at
+  the ground, and what else stands beside the fall is left to luck.
+- `--build-test` (four) and `--mimic-test` 5 are logged above.
 
 The loading screen covers entering a game. F9 in a running session loads the
 world under the player with no screen.
