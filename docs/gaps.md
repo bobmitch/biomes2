@@ -30,8 +30,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   hand is not re-equipped. There is no corpse-run buff, no "Take all" with a
   full bag beyond what fits, and anyone's grave can be emptied by anyone
   (there is one player). [Survival]
-- **The bed asks for nothing**: no roof, no fire, no sleeping through the
-  night, and no check that it is the character's own build. [Survival]
+- **The bed does not check that it is the character's own build.** [Survival]
 - **Outdated worlds are regenerated, never migrated**: a world's edits,
   buildings and history stay in the kept `<name>_v<N>` folder and are lost
   to play. Migrating them needs the generator to settle (CLAUDE.md's "a
@@ -95,6 +94,21 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   - **What a wooden axe does to a creature** is its damage, 18, where the
     old testing axe did 60: the mimic (40 health) now takes three swings of
     it, as the club's 18 does. Not tuned as combat.
+
+## Cover, rain on fires, warm beds (built 2026-12-23; what is left)
+
+- **Not played**: `cover.walls` 0.7, `douse_s` 15 and `heat_m` 10 are first
+  guesses.
+- Anything the GI sees counts as wall or roof: a tall furnace beside a bench
+  closes the directions it fills. A piece with `occludes_light` false (a pane,
+  when one exists) counts as neither.
+- Trees and placed rocks are no cover.
+- A fire cares about rain only while the game runs: a night slept through a
+  storm leaves an uncovered fire burning.
+- The spit, the furnace, candles and the carried torch ignore the rain.
+- Only the bench asks for cover among the stations; the others are one key
+  (`needs_cover`) away in pieces.json. Claiming a bed, and waking in it after a
+  death, ask for nothing.
 
 ## Visibility and atmosphere
 

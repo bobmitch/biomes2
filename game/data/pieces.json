@@ -1,5 +1,12 @@
 {
   "_note": "What a construction piece IS (engine/build/piece_table.h, docs/adr-009-materials-recipes-construction.md decision 1b). Gameplay data, never in the golden hash. SIZES ARE PARAMETERS: `shape` is a closed-vocabulary kind (wall, floor, roof_45, post, beam, campfire, stair, gable, roof_cap, roof_ocorner, roof_icorner) and its numbers, and the mesh, the collision hull and the SNAP POINTS are all derived from them -- a 3x1 wall is one more row here and no code, and a snap point can never be out of step with the geometry it sits on because nobody typed it twice. EVERY KIND READS ITS NUMBERS THE SAME WAY -- w across, h up, thickness deep -- except a floor and a roof, whose h is DEPTH because they lie down. A post STANDS (2 m of h) and a beam LIES (2 m of w), and that, with their sockets, is the whole difference between them. A ROOF'S PITCH IS A PARAMETER TOO: `shape.rise` is how far it climbs over its depth and defaults to the depth, which is the 45 degrees the kind is named for; 2 x 2 rising 1 is 26.6 degrees. The module is 1 m. The 1 m pieces are PANELS and the 2 m ones WALLS: the same kind, a different name and a different place in the build menu, because they are used for different work -- one is trim and detail, the other is a room. A piece with a `station` block lets things be built within radius_m of it; that is all a workbench is.",
+  "cover": {
+    "_note": "UNDER COVER (engine/build/cover.h), one rule for a station that needs_cover, a bed to be slept in and a fire in the rain: a roof overhead (4 of 5 upward rays) and `walls` of the horizon closed (24 rays), by anything built within reach_m or by rock -- rock to the side only within rock_m, unless the roof is rock too (a cave). From the middle of a room three walls of four close 0.75 and a two-walled corner 0.5, or 0.65 pushed right into it. An uncovered fire goes out after douse_s seconds of play in full rain, longer in a drizzle; its unburnt wood stays in it and E lights it again.",
+    "reach_m": 20,
+    "walls": 0.7,
+    "rock_m": 5,
+    "douse_s": 15
+  },
   "materials": [
     {
       "id": "wood",
@@ -519,7 +526,9 @@
       "station": {
         "name": "workbench",
         "level": 1,
-        "radius_m": 20
+        "radius_m": 20,
+        "needs_cover": true,
+        "_note": "needs_cover gates USING it (E, and what is made there), never building within radius_m of it: its own roof and walls are built that way."
       }
     },
     {
@@ -546,6 +555,8 @@
       },
       "fuel": {"item": "wood", "start": 4, "max": 10, "per_day": 1,
                "_note": "It burns a wood a GAME day (Structures::burns_until, so the clock running on or jumping is the fire burning down), starts with the 4 its recipe paid and holds 10. Out, it stays as a cold ring of stones and ash with no light; E with wood relights it. Taken down, it gives back its stones and what is left UNBURNT of its wood."},
+      "heat_m": 10,
+      "_heat_note": "While it burns, a bed within this many metres can be slept in.",
       "occludes_light": false,
       "placement": "surface"
     },
@@ -620,7 +631,7 @@
       "category": "furniture",
       "colour": "#7c5a3c",
       "health": 80,
-      "_note": "Where you wake after a death (Valheim's bed). E on it claims it for the character, in this world: the claim is the CHARACTER's record (Survival::set_bed, keyed by the field id), and a bed taken down or destroyed simply stops being found there, so the next death wakes at the world's spawn. No roof or fire is asked for yet. Drawn as its box -- a low plank frame, 1 m by 2 m -- and placed on a surface, the ground or a floor.",
+      "_note": "Where you wake after a death (Valheim's bed). E on it claims it for the character, in this world: the claim is the CHARACTER's record (Survival::set_bed, keyed by the field id), and a bed taken down or destroyed simply stops being found there, so the next death wakes at the world's spawn. Sleeping in it wants cover (the `cover` block's rule, as the workbench's) and a burning source of heat in reach (a piece's `heat_m`: the campfire's 10 m); claiming it wants neither. Drawn as its box -- a low plank frame, 1 m by 2 m -- and placed on a surface, the ground or a floor.",
       "shape": {
         "kind": "floor",
         "w": 1.0,

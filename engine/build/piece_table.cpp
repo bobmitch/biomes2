@@ -3069,6 +3069,18 @@ bool PieceTable::load(const char* path, std::string& error) {
         }
         if (m_.empty()) m_.push_back(MaterialDef{"wood", {0.12f, 0.06f, 0.025f}, true});
 
+        cover_ = CoverRule();
+        if (root.has("cover")) {
+            const jsonlite::Value& cv = root.at("cover");
+            if (cv.has("reach_m")) cover_.reach_m = float(cv.number("reach_m"));
+            if (cv.has("walls")) cover_.walls = float(cv.number("walls"));
+            if (cv.has("rock_m")) cover_.rock_m = float(cv.number("rock_m"));
+            if (cv.has("douse_s")) cover_.douse_s = float(cv.number("douse_s"));
+            if (cover_.reach_m <= 0.0f || cover_.walls < 0.0f || cover_.walls > 1.0f || cover_.rock_m < 0.0f ||
+                cover_.douse_s <= 0.0f)
+                throw std::runtime_error("cover wants reach_m > 0, walls 0 to 1, rock_m >= 0 and douse_s > 0");
+        }
+
         const jsonlite::Array& list = root.array("pieces");
         for (size_t i = 0; i < list.size(); ++i) {
             const jsonlite::Value& e = list[i];
@@ -3216,6 +3228,10 @@ bool PieceTable::load(const char* path, std::string& error) {
                 if (d.fuel_max < 1 || d.fuel_start < 0 || d.fuel_start > d.fuel_max || d.fuel_per_day <= 0.0f)
                     throw std::runtime_error(d.id + ": fuel wants 1 <= max, 0 <= start <= max and per_day > 0");
                 if (!e.has("light")) throw std::runtime_error(d.id + ": fuel on a piece with no light");
+            }
+            if (e.has("heat_m")) {
+                d.heat_m = float(e.number("heat_m"));
+                if (d.heat_m <= 0.0f) throw std::runtime_error(d.id + ": heat_m > 0");
             }
             // WHAT IT COOKS (ADR-017 decision 6).
             if (e.has("cook")) {
@@ -3401,6 +3417,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                 d.station.name = st.string("name");
                 if (st.has("level")) d.station.level = int(st.number("level"));
                 if (st.has("radius_m")) d.station.radius_m = float(st.number("radius_m"));
+                if (st.has("needs_cover")) d.station.needs_cover = st.boolean("needs_cover");
                 if (d.station.level < 1 || d.station.radius_m <= 0.0f)
                     throw std::runtime_error(d.id + ": station level >= 1 and radius_m > 0");
             }

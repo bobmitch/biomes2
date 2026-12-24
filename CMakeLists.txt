@@ -281,6 +281,7 @@ if(BIOMES2_ENGINE)
     engine/build/prefabs.cpp
     engine/build/placement.cpp
     engine/build/raft.cpp
+    engine/build/cover.cpp
     engine/build/bow_spray.cpp
     engine/build/build_renderer.cpp
     engine/build/build_lightmap.cpp
