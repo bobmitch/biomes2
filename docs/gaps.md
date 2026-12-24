@@ -1668,9 +1668,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **`--fell` fails its shove check**, and did before ADR-030 (the same on 5df4465):
   phase 4 finds the whole bole at 0 kg and never touches it, so phase 8 has nothing to
   compare with. Not looked into.
-- **Creatures do not commit**: a mimic goes on turning to face the player through
-  its windup (its script calls `c:face` every tick it sees them), so stepping round
-  one is much harder than stepping out of its reach.
+- **Nothing SHOWS a creature committing**: its windup looks the same before and after,
+  so the moment to step is learnt by its timing alone.
+- **`--mimic-test`'s hillside check fails** (65 of 71 placements seen), the same before
+  creatures committed. Not looked into.
 - **Looking 40 degrees up or down, a thrown thing starts 0.2 to 0.4 m from the
   drawn hand** (0.1 m level): the throw starts from the head's line, the arm turns
   about the shoulders.

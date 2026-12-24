@@ -15188,6 +15188,69 @@ int run_combat_test() {
         }
     }
 
+    // ---- C4. every creature commits (docs/adr-031) -------------------------
+    // Told to face the player every frame, as its script tells it. A player who
+    // stands is hit; one who jogs round it from the moment it commits is not --
+    // and is, when nothing holds the creature (the control).
+    {
+        std::fprintf(f, "\nC4. stepping round a blow\n");
+        const auto keep = g_loco.held;
+        g_walk = true;
+        g_swing.clear();
+        for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
+            const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+            if (K.npc || K.attack.damage <= 0.0f) continue;
+            float hurt[3] = {0, 0, 0}, off[3] = {0, 0, 0}, went = 0.0f;
+            for (int c = 0; c < 3; ++c) {          // standing, stepping round, the control
+                C.clear();
+                g_combat.clear();
+                g_loco.clear();
+                if (c == 2) g_loco.held = nullptr; else g_loco.held = keep;
+                g_physics.place_character(player[0], player[1] + 0.3f, player[2]);
+                for (int i = 0; i < 30; ++i) step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                const float reach = K.attack.reach_m * 0.8f;
+                const float dx = M[0] - player[0], dz = M[2] - player[2], l = std::sqrt(dx * dx + dz * dz);
+                const float x = player[0] + dx / l * reach, z = player[2] + dz / l * reach;
+                const float at[3] = {x, g_renderer.ground_below(x, z, player[1] + 2.0f) + 0.05f, z};
+                const uint32_t id = C.spawn_at(int(k), at, std::atan2(-dx, -dz), 0.0, 0);
+                float dealt = 0.0f;
+                for (int i = 0; i < 10; ++i) { g_loco.update(1.0f / 60.0f, C.live(), g_feet); tsim += 1.0f / 60.0f; }
+                if (const Mob* m = C.find_live(id)) g_combat.begin(*m);
+                for (int i = 0; i < 240 && g_combat.winding_up(id); ++i) {
+                    const Mob* m = C.find_live(id);
+                    if (!m) break;
+                    float vx = 0.0f, vz = 0.0f;
+                    const float rx = g_feet[0] - m->pos[0], rz = g_feet[2] - m->pos[2], r = std::sqrt(rx * rx + rz * rz);
+                    if (c > 0 && g_combat.windup_left(id) <= K.attack.commit_s) {
+                        vx = rz / r * kJogSpeed;
+                        vz = -rx / r * kJogSpeed;
+                    }
+                    step_window_physics(1.0f / 60.0f, tsim, vx, vz, false, 0.0f);
+                    g_loco.face(*m, g_feet[0], g_feet[2]);
+                    g_loco.update(1.0f / 60.0f, C.live(), g_feet);
+                    tsim += 1.0f / 60.0f;
+                    m = C.find_live(id);
+                    float d = std::atan2(g_feet[0] - m->pos[0], g_feet[2] - m->pos[2]) - m->yaw;
+                    d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
+                    off[c] = std::fabs(d) * 57.29578f;
+                    Combat::Target tg;
+                    tg.present = true;
+                    std::memcpy(tg.feet, g_feet, sizeof tg.feet);
+                    g_combat.update(1.0f / 60.0f, C.live(), tg, [&](const Combat::Blow& b) { dealt += b.damage; });
+                }
+                hurt[c] = dealt;
+                if (c == 1) went = std::hypot(g_feet[0] - player[0], g_feet[2] - player[2]);
+            }
+            std::snprintf(buf, sizeof buf, "%-14s arc %.0f, set for its last %.2f s: standing takes %.0f, stepping %.1f m round takes %.0f (%.0f degrees off its face); "
+                          "the control, nothing set, %.0f (%.0f degrees)", K.id.c_str(), K.attack.arc_deg, K.attack.commit_s, hurt[0], went, hurt[1], off[1], hurt[2], off[2]);
+            check(hurt[0] > 0.0f && hurt[1] == 0.0f && hurt[2] > 0.0f, buf);
+        }
+        g_loco.held = keep;
+        C.clear();
+        g_combat.clear();
+        g_loco.clear();
+    }
+
     // ---- D. quality stars and what a kill leaves (ADR-017 phase 1) --------
     std::fprintf(f, "\nD. quality stars and what a kill leaves (ADR-017)\n");
     {
@@ -26916,6 +26979,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             build_guide_model();
             std::string nerr;
             g_nav_ok = g_nav.init(&wg.world(), &wg.params(), &wg.table(), g_creature_table.zones.size_m, 3, nerr);
+            g_loco.held = [](uint32_t id) { return g_combat.committed(id); };   // a blow commits (docs/adr-031)
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
             if (g_creatures_ok) {
                 std::string merr;

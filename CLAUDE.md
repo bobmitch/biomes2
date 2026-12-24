@@ -330,7 +330,9 @@ built, not yet played: a blow lands where the look was on the PRESS, and until
 `free_s` (items.json, a tool's own) after it the body is the swing's -- no walking,
 turning, jumping or changing hands (`swing_locked`, `commit_frame`; the aim is
 `Swing::aim`). Start a swing with `start_swing`, never `g_swing.begin` alone.
-`--commit-test` is the guard. No dodge, block or stagger yet.
+Creatures commit as well: no turning or walking for the last `commit_s` of a windup
+(creatures.json), so a sidestep is a miss. `--commit-test` and `--combat-test` C4 are
+the guards. No dodge, block or stagger yet.
 
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most

@@ -25,9 +25,18 @@ and jump all the way through, so a badly judged attack cost nothing.
    air the body flies on as it was going. A swimmer's or a passenger's feet are not
    held, only their aim.
 5. **Nothing the player does ends a swing early.** Dying does.
+6. **Creatures commit too** (the same day). For the last `commit_s` of its windup
+   (creatures.json `attack`) a creature may neither turn nor walk, whatever its script
+   asks, and for 0.3 s past the blow (`Combat::committed`, `Locomotion::held`). Before
+   that it follows its mark. Scripts call `c:face` every tick they see the player, so
+   until this a sidestep could never work. The window is sized so that jogging round it
+   from the moment it commits gets clear of its arc: mimic 0.42 s, goat 0.35, the Satyr
+   Lord and the cyclopes 0.60. It leaves about a tenth of a second to react.
 
 ## Not here
 
 A dodge, a block, stagger, lock-on, and cancelling a recovery with any of them.
 
-Guard: `--commit-test`, with a control that keeps no aim and hits the wrong sheep.
+Guards: `--commit-test`, with a control that keeps no aim and hits the wrong sheep;
+`--combat-test` C4, every attacking creature stood before, stepped round, and stepped
+round with nothing held (the control, which is hit).

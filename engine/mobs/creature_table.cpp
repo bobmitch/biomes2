@@ -249,6 +249,9 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 anum("recover_s", k.attack.recover_s);
                 anum("arc_deg", k.attack.arc_deg);
                 anum("stamina", k.attack.stamina);
+                anum("commit_s", k.attack.commit_s);
+                if (a.has("commit_s") && (k.attack.commit_s < 0.0f || k.attack.commit_s > k.attack.windup_s))
+                    throw std::runtime_error(k.id + ": attack commit_s is 0 to windup_s");
                 if (k.attack.damage < 0.0f || k.attack.reach_m <= 0.0f || k.attack.windup_s < 0.0f ||
                     k.attack.recover_s < 0.0f || k.attack.arc_deg <= 0.0f || k.attack.stamina < 0.0f)
                     throw std::runtime_error(k.id + ": attack damage and stamina >= 0, reach_m and arc_deg > 0");

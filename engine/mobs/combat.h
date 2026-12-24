@@ -92,6 +92,11 @@ public:
     std::vector<CreatureBlow> take_creature_blows();
     bool winding_up(uint32_t id) const;   // the telegraph is running
     bool busy(uint32_t id) const;         // ... or recovering from one
+    // Its facing and feet are set (docs/adr-031): the last commit_s of the
+    // windup, and a moment past the blow, so what stepped round it has its
+    // flank and not its face.
+    bool committed(uint32_t id) const;
+    static constexpr float kFollowThrough = 0.3f;
     // Seconds until the blow lands, or 0.
     float windup_left(uint32_t id) const;
 
@@ -136,6 +141,8 @@ private:
         float windup = 0.0f;    // > 0: in flight
         float recover = 0.0f;
         uint32_t target = 0;    // a creature's id; 0 the player
+        float commit = 0.0f;    // commit_s
+        float follow = 0.0f;    // of kFollowThrough, left
     };
     std::vector<CreatureBlow> creature_blows_;
     const Swing* find(uint32_t id) const;
