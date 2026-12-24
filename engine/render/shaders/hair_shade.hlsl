@@ -90,7 +90,10 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
     F.t = normalize(b - a + 1e-7f);
     F.v = -normalize(rel);
     // ---- this strand's own colour, and the weather on it
-    F.wet = h_phys.z;
+    // Under water there is no film on it, and hair hardly shines: the step from
+    // water to hair is an eighth of that from air.
+    const float under = hair_under(p.y);
+    F.wet = h_phys.z * (1.0f - 0.7f * under);
     const float r0 = hair_rand(s * 2u + 11u), r1 = hair_rand(s * 2u + 12u);
     const float var = exp2((r0 * 2.0f - 1.0f) * h_ab.w * 1.6f);
     const float grey = r1 < h_colour.w ? 0.12f : 1.0f;
@@ -105,7 +108,7 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
     // No two hairs lie quite alike: a few degrees of its own breaks one hard band
     // of highlight into glints.
     F.shift = h_af.w + (hair_rand(s * 2u + 991u) - 0.5f) * 0.16f;
-    F.r_gain = h_water.z * lerp(1.0f, 2.2f, F.wet);
+    F.r_gain = h_water.z * lerp(1.0f, 2.2f, F.wet) * lerp(1.0f, 0.15f, under);
     {
         // Local multiple scattering, one and three times back.
         const float3 f2 = F.af * F.af, d = 1.0f / max(1.0f - f2, 0.05f);

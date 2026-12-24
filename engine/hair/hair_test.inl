@@ -151,6 +151,8 @@ int hair_test(const std::string& cl) {
     if (what == "look") g_renderer.set_trees(false);   // in the sun, not in a wood's shade
     const bool phys = what.empty() || what == "phys", look = what.empty() || what == "look", cost = what == "cost";
 
+    g_renderer.set_vsync(false);   // simulated time: nothing here waits for a display
+
     // Whose hair: the player's, or a creature's (--hair-kind) stood in their place.
     g_walk = true;
     g_cam_dist = g_cam_dist_now = 4.5f;
@@ -187,6 +189,22 @@ int hair_test(const std::string& cl) {
         H.settings().wet = -1.0f;
         W.set_wind(0.0f);
         rig.run(0.1f);
+    };
+
+    // Into the nearest water of three to six metres; gives the sea's level.
+    auto to_sea = [&]() {
+        const float sl = g_renderer.world().params().sea_level;
+        float best = 1e9f, at[2] = {home[0], home[2]};
+        for (int i = 0; i < 40000; ++i) {
+            const float r = 6.0f * std::sqrt(float(i)), a = 2.399963f * float(i);
+            const float x = home[0] + r * std::cos(a), z = home[2] + r * std::sin(a);
+            const float d = sl - g_renderer.world().height(x, z);
+            if (d > 3.0f && d < 6.0f && r < best) { best = r; at[0] = x; at[1] = z; break; }
+        }
+        g_feet[0] = at[0]; g_feet[2] = at[1];
+        rig.swim = true;
+        std::fprintf(f, "in the sea %.0f m off\n", best);
+        return sl;
     };
 
     if (phys) {
@@ -241,6 +259,9 @@ int hair_test(const std::string& cl) {
         check(calm.sag < 0.045f, "it holds its style: tips %.1f cm from the groom's shape (%.1f %.1f %.1f)", 100.0f * calm.sag,
               100.0f * calm.tip_off[0], 100.0f * calm.tip_off[1], 100.0f * calm.tip_off[2]);
 
+        // --hair-only sea: the water alone, while tuning it.
+        const bool sea_only = only == "sea";
+        if (!sea_only) {
         W.set_heading(0.0f);   // towards +x
         float last = 0.0f;
         for (float w : {5.0f, 12.0f}) {
@@ -314,6 +335,62 @@ int hair_test(const std::string& cl) {
         still(1.0f);
         check(again && H.wearing(me), "hair.json reloaded under it: still worn %s", rerr.c_str());
 
+        }
+
+        // UNDER WATER, upright and still, wholly in it: it lifts, it never quite
+        // rests, and it goes with the water -- streaming behind a swimmer, on past
+        // the face when they stop.
+        {
+            reset();
+            const float sl = to_sea();
+            rig.swim = false;
+            g_feet[1] = sl - 2.8f;
+            rig.run(0.2f);
+            still(6.0f);
+            HairMeasure u0, u1;
+            float lift = 0.0f, speed = 0.0f, fore = 0.0f;
+            hair_measure(me, gm, u0);
+            for (int i = 0; i < 12; ++i) {
+                still(0.25f);
+                hair_measure(me, gm, u1);
+                speed += hair_moved(u0, u1) / 0.25f / 12.0f;
+                lift += (u1.tip_off[1] - calm.tip_off[1]) / 12.0f;
+                fore += u1.tip_off[2] / 12.0f;
+                u0 = u1;
+            }
+            check(lift > 0.05f, "under water the tips float %.1f cm higher than they hang", 100.0f * lift);
+            check(speed > 0.015f && speed < 0.25f, "... and drift, at %.1f cm/s", 100.0f * speed);
+            // With the water dead still nothing should move it but its own settling:
+            // what does is the solver's.
+            H.settings().water = 0.0f;
+            still(6.0f);
+            float idle = 0.0f;
+            hair_measure(me, gm, u0);
+            for (int i = 0; i < 6; ++i) { still(0.25f); hair_measure(me, gm, u1); idle += hair_moved(u0, u1) / 0.25f / 6.0f; u0 = u1; }
+            H.settings().water = 1.0f;
+            check(idle < 0.02f, "... and in dead still water it comes to rest: %.1f cm/s", 100.0f * idle);
+            still(3.0f);
+            check(u1.nans == 0 && u1.stretch_p99 < 0.05f && u1.inside < 0.006f, "... lengths %.2f%%, skull %.1f mm",
+                  100.0f * u1.stretch_p99, 1000.0f * u1.inside);
+            for (int i = 0; i < 90; ++i) { g_feet[2] += 1.6f / 60.0f; publish_character(); still(1.0f / 59.0f); }
+            hair_measure(me, gm, u1);
+            check(u1.tip_off[2] - fore < -0.05f, "swimming at 1.6 m/s it streams %.1f cm behind", -100.0f * (u1.tip_off[2] - fore));
+            still(0.8f);
+            hair_measure(me, gm, u1);
+            const float past = u1.tip_off[2] - fore;
+            check(past > 0.02f, "stopped, it drifts on %.1f cm past where it floated", 100.0f * past);
+            // Up through the surface, over a second: it comes down, and lies as it did.
+            for (int i = 0; i < 60; ++i) { g_feet[1] += 2.1f / 60.0f; publish_character(); still(1.0f / 59.0f); }
+            still(4.0f);
+            hair_measure(me, gm, u1);
+            float dn = 0.0f;
+            for (int c = 0; c < 3; ++c) dn += (u1.tip_off[c] - calm.tip_off[c]) * (u1.tip_off[c] - calm.tip_off[c]);
+            check(std::sqrt(dn) < 0.04f && u1.sag < calm.sag + 0.05f && u1.inside < 0.006f,
+                  "out of the water it hangs again: tips %.1f cm from where they were, %.1f cm from the style (%.1f before)",
+                  100.0f * std::sqrt(dn), 100.0f * u1.sag, 100.0f * calm.sag);
+        }
+
+        if (!sea_only) {
         // The same start at three frame rates: how far back the tips are thrown.
         // The furthest, not a moment's: they swing fast, and a frame's delay is
         // centimetres of it.
@@ -341,6 +418,7 @@ int hair_test(const std::string& cl) {
         check(std::fabs(thrown[0] - thrown[1]) < 0.15f * thrown[1] + 0.003f && std::fabs(thrown[2] - thrown[1]) < 0.15f * thrown[1] + 0.003f,
               "30, 60 and 144 frames a second agree: a start throws the tips %.1f, %.1f, %.1f cm back", 100.0f * thrown[0],
               100.0f * thrown[1], 100.0f * thrown[2]);
+        }
         reset();
     }
 
@@ -456,17 +534,7 @@ int hair_test(const std::string& cl) {
             // In the water: swimming with the head out, and wholly under, seen
             // from over the surface and from beneath it.
             reset();
-            const float sl = g_renderer.world().params().sea_level;
-            float best = 1e9f, at[2] = {home[0], home[2]};
-            for (int i = 0; i < 40000; ++i) {
-                const float r = 6.0f * std::sqrt(float(i)), a = 2.399963f * float(i);
-                const float x = home[0] + r * std::cos(a), z = home[2] + r * std::sin(a);
-                const float d = sl - g_renderer.world().height(x, z);
-                if (d > 3.0f && d < 6.0f && r < best) { best = r; at[0] = x; at[1] = z; break; }
-            }
-            std::fprintf(f, "in the sea %.0f m off\n", best);
-            g_feet[0] = at[0]; g_feet[2] = at[1];
-            rig.swim = true;
+            const float sl = to_sea();
             const float drop[2] = {1.30f, 2.0f};
             for (int k = 0; k < 2; ++k) {
                 g_feet[1] = sl - drop[k];
@@ -475,6 +543,27 @@ int hair_test(const std::string& cl) {
                 take(k ? "sea_under" : "sea_swim", -kPi * 0.6f, -0.35f, 2.0f, drop[k] + 0.1f);
             }
             take("sea_eye_under", -kPi * 0.6f, 0.0f, 1.6f, 1.2f);
+            // Hanging in it, upright; swimming; and stopping.
+            rig.swim = false;
+            g_feet[1] = sl - 2.6f;
+            rig.yaw = -kPi * 0.7f; rig.pitch = 0.0f; rig.dist = 1.1f; rig.up = 1.62f;
+            rig.run(4.0f);
+            for (int i = 0; i < 4; ++i) {
+                rig.run(1.2f);
+                rig.shot("sea_float_" + std::to_string(i));
+            }
+            rig.yaw = -kPi * 0.5f;
+            rig.run(1.5f, 1.0f / 60.0f, 0.0f, 1.6f);
+            rig.shot("sea_going");
+            rig.run(0.5f);
+            rig.shot("sea_stop_0");
+            rig.run(0.7f);
+            rig.shot("sea_stop_1");
+            rig.yaw = -kPi * 0.6f; rig.pitch = -0.2f; rig.dist = 1.3f;
+            for (int i = 0; i < 60; ++i) { g_feet[1] += 1.7f / 60.0f; rig.frame(1.0f / 60.0f); }
+            rig.shot("sea_out_0");
+            rig.run(3.0f);
+            rig.shot("sea_out_1");
         }
         for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
             const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
@@ -525,8 +614,9 @@ int hair_test(const std::string& cl) {
         std::fprintf(f, "\nCOST at %d x %d\n", int(g_res_w), int(g_res_h));
         reset();
         settle(1.0f);
-        const struct { const char* n; float dist, up, pitch; } at[] = {{"close up", 0.75f, 1.6f, 0.0f}, {"in play", 4.5f, 1.55f, -0.2f}, {"far", 14.0f, 1.3f, -0.1f}};
+        const struct { const char* n; float dist, up, pitch; } at[] = {{"close up", 0.75f, 1.6f, 0.0f}, {"in play", 4.5f, 1.55f, -0.2f}, {"far", 14.0f, 1.3f, -0.1f}, {"sunk", 2.5f, 1.6f, 0.0f}};
         for (const auto& q : at) {
+            if (std::string(q.n) == "sunk") { g_feet[1] = to_sea() - 2.6f; }
             rig.yaw = 0.35f; rig.dist = q.dist; rig.up = q.up; rig.pitch = q.pitch;
             for (int on = 1; on >= 0; --on) {
                 H.settings().on = on != 0;

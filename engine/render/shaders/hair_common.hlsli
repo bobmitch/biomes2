@@ -45,6 +45,7 @@ cbuffer HairInst : register(b0, space1) {
     float4 h_cloud;             // cloud_shadow_at's
     float4 h_centre;            // the middle of the groom, and its radius
     float4 h_dial;              // self shadow's strength, ambient's, debug, fade
+    float4 h_flow;              // the WATER's velocity past the head (m/s), what it drags along included; w how lively it is
 };
 
 struct Bone { float4 r0, r1, r2; };
@@ -65,6 +66,10 @@ float4 qarc(float3 a, float3 b) {
     const float l = dot(q, q);
     return l > 1e-12f * k * k ? q * rsqrt(l) : float4(1.0f, 0.0f, 0.0f, 0.0f);
 }
+
+// How far under the water a point is, 0 above to 1: a few centimetres' change, so
+// nothing snaps as a strand goes through the surface.
+float hair_under(float y) { return h_water.y > 0.5f ? smoothstep(-0.01f, 0.05f, h_water.x - y) : 0.0f; }
 
 uint hair_hash(uint x) {
     x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;

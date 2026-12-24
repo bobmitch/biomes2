@@ -6128,19 +6128,21 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // the shipping world pays nothing for a pool walk nobody can see.
     const bool trans = !wire && particles_on_ && particles_.ready() && particles_.translucent_ready() &&
                        (particles_.any_translucent() || (!cam_under_ && particles_.any_spray()));
-    // Hair UNDER the water goes in first, to be seen through it (all of it, with
-    // the eye under as well); the rest over the sea.
-    const bool hair_wet = hair && water_pending_ && hair_.any_in_water();
+    // Hair UNDER the water goes in first, to be seen through it, the rest over the
+    // sea -- and with the eye under too, all of it after the water between
+    // (cs_underwater), which it lays over itself.
+    const bool hair_last = hair && cam_under_ && water_pending_;
+    const bool hair_wet = hair && !hair_last && water_pending_ && hair_.any_in_water();
     if (hair_wet) {
         tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        record_hair(cam_under_ ? 0 : 1);
+        record_hair(1);
         tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     if (water_pending_) {
         record_water();
         prof_.mark(cmd_.Get(), "sea");
     } else if (rain || bolt || trans || hair) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    if (hair && !(hair_wet && cam_under_)) {
+    if (hair && !hair_last) {
         record_hair(hair_wet ? 2 : 0);
         prof_.mark(cmd_.Get(), "hair: resolve");
     }
@@ -6185,7 +6187,14 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
             cmd_->Dispatch((rw_ + 7) / 8, (rh_ + 7) / 8, 1);
             prof_.mark(cmd_.Get(), "underwater");
             uavb(scene_.Get());
-            tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+            if (hair_last) {
+                tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                record_hair(0);
+                prof_.mark(cmd_.Get(), "hair: resolve");
+                tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
+            } else {
+                tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, read);
+            }
         } else {
             tr(scene_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, read);
         }

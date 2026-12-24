@@ -211,7 +211,7 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
             float3 p = g_p[L + i], v = g_v[L + i];
             g_o[L + i] = p;
             // Under the water: the hair is weightless and the water carries it.
-            const bool under = h_water.y > 0.5f && p.y < h_water.x;
+            const float under = hair_under(p.y);
             // How much of the wind reaches it: the hair and the head upwind.
             const float thick = density_at(p + up_wind * 0.012f) + density_at(p + up_wind * 0.03f);
             const float open = lerp(0.06f, 1.0f, exp(-0.018f * min(thick, 300.0f)));
@@ -221,15 +221,35 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
             float3 air = (h_wind.xyz + turb * (wind * h_wind.w)) * open;
             float drag = h_phys.x * lerp(1.0f, 0.45f, wet);
             float3 acc = h_accel.xyz;
-            if (under) {
-                air = -0.35f * (h_wind.xyz) * 0.0f + turb * 0.12f;
-                drag = 9.0f;
-                acc = acc - float3(0.0f, -9.81f, 0.0f) * 0.97f;
+            [branch] if (under > 0.0f) {
+                // THE WATER CARRIES IT. Hair is as heavy as water, near enough,
+                // and so light that it goes where the water round it goes: past
+                // the head, and in slow eddies the size of a head and of a hand,
+                // each turning over in its own time.
+                const float T = h_origin.w;
+                const float3 e = w0 * (1.0f / 7.0f);
+                const float3 ea = e * 3.1f + float3(0.23f, -0.17f, 0.11f) * T, eb = e * 8.3f + float3(-0.31f, 0.26f, 0.37f) * T;
+                float3 water = h_flow.xyz + h_flow.w * (float3(vn(ea), 0.7f * vn(ea + 17.3f), vn(ea + 43.1f)) * 0.16f +
+                                                        float3(vn(eb), vn(eb + 29.9f), vn(eb + 71.7f)) * 0.035f);
+                // ... and it spreads: it drifts from where the hair is thick to
+                // where it is not, with nothing pressing it together.
+                const float d = 0.035f;
+                const float3 g = float3(density_at(p + float3(d, 0, 0)) - density_at(p - float3(d, 0, 0)),
+                                        density_at(p + float3(0, d, 0)) - density_at(p - float3(0, d, 0)),
+                                        density_at(p + float3(0, 0, d)) - density_at(p - float3(0, 0, d)));
+                water -= g * (0.13f / (length(g) + 60.0f));
+                air = lerp(air, water, under);
+                drag = lerp(drag, 22.0f, under);
+                // What is left of its weight, less the air caught in it: it rises,
+                // slowly. The head's own acceleration it feels as before.
+                acc.y += under * (9.81f + 0.32f);
             }
             v += acc * h;
             v = lerp(air, v, exp(-drag * h));
             const float4 nb = vgrid_at(p);
-            v = lerp(v, nb.xyz, nb.w * (1.0f - pow(abs(1.0f - h_phys.y), h * 60.0f)));
+            // Water ties neighbours together harder than air does: they share it.
+            v = lerp(v, nb.xyz, nb.w * (1.0f - pow(abs(1.0f - lerp(h_phys.y, 0.75f, under)), h * 60.0f)));
+            g_v[L + i] = v;
             g_p[L + i] = p + v * h;
         }
         g_p[L] = bone_point(b, s_grest[base].xyz);
@@ -248,11 +268,35 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
                 float3 n = g_p[L + i + 1u];
                 // Bend: the rest segment carried down the strand's own frame.
                 turn = normalize(qmul(qarc(qrot(turn, r1 - r0), c - a), turn));
-                n = lerp(n, c + qrot(turn, r2 - r1), kb);
+                n = lerp(n, c + qrot(turn, r2 - r1), kb * (1.0f - 0.5f * hair_under(n.y)));
                 // Shape: towards where the groom would have it.
                 const float t = float(i + 1u) / float(P - 1u);
-                const float w = lerp(h_stiff.x, h_stiff.y, saturate(t / h_stiff.z)) * h * lerp(1.0f, 0.75f, wet);
+                // A style is hair HANGING. Under water nothing hangs, so only the
+                // roots still know it.
+                const float in_w = hair_under(n.y);
+                const float w = lerp(h_stiff.x, h_stiff.y, saturate(t / h_stiff.z)) * h * lerp(1.0f, 0.75f, wet) *
+                                (1.0f - in_w * smoothstep(0.0f, 0.35f, t) * 0.96f) * (1.0f - 0.45f * in_w);
                 n = lerp(n, r2, 1.0f - exp(-w * w / float(sweeps)));
+                // With the style let go, a chain folds up like a carpenter's rule. A
+                // hair will not: it runs on much as it was going, and there is a
+                // tightest curve it can make.
+                [branch] if (in_w > 0.0f) {
+                    const float3 d1 = normalize(c - a + 1e-7f), e0 = n - c;
+                    const float el = max(length(e0), 1e-6f);
+                    float3 d2 = normalize(lerp(e0 / el, d1, 0.025f * in_w) + 1e-7f);
+                    const float cd = dot(d1, d2);
+                    const float most = 0.40f;              // radians a joint
+                    if (cd < cos(most)) {
+                        const float3 side = d2 - d1 * cd;
+                        d2 = d1 * cos(most) + side * (sin(most) / max(length(side), 1e-5f));
+                    }
+                    // Moved as a matter of shape and not as a blow: where it WAS goes
+                    // with it. Counted as speed, it threw the hair about for good in
+                    // water that stood still.
+                    const float3 to = lerp(n, c + d2 * el, in_w);
+                    g_o[L + i + 1u] += to - n;
+                    n = to;
+                }
                 // Out of the body, then its own length again.
                 g_h[L + i + 1u] = max(g_h[L + i + 1u], collide(n, 0.0015f + 0.002f * t));
                 const float3 d = n - c, m = c + d * (gr.w * h_phys.w / max(length(d), 1e-6f));
@@ -277,6 +321,10 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
             // throw: hair on a shoulder kept what the push gave it and twitched
             // there for good. Asked during the sweeps -- by now it IS clear.
             v *= lerp(1.0f, 0.25f, max(hit, g_h[L + i]));
+            // In water its speed is the water's, and what holds its length and its
+            // curve only moves it: a strand there has next to no momentum to be
+            // given, and what the constraints lent it kept it writhing by itself.
+            v = lerp(v, g_v[L + i], 0.92f * hair_under(p.y));
             const float sp = length(v);
             g_v[L + i] = sp > 6.0f ? v * (6.0f / sp) : v;
         }
@@ -319,14 +367,31 @@ void cs_strands(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi 
     w.z = saturate(1.0f - w.x - w.y);
     // WET hair hangs in strings: each strand gives itself to one guide and is
     // drawn in to it, more towards the tip.
-    const float t = float(i) / float(P - 1u), wet = h_phys.z;
-    w = lerp(w, float3(1.0f, 0.0f, 0.0f), wet * smoothstep(0.0f, 0.5f, t) * 0.85f);
-    const float draw_in = h_phys.w * (1.0f - 0.72f * wet * smoothstep(0.05f, 0.7f, t));
+    // In the AIR: it is the water's skin that draws them together, and under it
+    // they come apart again and wider than they grew.
+    const float t = float(i) / float(P - 1u);
+    const float under = hair_under(u_guide[(g.x * P + i) * 3u].y), wet = h_phys.z * (1.0f - under);
+    // Under water too it follows ONE, for another reason: with the style let go the
+    // three part company, and a strand strung between them is pulled into kinks.
+    w = lerp(w, float3(1.0f, 0.0f, 0.0f), max(wet * 0.85f, under) * smoothstep(0.0f, 0.5f, t));
+    const float draw_in = h_phys.w * (1.0f - 0.72f * wet * smoothstep(0.05f, 0.7f, t)) * (1.0f + 0.2f * under * smoothstep(0.1f, 0.8f, t));
     float3 p = 0.0f;
     [unroll] for (uint k = 0u; k < 3u; ++k) {
         const uint q = g[k] * P + i;
         const float3 d = r - s_grest[q].xyz;
-        p += w[k] * (u_guide[q * 3u].xyz + qrot(u_guide[q * 3u + 2u], d) * draw_in);
+        float4 f = u_guide[q * 3u + 2u];
+        [branch] if (under > 0.0f && k == 0u) {
+            // A wave stands off its guide by centimetres, so where the guide turns
+            // from joint to joint the wave is thrown about: turn it by the frames
+            // for a way either side.
+            const uint b = g[k] * P;
+            [loop] for (uint j = 1u; j <= 3u; ++j) {
+                const float4 u = u_guide[(b + min(i + j, P - 1u)) * 3u + 2u], l = u_guide[(b + max(i, j) - j) * 3u + 2u];
+                f += (dot(f, u) < 0.0f ? -u : u) + (dot(f, l) < 0.0f ? -l : l);
+            }
+            f = normalize(f);
+        }
+        p += w[k] * (u_guide[q * 3u].xyz + qrot(f, d) * draw_in);
     }
     u_pos[x] = float4(p, width);
 }

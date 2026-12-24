@@ -155,6 +155,12 @@ Several heads close up at once have not been timed.
   whether the point was touching AFTER it had been pushed clear.
 - **A wave belongs to a lock, not a strand** (`long_loose`, the player's second
   style): moved by each strand's own length, neighbours crossed one another.
+- **Under water, letting go of the style was the change that mattered**, not less
+  gravity; and with it gone the chain folded at the joints, so a joint has a tightest
+  turn, and a strand follows one guide instead of being strung between three. And in
+  water a strand's speed is the water's alone. Taken from where the constraints left
+  it, as in air, the hair writhed at 16 cm/s in water that stood dead still -- which
+  looked like eddies until calming the eddies changed nothing. Now 0.4 against 5.
 - **Drawn after the composite, hair must bring its own air.** It takes the haze,
   the height fog and the mist from the composite's own functions
   (`post_constants.hlsli`, `haze.hlsli`), or a distant head stands out of the mist.

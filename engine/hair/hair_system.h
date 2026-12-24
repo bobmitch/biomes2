@@ -52,6 +52,7 @@ public:
         float density = 1.0f;            // strands: the player's option
         float self_shadow = 1.0f, ambient = 1.0f;
         float wind = 1.0f;
+        float water = 1.0f;              // how lively the water is round it: its slow eddies
         int   debug = 0;                 // 1 strands by colour, 2 coverage
         float wet = -1.0f;               // fixed wetness, for a still; < 0 the weather's
         bool  sim = true;                // off: the groom rides rigid
@@ -149,6 +150,7 @@ private:
         uint8_t* cb_cpu[kFrames] = {};
         int  cur = 0;                    // which pos is this frame's
         float origin[3] = {}, prev_origin[3] = {}, vel[3] = {}, acc[3] = {};
+        float carried[3] = {};       // the water its hair drags along with it, m/s
         float bones[16 * 12] = {}, prev_bones[16 * 12] = {};   // relative to their own origins
         int  strands = 0, prev_strands = 0;
         float wet = 0.0f, width = 0.0f, scale = 1.0f, radius = 0.25f;

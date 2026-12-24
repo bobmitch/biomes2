@@ -9535,6 +9535,8 @@ void register_tunables() {
           [&] { return R.hair().settings().ambient; }, [&](float v) { R.hair().settings().ambient = v; });
     range("hair_wind", "Hair", "Wind", 0.0f, 4.0f, 0.05f, "x",
           [&] { return R.hair().settings().wind; }, [&](float v) { R.hair().settings().wind = v; });
+    range("hair_water", "Hair", "Water's eddies", 0.0f, 4.0f, 0.05f, "x",
+          [&] { return R.hair().settings().water; }, [&](float v) { R.hair().settings().water = v; });
     range("hair_wet", "Hair", "Wetness (-1 the weather's)", -1.0f, 1.0f, 0.05f, "",
           [&] { return R.hair().settings().wet; }, [&](float v) { R.hair().settings().wet = v; });
     range("plant_scatter", "Plants", "Light through a bush", 0.0f, 3.0f, 0.05f, "x",

@@ -35,7 +35,7 @@ struct HairCb {
     float inv[12];
     float wind[4], accel[4], stiff[4], phys[4], water[4];
     float cap[16][4];
-    float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4];
+    float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4], flow[4];
 };
 static_assert(sizeof(HairCb) % 16 == 0 && sizeof(HairCb) <= 1024, "HairCb is a cbuffer of float4s");
 const UINT kCbBytes = 1024;
@@ -272,17 +272,17 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
     }
     {
         D3D12_ROOT_PARAMETER p[9] = {};
-        D3D12_DESCRIPTOR_RANGE r[5] = {};
-        const UINT reg[5] = {7, 8, 9, 16, 17};
-        for (int k = 0; k < 5; ++k) {
+        D3D12_DESCRIPTOR_RANGE r[6] = {};
+        const UINT reg[6] = {7, 8, 9, 16, 17, 14};
+        for (int k = 0; k < 6; ++k) {
             r[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             r[k].NumDescriptors = 1;
             r[k].BaseShaderRegister = reg[k];
-            r[k].OffsetInDescriptorsFromTableStart = air_srv[k];
+            r[k].OffsetInDescriptorsFromTableStart = k < 5 ? air_srv[k] : cloud_srv;
         }
         p[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;   // PostConstants
         p[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        p[8].DescriptorTable.NumDescriptorRanges = 5;
+        p[8].DescriptorTable.NumDescriptorRanges = 6;
         p[8].DescriptorTable.pDescriptorRanges = r;
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         p[0].Descriptor.RegisterSpace = 1;
@@ -561,6 +561,11 @@ void HairSystem::prepare(const Frame& f) {
         // ---- the air going past it
         const float gust = wind_gust_at(org[0], org[2], f.wind_dir[0], f.wind_dir[1], f.gust, f.drift[0], f.drift[1], f.time);
         const float air = f.wind_speed * gust * f.shelter * (b.room[0] < 1.0f ? b.room[0] * b.room[0] : 1.0f) * set_.wind * 0.75f;
+        // Under water: past the head goes the water it moves through -- less what the
+        // hair has set moving with it, which catches up over half a second and
+        // GOES ON when the head stops, so the hair drifts on past the face.
+        if (in->fresh) for (float& c : in->carried) c = 0.0f;
+        for (int k = 0; k < 3; ++k) in->carried[k] += (0.45f * in->vel[k] - in->carried[k]) * (1.0f - std::exp(-dt / 0.55f));
         const float wind[3] = {f.wind_dir[0] * air - in->vel[0], -in->vel[1], f.wind_dir[1] * air - in->vel[2]};
 
         // ---- the water, and how wet it has got
@@ -629,6 +634,7 @@ void HairSystem::prepare(const Frame& f) {
             cb.org_prev[k] = in->prev_origin[k] - f.cam[k];
             cb.origin[k] = org[k];
             cb.wind[k] = wind[k];
+            cb.flow[k] = in->carried[k] - in->vel[k];
             cb.accel[k] = -in->acc[k];
             cb.box[k] = m.lo[k];
             cb.sdf[k] = m.sdf.lo[k];
@@ -645,6 +651,7 @@ void HairSystem::prepare(const Frame& f) {
         // Never nought: a groom put on while the clock stands still is stepped once.
         cb.accel[3] = (std::max)(dt / float((std::max)(in->substeps, 1)), 1.0f / 480.0f);
         cb.wind[3] = 0.45f;
+        cb.flow[3] = set_.water;
         const float half = R * 1.12f + 0.01f;
         for (int k = 0; k < 3; ++k) cb.grid[k] = -half;
         cb.grid[3] = 2.0f * half / float(kGrid);

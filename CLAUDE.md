@@ -8450,6 +8450,8 @@ Universal Animation Library[Standard]`, 43 clips on the same joint names).
 
 `docs/adr-029-strand-hair.md` has the research and the reasoning. Frostbite's
 system as published, with Indiana Jones's rasteriser, on FXC and Shader Model 5.1.
+**`docs/hair-notes.md` is how to make a style** (what each number does, the order to
+work in). No editor for now; a preset library for the player comes later.
 
 - **A frame**: `prepare_hair` (renderer.cpp, before any shadow is drawn) moves
   ~1,000 GUIDES a head (`hair_sim.hlsl`), interpolates the drawn strands from the
@@ -8484,6 +8486,11 @@ system as published, with Indiana Jones's rasteriser, on FXC and Shader Model 5.
 - **Trying a style**: `--hair-style <id>` puts any groom on the player, in the window
   or in `--hair-test look --hair-only day`.
 - **Cost at 4K**, that style: 0.4-0.5 ms in play, 4.1 with a head filling the view.
+- **IN WATER it is carried** (`hair_under`, `h_flow`): the style lets go (it is hair
+  hanging, and no gravity setting undoes that), slow eddies and the swimmer's own way
+  move it, it spreads, and it stops clinging in strings, which is the AIR's doing.
+  With the eye under too, hair is drawn AFTER `cs_underwater` and lays its own water:
+  before it, a wisp lent its depth to the seabed showing through, a dry bright fringe.
 - **A root buffer has no bounds and `||` runs both sides**: `s >= n || seen[x]` read
   past the end and hung the GPU, only once a groom passed 1,048,576 drawn points
   (its dispatch then goes in rows, the last one mostly past the end).

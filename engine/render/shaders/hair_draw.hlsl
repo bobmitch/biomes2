@@ -19,12 +19,14 @@ Texture3D<float4> g_ap          : register(t8);
 Texture3D<float4> g_fog         : register(t9);
 Texture3D<float>  g_fog_open    : register(t16);
 Texture3D<float2> g_haze_shadow : register(t17);
+Texture2D<float>  g_cloud_shadow : register(t14);
 SamplerState g_linear : register(s0);
 SamplerState g_wrap_u : register(s2);
 #include "engine/render/atmosphere.h"
 #include "engine/render/lighting_units.h"
 #define HAZE_TERRAIN_SHADOW
 #include "engine/render/shaders/haze.hlsli"
+#include "engine/render/shaders/cloud_shadow.hlsli"
 
 StructuredBuffer<float4> d_pos   : register(t0, space1);
 StructuredBuffer<float4> d_prev  : register(t1, space1);
@@ -104,8 +106,20 @@ float linear_z(float z) { return near_plane * far_plane / (far_plane - z * (far_
 
 // post.hlsl's cs_composite, over a premultiplied colour; not the near clouds.
 float4 air_over(float4 c, float2 uv, float3 rel, float vz) {
-    if (water_ext.w > 0.5f) return c;     // the eye is under water: cs_underwater
     const float dist = length(rel);
+    if (water_ext.w > 0.5f) {
+        // The eye is under water, and this is drawn after cs_underwater: its own
+        // arithmetic, for the water between. Drawn before it, a wisp gave its
+        // depth to all that showed through it, and the seabed ten metres behind
+        // was seen through one metre of water: a dry, bright fringe.
+        const float3 d = rel / max(dist, 1e-3f), ext = water_ext.rgb;
+        const float cls = clouds_on > 0.5f ? cloud_shadow_at(g_cloud_shadow, g_linear, cloud_shadow, sun_dir, cam_pos) : 1.0f;
+        const float3 S = (water_sun.rgb * cls + water_sky.rgb) * exp(-ext * max(water_sun.w - cam_pos.y, 0.0f));
+        const float up = 1.0f - d.y;
+        const float3 glow = S * (up > 1e-4f ? (1.0f - exp(-ext * up * dist)) / up : ext * dist);
+        c.rgb = c.rgb * exp(-ext * (dist + clamp(water_sun.w - cam_pos.y - rel.y, 0.0f, 1e4f))) + glow * c.a;
+        return c;
+    }
     const float4 ap = aerial(uv, dist);
     float lit = lerp(cam_sky, 1.0f, saturate((dist - 64.0f) / 192.0f));
     if (fog_on > 0.5f) {
@@ -139,7 +153,9 @@ HairOut ps_hair(float4 at : SV_Position) {
 struct HairDepthOut { float2 motion : SV_Target0; float z : SV_Depth; };
 HairDepthOut ps_hair_depth(float4 at : SV_Position) {
     const HairPixel p = resolve(at);
-    if (p.c.a < 0.35f) discard;
+    // Under a surface still to be drawn, the water is laid by this depth: only
+    // where hair is most of what is seen.
+    if (p.c.a < (d_side > 0.5f && d_side < 1.5f ? 0.75f : 0.35f)) discard;
     HairDepthOut o;
     o.motion = p.motion;
     o.z = p.z;
