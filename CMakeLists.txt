@@ -334,7 +334,7 @@ if(BIOMES2_ENGINE)
   # worldgen bug; that separation ends here, which is what the milestone is.
   target_link_libraries(engine PRIVATE d3d12 dxgi d3dcompiler Jolt worldgen)
   if(MSVC)
-    target_compile_options(engine PRIVATE /W3 /D_CRT_SECURE_NO_WARNINGS)
+    target_compile_options(engine PRIVATE /W3 /bigobj /D_CRT_SECURE_NO_WARNINGS)
   endif()
 
   # DXC for Shader Model 6 (ADR-004 L0): the Windows SDK's dxcompiler.dll

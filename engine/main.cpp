@@ -2751,6 +2751,7 @@ void build_place() {
     }
     hud_say("Built " + lower_case(pd.name));
     sound("build_place", g_ghost.pos);
+    if (g_progress_ok) g_progress.piece_placed(pd.id, g_ghost.pos, 1);
     // The navmesh is NOT told yet: stamping a building into it is phase 3
     // (ADR-009 decision 8), along with the near field and the sky-access
     // flood. Until then a creature walks through a wall.
@@ -4099,7 +4100,7 @@ void update_prompt() {
     {
         uint32_t npc = 0;
         if (aim_npc(npc)) {
-            g_prompt = "[E] Talk to the " + lower_case(npc_name(npc));
+            g_prompt = "[E] Talk to " + npc_name(npc);
             return;
         }
     }
@@ -4451,9 +4452,20 @@ bool aim_npc(uint32_t& id) {
     return found;
 }
 
+// The name this character has LEARNED for a kind (player state `name.<kind>`,
+// which progression.lua sets when he gives it), or "".
+std::string npc_known_as(const std::string& kind) {
+    if (!g_surv_ok) return std::string();
+    const engine::progress::WorldState::Value* v = g_surv.player_state(g_renderer.world().field_id()).get("name." + kind);
+    return v ? v->str : std::string();
+}
+
 std::string npc_name(uint32_t id) {
     const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
-    return m ? g_creature_table.kinds[size_t(m->kind)].name : std::string();
+    if (!m) return std::string();
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m->kind)];
+    const std::string known = npc_known_as(K.id);
+    return known.empty() ? "the " + lower_case(K.name) : known;
 }
 
 // --- Aetos Dios's visits (ADR-022 phase 4, engine/guide/guide.h) -------------
@@ -6237,6 +6249,42 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
     return true;
 }
 
+// SOMEONE COMING TO LIVE SOMEWHERE (ADR-028, progression.lua's `arrive`):
+// put down beside a place -- the furnace -- the first moment the player could
+// not see him appear there. Session state; the script asks again.
+struct Arrival { std::string kind; float at[3]; };
+std::vector<Arrival> g_arrivals;
+
+void arrivals_frame() {
+    if (g_arrivals.empty() || !g_creatures_ok) return;
+    const float h = float(g_renderer.height());
+    const float aspect = h > 0.0f ? float(g_renderer.width()) / h : 1.0f;
+    for (size_t i = 0; i < g_arrivals.size(); ++i) {
+        const Arrival a = g_arrivals[i];
+        const int k = g_creature_table.find(a.kind);
+        if (k < 0) { g_arrivals.erase(g_arrivals.begin() + std::ptrdiff_t(i)); return; }
+        const float top[3] = {a.at[0], a.at[1] + 1.6f, a.at[2]};
+        for (int d = 0; d < 16; ++d) {
+            const float ang = float(d) * 0.39269908f, r = 2.4f;
+            const float feet[3] = {a.at[0] + r * std::cos(ang), a.at[1] + 0.05f, a.at[2] + r * std::sin(ang)};
+            const float head[3] = {feet[0], feet[1] + 1.7f, feet[2]};
+            const float g = g_renderer.ground_below(feet[0], feet[2], a.at[1] + 6.0f);
+            // On the place's own level: not in a bank, not off an edge, not
+            // through a wall, and not under the sea.
+            if (g > feet[1] + 0.3f || g < feet[1] - 0.8f || g < g_renderer.world().table().sea_level) continue;
+            const float chest[3] = {feet[0], feet[1] + 1.6f, feet[2]};
+            if (!minds_clear(top, chest)) continue;
+            const float dx = feet[0] - g_feet[0], dz = feet[2] - g_feet[2];
+            if (dx * dx + dz * dz < 4.0f || player_could_see(g_camera, aspect, feet, head)) continue;
+            const float face = std::atan2(a.at[0] - feet[0], a.at[2] - feet[2]);
+            const uint32_t id = g_creatures.spawn_at(k, feet, face, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            g_arrivals.erase(g_arrivals.begin() + std::ptrdiff_t(i));
+            if (id && g_progress_ok) g_progress.creature_arrived(a.kind, id, feet);
+            return;
+        }
+    }
+}
+
 // The nameplates' data (ADR-017 decision 3): every live creature within
 // 40 m whose head is in front of the camera and in clear view, its head's
 // place on screen as a fraction of the view. Which of them to SHOW is
@@ -6274,7 +6322,8 @@ std::vector<engine::ui::CreatureView> creature_views() {
         engine::ui::CreatureView v;
         v.id = m.id;
         v.kind = K.id;
-        v.name = K.name;
+        v.name = K.npc ? npc_known_as(K.id) : K.name;
+        if (v.name.empty()) v.name = K.name;
         v.stars = m.stars;
         v.npc = K.npc;
         v.health = m.health;
@@ -7499,6 +7548,7 @@ void creatures_frame(float dt, bool paused, float aspect) {
         if (g_mob_wander) g_loco.wander(dt, g_creatures.live(), now);
         g_loco.update(dt, g_creatures.live(), player);
     }
+    if (!paused) arrivals_frame();
     publish_creatures(dt, player);
 }
 
@@ -8413,6 +8463,7 @@ WorldLoad load_world(const std::string& dir) {
     mis = false;
     const bool ok5 = g_build_ok && g_structures.load((dir + "/structures.bin").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
+    g_arrivals.clear();   // whoever was on his way was on his way in the other state
     const bool ok6 = g_creatures_ok && g_creatures.load((dir + "/mobs.bin").c_str(), err);
     if (ok6) { g_mob_anim.clear(); g_loco.clear(); g_minds.clear(); g_combat.clear(); }
     mis = false;
@@ -8877,14 +8928,18 @@ bool world_streamed() {
 // with no body, so nobody falls through ground that has not arrived; the
 // camera is put back. A mode that then moves somewhere else waits there
 // itself. BIOMES_TEST_COLD=1 skips it: the A/B for "was it the loading".
-void load_world_for_test() {
+void load_world_for_test_at(float x, float z, float ground);
+void load_world_for_test() { load_world_for_test_at(g_spawn.x, g_spawn.z, g_spawn.ground); }
+
+// ... and round anywhere else a test goes to.
+void load_world_for_test_at(float x, float z, float ground) {
     if (std::getenv("BIOMES_TEST_COLD")) return;
     const engine::Camera was = g_camera;
     const bool vs = g_renderer.vsync();
     g_renderer.set_vsync(false);
-    g_camera.x = g_spawn.x;
-    g_camera.y = g_spawn.ground + 1.7f;
-    g_camera.z = g_spawn.z;
+    g_camera.x = x;
+    g_camera.y = ground + 1.7f;
+    g_camera.z = z;
     const double t0 = engine::startup_now_ms();
     int steady = 0, frames = 0;
     while (steady < kWorldSteady && engine::startup_now_ms() - t0 < 60000.0) {
@@ -8894,7 +8949,7 @@ void load_world_for_test() {
         engine::ViewConstants v = {};
         fill_view(g_camera, float(g_res_w), float(g_res_h), 0.0f, v);
         g_renderer.render(v);
-        if (g_nav_ok) g_nav.update(g_spawn.x, g_spawn.z, kNavRadius);
+        if (g_nav_ok) g_nav.update(x, z, kNavRadius);
         steady = world_streamed() && (!g_nav_ok || g_nav.settled()) ? steady + 1 : 0;
         ++frames;
     }
@@ -8902,7 +8957,7 @@ void load_world_for_test() {
     g_camera = was;
     g_renderer.set_vsync(vs);
     if (FILE* f = std::fopen("build/startup.txt", "a")) {
-        std::fprintf(f, "           test world loaded round the spawn: %d frames, %.1f s%s\n", frames,
+        std::fprintf(f, "           test world loaded round (%.0f, %.0f): %d frames, %.1f s%s\n", double(x), double(z), frames,
                      (engine::startup_now_ms() - t0) * 0.001, steady < kWorldSteady ? " -- GAVE UP WAITING" : "");
         std::fclose(f);
     }
@@ -11202,6 +11257,43 @@ engine::progress::Verbs progression_verbs() {
         if (!g_guide_ok) { why = "guide.json did not load: " + g_guide_table_err; return false; }
         return g_guide.visit(who, id, why);
     };
+    v.carries = [](int who, const std::string& item) {
+        const int i = who == 1 && g_surv_ok ? g_items.find(item) : -1;
+        return i >= 0 ? g_surv.inventory().count_of(i) : 0;
+    };
+    v.take = [](int who, const std::string& item, int count) {
+        const int i = who == 1 && g_surv_ok ? g_items.find(item) : -1;
+        if (i < 0 || count <= 0) return 0;
+        const int n = (std::min)(count, g_surv.inventory().count_of(i));
+        if (n > 0) g_surv.inventory().remove(i, n);
+        return n;
+    };
+    v.explored = [](int who, const float pos[3]) {
+        return who == 1 && g_explored.size() > 0 && g_explored.at(pos[0], pos[2]) > 0.05f;
+    };
+    v.remove_creature = [](uint32_t id) { return g_creatures_ok && g_creatures.remove(id); };
+    v.arrive = [](const std::string& kind, const float pos[3]) {
+        if (!g_creatures_ok || g_creature_table.find(kind) < 0) return false;
+        for (const Arrival& a : g_arrivals) if (a.kind == kind) return true;   // already on his way
+        g_arrivals.push_back({kind, {pos[0], pos[1], pos[2]}});
+        return true;
+    };
+    v.remove_pieces = [](const std::string& piece, const float pos[3], float r) {
+        std::vector<uint32_t> ids;
+        for (const engine::build::Placed& q : g_structures.pieces()) {
+            const float dx = q.pos[0] - pos[0], dy = q.pos[1] - pos[1], dz = q.pos[2] - pos[2];
+            if (q.world && g_pieces[q.type].id == piece && dx * dx + dy * dy + dz * dz <= r * r) ids.push_back(q.id);
+        }
+        for (uint32_t id : ids) g_structures.remove(id);
+        if (!ids.empty()) build_world_changed();
+        return int(ids.size());
+    };
+    v.find_pieces = [](const std::string& piece) {
+        std::vector<std::vector<float> > out;
+        for (const engine::build::Placed& q : g_structures.pieces())
+            if (!q.world && g_pieces[q.type].id == piece) out.push_back({q.pos[0], q.pos[1], q.pos[2]});
+        return out;
+    };
     v.prefab = [](const std::string& id, const float pos[3], float yaw_deg,
                   engine::progress::Verbs::PrefabBuilt& out, std::string& why) {
         return build_prefab(id, pos, yaw_deg, out, why);
@@ -11220,6 +11312,10 @@ void init_progression() {
     const engine::WorldGpu& wg = g_renderer.world();
     const worldgen::SiteTable& st = wg.table().sites;
     g_site_info.clear();
+    std::vector<int> comp;
+    int comp_n = 0;
+    worldgen::land_components(wg.world(), comp, comp_n);
+    const int home = worldgen::landmass_at(wg.world(), comp, g_spawn.x, g_spawn.z);
     for (const worldgen::SeedWorld::Site& s : wg.world().sites) {
         engine::progress::SiteInfo si;
         si.id = s.id;
@@ -11229,6 +11325,7 @@ void init_progression() {
         si.z = s.z;
         si.y = s.floor_y;
         si.radius = st.kinds[size_t(s.kind)].radius_m;
+        si.home = home >= 0 && worldgen::landmass_at(wg.world(), comp, s.x, s.z) == home;
         g_site_info.push_back(si);
     }
     g_site_err.clear();
@@ -21237,7 +21334,7 @@ int run_guide_test() {
     if (hermit && rebuke && copper && again_c) {
         // D1. No pick ever held: the rebuke, and nothing else.
         update_prompt();
-        check(g_prompt == "[E] Talk to the hermit", "facing him, the prompt says so: " + g_prompt);
+        check(g_prompt == "[E] Talk to the stranger", "facing him, the prompt says so: " + g_prompt);
         const size_t s0 = spoken();
         pick_up();
         check(talk_open() && g_talk.id == "hermit_rebuke" && g_talk.creature == hermit,
@@ -21359,7 +21456,7 @@ int run_guide_test() {
         float amin = 0.0f, amax = 0.0f;
         for (const worldgen::SiteKind& sk : st.kinds)
             if (sk.name == "hermit_hut") { amin = sk.anchor_min_m; amax = sk.anchor_max_m; }
-        check(nhut == 1 && hd >= amin && hd <= amax && biome == "forest",
+        check(nhut == 1 && hd >= amin && hd <= amax && biome == "meadows",
               num("one hut in the world, %.0f m from the spawn (%.0f-%.0f), in ", hd, amin, amax) + biome);
         if (hut) {
             std::fprintf(f, "  the hut's site %u at (%.1f, %.1f, %.1f)\n", hut->id, hut->x, hut->y, hut->z);
@@ -21483,7 +21580,7 @@ int run_guide_test() {
                 }
                 g_camera.yaw = best_yaw;
                 update_prompt();
-                check(g_prompt == "[E] Talk to the hermit", "beside him at his hut the prompt says so: " + g_prompt);
+                check(g_prompt == "[E] Talk to the stranger", "beside him at his hut the prompt says so: " + g_prompt);
             }
             // Stills: the hut from in front of its door, by day and at dusk,
             // with the player's own body out of the picture.
@@ -21636,7 +21733,7 @@ int run_guide_test() {
     // --- G. the visits (phase 4): through guide_frame, E and the script -------
     std::fprintf(f, "\nG. Aetos Dios's visits, on simulated time (1/30 s a step)\n");
     {
-        check(g_guide_ok && g_guide_table.size() == 4, "guide.json loads: 4 visits " + g_guide_table_err);
+        check(g_guide_ok && g_guide_table.size() == 5, "guide.json loads: 5 visits " + g_guide_table_err);
         {
             const std::string gp = root + "/guide_fixture.json";
             std::string why;
@@ -21972,6 +22069,328 @@ int run_guide_test() {
     g_paused = was_pause;
     g_walk = was_walk;
     std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
+// --smith-test (docs/adr-028-smith-quest.md): the smith's quest end to end on
+// the shipping data and script -- the metal locked, the stranger's memory, the
+// camp chosen and put up, the warden, the cage, and Hephaestus at the furnace.
+// build/smith_test.txt, exit code = failures; stills build/smith_*.bmp.
+int run_smith_test() {
+    std::remove("build/smith_test.txt");
+    FILE* f = std::fopen("build/smith_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto num = [](const char* fmt, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
+        return std::string(buf);
+    };
+    const uint32_t fid = g_renderer.world().field_id();
+    init_progression();
+    const bool up = g_surv_ok && g_creatures_ok && g_sites_ok && g_progress_ok && g_dialogue_ok && g_prefabs_ok && g_guide_ok;
+    check(up, "the tables and the script are up " + g_site_err + g_progress_err + g_dialogue_err + g_prefabs_err + g_guide_table_err);
+    const int horn = g_items.find("horn_pick"), ore = g_items.find("copper_ore"), stone = g_items.find("stone"),
+              tongs = g_items.find("hephaestus_tongs"), key = g_items.find("cage_key"), wood = g_items.find("wood");
+    const int r_furnace = g_recipes.find("furnace"), r_smelt = g_recipes.find("smelt_copper"), r_block = g_recipes.find("stone_block_2x2x2");
+    if (!up || horn < 0 || ore < 0 || stone < 0 || tongs < 0 || key < 0 || r_furnace < 0 || r_smelt < 0 || r_block < 0) {
+        check(false, "the quest's items and recipes exist");
+        std::fclose(f);
+        return fails;
+    }
+    auto ws = [&](const std::string& k) { return g_world_state.get(k); };
+    auto ws_id = [&](const std::string& k) { const auto* v = g_world_state.get(k); return v ? uint32_t(v->num) : 0u; };
+    auto ps = [&](const std::string& k) { return g_surv.player_state(fid).get(k) != nullptr; };
+    auto count_of = [&](const char* piece, bool world) {
+        int n = 0;
+        for (const engine::build::Placed& q : g_structures.pieces()) n += q.world == world && g_pieces[q.type].id == piece ? 1 : 0;
+        return n;
+    };
+    auto hear_out = [&]() { for (int k = 0; talk_open() && k < 60; ++k) pick_up(); };
+    // Turn on the spot to face (x, z), level.
+    auto face = [&](float x, float z) {
+        float best = -2.0f, yaw = 0.0f;
+        const float dx = x - g_feet[0], dz = z - g_feet[2], l = (std::max)(1e-3f, std::hypot(dx, dz));
+        for (int d = 0; d < 360; ++d) {
+            g_camera.yaw = float(d) * 0.017453293f;
+            float fw[3], rt[3], upv[3];
+            g_camera.basis(fw, rt, upv);
+            const float dot = (fw[0] * dx + fw[2] * dz) / l;
+            if (dot > best) { best = dot; yaw = g_camera.yaw; }
+        }
+        g_camera.yaw = yaw;
+        g_camera.pitch = 0.0f;
+    };
+    // Beside a creature on the side of (ox, oz), looking at him.
+    auto beside = [&](uint32_t id, float ox, float oz, float off) {
+        const engine::mobs::Mob* m = g_creatures.find_live(id);
+        if (!m) return false;
+        const float dx = ox - m->pos[0], dz = oz - m->pos[2], l = (std::max)(1e-3f, std::hypot(dx, dz));
+        const float x = m->pos[0], z = m->pos[2], y = m->pos[1];
+        stand_at(x + dx / l * off, z + dz / l * off);
+        g_feet[1] = y;
+        face(x, z);
+        return true;
+    };
+    g_captured = true;
+    g_paused = false;
+    g_world_state.clear();
+    g_creatures.clear();
+
+    std::fprintf(f, "A. copper is only rock\n");
+    g_surv.new_game(14.0f);
+    g_surv.give(stone, 1);
+    g_surv.give(wood, 1);
+    g_surv.give(horn, 1);
+    check(!ps("guide.pending.copper"), "no eagle about copper before any is held");
+    g_surv.give(ore, 2);
+    check(!g_surv.known(r_furnace) && !g_surv.known(r_smelt), "ore, stone and wood held, and still no furnace and no smelting");
+    check(ps("guide.pending.copper") && g_guide.queued("copper"), "the first ore brings the eagle: take it to the stranger");
+    check(!g_surv.known(r_block), "the stone blocks are locked");
+    g_surv.set_free_materials(true);
+    check(g_surv.known(r_block), "and there with free materials");
+    g_surv.set_free_materials(false);
+
+    std::fprintf(f, "\nB. the stranger remembers\n");
+    stand_at(g_spawn.x, g_spawn.z);
+    float at[3] = {g_feet[0] + 2.0f, 0.0f, g_feet[2]};
+    at[1] = g_renderer.ground_below(at[0], at[2], g_feet[1] + 5.0f);
+    const uint32_t him = g_creatures.spawn_at(g_creature_table.find("hermit"), at, 0.0f, g_surv.game_seconds());
+    face(at[0], at[2]);
+    pick_up();
+    check(talk_open() && g_talk.id == "hermit_copper", "he tells where the copper is first, though they carry some (" + g_talk.id + ")");
+    hear_out();
+    g_surv.inventory().remove(ore, 2);
+    pick_up();
+    check(talk_open() && g_talk.id == "hermit_show", "ore once held and none in the bag: he asks to hold it (" + g_talk.id + ")");
+    hear_out();
+    g_surv.give(ore, 1);
+    // The camp nearest the start counts as walked already: another is chosen.
+    std::vector<const engine::progress::SiteInfo*> camps;
+    for (const engine::progress::SiteInfo& si : g_site_info) if (si.kind_name == "smith_camp") camps.push_back(&si);
+    check(camps.size() == 3, num("three camp sites in the world (%.0f)", double(camps.size())));
+    int homes = 0;
+    for (const auto* c : camps) {
+        homes += c->home ? 1 : 0;
+        std::fprintf(f, "      camp %u at (%.0f, %.1f, %.0f), %.0f m from the spawn%s\n", c->id, c->x, c->y, c->z,
+                     std::hypot(c->x - g_spawn.x, c->z - g_spawn.z), c->home ? ", on its island" : "");
+    }
+    ensure_explored();
+    g_explored.clear();
+    if (!camps.empty()) g_explored.reveal(camps[0]->x, camps[0]->z, 100.0f, 20.0f);
+    pick_up();
+    check(talk_open() && g_talk.id == "hermit_memory", "with a piece in hand he remembers (" + g_talk.id + ")");
+    const size_t pieces0 = g_structures.pieces().size();
+    pick_up();
+    check(!ws("smith.camp"), "half way through, nothing has been chosen");
+    hear_out();
+    const engine::progress::SiteInfo* camp = nullptr;
+    for (const auto* c : camps) if (c->id == ws_id("smith.camp")) camp = c;
+    check(camp != nullptr, "heard to the end, one camp is his");
+    if (!camp) { std::fclose(f); return fails; }
+    check(homes < 2 || (camp != camps[0] && camp->home), "it is one they have not explored, on the start's own island");
+    bool marked = false;
+    for (const engine::player::Survival::MapMark& m : g_surv.marks(fid)) marked = marked || (m.site == camp->id && m.kind == "forge");
+    check(marked, "and it is on their map");
+    check(g_surv.inventory().count_of(ore) == 1, "he gives the ore back");
+    update_prompt();
+    check(g_prompt == "[E] Talk to Dionysus", "he has a name now: " + g_prompt);
+    pick_up();
+    check(talk_open() && g_talk.id == "hermit_after", "asked again he sends them on (" + g_talk.id + ")");
+    hear_out();
+
+    std::fprintf(f, "\nC. the fort\n");
+    const engine::build::Prefab* pf = g_prefabs.find("smith_camp");
+    const size_t put = g_structures.pieces().size() - pieces0;
+    check(pf && put == pf->pieces.size(), num("it is up already, %.0f of %.0f pieces", double(put), pf ? double(pf->pieces.size()) : 0.0));
+    load_world_for_test_at(camp->x, camp->z, camp->y);
+    const float yr = float(camp->id % 4u) * 1.5707963f;
+    auto in_camp = [&](float x, float z, float& wx, float& wz) {
+        wx = camp->x + x * std::cos(yr) + z * std::sin(yr);
+        wz = camp->z - x * std::sin(yr) + z * std::cos(yr);
+    };
+    float yard[2], gate[2], out[2];
+    in_camp(0.0f, -1.0f, yard[0], yard[1]);
+    in_camp(0.0f, -16.0f, gate[0], gate[1]);
+    in_camp(18.0f, 0.0f, out[0], out[1]);
+    // Every block of the wall reaches the ground outside it.
+    float gap = -1e9f, bury = -1e9f;
+    for (const engine::build::Placed& q : g_structures.pieces()) {
+        if (!q.world || g_pieces[q.type].id != "stone_block_2x2x2" || q.pos[1] > camp->y + 1.0f) continue;
+        const float g = g_renderer.ground_below(q.pos[0], q.pos[2], camp->y + 30.0f);
+        gap = (std::max)(gap, q.pos[1] - g);
+        bury = (std::max)(bury, g - q.pos[1]);
+    }
+    check(gap <= 0.0f && bury < 0.8f, num("no daylight under the walls (%.2f m), none buried past %.2f m", gap, bury));
+    const float here[3] = {camp->x, camp->y, camp->z};
+    g_structures.update(here);   // the pieces' colliders, as a window frame makes them
+    const float wy = camp->y + 1.6f;
+    const float a0[3] = {gate[0], wy, gate[1]}, b0[3] = {yard[0], wy, yard[1]}, c0[3] = {out[0], wy, out[1]};
+    check(minds_clear(a0, b0), "the gate is open from outside to the yard");
+    check(!minds_clear(c0, b0), "and the wall is solid beside it");
+    const uint32_t smith = ws_id("smith.id"), warden = ws_id("smith.warden");
+    const float eye0[3] = {gate[0], camp->y, gate[1]};
+    g_walk = true;
+    stand_at(gate[0], gate[1]);
+    g_creatures.update(g_surv.game_seconds(), eye0, creature_env(g_camera, 1.7f));
+    int guards = 0;
+    for (const engine::mobs::Mob& m : g_creatures.live())
+        if (g_creature_table.kinds[size_t(m.kind)].id == "mimic" && std::hypot(m.pos[0] - camp->x, m.pos[2] - camp->z) < 14.0f) ++guards;
+    check(g_creatures.find_live(smith) && g_creatures.find_live(warden) && guards == 3,
+          num("inside: the smith, the warden and %.0f mimics", guards));
+    // Who can reach him, by the navmesh: nobody through the bars.
+    auto reach = [&](float& miss) {
+        std::vector<float> corners;
+        bool complete = false;
+        const engine::mobs::Mob* m = g_creatures.find_live(smith);
+        const float from[3] = {gate[0], g_renderer.ground_below(gate[0], gate[1], camp->y + 20.0f), gate[1]};
+        const float to[3] = {m ? m->pos[0] : 0.0f, m ? m->pos[1] : 0.0f, m ? m->pos[2] : 0.0f};
+        if (!m || !g_nav.path(from, to, engine::nav::kFlagWalk, corners, nullptr, &complete) || corners.size() < 3) { miss = 1e9f; return false; }
+        miss = std::hypot(corners[corners.size() - 3] - to[0], corners[corners.size() - 1] - to[2]);
+        return miss < 0.9f;
+    };
+    float miss = 0.0f;
+    const bool r0 = g_nav_ok && reach(miss);
+    check(g_nav_ok && !r0 && miss < 6.0f, num("on foot from the gate one gets to the cage (%.1f m off him) and not into it", miss));
+
+    // Stills, with the guards held where they stand.
+    auto shot = [&](const char* path, float ex, float ey, float ez, float lx, float ly, float lz, float hour) {
+        in_camp(ex, ez, g_camera.x, g_camera.z);
+        float tx, tz;
+        in_camp(lx, lz, tx, tz);
+        g_camera.y = camp->y + ey;
+        const float dx = tx - g_camera.x, dz = tz - g_camera.z, dy = camp->y + ly - g_camera.y;
+        g_camera.yaw = std::atan2(dx, dz);
+        g_camera.pitch = std::atan2(dy, std::hypot(dx, dz));
+        g_walk = false;
+        g_renderer.set_time_of_day(hour);
+        build_lights_frame();
+        const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
+        for (int k = 0; k < 20; ++k) publish_creatures(1.0f / 30.0f, from);
+        engine::ViewConstants v = {};
+        fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+        std::string e;
+        const bool ok = g_renderer.capture(v, path, e);
+        std::fprintf(f, "  %s: %s --cam %.2f %.2f %.2f %.4f %.4f %s\n", path, ok ? "written" : "NOT written", g_camera.x,
+                     g_camera.y, g_camera.z, g_camera.yaw, g_camera.pitch, e.c_str());
+        g_walk = true;
+    };
+    shot("build/smith_gate.bmp", 5.0f, 1.8f, -25.0f, 0.0f, 3.0f, -8.0f, 10.5f);
+    shot("build/smith_above.bmp", 17.0f, 17.0f, -22.0f, 0.0f, 0.0f, 0.0f, 10.5f);
+    shot("build/smith_wall.bmp", -9.0f, 1.7f, -17.5f, -10.0f, 2.6f, -11.0f, 10.5f);
+    shot("build/smith_yard.bmp", 2.5f, 1.8f, -9.0f, -2.5f, 1.6f, 6.0f, 10.5f);
+    shot("build/smith_cage.bmp", -4.6f, 1.6f, 1.6f, -6.0f, 1.1f, 6.0f, 10.5f);
+    shot("build/smith_dusk.bmp", 2.5f, 1.8f, -9.0f, -2.5f, 1.6f, 6.0f, 20.6f);
+
+    std::fprintf(f, "\nD. the cage and the warden\n");
+    float door[2];
+    in_camp(-6.0f, 2.0f, door[0], door[1]);
+    beside(smith, door[0], door[1], 2.2f);
+    update_prompt();
+    check(g_prompt == "[E] Talk to the captive smith", "through the bars: " + g_prompt);
+    pick_up();
+    check(talk_open() && g_talk.id == "smith_caged", "without the key he can only say who has it (" + g_talk.id + ")");
+    hear_out();
+    check(count_of("cage_door_bar", true) == 3 && !ws("smith.free"), "and the cage stays shut");
+    int swings = 0;
+    engine::player::ToolStats t;
+    t.damage = 60.0f;
+    t.reach_m = 9.0f;
+    for (int k = 0; k < 400 && g_creatures.find_live(warden); ++k) {
+        const engine::mobs::Mob* m = g_creatures.find_live(warden);
+        const float ang = float(k) * 0.3926991f;
+        stand_at(m->pos[0] + 3.0f * std::cos(ang), m->pos[2] + 3.0f * std::sin(ang));
+        const float eye[3] = {m->pos[0] + 3.0f * std::cos(ang), m->pos[1] + 1.6f, m->pos[2] + 3.0f * std::sin(ang)};
+        const float d[3] = {-std::cos(ang), 0.0f, -std::sin(ang)};
+        swings += swing_at_creature(eye, d, t) ? 1 : 0;
+    }
+    check(!g_creatures.find_live(warden) && ws("smith.warden_dead") && g_surv.held("cage_key"),
+          num("the warden falls to %.0f blows of 60, and the key is theirs", swings));
+    beside(smith, door[0], door[1], 2.2f);
+    pick_up();
+    check(talk_open() && g_talk.id == "smith_freed", "with the key he is let out (" + g_talk.id + ")");
+    hear_out();
+    build_world_changed();
+    check(count_of("cage_door_bar", true) == 0 && count_of("cage_bar", true) == 9 && ws("smith.free"), "the door is gone and the rest of the cage stands");
+    check(g_surv.held("hephaestus_tongs") && g_surv.has_capability("forge") && g_surv.inventory().count_of(key) == 0,
+          "his tongs are held, they know the forge, and the key is spent");
+    check(g_surv.known(r_furnace) && g_surv.known(r_smelt), "the furnace and smelting are known at last");
+    check(!g_surv.known(r_block), "the masonry is still locked");
+    load_world_for_test_at(camp->x, camp->z, camp->y);
+    check(g_nav_ok && reach(miss), num("and the way in to him is open (%.2f m)", miss));
+    beside(smith, door[0], door[1], 2.2f);
+    update_prompt();
+    check(g_prompt == "[E] Talk to Hephaestus", "he has a name: " + g_prompt);
+    pick_up();
+    check(talk_open() && g_talk.id == "smith_waiting", "until there is a furnace he waits (" + g_talk.id + ")");
+    hear_out();
+    shot("build/smith_open.bmp", -4.6f, 1.6f, 1.6f, -6.0f, 1.1f, 6.0f, 10.5f);
+
+    std::fprintf(f, "\nE. the furnace\n");
+    load_world_for_test();
+    stand_at(g_spawn.x, g_spawn.z);
+    const float q0[4] = {0, 0, 0, 1};
+    const float fp[3] = {g_feet[0] + 5.0f, g_renderer.ground_below(g_feet[0] + 5.0f, g_feet[2], g_feet[1] + 10.0f), g_feet[2]};
+    const uint32_t furnace = g_structures.place(g_pieces.find("furnace"), fp, q0, g_surv.game_seconds());
+    build_world_changed();
+    g_progress.piece_placed("furnace", fp, 1);
+    check(furnace && g_arrivals.size() == 1, "built, he is on his way");
+    // Looking straight at it from 5 m: he may only appear out of view.
+    face(fp[0], fp[2]);
+    g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
+    arrivals_frame();
+    if (g_arrivals.empty()) {
+        const engine::mobs::Mob* m = g_creatures.find_live(ws_id("smith.id"));
+        const float hd[3] = {m ? m->pos[0] : 0, m ? m->pos[1] + 1.7f : 0, m ? m->pos[2] : 0};
+        check(m && !player_could_see(g_camera, 16.0f / 9.0f, m->pos, hd), "he came while they looked at the furnace, where they could not see him");
+    } else {
+        check(true, "while they look at it he does not appear");
+        face(2.0f * g_feet[0] - fp[0], fp[2]);
+        arrivals_frame();
+    }
+    const uint32_t now_id = ws_id("smith.id");
+    const engine::mobs::Mob* hm = g_creatures.find_live(now_id);
+    check(g_arrivals.empty() && ws("smith.home") && hm && std::hypot(hm->pos[0] - fp[0], hm->pos[2] - fp[2]) < 3.0f,
+          "they turn away, and he is beside it");
+    check(now_id != smith && !g_creatures.remove(smith), "there is one of him: the one at the camp is gone");
+    if (hm) {
+        beside(now_id, g_spawn.x, g_spawn.z, 2.0f);
+        pick_up();
+        check(talk_open() && g_talk.id == "smith_home", "and he says so (" + g_talk.id + ")");
+        hear_out();
+    }
+
+    std::fprintf(f, "\nF. through a save, and a second character\n");
+    {
+        std::string e;
+        bool mis = false;
+        const std::string p = "build/smith_test_state.txt", m = "build/smith_test_mobs.bin";
+        const bool sv = g_world_state.save(p.c_str(), fid, e) && g_creatures.save(m.c_str(), e);
+        g_world_state.clear();
+        g_creatures.clear();
+        const bool ld = g_world_state.load(p.c_str(), fid, e, mis) && g_creatures.load(m.c_str(), e);
+        const float me[3] = {g_feet[0], g_feet[1], g_feet[2]};
+        g_creatures.update(g_surv.game_seconds(), me, creature_env(g_camera, 1.7f));
+        check(sv && ld && ws("smith.free") && g_creatures.find_live(ws_id("smith.id")), "saved and loaded, he is still at the furnace " + e);
+        g_surv.new_character();
+        check(!g_surv.has_capability("forge"), "a new character knows nothing of the forge");
+        beside(ws_id("smith.id"), g_spawn.x, g_spawn.z, 2.0f);
+        pick_up();
+        check(talk_open() && g_talk.id == "smith_teach", "he teaches them too (" + g_talk.id + ")");
+        hear_out();
+        check(g_surv.has_capability("forge"), "and now they know it");
+        g_progress.session_start(1);
+        check(g_arrivals.empty(), "a new session sends nobody else");
+    }
+    check(g_progress.errors() == 0, "no error in the script " + g_progress.last_error());
+    g_creatures.remove(him);
+    std::fprintf(f, "\n%d failures\n", fails);
     std::fclose(f);
     return fails;
 }
@@ -24470,7 +24889,10 @@ int run_survival_test(HWND hwnd) {
             g_surv.give(cu, 1);
             g_surv.give(g_items.find("stone"), 1);
             const int fr = g_recipes.find("furnace"), sm = g_recipes.find("smelt_copper");
-            check(fr >= 0 && g_surv.known(fr) && g_recipes[fr].builds(), "holding copper ore teaches the furnace");
+            check(fr >= 0 && !g_surv.known(fr) && sm >= 0 && !g_surv.known(sm),
+                  "copper ore alone teaches neither the furnace nor smelting (ADR-028)");
+            g_surv.give(g_items.find("hephaestus_tongs"), 1);
+            check(fr >= 0 && g_surv.known(fr) && g_recipes[fr].builds(), "with Hephaestus' tongs it teaches the furnace");
             check(sm >= 0 && g_surv.known(sm) && g_recipes[sm].station == "furnace",
                   "and copper, smelted AT a furnace");
             // Save, clear, load: still gone. Another world's is refused.
@@ -25569,13 +25991,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool boss_mode = hl.find("--boss-test") != std::string::npos;
     // --guide-test (ADR-022 phase 1): dialogue, player state, the hermit.
     const bool guide_mode = hl.find("--guide-test") != std::string::npos;
+    // --smith-test (ADR-028): Hephaestus, from the first ore to the furnace.
+    const bool smith_mode = hl.find("--smith-test") != std::string::npos;
     // --map-reveal: the whole map shown, as map.json's reveal_all does.
     g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
     const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
     // --session-test: the main menu's session, saves and the death.
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
-    const bool headless = session_mode || session_carry || boss_mode || guide_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
+    const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
                           combat_mode || wildlife_mode || throw_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
@@ -30404,7 +30828,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
         nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || smoke_mode ||
-        progress_mode || boss_mode || guide_mode || session_mode || fell_mode)
+        progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
     // The three holes both runs use. Fixed so the two processes agree
@@ -32859,8 +33283,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         return r;
     }
 
-    if (guide_mode) {
-        const int r = run_guide_test();
+    if (guide_mode || smith_mode) {
+        const int r = guide_mode ? run_guide_test() : run_smith_test();
         g_progress.shutdown();
         g_minds.shutdown();
         g_loco.clear();

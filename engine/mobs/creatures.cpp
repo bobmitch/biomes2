@@ -154,6 +154,17 @@ bool Creatures::kill(uint32_t id) {
     return false;
 }
 
+bool Creatures::remove(uint32_t id) {
+    for (size_t i = 0; i < live_.size(); ++i)
+        if (live_[i].id == id) { live_.erase(live_.begin() + std::ptrdiff_t(i)); return true; }
+    for (auto& z : zones_) {
+        std::vector<Mob>& f = z.second.frozen;
+        for (size_t i = 0; i < f.size(); ++i)
+            if (f[i].id == id) { f.erase(f.begin() + std::ptrdiff_t(i)); return true; }
+    }
+    return false;
+}
+
 Mob* Creatures::find_live(uint32_t id) {
     for (Mob& m : live_)
         if (m.id == id) return &m;

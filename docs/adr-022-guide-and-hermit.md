@@ -1,5 +1,8 @@
 # ADR-022: Aetos Dios, the guide, and the hermit who knows where the copper is
 
+Status: extended by ADR-028 (2026-12-23): the hermit is Dionysus, and his hut
+stands in the meadow at the forest's edge, not in it.
+
 Status: **built**, 2026-12-19 -- all four phases the same day, NOT YET
 PLAYED (`--guide-test`; see each "Phase N as built" at the end). Written with Mitch in a design session
 (questions asked and answered; no code changed). Meant to be built a phase

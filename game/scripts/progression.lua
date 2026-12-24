@@ -33,7 +33,7 @@ end
 
 -- What a visit puts on the map when it is heard: a site kind, marked at the
 -- nearest of its kind to the player.
-local GUIDE_MARKS = {hermit = "hermit_hut", rested = "satyr_shrine"}
+local GUIDE_MARKS = {hermit = "hermit_hut", copper = "hermit_hut", rested = "satyr_shrine"}
 
 -- THE SHRINE IS EARNED BY A NIGHT'S SLEEP. The first visit only says to
 -- build, keep warm and rest; where the satyrs leave their offerings is told
@@ -53,6 +53,127 @@ end
 function P.on_slept(player)
   player_state.set(player, "slept", true)
   ask_rested(player)
+end
+
+-- THE SMITH'S QUEST (docs/adr-028-smith-quest.md). Copper is only rock until
+-- Hephaestus is out of his cage: his tongs grant the `forge` capability the
+-- furnace and everything of metal need (recipes.json `needs`). What each
+-- PLAYER has heard is player state; the camp, the warden, the cage and where
+-- the smith lives now are the WORLD's:
+--   smith.camp         the site that is his (0 of 3 until it is chosen)
+--   smith.id           his creature, wherever he stands
+--   smith.warden       the warden's; smith.warden_dead once he is
+--   smith.free         out of the cage;  smith.home  beside a furnace
+local SMITH_GUARDS = {guard1 = "mimic", guard2 = "mimic", guard3 = "mimic"}
+
+-- A creature or site id out of world state, an integer again.
+local function id_of(key) return math.tointeger(world_state.get(key) or nil) end
+
+-- The first ore: the eagle sends them back to the stranger with it, unless he
+-- has already remembered.
+local function ask_copper(player)
+  local row = dialogue.npc("hermit") or {}
+  if row.ore and held(player, row.ore) and not player_state.get(player, "smith.told") then
+    ask_guide(player, "copper")
+  end
+end
+
+-- WHICH CAMP. One a world, chosen when someone is first told: best on the
+-- start's own landmass and unexplored, then on it at all (a camp across water
+-- is a worse surprise than one in a wood already walked), then unexplored,
+-- then any. sites.list gives them nearest the start first, so among equals
+-- the nearest wins.
+local function smith_camp(player)
+  local id = id_of("smith.camp")
+  if id then return sites.get(id) end
+  local best, rank = nil, 9
+  for _, s in ipairs(sites.list("smith_camp")) do
+    local seen = map.explored(s, player)
+    local r = s.home and (seen and 2 or 1) or (seen and 4 or 3)
+    if r < rank then best, rank = s, r end
+  end
+  if not best then return nil end
+  local m = sites.meaning(best.kind) or {}
+  local made, why = build.prefab(m.camp_prefab, best, (best.id % 4) * 90)
+  if not made then
+    log("could not put up the smith's camp at site " .. best.id .. ": " .. tostring(why))
+    return nil
+  end
+  world_state.set("smith.camp", best.id)
+  world_state.set("smith.id", spawn_creature("hephaestus", made.marks.hephaestus))
+  world_state.set("smith.warden", spawn_creature("cyclops_warden", made.marks.cyclops_warden))
+  for mark, kind in pairs(SMITH_GUARDS) do
+    if made.marks[mark] then spawn_creature(kind, made.marks[mark]) end
+  end
+  log(string.format("the smith's camp is site %d (rank %d), %d pieces", best.id, rank, made.placed))
+  return best
+end
+
+-- The stranger has remembered: the camp on this player's map, and his name.
+local function smith_told(player, row)
+  player_state.set(player, "smith.told", true)
+  if row.name then player_state.set(player, "name.hermit", row.name) end
+  -- An eagle still on his way with the same errand is not needed any more.
+  player_state.set(player, "guide.done.copper", true)
+  player_state.set(player, "guide.pending.copper", nil)
+  local s = smith_camp(player)
+  if not s then
+    journal(player, "He could not say where the camp is.")
+    return
+  end
+  local m = sites.meaning(s.kind) or {}
+  map.mark(s, s.name, {player = player, kind = m.map_icon_told or "mark", site = s.id})
+end
+
+-- Once free he goes to live beside a furnace the player built: the one just
+-- put up, or any that stands. The engine brings him when nobody is looking.
+local function smith_settle(at)
+  if not world_state.get("smith.free") or world_state.get("smith.home") then return end
+  at = at or build.find("furnace")[1]
+  if at then arrive("hephaestus", at) end
+end
+
+local function smith_talk(player, row)
+  if not world_state.get("smith.free") then
+    if held(player, row.key) or world_state.get("smith.warden_dead") then return row.freed end
+    return row.caged
+  end
+  if not held(player, row.gift) then return row.teach end
+  return world_state.get("smith.home") and row.home or row.waiting
+end
+
+local function smith_heard(convo, player, ev, row)
+  if row.name and convo ~= row.caged then player_state.set(player, "name.hephaestus", row.name) end
+  if convo == row.freed then
+    if not world_state.get("smith.free") then
+      build.remove("cage_door_bar", ev, 5)
+      world_state.set("smith.free", true)
+      take(player, row.key, 1)
+      for _, p in ipairs(players_within(ev, 20)) do
+        if not held(p, row.gift) then give(p, row.gift, 1) end
+        journal(p, "Hephaestus is free. He will find you by the smoke of your furnace.")
+      end
+    end
+    if not held(player, row.gift) then give(player, row.gift, 1) end
+    smith_settle()
+  elseif convo == row.teach and not held(player, row.gift) then
+    give(player, row.gift, 1)
+  end
+end
+
+function P.on_piece_placed(piece, pos, player)
+  if piece == "furnace" then smith_settle(pos) end
+end
+
+function P.on_creature_arrived(kind, id, pos)
+  if kind ~= "hephaestus" then return end
+  local old = id_of("smith.id")
+  if old and old ~= id then remove_creature(old) end
+  world_state.set("smith.id", id)
+  world_state.set("smith.home", true)
+  for _, p in ipairs(players_within(pos, 60)) do
+    journal(p, "Hephaestus has come to your furnace.")
+  end
 end
 
 -- One word per key, so a key is `prefix.part.part`.
@@ -97,6 +218,17 @@ function P.on_creature_killed(kind, pos, ev)
   -- Every kill of every kind, so "has the Satyr Lord died in this world"
   -- is world_state.get("killed.satyr_lord").
   bump("killed." .. kind)
+  -- The smith's warden: his key to everyone near, and the cage remembers he
+  -- is dead, so a key lost or never taken up cannot strand the smith.
+  if ev.id == id_of("smith.warden") then
+    world_state.set("smith.warden_dead", true)
+    local row = dialogue.npc("hephaestus") or {}
+    for _, p in ipairs(players_within(pos, 40)) do
+      if row.key and not held(p, row.key) then give(p, row.key, 1) end
+      journal(p, "The warden is dead. There is a key on his belt.")
+    end
+    return
+  end
   -- World state keeps NUMBERS as floats, and "x" .. 2550136832.0 is not
   -- "x" .. 2550136832: back to an integer before it is a key again.
   local site_id = math.tointeger(world_state.get("summoned." .. ev.id) or nil)
@@ -200,6 +332,7 @@ function P.on_item_received(item, count, player)
   for _, it in ipairs(hermit and hermit.earned_by or {}) do
     if it == item then ask_guide(player, "hermit") break end
   end
+  if hermit and item == hermit.ore then ask_copper(player) end
   local clue = items.clue(item)
   if not clue then return end
   -- Each one is a clue: two scraps picked up together reveal two places,
@@ -244,10 +377,19 @@ function P.on_npc_talk(kind, id, player, ev)
     return
   end
   local convo
-  if not earned(player, row) then
+  if kind == "hephaestus" then
+    convo = smith_talk(player, row)
+  elseif not earned(player, row) then
     convo = row.rebuke
   elseif player_state.get(player, "told." .. kind) then
     convo = row.again
+    if player_state.get(player, "smith.told") then
+      convo = world_state.get("smith.free") and row.home or row.after
+    elseif row.ore and carries(player, row.ore) > 0 then
+      convo = row.memory
+    elseif row.ore and held(player, row.ore) then
+      convo = row.show
+    end
   else
     convo = row.first
   end
@@ -261,6 +403,11 @@ function P.on_dialogue_done(convo, player, ev)
   local kind = talking[player]
   talking[player] = nil
   local row = kind and dialogue.npc(kind)
+  if row and kind == "hephaestus" then smith_heard(convo, player, ev, row) return end
+  if row and row.memory == convo then
+    if not player_state.get(player, "smith.told") then smith_told(player, row) end
+    return
+  end
   -- Only the conversation that tells (the row's `first`) changes anything.
   if not row or row.first ~= convo then return end
   if player_state.get(player, "told." .. kind) then return end
@@ -292,6 +439,8 @@ function P.on_session_start(player)
   for _, it in ipairs(hermit and hermit.earned_by or {}) do
     if held(player, it) then ask_guide(player, "hermit") break end
   end
+  ask_copper(player)
+  smith_settle()   -- an arrival asked for is session state: ask again
 end
 
 -- A visit HEARD: the promise kept, and what it puts on the map.

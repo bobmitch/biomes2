@@ -137,6 +137,22 @@ hut, a v50 layer 11 site 600-3000 m from the spawn since v51, put up from WORLD-
 pieces), 3 (the eagle's procedural body and animator) and 4 (his visits,
 the three story gates) are built -- not yet played; see "Talking" below.
 
+**ADR-028 (`docs/adr-028-smith-quest.md`, 2026-12-23) is the SMITH'S QUEST**,
+built, not yet played: metal is KNOWLEDGE now. The hermit is a stranger who keeps
+an orchard at the forest's edge (his hut moved there, v53) and is DIONYSUS once he
+remembers; shown copper ore he marks a camp in the dark forest where HEPHAESTUS is
+caged; the cyclops WARDEN's death gives the key; freed, he gives his tongs, which
+grant the `forge` capability the furnace and all copper things need (recipes.json
+`needs`), and comes to live by the first furnace the player builds. Three
+`smith_camp` sites a world, one chosen WHEN HE REMEMBERS (progression.lua
+`smith_camp`: unexplored and on the start's island first) and put up there and then
+as a 272-piece prefab. New script verbs: `carries`, `take`, `map.explored`,
+`remove_creature`, `arrive` (someone appears beside a place when nobody can see it),
+`build.remove`, `build.find`; events `on_piece_placed`, `on_creature_arrived`.
+**Stone blocks** (`shape.kind: block`, `build_block`, mat 18 in build.hlsl) are
+drawn as ashlar courses and locked behind `masonry`, which nothing grants yet
+(`--free-build` shows them). `--smith-test` is the guard.
+
 **ADR-023 (`docs/adr-023-raft.md`, 2026-12-19) is the RAFT**, the first thing
 that crosses water: built in water near a workbench (50 wood, 12 leather, 6
 wool), boarded with E, sailed with the weather's wind at four sail levels on
@@ -1020,6 +1036,7 @@ configurations timed), `--fell` (with `--fell-save` / `--fell-verify`), `--fell-
 `--crater-test [diameter] [depth]` (ADR-015's breach: Zeus' bolt, the blast and the crater, every stage timed; see Digging),
 `--boss-test` (ADR-015 phase 6, the tier-1 loop end to end: the tablet, the summon, the Gift in radius and not outside it, the breach bored once; see Saves and progression),
 `--guide-test` (ADR-022 phase 1: dialogue.json's refusals, player state through a save, rocks.nearest against a brute-force scan, and the hermit through E -- the rebuke, a conversation walked away from, the copper marked, `again`, the axe refused; see Talking),
+`--smith-test` (ADR-028: the smith's quest end to end -- the lock, the stranger's memory, the camp chosen and put up, the cage, the furnace; stills `build/smith_*.bmp`),
 `--map-test` (ADR-016: the map's paint, its orientation and a still of it; see The map) and
 `--survival-test` (the player's rules -- breath and capabilities in A1c -- the forage layer, and B6, a copper node mined through the window's swing, and B7, the pick digging the ground to its depth limit; see Survival and Mining).
 Every mode takes `--seed <n>` (which world; 0 by default, and every view

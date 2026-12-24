@@ -764,7 +764,12 @@ namespace worldgen {
 //      rim), the six to wetland, rift, highland, badlands and ashlands. The
 //      world before it is danger_centre_boost=0,danger_band=0 with the old
 //      quotas.
-static const int kGeneratorVersion = 52;
+//  53  ADR-028, the smith's quest: three SMITH'S CAMPS a world in forest near
+//      the start (a new layer 11 kind, appended last, all three taken by the
+//      anchor's rule: anchor.all, apart_m), a 20 m pad each; and the hermit's
+//      hut out of the forest into the meadow at its edge (a new site need,
+//      `beside`).
+static const int kGeneratorVersion = 53;
 
 }  // namespace worldgen
 

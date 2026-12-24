@@ -483,7 +483,7 @@ void Survival::refresh_known(bool announce, const std::string& because) {
         const RecipeDef& d = (*recipes_)[i];
         bool all = true;
         for (size_t k = 0; k < d.cost.size() && all; ++k) all = held_.count(d.cost[k].item) != 0;
-        if (!all) continue;
+        if (!all || !has_capability(d.needs)) continue;
         known_[size_t(i)] = 1;
         if (d.hidden) continue;                  // granted, not learned
         if (announce) {

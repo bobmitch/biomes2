@@ -3838,3 +3838,22 @@ same checks fail, most with the same numbers:
 
 The loading screen covers entering a game. F9 in a running session loads the
 world under the player with no screen.
+
+## ADR-028: the smith's quest (built 2026-12-23; what is left)
+
+- **Not played.** The fight's numbers (warden 440 health, 18 a blow, three mimics
+  beside him) are guesses for a player in leather with a spear.
+- **Hephaestus only talks** once he is home: no trade, no better tools, no effect on
+  the furnace beside him. He stands where he arrived and never moves.
+- **`masonry` is granted by nothing**, so the stone blocks are free-build only, and
+  their costs in loose stones are guesses.
+- **The Warden, Dionysus and Hephaestus are all the player's mesh**, scaled and
+  tinted. Hephaestus is said to be lame and does not limp; there is no orchard round
+  the stranger's hut, and he talks of one.
+- **A furnace taken down leaves him standing** where it was.
+- **F9 while he is on his way forgets it** until the next session or the next
+  furnace (an arrival is session state).
+- **The fort can be dug under** (gaps.md's sites entry): its walls take no blow, but
+  a pick opens a way in. Left as a second way to play it.
+- **Which camp is chosen by the first player to be told** in a world, by what THEY
+  have explored.

@@ -3414,7 +3414,10 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
         // one particular point" and a world-wide average says nothing about
         // that.
         if (k.anchor_spawn && k.anchor_max_m > 0.0f) {
-            const float local = k.anchor_max_m / 8.0f;
+            // A kind that must stand BESIDE another biome has only a band along
+            // a border to stand in, which the coarser grid mostly stepped over
+            // (the hut: 0 of 1 on a seed, 15 in 200 out of range).
+            const float local = k.anchor_max_m / (k.needs.beside >= 0 ? 20.0f : 8.0f);
             if (local < cell) cell = local;
         }
         if (cell < 2.0f * claim) cell = 2.0f * claim;   // two sites of a kind never share a cell
@@ -3510,6 +3513,25 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                 }
                 const float mean = sum / static_cast<float>(cnt);
                 if (hi - lo > k.needs.max_slope * 2.0f * k.radius_m) { ++why[6]; continue; }
+
+                // Beside another biome (v53): some way within beside_m the
+                // ground is mostly that one's. Two rings, so a spur of it
+                // nearer than the outer one is not stepped over. Counted with
+                // the biome test: it is one.
+                if (k.needs.beside >= 0) {
+                    bool beside = false;
+                    for (int ring = 1; ring <= 2 && !beside; ++ring) {
+                        const float rr = k.needs.beside_m * 0.5f * static_cast<float>(ring);
+                        for (int a = 0; a < 16 && !beside; ++a) {
+                            int   sb[4];
+                            float sw[4];
+                            const int sn = biome_mix(w, wp, x + dx16[a] * rr, z + dz16[a] * rr, sb, sw);
+                            for (int e = 0; e < sn; ++e)
+                                if (sb[e] == k.needs.beside && sw[e] >= 0.5f) beside = true;
+                        }
+                    }
+                    if (!beside) { ++why[3]; continue; }
+                }
 
                 // The reference level, and the floor the stamp cuts to.
                 // `min` guarantees the floor is under everything the
@@ -3656,7 +3678,9 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
         // under a relaxed rule.
         const int kRungs = k.per_km2 > 0.0f ? 0 : 3;
         const size_t before = w.sites.size();
-        if (k.anchor_spawn && spawn != nullptr && !cand.empty()) {
+        // `all` takes the whole count this way, each apart_m from the last.
+        const int kPicks = k.anchor_all ? want_count : 1;
+        for (int pick = 0; pick < kPicks && k.anchor_spawn && spawn != nullptr && !cand.empty(); ++pick) {
             int best = -1;
             float best_d = 3.4e38f;
             // Three rungs, each said out loud. The spawn's own landmass is
@@ -3688,13 +3712,14 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
                     for (size_t q = 0; q < w.sites.size() && !near_other; ++q) {
                         const SeedWorld::Site& o = w.sites[q];
                         const SiteKind& ok = st.kinds[static_cast<size_t>(o.kind)];
-                        const float need = outer + ok.radius_m + site_shoulder(ok) + spacing;
+                        float need = outer + ok.radius_m + site_shoulder(ok) + spacing;
+                        if (o.kind == static_cast<int>(ki) && k.anchor_apart_m > need) need = k.anchor_apart_m;
                         if (site_shape_distance(w, o, cand[m].x, cand[m].z) < need) near_other = true;
                     }
                     if (near_other) continue;
                     if (d < best_d) { best_d = d; best = static_cast<int>(m); }
                 }
-                if (best < 0) w.site_relax[ki] = widen + 1;   // past max_m, then off the landmass
+                if (best < 0 && w.site_relax[ki] < widen + 1) w.site_relax[ki] = widen + 1;   // past max_m, then off the landmass
             }
             if (best >= 0) {
                 const Cand& cd = cand[static_cast<size_t>(best)];

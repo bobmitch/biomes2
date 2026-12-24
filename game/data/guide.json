@@ -12,7 +12,8 @@
     "first_morning": {"conversation": "eagle_first_morning", "night": false, "delay_s": 25.0},
     "rested": {"conversation": "eagle_rested", "night": false, "delay_s": 5.0},
     "after_satyr": {"conversation": "eagle_after_satyr", "night": true, "delay_s": 8.0},
-    "hermit": {"conversation": "eagle_hermit", "night": false, "delay_s": 6.0}
+    "hermit": {"conversation": "eagle_hermit", "night": false, "delay_s": 6.0},
+    "copper": {"conversation": "eagle_copper", "night": false, "delay_s": 8.0}
   },
   "scale": 1.45,
   "body": {

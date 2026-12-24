@@ -132,6 +132,9 @@ public:
     // Take a creature out of the world for good (killed): it leaves the live
     // list and no zone keeps it. False if it was not live.
     bool kill(uint32_t id);
+    // Take a creature away wherever it is, live or frozen in its zone, with
+    // nothing left behind: someone who has gone somewhere else (ADR-028).
+    bool remove(uint32_t id);
 
     const std::vector<Mob>& live() const { return live_; }
     std::vector<Mob>& live() { return live_; }

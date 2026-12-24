@@ -1012,7 +1012,30 @@ SceneOut build_pixel(VSOut i) {
         float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
-        if (i.mat > 10.5f) {
+        if (i.mat > 17.5f) {
+            // ASHLAR (build_block, piece_table.cpp): dressed limestone in the
+            // row's first scan by its explicit uv, every stone its own tone --
+            // shifted by where the piece stands, so a wall of one block does not
+            // repeat -- and weathered: grey lichen in patches set in the WORLD,
+            // and rain-streaks darker down a face than on its top.
+            const float t = frac(0.5f * i.ltan.x + 0.5f + i.uvoff.x * 0.37f);
+            falb = i.tint;
+            frough = 0.85f;
+            if (i.mode < -0.5f) {
+                const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+                const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                float3 rn;
+                if (uv_scan(-i.mode - 1.0f, false, i.uv + i.uvoff, 1.0f, duvx, duvy, nl, dlx, dly, falb, frough, rn, fao))
+                    fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, false);
+            }
+            falb *= 0.80f + 0.34f * t;
+            falb *= lerp(float3(1.03f, 1.0f, 0.93f), float3(0.96f, 1.0f, 1.04f), frac(t * 7.0f));
+            const float w1 = fire_noise(i.world * 0.8f), w2 = fire_noise(i.world * float3(3.1f, 0.9f, 3.1f) + 5.0f);
+            const float lichen = smoothstep(0.52f, 0.80f, 0.6f * w1 + 0.4f * w2);
+            falb = lerp(falb, dot(falb, float3(0.3f, 0.6f, 0.1f)) * float3(0.62f, 0.66f, 0.55f), 0.65f * lichen);
+            const float streak = fire_noise(float3(i.world.x * 5.0f, i.world.y * 0.35f, i.world.z * 5.0f));
+            falb *= 1.0f - 0.22f * smoothstep(0.5f, 0.85f, streak) * saturate(1.0f - abs(i.nrm.y) * 2.0f);
+        } else if (i.mat > 10.5f) {
             // A SHIP (build_holkas, piece_table.cpp): its planking (11), its
             // deck (12), its amphorae (13), its linen sail (14) and its paint
             // (15 white, 16 dark, 17 ochre) -- each a photographed CC0 scan
@@ -1175,11 +1198,16 @@ SceneOut build_pixel(VSOut i) {
         const float flam = dot(fn, kSunDir);
         const float fsh = flam > 0.0f ? shadow_factor(i.world, fn) * saturate(flam * 10.0f) : 0.0f;
         float flm = 1.0f;
-        if (i.lm.x >= 0.0f)
-            flm = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f).a;
+        float3 flamp = 0.0f;
+        if (i.lm.x >= 0.0f) {
+            const float4 ft = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f);
+            flm = ft.a;
+            // A stone room is lit by its lamps as a timber one is.
+            if (i.mat > 17.5f) flamp = fs.albedo * ft.rgb;
+        }
         return scene_out(sun_light(fs, fsh),
                          ambient_light(fs, i.world) * flm * fao + local_lights(fs, i.world, i.clip) +
-                             flash_light(fs, i.world) + fire_glow(fglow),
+                             flash_light(fs, i.world) + fire_glow(fglow) + flamp,
                          i.world, cam_pos, far_plane, 1.0f, 1.0f);
     }
     // The grain bends the normal as well as shading it: a groove between
