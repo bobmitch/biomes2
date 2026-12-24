@@ -26136,6 +26136,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) name.clear();
             if (!name.empty()) g_renderer.set_character_pack("assets/models/packed/" + name + ".chr");
         }
+        // --hair-style <id>: the player in any groom of hair.json, to try one on.
+        char style[64] = {};
+        const size_t hs = cl.find("--hair-style ");
+        if (hs != std::string::npos && std::sscanf(cl.c_str() + hs + 13, "%63s", style) == 1) g_renderer.set_hair_style(style);
     }
     // THE PIECE TABLE BEFORE THE RENDERER, for one reason: the scans the
     // pieces wear have to be in the texture arrays, which are built once

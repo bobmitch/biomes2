@@ -52,7 +52,11 @@ struct PartDef {
     float turn = 40.0f;                // how fast a strand turns to where it is going, 1/m
     float volume = 0.018f;             // how far the outermost layer stands off, m
     float clumps = 260.0f, clump = 0.5f;
+    float locks = 0.0f, lock = 0.5f;   // clumps gathered again into so many heavy locks
+    float mess = 0.0f;                 // radians: each tuft combed a little its own way
+    float stray = 0.0f;                // the share of front tufts that got away, down over the face
     float wave = 0.0f, wave_len = 0.07f, curl = 0.0f;   // m; curl 0 flat waves, 1 a helix
+    float wave_build = 0.0f;           // 0 waved from the root, 1 straight there and all of it at the ends
     float frizz = 0.0015f;             // m at the tip
     float fly = 0.03f;                 // share of strands that keep to themselves
 };

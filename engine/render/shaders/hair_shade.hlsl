@@ -79,7 +79,10 @@ float3 scatter(Fibre F, float3 l, float n) {
 void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
     const uint x = (grp.y * 16384u + grp.x) * 64u + gi;
     const uint P = h_n.y, s = x / P, i = x - s * P;
-    if (s >= h_n.x || u_seen[x] != h_n2.w) return;
+    // Two ifs: || runs both sides, and a root buffer has no bounds -- a groom of
+    // over a million points, dispatched in rows, read past its end and hung the GPU.
+    if (s >= h_n.x) return;
+    if (u_seen[x] != h_n2.w) return;
     const float3 p = u_pos[x].xyz;
     const float3 a = u_pos[x - min(i, h_n.w)].xyz, b = u_pos[x + min(P - 1u - i, h_n.w)].xyz;
     const float3 world = p + h_origin.xyz, rel = p + h_org_cam.xyz;

@@ -218,6 +218,25 @@ int hair_test(const std::string& cl) {
         hair_measure(me, gm, b);
         check(hair_moved(a, b) < 0.0006f, "a still head in a calm: the hair is at rest (%.3f mm rms in half a second)",
               1000.0f * hair_moved(a, b));
+        {
+            // Who is still moving, and whether it dies away.
+            int busy = 0;
+            float worst = 0.0f, up = 0.0f;
+            for (int g = 0; g < b.guides; ++g) {
+                float m = 0.0f;
+                for (int i = 0; i < b.points; ++i)
+                    for (int c = 0; c < 3; ++c) m = (std::max)(m, std::fabs(a.pos[size_t(g * b.points + i) * 3 + size_t(c)] - b.pos[size_t(g * b.points + i) * 3 + size_t(c)]));
+                if (m > 0.001f) { ++busy; up += b.pos[size_t(g * b.points + b.points - 1) * 3 + 1] - g_feet[1]; }
+                worst = (std::max)(worst, m);
+            }
+            HairMeasure c0, c1;
+            still(4.0f);
+            hair_measure(me, gm, c0);
+            still(0.5f);
+            hair_measure(me, gm, c1);
+            std::fprintf(f, "      %d guides moved over a millimetre (worst %.1f mm, their tips %.2f m up); four seconds on, %.3f mm rms\n", busy,
+                         1000.0f * worst, busy ? up / float(busy) : 0.0f, 1000.0f * hair_moved(c0, c1));
+        }
         const HairMeasure calm = b;
         check(calm.sag < 0.045f, "it holds its style: tips %.1f cm from the groom's shape (%.1f %.1f %.1f)", 100.0f * calm.sag,
               100.0f * calm.tip_off[0], 100.0f * calm.tip_off[1], 100.0f * calm.tip_off[2]);
@@ -295,12 +314,15 @@ int hair_test(const std::string& cl) {
         still(1.0f);
         check(again && H.wearing(me), "hair.json reloaded under it: still worn %s", rerr.c_str());
 
-        // The same motion at three frame rates ends in the same place.
-        HairMeasure r[3];
+        // The same start at three frame rates: how far back the tips are thrown.
+        // The furthest, not a moment's: they swing fast, and a frame's delay is
+        // centimetres of it.
+        float thrown[3] = {0, 0, 0};
         const float hz[3] = {30.0f, 60.0f, 144.0f};
         for (int k = 0; k < 3; ++k) {
             reset();
             still(2.5f);
+            hair_measure(me, gm, a);
             for (int i = 0, n = int(0.5f * hz[k] + 0.5f); i < n; ++i) {
                 rig.t += 1.0f / hz[k];
                 g_feet[2] += 3.0f / hz[k];
@@ -310,13 +332,15 @@ int hair_test(const std::string& cl) {
                 engine::ViewConstants v = {};
                 fill_view(c, g_res_w, g_res_h, rig.t, v);
                 g_renderer.render(v);
+                if (k < 2 || i % 3 == 0) {
+                    hair_measure(me, gm, b);
+                    thrown[k] = (std::max)(thrown[k], a.tip_off[2] - b.tip_off[2]);
+                }
             }
-            hair_measure(me, gm, r[k]);
         }
-        const float d30 = r[0].tip_off[2] - r[1].tip_off[2], d144 = r[2].tip_off[2] - r[1].tip_off[2];
-        check(std::fabs(d30) < 0.012f && std::fabs(d144) < 0.012f,
-              "30, 60 and 144 frames a second agree: tips at %.1f, %.1f, %.1f cm", 100.0f * r[0].tip_off[2],
-              100.0f * r[1].tip_off[2], 100.0f * r[2].tip_off[2]);
+        check(std::fabs(thrown[0] - thrown[1]) < 0.15f * thrown[1] + 0.003f && std::fabs(thrown[2] - thrown[1]) < 0.15f * thrown[1] + 0.003f,
+              "30, 60 and 144 frames a second agree: a start throws the tips %.1f, %.1f, %.1f cm back", 100.0f * thrown[0],
+              100.0f * thrown[1], 100.0f * thrown[2]);
         reset();
     }
 

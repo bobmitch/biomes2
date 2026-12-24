@@ -11,7 +11,7 @@
 
 #define HAIR_LAYERS 4u          // ordered fragments a pixel (HairSystem::kLayers)
 #define HAIR_WORDS 5u           // those, and the sum of coverage
-#define HAIR_MAX_POINTS 24u     // a strand (hair.json's loader)
+#define HAIR_MAX_POINTS 33u     // a strand (hair.json's loader)
 #define HAIR_GRID 64            // the density volume's side
 #define HAIR_VGRID 24           // the velocity grid's
 

@@ -1,9 +1,32 @@
 {
   "_note": "STRAND HAIR (docs/adr-029). A GROOM is a row here, and its strands are GROWN from the wearer's own skin at startup (engine/hair/groom.cpp), so a new style is numbers and no art. `parts` are the hair, a beard, a mane: each a `region` of skin -- corners of (degrees round from the front, metres over `centre`), the same both sides -- or, on a body with no face, a `band` along the ridge of `joints`. `length` is metres, by degrees round. `comb` is which way it lies until gravity takes over (`fall` metres). F12 reloads this file. A creature wears one by naming it (`hair` in creatures.json); `player` says what each pack wears.",
-  "player": {"male": "medium_waves", "female": "long_waves"},
+  "player": {"male": "long_loose", "female": "long_waves"},
   "grooms": [
+    {"id": "long_loose",
+     "_note": "The player's: thick, near black, past the shoulders. Pushed back off the brow with a hand rather than a comb, straight at the root and waving more and more to the ends, gathered in heavy locks, a few of them fallen over the face.",
+     "extent": 0.36, "points": 25, "guides": 1200,
+     "parts": [
+       {"name": "hair", "strands": 60000,
+        "region": [[0, 0.054], [30, 0.051], [48, 0.036], [56, 0.0], [62, -0.024], [67, -0.010], [72, 0.0], [100, 0.0], [112, -0.035], [180, -0.060], [180, 0.12], [0, 0.12]],
+        "edge": 0.007,
+        "length": [[0, 0.36], [45, 0.33], [70, 0.30], [110, 0.30], [180, 0.28]],
+        "top_length": 0.39, "length_var": 0.13,
+        "comb": {"side": 0.95, "back": 0.85, "down": 0.05}, "front_back": 0.8,
+        "lift": 1.5, "fall": 0.13, "turn": 28, "volume": 0.026,
+        "clumps": 620, "clump": 0.80, "locks": 70, "lock": 0.72, "mess": 0.42, "stray": 0.13,
+        "wave": 0.016, "wave_len": 0.115, "wave_build": 0.65, "curl": 0.6, "frizz": 0.0022, "fly": 0.04}
+     ],
+     "colliders": [
+       {"a": "neck_01", "b": "Head", "ra": 0.058, "rb": 0.055},
+       {"a": "clavicle_l", "b": "upperarm_l", "ra": 0.055, "rb": 0.062},
+       {"a": "clavicle_r", "b": "upperarm_r", "ra": 0.055, "rb": 0.062},
+       {"a": "spine_03", "ra": 0.12}
+     ],
+     "look": {"colour": "#33251c", "colour_var": 0.25, "roughness": 0.33, "gloss": 0.9, "shift_deg": 2.5, "strand_um": 85, "tip": 0.45},
+     "physics": {"stiff_root": 85, "stiff_tip": 11, "stiff_fade": 0.5, "bend": 40, "drag": 5, "friction": 0.4, "gravity": 1.0}},
+
     {"id": "medium_waves",
-     "_note": "The player's: medium length, parted a little to one side, off the face, over the tops of the ears, to the collar behind.",
+     "_note": "Medium length, parted a little to one side, off the face, over the tops of the ears, to the collar behind.",
      "points": 17, "guides": 1000,
      "parts": [
        {"name": "hair", "strands": 48000,

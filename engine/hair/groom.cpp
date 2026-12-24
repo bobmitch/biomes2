@@ -271,7 +271,8 @@ PartDef read_part(const jsonlite::Value& v) {
     p.name = v.string("name");
     only(v, p.name.c_str(), {"name", "strands", "region", "joints", "band", "edge", "length", "top_length",
                              "length_var", "part_x", "comb", "front_back", "lift", "fall", "turn", "volume",
-                             "clumps", "clump", "wave", "wave_len", "curl", "frizz", "fly"});
+                             "clumps", "clump", "locks", "lock", "mess", "stray", "wave", "wave_len", "wave_build",
+                             "curl", "frizz", "fly"});
     inum(v, "strands", p.strands, 16, 65000);
     pairs(v, "region", p.region);
     if (!p.region.empty() && p.region.size() < 3) throw std::runtime_error(p.name + ": region needs three corners");
@@ -311,6 +312,11 @@ PartDef read_part(const jsonlite::Value& v) {
     num(v, "volume", p.volume, 0.0f, 0.3f);
     num(v, "clumps", p.clumps, 0.0f, 5000.0f);
     num(v, "clump", p.clump, 0.0f, 1.0f);
+    num(v, "locks", p.locks, 0.0f, 1000.0f);
+    num(v, "lock", p.lock, 0.0f, 1.0f);
+    num(v, "mess", p.mess, 0.0f, 1.5f);
+    num(v, "stray", p.stray, 0.0f, 1.0f);
+    num(v, "wave_build", p.wave_build, 0.0f, 1.0f);
     num(v, "wave", p.wave, 0.0f, 0.1f);
     num(v, "wave_len", p.wave_len, 0.005f, 1.0f);
     num(v, "curl", p.curl, 0.0f, 1.0f);
@@ -350,7 +356,7 @@ bool HairTable::load(const char* path, std::string& error) {
             if (v.has("joint")) g.joint = v.string("joint");
             vec3(v, "centre", g.centre);
             num(v, "extent", g.extent, 0.02f, 1.5f);
-            inum(v, "points", g.points, 4, 24);
+            inum(v, "points", g.points, 4, 33);
             inum(v, "guides", g.guides, 8, 4096);
             for (const jsonlite::Value& p : v.array("parts")) g.parts.push_back(read_part(p));
             if (g.parts.empty()) throw std::runtime_error(g.id + ": no parts");
@@ -623,6 +629,18 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
 
     // ---- growth -------------------------------------------------------------------
     // The curve a root's hair lies along, before clumps, waves and frizz.
+    // A TUFT: the hair of a centimetre of scalp, which does things together.
+    auto tuft = [&](const Root& R, float cell) {
+        const V3 q = (R.p - C) * (1.0f / cell);
+        return uint64_t(int(std::floor(q.x)) + 512) * 73856093ull ^ uint64_t(int(std::floor(q.y)) + 512) * 19349663ull ^
+               uint64_t(int(std::floor(q.z)) + 512) * 83492791ull;
+    };
+    auto strayed = [&](const Root& R) {
+        const PartDef& D = def.parts[size_t(R.part)];
+        if (D.stray <= 0.0f) return false;
+        Rng r(tuft(R, 0.008f) + 71u);
+        return r.f() < D.stray * smooth(0.02f, 0.06f, R.p.z - C.z);
+    };
     auto grow = [&](const Root& R, uint64_t seed, std::vector<V3>& pts) -> float {
         const PartDef& D = def.parts[size_t(R.part)];
         Rng r(seed);
@@ -644,7 +662,23 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
         // side -- combed apart all the way down, it bares the nape.
         const float at_back = D.parted ? smooth(0.0f, -0.055f, R.p.z - C.z) : 1.0f;
         const float sd = side + (std::min)((std::max)((R.p.x - C.x) / 0.08f, -1.0f), 1.0f) * at_back - side * at_back;
-        const V3 comb = X * (sd * D.comb_side) - Z * (D.comb_back + D.front_back * front) + Z * D.comb_fwd - Y * D.comb_down;
+        const bool away = strayed(R);
+        V3 comb = X * (sd * D.comb_side) - Z * (D.comb_back + D.front_back * front) + Z * D.comb_fwd - Y * D.comb_down;
+        float fall = D.fall;
+        if (away) {
+            // Forward off the hairline and down past the eye or the cheekbone.
+            Rng rt(tuft(R, 0.008f) + 5u);
+            comb = X * (side * (0.25f + 0.9f * rt.f())) + Z * (0.7f + 0.5f * rt.f()) - Y * 0.3f;
+            fall *= 0.45f + 0.35f * rt.f();
+            L *= 0.6f + 0.35f * rt.f();
+        } else if (D.mess > 0.0f) {
+            Rng rt(tuft(R, 0.013f) + 29u);
+            const float an = D.mess * rt.s1(), cs = std::cos(an), sn = std::sin(an);
+            const V3 k = R.n;
+            comb = comb * cs + cross(k, comb) * sn + k * (dot(k, comb) * (1.0f - cs));
+            fall *= 1.0f + 0.4f * rt.s1();
+            L *= 1.0f + 0.12f * rt.s1();
+        }
         V3 flat = comb - R.n * dot(comb, R.n);
         V3 dir = norm(R.n * D.lift + norm(flat));
         const int steps = 72;
@@ -654,11 +688,11 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
         fine[0] = p;
         for (int i = 1; i <= steps; ++i) {
             const float l = ds * float(i);
-            const float g = smooth(0.0f, 1.0f, l / D.fall);
+            const float g = smooth(0.0f, 1.0f, l / fall);
             V3 want = comb * (1.0f - g) - Y * (0.35f + 1.4f * g);
             // Hair that would hang over the face goes round it.
             const V3 rel = p - C;
-            if (!D.region.empty() && D.comb_fwd <= 0.0f && rel.z > 0.025f && rel.y < 0.05f && std::fabs(rel.x) < 0.075f)
+            if (!away && !D.region.empty() && D.comb_fwd <= 0.0f && rel.z > 0.025f && rel.y < 0.05f && std::fabs(rel.x) < 0.075f)
                 want = want + X * (side * 1.6f) - Z * 0.5f;
             dir = norm(dir + (norm(want) - dir) * clamp01(D.turn * ds));
             V3 q = p + dir * ds;
@@ -717,7 +751,9 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
                 V3 ks[3];
                 key(s, ks);
                 float best = 1e9f;
+                const bool mine = strayed(R);
                 for (int k = first; k < first + nc; ++k) {
+                    if (strayed(roots[size_t(k)]) != mine) continue;
                     V3 kk[3];
                     key(k, kk);
                     const float d = far2(ks, kk);
@@ -726,26 +762,68 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
             }
             const bool loner = r.f() < D.fly;
             const float pull = loner ? 0.1f : D.clump * (0.7f + 0.6f * r.f());
-            Rng rc(uint64_t(c) * 131u + 5u);
+            // The lock its clump goes with, whole: the first of the clumps' centres.
+            int h = c;
+            const int nl = (std::min)(int(D.locks), nc);
+            const bool away = strayed(R);
+            if (nl > 0 && !away) {
+                V3 kc[3];
+                key(c, kc);
+                float best = 1e9f;
+                for (int k = first; k < first + nl; ++k) {
+                    if (strayed(roots[size_t(k)])) continue;
+                    V3 kk[3];
+                    key(k, kk);
+                    const float d = far2(kc, kk);
+                    if (d < best) { best = d; h = k; }
+                }
+            }
+            const float gather = nl > 0 && !away ? D.lock * (loner ? 0.2f : 1.0f) : 0.0f;
+            Rng rc(uint64_t(h) * 131u + 5u);
             // Neighbouring locks wave nearly in step: with a phase each to itself
             // the highlight broke into spots like a hide's.
-            const V3 cr = roots[size_t(c)].p - C;
-            const float phase = 34.0f * cr.x + 19.0f * cr.y + 29.0f * cr.z + rc.f() * 1.7f + r.s1() * (loner ? 3.0f : 0.4f);
+            const V3 cr = roots[size_t(h)].p - C;
+            const float phase = 34.0f * cr.x + 19.0f * cr.y + 29.0f * cr.z + rc.f() * 1.7f + r.s1() * (loner ? 3.0f : (nl > 0 ? 0.18f : 0.4f));
             const float lam = D.wave_len * (0.85f + 0.3f * rc.f());
             const float amp = D.wave * (0.6f + 0.8f * rc.f());
             const V3 fz = v3(r.s1(), r.s1(), r.s1()), fz2 = v3(r.s1(), r.s1(), r.s1());
             const float fk = D.frizz * (loner ? 3.5f : 1.0f);
+            // A WAVE BELONGS TO THE LOCK. Where a point is along the lock's own
+            // middle says how far that point is moved and which way, so the whole
+            // lock bends together. By each strand's own length neighbours crossed
+            // one another, and long waves read as crimped fur.
+            const V3* mid = &clean[size_t(h) * P];
+            float hl[33] = {0.0f};
+            for (int i = 1; i < P; ++i) hl[i] = hl[i - 1] + len(mid[i] - mid[i - 1]);
             float l = 0.0f;
             for (int i = 0; i < P; ++i) {
                 const float t = float(i) / float(P - 1);
                 const V3 own = clean[size_t(s) * P + i], ctr = clean[size_t(c) * P + i];
                 if (i > 0) l += len(own - clean[size_t(s) * P + i - 1]);
                 V3 p = mix(own, ctr, clamp01(pull) * std::pow(t, 0.8f));
-                const V3 tg = norm(clean[size_t(c) * P + (std::min)(i + 1, P - 1)] - clean[size_t(c) * P + (std::max)(i - 1, 0)]);
-                const V3 rad = p - C;
+                // Closest two thirds of the way down, and open again at the ends.
+                if (gather > 0.0f) p = mix(p, clean[size_t(h) * P + i], gather * smooth(0.05f, 0.65f, t) * (1.0f - 0.35f * smooth(0.7f, 1.0f, t)));
+                float at = 0.0f, near2 = 1e9f;
+                V3 on = mid[0];
+                for (int k = 0; k + 1 < P; ++k) {
+                    const V3 e = mid[k + 1] - mid[k];
+                    // The last segment runs on, for a strand longer than its lock's.
+                    float u = dot(p - mid[k], e) / (std::max)(dot(e, e), 1e-12f);
+                    u = (std::max)(u, 0.0f);
+                    if (k + 2 < P) u = (std::min)(u, 1.0f);
+                    const V3 q = mid[k] + e * u, d = p - q;
+                    if (dot(d, d) < near2) { near2 = dot(d, d); at = float(k) + u; on = q; }
+                }
+                // Its direction, turned smoothly from point to point.
+                const int k0 = (std::min)(int(at), P - 2);
+                const float ku = clamp01(at - float(k0));
+                auto dir_at = [&](int k) { return norm(mid[(std::min)(k + 1, P - 1)] - mid[(std::max)(k - 1, 0)]); };
+                const V3 tg = norm(mix(dir_at(k0), dir_at(k0 + 1), ku));
+                const float along = hl[k0] + (hl[k0 + 1] - hl[k0]) * (at - float(k0));
+                const V3 rad = on - C;
                 const V3 b1 = norm(cross(tg, norm(rad))), b2 = cross(b1, tg);
-                const float w = amp * smooth(0.0f, 0.05f, l);
-                const float an = 6.2831853f * l / lam + phase;
+                const float w = amp * smooth(0.0f, 0.05f, l) * (1.0f - D.wave_build * (1.0f - std::pow(t, 1.4f)));
+                const float an = 6.2831853f * along / lam + phase;
                 p = p + b1 * (w * std::sin(an)) + b2 * (w * D.curl * std::cos(an));
                 p = p + (fz * std::sin(5.0f * t + 6.0f * fz2.x) + fz2 * std::sin(11.0f * t + 6.0f * fz.x)) * (fk * t);
                 if (i == 0) p = own;

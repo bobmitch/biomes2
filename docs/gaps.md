@@ -3885,4 +3885,8 @@ world under the player with no screen.
 - **Stills with FSR at 67% have dark rims** round leaves and pollen against the sky.
   Found while testing this, and there without it: the same with HEAD's post.hlsl
   and no hair. Not looked into; not checked in the window.
-
+- **A few long strands on a shoulder still twitch**: 11 guides of 1,200 moved over a
+  millimetre in half a second under a still head (76 before contact damped them).
+- **Blotches where thin hair lies on the temple, at 4K from 0.75 m**: probably the
+  sun's shadow map, one texel to many pixels there. Not the layers' depth: a bit
+  more of it changed nothing. The play camera stops at 1.2 m.

@@ -176,10 +176,11 @@ float4 vgrid_at(float3 p) {
 
 // ---- the guides -------------------------------------------------------------------
 
-groupshared float3 g_p[16 * 24];
-groupshared float3 g_v[16 * 24];
-groupshared float3 g_o[16 * 24];
-groupshared float3 g_c[16 * 24];     // what keeping its length moved a point by
+groupshared float3 g_p[16 * 33];
+groupshared float3 g_v[16 * 33];
+groupshared float3 g_o[16 * 33];
+groupshared float g_h[16 * 33];      // 1 lying on the body
+groupshared float3 g_c[16 * 33];     // what keeping its length moved a point by
 
 [numthreads(16, 1, 1)]
 void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
@@ -235,7 +236,7 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
         g_p[L + 1u] = bone_point(b, s_grest[base + 1u].xyz);
         g_o[L + 1u] = g_p[L + 1u];
         // ---- constraints, root to tip
-        [loop] for (i = 0u; i < P; ++i) g_c[L + i] = 0.0f;
+        [loop] for (i = 0u; i < P; ++i) { g_c[L + i] = 0.0f; g_h[L + i] = 0.0f; }
         const float kb = 1.0f - exp(-(h_stiff.w * h) * (h_stiff.w * h) / float(sweeps));
         [loop] for (uint it = 0u; it < sweeps; ++it) {
             float4 turn = float4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -253,7 +254,7 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
                 const float w = lerp(h_stiff.x, h_stiff.y, saturate(t / h_stiff.z)) * h * lerp(1.0f, 0.75f, wet);
                 n = lerp(n, r2, 1.0f - exp(-w * w / float(sweeps)));
                 // Out of the body, then its own length again.
-                collide(n, 0.0015f + 0.002f * t);
+                g_h[L + i + 1u] = max(g_h[L + i + 1u], collide(n, 0.0015f + 0.002f * t));
                 const float3 d = n - c, m = c + d * (gr.w * h_phys.w / max(length(d), 1e-6f));
                 g_c[L + i + 1u] += m - n;
                 g_p[L + i + 1u] = m;
@@ -272,7 +273,10 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
             g_p[L + i] = p;
             float3 v = (p - g_o[L + i]) / h;
             if (i + 1u < P) v -= g_c[L + i + 1u] * (0.9f / h);
-            v *= lerp(1.0f, 0.75f, hit);
+            // Lying on skin it does not coast, and being pushed clear is not a
+            // throw: hair on a shoulder kept what the push gave it and twitched
+            // there for good. Asked during the sweeps -- by now it IS clear.
+            v *= lerp(1.0f, 0.25f, max(hit, g_h[L + i]));
             const float sp = length(v);
             g_v[L + i] = sp > 6.0f ? v * (6.0f / sp) : v;
         }

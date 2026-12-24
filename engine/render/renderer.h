@@ -790,6 +790,8 @@ public:
     // F12: hair.json again, the player's groom grown afresh; the creatures' are
     // asked for again by whoever keeps them. A table that fails is refused.
     bool                   reload_hair(std::string& error);
+    // Before init: a groom of hair.json for the player in place of the pack's own.
+    void                   set_hair_style(const std::string& id) { hair_style_ = id; }
     // The bodies a creature reload is about to free: no groom is kept for them.
     void                   hair_forget_bodies();
     const std::string&     hair_note() const { return hair_note_; }
@@ -1909,6 +1911,8 @@ private:
     std::vector<HairKey> hair_keys_;
     std::vector<uint32_t> hair_rgb_;
     std::string      hair_note_;
+    std::string      hair_style_;
+    std::string      player_hair() const;   // the id the player's pack wears, empty for none
     int              player_groom_ = -1;
     float            hair_t_ = -1.0f;
     void prepare_hair(const ViewConstants& view);

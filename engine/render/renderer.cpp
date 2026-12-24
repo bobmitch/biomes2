@@ -4557,10 +4557,8 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     {
         std::string err;
         if (!hair_table_.load("game/data/hair.json", err)) hair_note_ = "strand hair OFF -- " + err;
-        std::string name = character_pack_.substr(character_pack_.find_last_of("/\\") + 1);
-        name = name.substr(0, name.find('.'));
-        for (const auto& p : hair_table_.player)
-            if (p.first == name) character_.set_scalp(&hair_table_.grooms[size_t(hair_table_.find(p.second))]);
+        const int d = hair_table_.find(player_hair());
+        if (d >= 0) character_.set_scalp(&hair_table_.grooms[size_t(d)]);
     }
     if (!character_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), srv_heap_.Get(), character_pack_, error))
         return false;
@@ -4575,10 +4573,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                         NearField::kSrvVis, air, mesh_root_.Get(), err)) {
             hair_note_ = "strand hair OFF -- " + err;
         } else if (character_.ready()) {
-            std::string name = character_pack_.substr(character_pack_.find_last_of("/\\") + 1);
-            name = name.substr(0, name.find('.'));
-            for (const auto& p : hair_table_.player)
-                if (p.first == name) player_groom_ = hair_groom(p.second, character_.model());
+            if (!player_hair().empty()) player_groom_ = hair_groom(player_hair(), character_.model());
             character_.set_player_groom(player_groom_);
         }
     }
@@ -5598,6 +5593,14 @@ void Renderer::record_translucent() {
     prof_.mark(cmd_.Get(), "particles translucent");
 }
 
+std::string Renderer::player_hair() const {
+    if (hair_table_.find(hair_style_) >= 0) return hair_style_;
+    std::string name = character_pack_.substr(character_pack_.find_last_of("/\\") + 1);
+    name = name.substr(0, name.find('.'));
+    for (const auto& p : hair_table_.player) if (p.first == name) return p.second;
+    return std::string();
+}
+
 int Renderer::hair_groom(const std::string& id, const CharacterModel& model) {
     if (!hair_.ready()) return -1;
     for (const HairKey& k : hair_keys_) if (k.id == id && k.model == &model) return k.groom;
@@ -5640,12 +5643,11 @@ bool Renderer::reload_hair(std::string& error) {
     hair::HairTable t;
     if (!t.load("game/data/hair.json", error)) return false;
     hair_table_ = t;
-    std::vector<HairKey> old;
-    old.swap(hair_keys_);
+    hair_keys_.clear();
+    player_groom_ = -1;
     hair_note_.clear();
     hair_.clear_bodies();
-    for (const HairKey& k : old)
-        if (k.groom >= 0 && k.groom == player_groom_) { player_groom_ = hair_groom(k.id, *k.model); break; }
+    if (character_.ready() && !player_hair().empty()) player_groom_ = hair_groom(player_hair(), character_.model());
     character_.set_player_groom(player_groom_);
     return true;
 }

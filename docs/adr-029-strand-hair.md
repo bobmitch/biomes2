@@ -150,6 +150,11 @@ Several heads close up at once have not been timed.
 - **A highlight with no spread between strands is a sheet.** Straight hair with
   the sun behind the eye lit whole; a few degrees of tilt to each strand's own
   makes it glints.
+- **Hair lying on skin must not coast.** Pushed clear of a shoulder, a point kept
+  the push as speed and twitched there for good. The damping meant for it asked
+  whether the point was touching AFTER it had been pushed clear.
+- **A wave belongs to a lock, not a strand** (`long_loose`, the player's second
+  style): moved by each strand's own length, neighbours crossed one another.
 - **Drawn after the composite, hair must bring its own air.** It takes the haze,
   the height fog and the mist from the composite's own functions
   (`post_constants.hlsli`, `haze.hlsli`), or a distant head stands out of the mist.

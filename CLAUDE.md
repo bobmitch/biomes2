@@ -8477,7 +8477,16 @@ system as published, with Indiana Jones's rasteriser, on FXC and Shader Model 5.
 - **Options**: Graphics "Strand hair" and "Strand hair density"; the tuning panel's
   Hair group; `--no-hair`, `--hair-density`, `--hair-wet`, `--hair-debug 1|2`,
   `--hair-rigid`.
-- **Cost at 4K**: 0.3 ms in play, 2.7 with a head filling the view.
+- **The player wears `long_loose`** (60,000 strands of 25 points): locks, waves that
+  build to the ends, strays over the face. **A wave belongs to the LOCK**: how far a
+  point is moved goes by its place along the lock's middle. By each strand's own
+  length neighbours crossed, and long waves read as crimped fur.
+- **Trying a style**: `--hair-style <id>` puts any groom on the player, in the window
+  or in `--hair-test look --hair-only day`.
+- **Cost at 4K**, that style: 0.4-0.5 ms in play, 4.1 with a head filling the view.
+- **A root buffer has no bounds and `||` runs both sides**: `s >= n || seen[x]` read
+  past the end and hung the GPU, only once a groom passed 1,048,576 drawn points
+  (its dispatch then goes in rows, the last one mostly past the end).
 - `tools/profile/hair_shimmer.py`: strands move no more from frame to frame than
   the sculpted hair did (1.78 levels against 1.82 in play).
 
