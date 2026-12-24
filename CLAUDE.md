@@ -162,6 +162,12 @@ joint running out at the top left a hole to the sky. `--build-test` 36 checks it
 drawn as ashlar courses and locked behind `masonry`, which nothing grants yet
 (`--free-build` shows them). `--smith-test` is the guard.
 
+**ADR-029 (`docs/adr-029-strand-hair.md`, 2026-12-24) is STRAND HAIR**, built, not
+yet played: hair as simulated strands on the player and on any creature whose row
+names a groom (`hair` in creatures.json; the Satyr Lord, the stranger, the goat
+today). A groom is a ROW of `game/data/hair.json`, GROWN on the wearer's own skin
+at startup. See "Strand hair" below; `--hair-test` is the guard.
+
 **ADR-023 (`docs/adr-023-raft.md`, 2026-12-19) is the RAFT**, the first thing
 that crosses water: built in water near a workbench (50 wood, 12 leather, 6
 wool), boarded with E, sailed with the weather's wind at four sail levels on
@@ -370,6 +376,7 @@ golden gate is unmoved. See "The shoreline" for both.
 | `engine/ui/` | The UI layer: RmlUi's D3D12 renderer, input routing, and the `engine` Lua module (tunables). |
 | `game/` | What the UI and scripts ARE: `scripts/*.lua` (entry `main.lua`) and `ui/*.rml`, `*.rcss`. |
 | `engine/character/` | The player's character: the packed model, the procedural animator, the skinned draw -- and four-legged animals built from a creature row's numbers (`quadruped.h`, ADR-017), and any of these bodies going limp (`ragdoll.h`, ADR-018). |
+| `engine/hair/` | ADR-029, strand hair: `groom.h` (hair.json, and growing a groom's strands on a model; no GPU), `hair_system.h` (simulation, raster, light, shadows, the resolve), `hair_bsdf.h` (Marschner's lobes, C++ and HLSL), `hair_test.inl` (`--hair-test`, included by main.cpp). |
 | `tools/models/` | `pack_character.py`: the rigged glTF characters and the animation library in `assets/models/` (not in git) to `assets/models/packed/` (`*.chr`, `ual.anim`). |
 | `engine/rocks/` | Layer 9's rocks: procedural meshes, the CPU tile streamer, instanced drawing on the terrain's root signature, static colliders, `rock_look.h` -- the half of a rock KIND worldgen never reads (its tint, and the harvest block) -- and `mining.h`, an ore node breaking under a pick (ADR-015 phase 7). |
 | `engine/props/` | Things to pick up: the caves' glowing mushrooms (`glow_mushrooms.h`), layer 10's forage plants (`forage.h`) -- streaming in 64 m zones, picks and regrowth, drawing, picking with E -- and items lying on the GROUND (`drops.h`), which is where a billeted log's wood goes and, later, a destroyed building piece's refund. |
@@ -1007,6 +1014,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),
 `--craft-test` (recipes, discovery and the journal, on a table it writes itself and then on the shipping one; no device at all -- it exits before the renderer is built),
 `--reload-test` (ADR-015 phase 0: the F12 reload driven through `reload_data` itself -- live state carried across a table whose indices all moved, and a table that will not load refused with the old one still running),
+`--hair-test [phys|look|cost]` (ADR-029: the hair's guides read back and measured; stills `build/hair_*.bmp`, `--hair-only <word>` for some of them; GPU time at `--res`. Each writes `build/hair_test_<part>.txt`, so parts can run side by side -- not `cost`),
 `--session-test` (the main menu's session: the version gate, entering a world in place, the grave and the bed, the atomic save, and two more processes it starts itself -- `--session-carry 2` back into the same world, `--session-carry 3` the character into a new world of another seed; saves under `build/session_test/`; see "Saves and progression"),
 `--progress-test` (ADR-015 phase 5: `sites.json`, the world state, every progression verb and event through E and the swing, and the save split -- a character carried from one world into another, in this process and then on the NEXT SEED in a second process it starts itself, `--progress-carry`; saves and its F8 snapshot under `build/progress_test/` -- it used to write `progress_test_w` and `last.txt` into the player's own `build/saves`, so Continue opened the test's world, a player built in it, and the next run saved over the building; see "Saves and progression"),
 `--build-stress [n]` (a BIG build -- rooms by the hundred -- for what the surface cache's bake and its BVH cost when a player has built something nobody designed a test around),
@@ -1064,7 +1072,7 @@ TRACE, leaving the atlas read and holding the flat value) and
 `--build-emit <k>` (the light an emissive piece puts into its room,
 leaving the piece glowing) and `--free-build` (infinite
 materials, for build testing: see Building), `--no-particle-lights` (the light a
-particle kind casts, leaving the particles drawn), `--no-ambient` (layer
+particle kind casts, leaving the particles drawn), `--no-hair` (strand hair, ADR-029: the sculpted hair instead), `--no-ambient` (layer
 C's fields), `--no-smoke` (ADR-014's plume off a fire, leaving the flames
 and sparks), `--no-translucent` (ADR-013's whole soft-alpha pass),
 `--no-translucent-sort`, `--no-sixway`, `--no-group-shadow` and
@@ -8437,6 +8445,41 @@ Universal Animation Library[Standard]`, 43 clips on the same joint names).
   the window placed it 90 frames in, which a still never reaches.
 - **Not done**: see gaps.md -- foot IK, starts,
   stops and turns, and the body's light indoors being one point.
+
+### Strand hair (ADR-029)
+
+`docs/adr-029-strand-hair.md` has the research and the reasoning. Frostbite's
+system as published, with Indiana Jones's rasteriser, on FXC and Shader Model 5.1.
+
+- **A frame**: `prepare_hair` (renderer.cpp, before any shadow is drawn) moves
+  ~1,000 GUIDES a head (`hair_sim.hlsl`), interpolates the drawn strands from the
+  three guides of nearest REST SHAPE, and splats them into a 64^3 density volume.
+  After the opaque scene `record_raster` writes four ordered layers a pixel
+  (`hair_raster.hlsl`) and lights only the strand points seen (`hair_shade.hlsl`).
+  `record_hair` lays them over the lit scene AFTER the sea, with depth and motion
+  -- hair under the water before it.
+- **Everything is relative to the head**: its acceleration arrives as a force and
+  its velocity as wind, so a sprint drags nothing and no world coordinate reaches
+  a float. The wind is the grass's gust field, less the cave's or the building's
+  shelter; rain and water WET it (heavier, stringy, dark, shiny) and it dries.
+- **Self shadow is the density volume**, for the sun, every local light and the sky;
+  the cascades are read from where the ray leaves the hair. Hair casts into the
+  first two cascades and the lights' faces.
+- **A groom is numbers**: parts (hair, beard, moustache, ridge), each a `region` of
+  skin by degrees round and metres up from `centre`, or a `band` along joints;
+  lengths, a parting, a comb, clumps, waves; capsules to lie on; a colour AS SEEN;
+  stiffness as spring frequencies (rad/s: sag is g over its square). F12 re-grows it.
+- **The kit's sculpted hair is the fallback** (`sculpted_hair`: last in the body's
+  indices): the option off, more than eight heads, or a shader that fails -- which
+  is a line in startup.txt, not an engine that does not start. The scalp under
+  strands takes their colour (the material word's bits 16-23, the tint record's
+  `r1.w`).
+- **Options**: Graphics "Strand hair" and "Strand hair density"; the tuning panel's
+  Hair group; `--no-hair`, `--hair-density`, `--hair-wet`, `--hair-debug 1|2`,
+  `--hair-rigid`.
+- **Cost at 4K**: 0.3 ms in play, 2.7 with a head filling the view.
+- `tools/profile/hair_shimmer.py`: strands move no more from frame to frame than
+  the sculpted hair did (1.78 levels against 1.82 in play).
 
 ### Ground cover
 

@@ -3861,3 +3861,28 @@ world under the player with no screen.
   a pick opens a way in. Left as a second way to play it.
 - **Which camp is chosen by the first player to be told** in a world, by what THEY
   have explored.
+
+## Strand hair (ADR-029, built 2026-12-24; what is left) [Strand hair]
+
+- **Not played.** Every still was looked at and the motion was measured, but nobody
+  has watched it move in the window. Stiffness, wind and the styles are first
+  guesses, all in hair.json (F12) and the tuning panel's Hair group.
+- **Additive glows in front of hair are painted over by it**: flames and sparks draw
+  with the scene, hair after the composite. A torch held between the eye and the
+  head loses its flame there. Smoke and rain draw after, and are right.
+- **Near clouds are not laid over it** (the one term of the composite's air it
+  leaves out); only a head inside or behind a cloud would show it.
+- **No volume force between strands**, so nothing but the shape constraint keeps
+  hair from thinning to a sheet under a strong steady wind.
+- **Collision is the head's field and up to eight capsules**, set by hand per groom:
+  a raised arm or a hand goes through long hair, and a hat does not exist.
+- **A re-grown groom's old buffers are kept until the engine closes** (tens of MB
+  an F12 of hair.json).
+- **Several heads close up have not been timed.** Eight at most wear strands, the
+  largest on screen first.
+- **No braids, no tied hair, no tool to draw a style with**: a region, a comb and
+  waves do a head, a beard and a mane.
+- **Stills with FSR at 67% have dark rims** round leaves and pollen against the sky.
+  Found while testing this, and there without it: the same with HEAD's post.hlsl
+  and no hair. Not looked into; not checked in the window.
+
