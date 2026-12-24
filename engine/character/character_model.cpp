@@ -566,11 +566,18 @@ void CharacterAnimator::compute_grip() {
 bool CharacterAnimator::held_matrix(const float feet[3], float yaw, float out[12]) const {
     if (!model_ || !grip_ok_ || hand_[1] < 0) return false;
     const float* G = &global_m_[size_t(hand_[1]) * 12];
-    float H[12];   // model space: G_hand * grip
+    float S[12];   // model space: G_hand * grip
     for (int r = 0; r < 3; ++r)
         for (int k = 0; k < 4; ++k)
-            H[r * 4 + k] = G[r * 4 + 0] * grip_[0 * 4 + k] + G[r * 4 + 1] * grip_[1 * 4 + k] +
+            S[r * 4 + k] = G[r * 4 + 0] * grip_[0 * 4 + k] + G[r * 4 + 1] * grip_[1 * 4 + k] +
                            G[r * 4 + 2] * grip_[2 * 4 + k] + (k == 3 ? G[r * 4 + 3] : 0.0f);
+    float I[9], H[12];   // ... and the thing's own place in the fist (a move's)
+    q_to_mat(item_q_, I);
+    for (int r = 0; r < 3; ++r) {
+        for (int k = 0; k < 3; ++k)
+            H[r * 4 + k] = S[r * 4 + 0] * I[k] + S[r * 4 + 1] * I[3 + k] + S[r * 4 + 2] * I[6 + k];
+        H[r * 4 + 3] = S[r * 4 + 0] * item_t_[0] + S[r * 4 + 1] * item_t_[1] + S[r * 4 + 2] * item_t_[2] + S[r * 4 + 3];
+    }
     // The world placement skin() uses.
     const float k = scale_;
     const float c = std::cos(yaw) * k, s = std::sin(yaw) * k;
@@ -641,6 +648,7 @@ void CharacterAnimator::update(const LocomotionInput& in) {
     if (lib_) pose_clips(in);
     else pose_procedural(in);
     finish_globals();
+    apply_move(in);
 
     // The lowest of the four contact points -- each heel and ball -- goes back
     // to the ground, so the stance foot is planted at any stride without IK.
@@ -819,6 +827,20 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
         }
         pose_blend(P, A, swim_, nullptr, true);
     }
+    // The whole body's own clip: a dodge's roll.
+    if (in.body_clip && in.body_clip[0]) {
+        if (body_name_ != in.body_clip) { body_name_ = in.body_clip; body_clip_ = L.find(in.body_clip); }
+        body_t_ = in.body_t;
+        body_w_ = (std::min)(1.0f, body_w_ + dt / 0.07f);
+    } else {
+        body_w_ = (std::max)(0.0f, body_w_ - dt / 0.16f);
+        body_t_ += dt;
+    }
+    if (body_clip_ >= 0 && body_w_ > 0.0f) {
+        sample(body_clip_, body_t_, A);
+        pose_blend(P, A, smooth(0.0f, 1.0f, body_w_), nullptr, true);
+    }
+    const float arm_free = body_clip_ >= 0 ? 1.0f - body_w_ : 1.0f;   // nothing is carried upright through a roll
     // How the held item's arm carries it (ADR-025: held.hold_anim), found by
     // name once and kept; it takes the torch arm's place.
     const char* hn = in.held ? in.hold_anim : nullptr;
@@ -831,11 +853,11 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     torch_ = approach(torch_, in.torch && !holding ? 1.0f : 0.0f, 6.0f, dt);
     if (c_torch_ >= 0 && torch_ > 0.001f) {
         sample(c_torch_, idle_t_, A);
-        pose_blend(P, A, torch_, &right_arm_mask_, false);
+        pose_blend(P, A, torch_ * arm_free, &right_arm_mask_, false);
     }
     if (hold_clip_ >= 0 && hold_ > 0.001f) {
         sample(hold_clip_, idle_t_, A);
-        pose_blend(P, A, hold_ * in.hold_weight, &right_arm_mask_, false);
+        pose_blend(P, A, hold_ * in.hold_weight * arm_free, &right_arm_mask_, false);
     }
     // The axe: the upper body swings, the legs keep going. The clip is the
     // tool's (trigger_action), cut short where it holds more than one strike.
@@ -862,6 +884,380 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     std::memcpy(local_q_.data(), P.q.data(), P.q.size() * sizeof(float));
     std::memcpy(pelvis_t_, P.pelvis, sizeof pelvis_t_);
     pelvis_t_on_ = true;
+}
+
+// --- moves (moves.h) ----------------------------------------------------------
+
+namespace {
+
+float vdot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+void vcross(const float a[3], const float b[3], float o[3]) {
+    const float r[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    std::memcpy(o, r, sizeof r);
+}
+float vnorm(float v[3]) {
+    const float l = std::sqrt(vdot(v, v));
+    if (l > 1e-7f) for (int k = 0; k < 3; ++k) v[k] /= l;
+    return l;
+}
+// v less its part along unit n, made unit; false if there is nothing left.
+bool vsquare(float v[3], const float n[3]) {
+    const float d = vdot(v, n);
+    for (int k = 0; k < 3; ++k) v[k] -= d * n[k];
+    return vnorm(v) > 1e-4f;
+}
+// The rotation whose columns are x, y, z.
+void axes_to_q(const float x[3], const float y[3], const float z[3], float q[4]) {
+    const float m[12] = {x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0};
+    mat_to_q(m, q);
+}
+// The rotation taking the frame (d0, n0) to (d1, n1): directions, and hinges
+// near square to them.
+void frame_to_frame(const float d0[3], const float n0[3], const float d1[3], const float n1[3], float q[4]) {
+    float a[3], b[3], c[3], qa[4], qb[4], inv[4];
+    std::memcpy(a, n0, sizeof a);
+    vsquare(a, d0);
+    vcross(d0, a, c);
+    axes_to_q(d0, a, c, qa);
+    std::memcpy(b, n1, sizeof b);
+    vsquare(b, d1);
+    vcross(d1, b, c);
+    axes_to_q(d1, b, c, qb);
+    qconj(qa, inv);
+    qmul(qb, inv, q);
+}
+// Two bones from `a` to `b` bending towards `pole`: the middle joint.
+// Returns how far b lay past the full stretch, which `end` stops at.
+float two_bone(const float a[3], const float b[3], float l1, float l2, const float pole[3], float mid[3], float end[3],
+               float bend[3]) {
+    float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float want = vnorm(d), most = 0.998f * (l1 + l2), least = std::fabs(l1 - l2) + 0.02f;
+    const float l = want > most ? most : (want < least ? least : want);
+    std::memcpy(bend, pole, 12);
+    if (!vsquare(bend, d)) { bend[0] = 0.0f; bend[1] = 0.0f; bend[2] = 1.0f; vsquare(bend, d); }
+    const float x = (l1 * l1 - l2 * l2 + l * l) / (2.0f * l);
+    const float h2 = l1 * l1 - x * x, h = h2 > 0.0f ? std::sqrt(h2) : 0.0f;
+    for (int k = 0; k < 3; ++k) { mid[k] = a[k] + d[k] * x + bend[k] * h; end[k] = a[k] + d[k] * l; }
+    return want > most ? want - most : 0.0f;
+}
+
+// The arm the moves were written on (the male pack's), shoulder to wrist: the
+// hands' places scale with the arm of whoever makes them.
+const float kMoveArm = 0.4947f;
+
+const float kWristMin = 0.873f;    // a fist's handle comes no nearer the forearm's line than 50 degrees;
+const float kWristMax = 1.920f;    // nor further round than 110. The rest is the thing leaning in the fist.
+
+}  // namespace
+
+void CharacterAnimator::joint_q(int j, float q[4]) const { mat_to_q(&global_m_[size_t(j) * 12], q); }
+void CharacterAnimator::joint_p(int j, float p[3]) const {
+    const float* g = &global_m_[size_t(j) * 12];
+    p[0] = g[3]; p[1] = g[7]; p[2] = g[11];
+}
+
+void CharacterAnimator::turn_joint(int j, const float q_model[4]) {
+    if (j < 0) return;
+    float g[4], w[4];
+    joint_q(j, g);
+    qmul(q_model, g, w);
+    set_joint(j, w);
+}
+
+void CharacterAnimator::set_joint(int j, const float q_model[4]) {
+    if (j < 0) return;
+    const int p = model_->joints[size_t(j)].parent;
+    float g[4], inv[4];
+    if (p >= 0) joint_q(p, g);
+    else mat_to_q(model_->root, g);
+    qconj(g, inv);
+    qmul(inv, q_model, &local_q_[size_t(j) * 4]);
+    qnorm(&local_q_[size_t(j) * 4]);
+    finish_globals();
+}
+
+// Shoulder, elbow and wrist for a hand JOINT at `target`. The elbow is a hinge:
+// both bones turn with its plane, and what roll the hand still wants is shared
+// between the forearm and the wrist, so neither twists like a sweet's wrapper.
+void CharacterAnimator::solve_arm(int s, const float target[3], const float pole[3], const float* hand_q,
+                                  float roll_share) {
+    const CharacterModel& M = *model_;
+    const int ju = upper_[s], jl = lower_[s], jh = hand_[s];
+    const float *ru = M.joints[size_t(ju)].rest_p, *rl = M.joints[size_t(jl)].rest_p, *rh = M.joints[size_t(jh)].rest_p;
+    float d0[3], d1[3], a[3], mid[3], end[3], bend[3];
+    for (int k = 0; k < 3; ++k) { d0[k] = rl[k] - ru[k]; d1[k] = rh[k] - rl[k]; }
+    const float l1 = vnorm(d0), l2 = vnorm(d1);
+    joint_p(ju, a);
+    const float past = two_bone(a, target, l1, l2, pole, mid, end, bend);
+    float u[3], f[3], n[3], q[4], o[4];
+    for (int k = 0; k < 3; ++k) { u[k] = mid[k] - a[k]; f[k] = end[k] - mid[k]; }
+    vnorm(u);
+    vnorm(f);
+    float line[3] = {end[0] - a[0], end[1] - a[1], end[2] - a[2]};
+    vnorm(line);
+    vcross(bend, line, n);
+    vnorm(n);
+    const float hinge[3] = {0.0f, s == 1 ? 1.0f : -1.0f, 0.0f};   // the T-pose, palms down
+    frame_to_frame(d0, hinge, u, n, q);
+    qmul(q, M.joints[size_t(ju)].rest_q, o);
+    set_joint(ju, o);
+    float ql[4], natural[4];
+    frame_to_frame(d1, hinge, f, n, ql);
+    qmul(ql, M.joints[size_t(jh)].rest_q, natural);
+    float roll = 0.0f;
+    if (hand_q) {
+        float inv[4], rel[4];
+        qconj(natural, inv);
+        qmul(hand_q, inv, rel);
+        roll = 2.0f * std::atan2(vdot(rel, f), rel[3]);
+        if (roll > kPi) roll -= 2.0f * kPi;
+        if (roll < -kPi) roll += 2.0f * kPi;
+    }
+    float t[4];
+    qaxis(f, roll * roll_share, t);
+    qmul(t, ql, q);
+    qmul(q, M.joints[size_t(jl)].rest_q, o);
+    set_joint(jl, o);
+    set_joint(jh, hand_q ? hand_q : natural);
+    if (s == 1) {
+        mv_report_.reach_short = past;
+        const float c = -vdot(u, f);
+        mv_report_.elbow_deg = std::acos(c < -1.0f ? -1.0f : (c > 1.0f ? 1.0f : c)) * 57.29578f;
+        mv_report_.roll_deg = roll * 57.29578f;
+    }
+}
+
+void CharacterAnimator::apply_move(const LocomotionInput& in) {
+    const float before = mv_w_;
+    if (in.move) {
+        if (in.move != mv_ || in.move_u < mv_u_ - 0.5f) {
+            // Out of one move straight into another: cross from where it was.
+            mv_mix_ = (mv_ && before > 0.05f && mv_last_.size() == local_q_.size()) ? 1.0f : 0.0f;
+        }
+        mv_ = in.move;
+        mv_u_ = in.move_u;
+        mv_pitch_ = in.aim_pitch;
+        mv_mid_ = in.held_mid;
+        mv_w_ = (std::min)(1.0f, mv_w_ + in.dt / 0.09f);
+    } else {
+        mv_w_ = (std::max)(0.0f, mv_w_ - in.dt / 0.22f);
+    }
+    mv_mix_ = (std::max)(0.0f, mv_mix_ - in.dt / 0.14f);
+    item_q_[0] = item_q_[1] = item_q_[2] = 0.0f;
+    item_q_[3] = 1.0f;
+    item_t_[0] = item_t_[1] = item_t_[2] = 0.0f;
+    mv_report_ = MoveReport();
+    if (!mv_ || mv_w_ <= 0.0f || !lib_ || !grip_ok_ || pelvis_ < 0 || upper_[0] < 0 || upper_[1] < 0 || lower_[0] < 0 ||
+        lower_[1] < 0 || hand_[0] < 0)
+        return;
+    const Move& V = *mv_;
+    const float w = smooth(0.0f, 1.0f, mv_w_), rad = kPi / 180.0f;
+    mv_report_.weight = w;
+    // [right, up, forward] to model space (left is +X).
+    auto vec = [&](int c, float o[3], const float def[3]) {
+        float x[3] = {def[0], def[1], def[2]};
+        V.track[c].eval(mv_u_, x);
+        o[0] = -x[0]; o[1] = x[1]; o[2] = x[2];
+    };
+    auto val = [&](int c) { return V.value(c, mv_u_); };
+    const float zero[3] = {0, 0, 0}, ahead[3] = {0, 0, 1}, X[3] = {1, 0, 0}, Y[3] = {0, 1, 0}, Z[3] = {0, 0, 1};
+    const std::vector<float> base = local_q_;
+    // THE LEGS ARE THE MOVE'S ONLY STANDING STILL: walking keeps its own.
+    const float stand = (1.0f - move_) * (1.0f - air_) * (1.0f - swim_) * (1.0f - crouch_);
+    const bool legs = stand > 0.001f && thigh_[0] >= 0 && thigh_[1] >= 0 && calf_[0] >= 0 && calf_[1] >= 0 && foot_[0] >= 0 &&
+                      foot_[1] >= 0 && ball_[0] >= 0 && ball_[1] >= 0;
+    float ankle[2][3], fq[2][4], knee[2][3];
+    for (int s = 0; legs && s < 2; ++s) {
+        joint_p(foot_[s], ankle[s]);
+        joint_q(foot_[s], fq[s]);
+        float hip[3], kn[3], line[3];
+        joint_p(thigh_[s], hip);
+        joint_p(calf_[s], kn);
+        for (int k = 0; k < 3; ++k) { line[k] = ankle[s][k] - hip[k]; knee[s][k] = kn[k] - hip[k]; }
+        vnorm(line);
+        if (!vsquare(knee[s], line)) std::memcpy(knee[s], Z, 12);
+        // Bent, a knee goes over its toes.
+        for (int k = 0; k < 3; ++k) knee[s][k] = 0.3f * knee[s][k] + ahead[k];
+        const float heel = val(s == 0 ? kMvHeelL : kMvHeelR) * rad * stand;
+        float q[4], ball[3], r[3], off[3];
+        qaxis(X, heel, q);
+        joint_p(ball_[s], ball);
+        for (int k = 0; k < 3; ++k) r[k] = ankle[s][k] - ball[k];
+        qrot(q, r, r);
+        vec(s == 0 ? kMvFootL : kMvFootR, off, zero);
+        for (int k = 0; k < 3; ++k) ankle[s][k] = ball[k] + r[k] + off[k] * stand;
+        qmul(q, fq[s], fq[s]);
+    }
+    // The trunk: the hips, then the spine's three joints a third each, then
+    // the neck and head back again to keep the eyes on the mark.
+    float off[3], q[4], r[4], o[4];
+    vec(kMvPelvis, off, zero);
+    for (int k = 0; k < 3; ++k) pelvis_offset_[k] = off[k] * stand * w;
+    finish_globals();
+    const float hips = legs ? val(kMvHips) * stand : 0.0f;
+    qaxis(Y, hips * rad, q);
+    turn_joint(pelvis_, q);
+    // The look comes in over the wind-up and goes with the recovery: all at once
+    // it swung a spear's point 40 degrees in a twentieth of a second.
+    const float pitch = (mv_pitch_ < -1.2f ? -1.2f : (mv_pitch_ > 1.2f ? 1.2f : mv_pitch_)) *
+                        smooth(-1.0f, -0.4f, mv_u_) * (1.0f - smooth(0.4f, 1.0f, mv_u_));
+    const float twist = val(kMvTwist) + (V.track[kMvHips].has() ? (val(kMvHips) - hips) * 0.6f : 0.0f);
+    const float lean = val(kMvLean) * rad - 0.35f * pitch;
+    qaxis(Y, twist * rad / 3.0f, q);
+    qaxis(X, lean / 3.0f, r);
+    qmul(q, r, o);
+    qaxis(Z, val(kMvSide) * rad / 3.0f, r);
+    qmul(o, r, q);
+    for (int k = 0; k < 3; ++k) turn_joint(spine_[k], q);
+    qaxis(X, -0.35f * (lean + 0.35f * pitch) - 0.2f * pitch, r);
+    qaxis(Y, -0.42f * (twist + hips) * rad, q);
+    qmul(q, r, o);
+    turn_joint(neck_, o);
+    turn_joint(head_, o);
+    // The arms are placed from the middle of the shoulders, along the body's
+    // own axes, and turned up or down with the look.
+    float sl[3], sr[3], mid[3], up[4];
+    joint_p(upper_[0], sl);
+    joint_p(upper_[1], sr);
+    for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (sl[k] + sr[k]);
+    qaxis(X, -pitch, up);
+    float arm = 0.0f;
+    for (int j : {lower_[1], hand_[1]}) {
+        const float *a = model_->joints[size_t(j)].rest_p, *b = model_->joints[size_t(model_->joints[size_t(j)].parent)].rest_p;
+        arm += std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+    }
+    mv_report_.arm = arm;
+    const float size = arm / kMoveArm;
+    {
+        float sh[3] = {0, 0, 0};
+        V.track[kMvShoulder].eval(mv_u_, sh);
+        qaxis(Y, sh[0] * rad, q);
+        qaxis(Z, -sh[1] * rad, r);
+        qmul(q, r, o);
+        turn_joint(clav_[1], o);
+    }
+    if (V.track[kMvOffHand].has()) {
+        float at[3], pole[3];
+        const float out[3] = {-0.5f, -0.6f, -1.0f};
+        vec(kMvOffHand, at, zero);
+        vec(kMvOffElbow, pole, out);
+        qrot(up, at, at);
+        for (int k = 0; k < 3; ++k) at[k] = at[k] * size + mid[k];
+        solve_arm(0, at, pole, nullptr, 0.0f);
+    }
+    {
+        float fist[3], pole[3], point[3], thumb[3], a[3];
+        const float out[3] = {0.4f, -0.6f, -1.0f};
+        vec(kMvHand, fist, zero);
+        vec(kMvElbow, pole, out);
+        const bool has_thumb = V.track[kMvThumb].has(), has_point = V.track[kMvPoint].has();
+        vec(kMvPoint, point, ahead);
+        vec(kMvThumb, thumb, ahead);
+        if (!has_thumb) std::memcpy(thumb, point, sizeof thumb);
+        qrot(up, fist, fist);
+        qrot(up, point, point);
+        qrot(up, thumb, thumb);
+        vnorm(point);
+        vnorm(thumb);
+        for (int k = 0; k < 3; ++k) fist[k] = fist[k] * size + mid[k];
+        joint_p(upper_[1], a);
+        // The hand's turn depends on the forearm's line and the forearm's on
+        // where the wrist is, so a few times round.
+        const CharacterModel& M = *model_;
+        float l1v[3], l2v[3];
+        for (int k = 0; k < 3; ++k) {
+            l1v[k] = M.joints[size_t(lower_[1])].rest_p[k] - M.joints[size_t(upper_[1])].rest_p[k];
+            l2v[k] = M.joints[size_t(hand_[1])].rest_p[k] - M.joints[size_t(lower_[1])].rest_p[k];
+        }
+        const float l1 = std::sqrt(vdot(l1v, l1v)), l2 = std::sqrt(vdot(l2v, l2v));
+        float wrist[3], hq[4], sq[4], gq[4], ginv[4], el[3], end[3], bend[3];
+        std::memcpy(wrist, fist, sizeof wrist);
+        mat_to_q(grip_, gq);
+        qconj(gq, ginv);
+        const float gp[3] = {grip_[3], grip_[7], grip_[11]};
+        for (int it = 0; it < 6; ++it) {
+            two_bone(a, wrist, l1, l2, pole, el, end, bend);
+            float f[3] = {end[0] - el[0], end[1] - el[1], end[2] - el[2]};
+            vnorm(f);
+            // The fist's handle: as near the thumb's direction as a wrist goes.
+            float y[3], z[3], x[3], side[3];
+            std::memcpy(side, thumb, sizeof side);
+            if (!vsquare(side, f)) { std::memcpy(side, Y, 12); vsquare(side, f); }
+            const float c = vdot(thumb, f);
+            float ang = std::acos(c < -1.0f ? -1.0f : (c > 1.0f ? 1.0f : c));
+            ang = ang < kWristMin ? kWristMin : (ang > kWristMax ? kWristMax : ang);
+            for (int k = 0; k < 3; ++k) y[k] = f[k] * std::cos(ang) + side[k] * std::sin(ang);
+            std::memcpy(z, f, sizeof z);
+            vsquare(z, y);
+            vcross(y, z, x);
+            axes_to_q(x, y, z, sq);
+            qmul(sq, ginv, hq);
+            float g[3];
+            qrot(hq, gp, g);
+            for (int k = 0; k < 3; ++k) wrist[k] = fist[k] - g[k];
+        }
+        solve_arm(1, wrist, pole, hq, 0.55f);
+        // ... and the thing in it: along `point`, whatever the fist could do.
+        if (has_point) {
+            float sy[3], sz[3], ix[3], iz[3], iq[4], inv[4];
+            qrot(sq, Y, sy);
+            qrot(sq, Z, sz);
+            std::memcpy(iz, sz, sizeof iz);
+            if (!vsquare(iz, point)) { qrot(sq, X, iz); vsquare(iz, point); }
+            vcross(point, iz, ix);
+            axes_to_q(ix, point, iz, iq);
+            qconj(sq, inv);
+            qmul(inv, iq, item_q_);
+            float along[3];
+            qrot(item_q_, Y, along);
+            const float slide = -val(kMvBalance) * mv_mid_;
+            const float id[4] = {0, 0, 0, 1};
+            qnlerp(id, item_q_, w, item_q_);
+            for (int k = 0; k < 3; ++k) item_t_[k] = along[k] * slide * w;
+            const float c = std::fabs(vdot(sy, point));
+            mv_report_.tilt_deg = std::acos(c > 1.0f ? 1.0f : c) * 57.29578f;
+        }
+    }
+    for (int s = 0; legs && s < 2; ++s) {
+        float hip[3], kn[3], end[3], bend[3], cur[3], want[3];
+        const CharacterModel& M = *model_;
+        float a1[3], a2[3];
+        for (int k = 0; k < 3; ++k) {
+            a1[k] = M.joints[size_t(calf_[s])].rest_p[k] - M.joints[size_t(thigh_[s])].rest_p[k];
+            a2[k] = M.joints[size_t(foot_[s])].rest_p[k] - M.joints[size_t(calf_[s])].rest_p[k];
+        }
+        joint_p(thigh_[s], hip);
+        const float past = two_bone(hip, ankle[s], std::sqrt(vdot(a1, a1)), std::sqrt(vdot(a2, a2)), knee[s], kn, end, bend);
+        mv_report_.foot_short = (std::max)(mv_report_.foot_short, past);
+        joint_p(calf_[s], cur);
+        for (int k = 0; k < 3; ++k) { cur[k] -= hip[k]; want[k] = kn[k] - hip[k]; }
+        vnorm(cur);
+        vnorm(want);
+        qarc(cur, want, q);
+        turn_joint(thigh_[s], q);
+        float kp[3];
+        joint_p(calf_[s], kp);
+        joint_p(foot_[s], cur);
+        for (int k = 0; k < 3; ++k) { cur[k] -= kp[k]; want[k] = end[k] - kp[k]; }
+        vnorm(cur);
+        vnorm(want);
+        qarc(cur, want, q);
+        turn_joint(calf_[s], q);
+        set_joint(foot_[s], fq[s]);
+        qaxis(X, -val(s == 0 ? kMvHeelL : kMvHeelR) * rad * stand, q);
+        turn_joint(ball_[s], q);
+    }
+    if (mv_mix_ > 0.0f) {
+        const float m = smooth(0.0f, 1.0f, mv_mix_);
+        for (size_t j = 0; j < upper_mask_.size(); ++j)
+            if (upper_mask_[j]) qnlerp(&local_q_[j * 4], &mv_last_[j * 4], m, &local_q_[j * 4]);
+    }
+    mv_last_ = local_q_;
+    for (size_t j = 0; j < base.size() / 4; ++j) qnlerp(&base[j * 4], &local_q_[j * 4], w, &local_q_[j * 4]);
+    finish_globals();
+    const float* G = &global_m_[size_t(hand_[1]) * 12];
+    for (int k = 0; k < 3; ++k)
+        mv_report_.fist[k] = G[k * 4] * grip_[3] + G[k * 4 + 1] * grip_[7] + G[k * 4 + 2] * grip_[11] + G[k * 4 + 3];
 }
 
 // The fallback when there is no animation library: a gait from tables.

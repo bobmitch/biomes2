@@ -95,7 +95,8 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         // --- steering: along the path to the goal
         float want[2] = {0.0f, 0.0f};
         float asked_speed = 0.0f;
-        if (m.gait > 0 && nav_) {
+        const bool held_now = held && held(m.id);
+        if (m.gait > 0 && nav_ && !held_now) {
             const float gdx = m.goal[0] - b.path_goal[0], gdz = m.goal[2] - b.path_goal[2];
             if (gdx * gdx + gdz * gdz > 0.25f) b.detours = 0;
             b.repath -= dt;
@@ -296,7 +297,7 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         // Only a creature asked to move turns to its travel: a body settling
         // on a slope slid fast enough to swing a standing mimic 8 degrees.
         const bool travelling = asked && v > 0.2f;
-        if (travelling || (b.facing && m.gait == 0)) {
+        if (!held_now && (travelling || (b.facing && m.gait == 0))) {
             const float want_yaw = travelling ? std::atan2(m.pos[0] - before[0], m.pos[2] - before[2]) : b.face_yaw;
             if (travelling) b.facing = false;
             float d = want_yaw - m.yaw;

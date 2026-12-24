@@ -22,6 +22,8 @@
 #ifndef ENGINE_CHARACTER_MODEL_H
 #define ENGINE_CHARACTER_MODEL_H
 
+#include "engine/character/moves.h"
+
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -120,6 +122,30 @@ struct LocomotionInput {
     // hold_weight. It takes the place of the torch arm.
     const char* hold_anim = nullptr;
     float hold_weight = 1.0f;
+    // A MOVE being made (moves.h) and how far through it, -1 to 1: the
+    // caller's own clock, so the pose is the one of the blow it is of. Null:
+    // whatever was being made eases out. `aim_pitch` is where the body is
+    // looking, up positive; `held_mid` the held thing's middle, along it.
+    // A clip for the WHOLE body, over everything but a held fist, `body_t`
+    // seconds in (a dodge's roll). Null: none, and it eases out.
+    const char* body_clip = nullptr;
+    float body_t = 0.0f;
+    const Move* move = nullptr;
+    float move_u = -1.0f;
+    float aim_pitch = 0.0f;
+    float held_mid = 0.0f;
+};
+
+// What the last move solved came to, for a report.
+struct MoveReport {
+    float weight = 0.0f;
+    float arm = 0.0f;              // shoulder to wrist, m
+    float fist[3] = {0, 0, 0};     // model space
+    float reach_short = 0.0f;      // m the hand's target lay past the arm
+    float elbow_deg = 0.0f;        // 180 straight
+    float roll_deg = 0.0f;         // the forearm's turn from palm-down, + thumb up and over
+    float tilt_deg = 0.0f;         // the thing's lean in the fist from square across it
+    float foot_short = 0.0f;       // m a foot's place lay past its leg
 };
 
 // What the grip socket was worked out from (ADR-025 decision 1), for a report.
@@ -143,6 +169,11 @@ public:
     void trigger_action(const char* clip = nullptr, float len = 0.0f);
     // Instruments: how far into the swing, and the landing; -1 when idle.
     void set_action_time(float t) { action_t_ = t; }
+    // The move table was reloaded or the body put somewhere: forget the move.
+    void drop_move() { mv_ = nullptr; mv_w_ = 0.0f; mv_mix_ = 0.0f; }
+    // All the way into the move at once, for a still.
+    void settle_move() { mv_w_ = 1.0f; mv_mix_ = 0.0f; }
+    const MoveReport& move_report() const { return mv_report_; }
 
     // Advance the gait and pose the skeleton. Then skin() gives the bone
     // matrices for a character standing at feet (x, y, z) facing `yaw`
@@ -193,6 +224,13 @@ private:
     void sample(int clip, float time, AnimPose& out) const;
     void sample_phase(int clip, float phase, AnimPose& out) const;
     void compute_grip();
+    // The move, over the pose in local_q_: torso, legs, arms, the grip.
+    void apply_move(const LocomotionInput& in);
+    void joint_q(int j, float q[4]) const;              // posed, model space
+    void joint_p(int j, float p[3]) const;
+    void turn_joint(int j, const float q_model[4]);     // turn it about itself, where it is posed
+    void set_joint(int j, const float q_model[4]);      // give it this rotation
+    void solve_arm(int s, const float target[3], const float pole[3], const float* hand_q, float roll_share);
 
     const CharacterModel* model_ = nullptr;
     const AnimLibrary* lib_ = nullptr;
@@ -232,8 +270,19 @@ private:
     AnimPose fist_;
     std::vector<uint8_t> right_fingers_mask_;
     float held_ = 0.0f;
+    // The move being made or easing out, and the thing's own turn and slide
+    // in the fist (the socket's frame).
+    const Move* mv_ = nullptr;
+    float mv_u_ = 0.0f, mv_pitch_ = 0.0f, mv_mid_ = 0.0f;
+    float mv_w_ = 0.0f, mv_mix_ = 0.0f;
+    std::vector<float> mv_last_;      // the last solved pose, to cross from into another move
+    float item_q_[4] = {0, 0, 0, 1}, item_t_[3] = {0, 0, 0};
+    MoveReport mv_report_;
     float hold_ = 0.0f;           // how far the arm is into hold_clip_
     int   hold_clip_ = -1;
+    int   body_clip_ = -1;         // the whole-body clip, and how far into it the pose is
+    float body_w_ = 0.0f, body_t_ = 0.0f;
+    std::string body_name_;
     std::string hold_name_;       // the name hold_clip_ was found by
 };
 

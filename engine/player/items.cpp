@@ -25,6 +25,7 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (t.has("recover_s")) out.recover_s = float(t.number("recover_s"));
     if (t.has("anim")) out.anim = t.string("anim");
     if (t.has("anim_s")) out.anim_s = float(t.number("anim_s"));
+    if (t.has("move")) out.move = t.string("move");
     if (t.has("sneak_mult")) out.sneak_mult = float(t.number("sneak_mult"));
     if (out.sneak_mult < 1.0f || out.sneak_mult > 50.0f)
         throw std::runtime_error(who + ": tool sneak_mult is 1 to 50");
@@ -36,6 +37,11 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
         throw std::runtime_error(who + ": tool damage >= 0, reach_m > 0");
     if (out.impact_s < 0.0f || out.recover_s < 0.0f)
         throw std::runtime_error(who + ": tool impact_s and recover_s >= 0");
+    if (t.has("free_s")) {
+        out.free_s = float(t.number("free_s"));
+        if (out.free_s < 0.0f || out.free_s > out.recover_s)
+            throw std::runtime_error(who + ": tool free_s is 0 to recover_s");
+    } else if (out.free_s > out.recover_s) out.free_s = out.recover_s;
     if (t.has("dig")) {
         const jsonlite::Value& d = t.at("dig");
         out.dig_depth_m = float(d.number("depth_m"));
@@ -190,7 +196,7 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     const std::string who = id + ": throw";
     held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "stamina", "mass_kg",
                        "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
-                       "auto_pickup", "damage_by_speed"});
+                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s"});
     t.has = true;
     auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
     if (v.has("speed_ms")) {
@@ -211,6 +217,11 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     num("anim_s", t.anim_s);
     num("quick", t.quick);
     num("recover_s", t.recover_s);
+    num("draw_s", t.draw_s);
+    num("release_s", t.release_s);
+    if (v.has("move")) t.move = v.string("move");
+    if (t.draw_s < 0.0f || t.draw_s > 2.0f || t.release_s < 0.0f || t.release_s > 1.0f)
+        throw std::runtime_error(who + ": draw_s is 0 to 2 seconds, release_s 0 to 1");
     if (v.has("auto_pickup")) t.auto_pickup = v.boolean("auto_pickup");
     if (v.has("damage_by_speed")) t.damage_by_speed = v.boolean("damage_by_speed");
     if (v.has("flight")) {
@@ -280,6 +291,30 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (p.has("fist")) parse_tool_stats(p.at("fist"), "player.fist", t.fist);
             num("swing_buffer_s", t.swing_buffer_s);
             num("dig_cost", t.dig_cost);
+            if (p.has("dodge")) {
+                const jsonlite::Value& d = p.at("dodge");
+                held_keys(d, "player.dodge", {"jog_m", "sprint_m", "time_s", "safe_s", "stamina", "again_s", "clip", "clip_s"});
+                PlayerTuning::Dodge& o = t.dodge;
+                auto dn = [&](const char* k, float& f) { if (d.has(k)) f = float(d.number(k)); };
+                auto pair = [&](const char* k, float* f) {
+                    if (!d.has(k)) return;
+                    const jsonlite::Array& a = d.array(k);
+                    if (a.size() != 2) throw std::runtime_error(std::string("player.dodge: ") + k + " is [from, to]");
+                    f[0] = float(a[0].num);
+                    f[1] = float(a[1].num);
+                };
+                dn("jog_m", o.jog_m);
+                dn("sprint_m", o.sprint_m);
+                dn("time_s", o.time_s);
+                dn("stamina", o.stamina);
+                dn("again_s", o.again_s);
+                pair("safe_s", o.safe_s);
+                pair("clip_s", o.clip_s);
+                if (d.has("clip")) o.clip = d.string("clip");
+                if (o.time_s < 0.1f || o.time_s > 3.0f || o.jog_m < 0.0f || o.sprint_m < 0.0f || o.stamina < 0.0f || o.again_s < 0.0f ||
+                    o.safe_s[0] < 0.0f || o.safe_s[1] < o.safe_s[0] || o.safe_s[1] > o.time_s || o.clip_s[0] < 0.0f || o.clip_s[1] <= o.clip_s[0])
+                    throw std::runtime_error("player.dodge: time_s 0.1 to 3, safe_s inside it and in order, clip_s in order, the rest >= 0");
+            }
             num("push_newtons", t.push_newtons);
             num("heave_newtons", t.heave_newtons);
             num("heave_ramp_s", t.heave_ramp_s);

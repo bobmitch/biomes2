@@ -22,6 +22,7 @@
 #include "engine/mobs/creatures.h"
 
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -88,6 +89,9 @@ public:
     void face(const Mob& m, float x, float z);
     // Kinds whose behaviour is a script: wander() leaves them alone.
     std::vector<bool> skip_wander;
+    // A creature that may neither turn nor walk this frame: committed to a
+    // blow (Combat::committed). What its script asked waits.
+    std::function<bool(uint32_t)> held;
     // Every body back to physics (a load, a new world).
     void clear();
 

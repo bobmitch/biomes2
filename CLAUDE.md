@@ -313,6 +313,34 @@ hardest speed (middle click the thrust), it flies point first with no body
 back by coming within a metre (`auto_pickup`; never the torch). A bow (no arc) is
 decided there.
 
+**ADR-030 (`docs/adr-030-moves.md`, 2026-12-24) is MOVES: animations written as
+DATA**, built; the throws played, the thrust retuned since. A row of `game/data/moves.json` says where the fist
+goes, which way the thing in it points, how the trunk turns and where the feet
+step; `CharacterAnimator::apply_move` solves the joints for any body, over the
+locomotion. Its clock `u` (-1 the press, 0 the moment, 1 the end) is gameplay's:
+items.json owns the seconds. A tool or a throw names one with `move`. The spear
+(one-handed now) thrusts underarm and is CARRIED 1 m by it (`lunge_frame`), and
+is thrown overarm: 0.2 s back on a quick throw, with the strength when aimed, and
+it leaves the hand 0.08 s later (`ThrowArm`, `throw_begin`). `--move-sheet <id>`
+with `tools/profile/move_strip.py` is how one is looked at; `--throw-test` A3 and
+H the guard.
+
+**ADR-031 (`docs/adr-031-committed-swings.md`, 2026-12-24) is COMMITTED SWINGS**,
+built, not yet played: a blow lands where the look was on the PRESS, and until
+`free_s` (items.json, a tool's own) after it the body is the swing's -- no walking,
+turning, jumping or changing hands (`swing_locked`, `commit_frame`; the aim is
+`Swing::aim`). Start a swing with `start_swing`, never `g_swing.begin` alone.
+Creatures commit as well: no turning or walking for the last `commit_s` of a windup
+(creatures.json), so a sidestep is a miss. `--commit-test` and `--combat-test` C4 are
+the guards. No block or stagger yet.
+
+**ADR-032 (`docs/adr-032-dodge.md`, 2026-12-24) is the DODGE**, built, not yet
+played: the crouch key at a jog or a sprint rolls the way the player is going
+(`dodge_frame`, items.json `player.dodge`, UAL's `Roll`); still, slow or sneaking it
+crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
+(`dodge_safe`). What asks whether the body is the player's asks `body_locked`, a
+swing's or a dodge's. `--dodge-test` is the guard.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.
@@ -1009,6 +1037,9 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--skills-test` (ADR-019: the curve, effects, perks, death, a save and the refusals, on a table it writes itself and the shipping one; no device),
 `--audio-test` (ADR-020: the event table's refusals, the mix READ BACK with no audio device -- panning, distance, cooldown, voice cap, buses, the pause duck -- an event's `db` reaching stealth, and every shipping file decoding; see "Sound"),
 `--bush-test` (the undergrowth: where it grows, and a bush broken through the window's own swing; see The undergrowth),
+`--move-sheet [id]` (ADR-030: a move's stills and numbers),
+`--commit-test` (ADR-031: a swing nobody can get out of),
+`--dodge-test` (ADR-032),
 `--throw-test` (ADR-027: a torch thrown, landing where its arc said, its light, a blow, a save, the sea),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),
@@ -4183,7 +4214,7 @@ Valheim's rules, deliberately (`engine/player/`, data in
   2.5 for no stamina; **leather** (cap, tunic, trousers: 1, 3, 2 leather) is
   armour 6 for +16% on every stamina cost -- a mimic's 8-point blow takes
   5.5 through wool and 2.67 through leather. The **leather-wrapped spear**
-  (4 wood, 2 stone, a leather) is a weapon of 24 damage at 3.2 m in a
+  (4 wood, 2 stone, a leather) is a weapon of 24 damage at 2.8 m in a
   narrow 40-degree wedge, against the club's 18 at 2.4 m over 110: it must
   be aimed. The inventory marks what is worn and, with nothing under the
   mouse, totals the armour and the stamina cost; the item panel shows a
@@ -7643,7 +7674,7 @@ and items.json's `stealth` block; never in the golden hash. **Phases 1
 built, and phases 3 (the navmesh), 4 (movement) and 5 (perception and
 behaviour scripts): every phase of the ADR.**
 
-- **Crouch**: Left Ctrl toggles it on land (in the water Ctrl still dives
+- **Crouch**: Left Ctrl toggles it on land unless jogging or sprinting (ADR-032: a dodge) (in the water Ctrl still dives
   while held; Right Ctrl does nothing); 1.4 m/s (`stealth.crouch_speed`),
   no sprint -- Shift, a jump or swimming stands the player up. The
   animator blends `Crouch_Idle_Loop` to `Crouch_Fwd_Loop` by speed on the

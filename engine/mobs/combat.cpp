@@ -53,6 +53,11 @@ bool Combat::busy(uint32_t id) const {
     return s && (s->windup > 0.0f || s->recover > 0.0f);
 }
 
+bool Combat::committed(uint32_t id) const {
+    const Swing* s = find(id);
+    return s && (s->windup > 0.0f ? s->windup <= s->commit : s->follow > 0.0f);
+}
+
 float Combat::windup_left(uint32_t id) const {
     const Swing* s = find(id);
     return s && s->windup > 0.0f ? s->windup : 0.0f;
@@ -69,6 +74,8 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     s.windup = a.windup_s > 0.0f ? a.windup_s : 1e-6f;
     s.recover = 0.0f;
     s.target = target;
+    s.commit = a.commit_s;
+    s.follow = 0.0f;
     started_.push_back(m.id);
     return true;
 }
@@ -79,6 +86,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
         const auto it = swings_.find(m.id);
         if (it == swings_.end()) continue;
         Swing& s = it->second;
+        s.follow = (std::max)(0.0f, s.follow - dt);
         if (s.windup > 0.0f) {
             s.windup -= dt;
             if (s.windup > 0.0f) continue;
@@ -88,6 +96,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
             const float dmg = K.attack.damage * table_->level(m.stars).damage;
             s.windup = 0.0f;
             s.recover = K.attack.recover_s;
+            s.follow = kFollowThrough;
             bool lands = false;
             float player_d = -1.0f;
             // A blow aimed at a CREATURE (ADR-017 decision 4): the same

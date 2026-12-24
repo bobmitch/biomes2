@@ -88,6 +88,9 @@ struct ToolStats {
     float recover_s = 0.32f;   // ... and after that, before the next swing
     std::string anim = "Sword_Attack";   // the clip the upper body plays
     float anim_s = 0.0f;       // how much of that clip to play, 0 for all
+    // A MOVE instead of a clip (game/data/moves.json, docs/adr-030), fitted to
+    // impact_s and recover_s; it may carry the body forward (its `travel`).
+    std::string move;
     // The material tier: an AXE bites into wood whose species `hardness`
     // (archetypes.json) is at most this -- 1 wood, 2 stone, 3 copper; a PICK
     // breaks an ore node whose harvest `tool_tier` is at most this. 0 is no
@@ -120,6 +123,10 @@ struct ToolStats {
     float dig_chance = 0.0f;
     float dig_below_m = 1.0f;
     float dig_xp = 0.25f;
+    // COMMITTED (docs/adr-031): from the press until this long after the blow
+    // lands, the swing goes where it was aimed and the body is the swing's --
+    // no walking, turning, jumping or changing hands. Never past recover_s.
+    float free_s = 0.08f;
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
@@ -193,6 +200,12 @@ struct ThrowStats {
     std::string use_skill;       // trained by a hit, and its stamina (skills.json)
     std::string anim = "Punch_Cross";
     float anim_s = 0.0f;
+    // THE ARM (docs/adr-030): with a `move` the thing leaves the hand when the
+    // arm has come through. A quick throw pulls back over draw_s and lets go
+    // release_s after; aimed, the arm draws with the strength and a click lets
+    // go in release_s. No move: it goes on the click, and `anim` plays.
+    std::string move;
+    float draw_s = 0.2f, release_s = 0.08f;
 };
 
 struct ItemDef {
@@ -263,6 +276,16 @@ struct PlayerTuning {
     ToolStats fist = {6.0f, 1.9f, 60.0f, 45.0f, 0.22f, 0.30f, "Punch_Jab", 0.0f};
     float swing_buffer_s = 0.3f;        // a click this near the end of a swing is kept for the next
     float dig_cost = 5.0f;              // a dig
+    // THE DODGE (docs/adr-032): crouch pressed at a jog or a sprint. It covers
+    // `jog_m` (or `sprint_m`) in `time_s`, no creature's blow lands between
+    // safe_s[0] and safe_s[1] of it, and the next may start again_s after.
+    struct Dodge {
+        float jog_m = 3.8f, sprint_m = 4.8f, time_s = 0.65f;
+        float safe_s[2] = {0.05f, 0.38f};
+        float stamina = 12.0f, again_s = 0.12f;
+        std::string clip = "Roll";
+        float clip_s[2] = {0.0f, 1.1f};   // the part of it that is played
+    } dodge;
     // Shoving a felled log out of the way. Walking into one pushes with
     // push_newtons, a nudge; keep at it and it builds to heave_newtons over
     // heave_ramp_s -- setting your shoulder to it -- which costs heave_cost

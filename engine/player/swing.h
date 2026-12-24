@@ -43,6 +43,7 @@ public:
         time_ = 0.0f;
         landed_ = false;
         held_ = false;
+        aimed_ = false;
         active_ = true;
         return true;
     }
@@ -79,18 +80,28 @@ public:
     // Seconds this swing still has to run, 0 when idle.
     float left() const { return active_ ? (tool_.impact_s + tool_.recover_s) - time_ : 0.0f; }
 
+    // THE LOCK (docs/adr-031): where it was aimed on the press, which is where
+    // it lands, and whether the body is still the swing's.
+    void aim(float yaw, float pitch) { aimed_ = active_; yaw_ = yaw; pitch_ = pitch; }
+    bool aimed() const { return active_ && aimed_; }
+    bool locked() const { return aimed() && time_ < tool_.impact_s + tool_.free_s; }
+    float aim_yaw() const { return yaw_; }
+    float aim_pitch() const { return pitch_; }
+
     bool busy() const { return active_; }               // swinging or recovering
     bool before_impact() const { return active_ && !landed_; }
     // Seconds since the press, or -1 when idle. For a report.
     float time() const { return active_ ? time_ : -1.0f; }
     const ToolStats& tool() const { return tool_; }
-    void clear() { active_ = false; landed_ = false; held_ = false; time_ = 0.0f; }
+    void clear() { active_ = false; landed_ = false; held_ = false; aimed_ = false; time_ = 0.0f; }
 
 private:
     ToolStats tool_;
     float time_ = 0.0f;
     bool  active_ = false;
     bool  landed_ = false;
+    bool  aimed_ = false;
+    float yaw_ = 0.0f, pitch_ = 0.0f;
     bool  held_ = false;        // a press kept for when this swing ends
 };
 

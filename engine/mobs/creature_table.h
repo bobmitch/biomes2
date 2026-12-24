@@ -67,6 +67,10 @@ struct CreatureKind {
         float recover_s = 1.5f;    // after a swing, before the next
         float arc_deg = 100.0f;    // the total width it must still be facing them in
         float stamina = 0.0f;      // ... taken as well, if they have it
+        // COMMITTED (docs/adr-031): this long before the blow lands its facing
+        // and its feet are set, whatever its script asks, so stepping round it
+        // is a miss. Before that it follows its mark.
+        float commit_s = 0.35f;
     };
     Attack attack;
     std::string script;                  // game/scripts/<script>

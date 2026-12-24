@@ -221,6 +221,7 @@ const float kEyeAboveFeet = 1.60f;
 // where it is going. A ray through physics (terrain, trunks, rocks) and the
 // terrain height pull the camera in so it never sits inside a hill.
 engine::CharacterAnimator g_anim;
+engine::MoveTable g_moves;       // game/data/moves.json (docs/adr-030)
 engine::AnimLibrary g_anim_lib;   // the Universal Animation Library, retargeted
 // ADR-025: what the player holds, drawn in the hand -- the model the renderer
 // draws through the grip socket's record (-1: none built), and a flag that
@@ -304,6 +305,32 @@ void zoom(float notches) {
     if (g_cam_dist > kCamDistMax) g_cam_dist = kCamDistMax;
 }
 
+// The move the player is making this frame and how far through it (after the
+// swing and the throw, below), how much of the body's way was the move's own,
+// and whether it holds the facing to the look.
+const engine::Move* move_now(float& u);
+bool  move_faces();
+// A committed swing (docs/adr-031): the body is its own until it is through.
+// swing_yaw and swing_pitch are where it was aimed, or the look with none.
+bool  swing_locked();
+bool  swing_holds_feet();
+// THE DODGE (docs/adr-032): crouch at a jog or a sprint rolls the way the
+// player is going. Once begun it is as committed as a swing.
+struct DodgeRun {
+    bool  on = false;
+    float t = 0.0f, dist = 0.0f, dir[2] = {0.0f, 1.0f}, yaw = 0.0f;
+    float again = 0.0f;       // before the next, s
+    bool  pressed = false;    // crouch went down, not yet judged
+    float want = 0.0f;        // a dodge asked for while it could not start, kept this long
+    bool  strike = false;     // a swing asked for in it, for when it is over
+} g_dodge;
+bool  body_locked();          // a swing's or a dodge's
+bool  dodge_safe();           // no blow finds the player
+const char* dodge_clip(float& t);
+float swing_yaw();
+float swing_pitch();
+float g_lunge_speed = 0.0f;       // m/s a thrust added to the walk this frame
+
 // After physics has moved the capsule: the character's speed, facing and
 // pose. (vx, vz) is the velocity asked for, which decides the facing.
 void update_character(float dt, float t, float vx, float vz) {
@@ -313,6 +340,8 @@ void update_character(float dt, float t, float vx, float vz) {
         const float dx = g_feet[0] - g_prev_feet[0], dz = g_feet[2] - g_prev_feet[2];
         speed = std::sqrt(dx * dx + dz * dz) / dt;
         if (speed > 30.0f) speed = 0.0f;   // a teleport, not a stride
+        // A thrust's step is the move's, not a stride of the walk.
+        speed = (std::max)(0.0f, speed - g_lunge_speed);
     }
     const float vy = (g_have_prev_feet && dt > 1e-5f) ? (g_feet[1] - g_prev_feet[1]) / dt : 0.0f;
     for (int k = 0; k < 3; ++k) g_prev_feet[k] = g_feet[k];
@@ -326,7 +355,11 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_yaw = raft->yaw;
     }
     if (raft) {
-    } else if (first_person() || g_throw.aiming()) {
+    } else if (g_dodge.on) {
+        g_char_yaw = g_dodge.yaw;
+    } else if (swing_locked()) {
+        g_char_yaw = swing_yaw();      // where it was aimed, wherever the camera has gone
+    } else if (first_person() || g_throw.aiming() || move_faces()) {
         g_char_yaw = g_camera.yaw;
     } else if (vx * vx + vz * vz > 0.01f) {
         // Turn towards the way we are going, the short way round, quickly.
@@ -348,6 +381,17 @@ void update_character(float dt, float t, float vx, float vz) {
     in.held = held_in_hand();
     in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
+    in.move = move_now(in.move_u);
+    if (g_dodge.on) {
+        in.body_clip = dodge_clip(in.body_t);
+        in.crouch = false;
+        in.grounded = true;      // off a ledge it finishes the roll
+    }
+    in.aim_pitch = swing_pitch();
+    {
+        const int it = held_item_now();
+        in.held_mid = it >= 0 && size_t(it) * 3 + 1 < g_thrown_mid.size() ? g_thrown_mid[size_t(it) * 3 + 1] : 0.0f;
+    }
     g_anim.update(in);
 }
 
@@ -781,7 +825,7 @@ int sound_occlusion(const float ear[3], const float src[3]);
 void footstep_frame() {
     static int   half = -1;       // which foot the animator had down
     static float walked = 0.0f;   // ...or how far since the last step, with none
-    if (!g_walk || !g_physics.character_supported() ||
+    if (!g_walk || g_dodge.on || !g_physics.character_supported() ||
         g_physics.medium() != engine::Medium::Dry) {
         half = -1;
         walked = 0.0f;
@@ -900,7 +944,7 @@ void publish_character() {
 // person, else behind the pivot, pulled in by anything in between.
 void place_walk_camera(float dt) {
     {
-        const float want = g_physics.character_crouched() ? 1.0f : 0.0f;
+        const float want = g_physics.character_crouched() && !g_dodge.on ? 1.0f : 0.0f;
         g_crouch_cam = dt > 0.0f ? g_crouch_cam + (want - g_crouch_cam) * (1.0f - std::exp(-10.0f * dt))
                                  : want;
     }
@@ -1229,6 +1273,8 @@ void sync_sea(float t) {
 // Defined below, with the survival globals it reads; declared here because
 // every path that steps physics goes through step_window_physics.
 void push_frame(float dt);
+void lunge_frame(float dt, float& vx, float& vz);
+void commit_frame(float dt, float& vx, float& vz, bool& jump);
 
 void step_window_physics(float dt, float t, float vx, float vz, bool jump, float swim) {
     sync_physics_terrain();
@@ -1239,7 +1285,12 @@ void step_window_physics(float dt, float t, float vx, float vz, bool jump, float
     // only where the whole body fits, so under a beam the player stays down
     // whatever the key says -- and the slow walk and the crouch's animation
     // follow what physics says, not what was asked.
-    g_crouch = g_physics.set_character_crouched(g_crouch);
+    // A roll is as low as a crouch; where there is no room to rise after it the
+    // player is left crouching.
+    if (g_dodge.on) { g_physics.set_character_crouched(true); g_crouch = false; }
+    else g_crouch = g_physics.set_character_crouched(g_crouch);
+    commit_frame(dt, vx, vz, jump);
+    lunge_frame(dt, vx, vz);
     g_physics.update(dt, vx, vz, jump, swim);
     g_physics.character_position(g_feet);
 }
@@ -1905,6 +1956,7 @@ bool dig_in_hand() {
 
 void use_hotbar_slot(int slot) {
     if (!g_surv_ok) return;
+    if (body_locked()) return;      // committed: what is in the hand stays there
     const std::string m = g_surv.use_slot(slot);
     if (!m.empty()) hud_say(m);
     drain_survival_messages();
@@ -5482,8 +5534,10 @@ bool equip_item(const char* id) {
 bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUse::None; }
 
 // Something in the right hand, to be drawn there and gripped (ADR-025).
+bool throw_hand_empty();
 int held_item_now() {
     if (g_held_force_item >= 0) return g_held_force_item;
+    if (throw_hand_empty()) return -1;      // it has just left the hand: the next is not in it yet
     if (!g_surv_ok || g_surv.hand() == engine::player::ToolUse::None) return -1;
     const int slot = g_surv.equipped();
     if (slot < 0) return -1;
@@ -7102,7 +7156,24 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
     return 1;
 }
 
+int land_swing_now(float t, engine::TreeFelling::Blow* out);
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
+    if (!g_walk || !g_swing.aimed()) return land_swing_now(t, out);
+    // IT LANDS WHERE IT WAS AIMED (docs/adr-031): the look put back for the
+    // blow, from where the body has got to, and everything in it -- the wedge,
+    // the crosshair's piece, the pick's ground -- asks that look.
+    const engine::Camera look = g_camera;
+    const float dist = g_cam_dist_now, crouch = g_crouch_cam;
+    g_camera.yaw = g_swing.aim_yaw();
+    g_camera.pitch = g_swing.aim_pitch();
+    place_walk_camera(0.0f);
+    const int r = land_swing_now(t, out);
+    g_camera = look;
+    g_cam_dist_now = dist;
+    g_crouch_cam = crouch;
+    return r;
+}
+int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     if (out) *out = engine::TreeFelling::Blow();
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
@@ -7361,7 +7432,8 @@ void combat_frame(float dt) {
         });
     }
     engine::mobs::Combat::Target t;
-    t.present = g_walk && g_surv_run && !g_surv.dead();
+    // In a dodge's safe part no blow finds the player at all.
+    t.present = g_walk && g_surv_run && !g_surv.dead() && !dodge_safe();
     for (int k = 0; k < 3; ++k) t.feet[k] = g_feet[k];
     g_combat.update(dt, g_creatures.live(), t, [](const engine::mobs::Combat::Blow& b) {
         if (!g_surv_run) return;
@@ -7605,7 +7677,7 @@ int throwable_in_hand() {
 
 // ... and the player is somewhere they could throw it from.
 bool throw_ready() {
-    return throwable_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !talk_open() &&
+    return !g_dodge.on && throwable_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !talk_open() &&
            !raft_aboard() && g_physics.medium() != engine::Medium::Swimming && g_renderer.drops().ready();
 }
 
@@ -7793,19 +7865,202 @@ void throw_arc_marks(const ThrowArc& a, engine::build::Ghost& g) {
 uint64_t g_thrown_hits = 0;                              // this session, for --throw-test
 std::unordered_map<uint32_t, uint32_t> g_thrown_light;   // drop id -> light id
 
+// THE ARM BEHIND A THROW AND A THRUST (docs/adr-030). A click starts it and
+// the thing leaves the hand when the arm has come through (`left`, seconds);
+// then the follow-through. Session state: nothing here is saved.
+struct ThrowArm {
+    float draw = 0.0f;        // 0 the arm down, 1 fully drawn: aiming
+    bool  on = false;         // thrown, not yet let go
+    bool  quick = false;
+    int   item = -1;
+    float charge = 0.0f, t = 0.0f, len = 0.0f, u0 = -1.0f;
+    float follow = -1.0f, follow_s = 0.0f;   // seconds since it left the hand
+    std::string move;         // of the follow-through: the hand is empty by then
+} g_arm;
+
+bool throw_hand_empty() { return g_arm.follow >= 0.0f && g_arm.follow < 0.7f * g_arm.follow_s; }
+bool throw_arm_busy() { return g_arm.on || g_arm.follow >= 0.0f; }
+
+const engine::Move* move_now(float& u) {
+    if (g_dodge.on) return nullptr;
+    if (g_arm.on && g_items.valid(g_arm.item)) {
+        const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
+        const engine::Move* m = g_moves.find(t.move);
+        if (!m) return nullptr;
+        if (g_arm.quick && g_arm.t < t.draw_s) u = -1.0f + (m->drawn + 1.0f) * g_arm.t / t.draw_s;
+        else {
+            const float from = g_arm.quick ? m->drawn : g_arm.u0, t0 = g_arm.quick ? t.draw_s : 0.0f;
+            const float span = g_arm.len - t0;
+            const float k = span > 1e-4f ? (g_arm.t - t0) / span : 1.0f;
+            u = from * (1.0f - (k > 1.0f ? 1.0f : k));
+        }
+        return m;
+    }
+    if (g_arm.follow >= 0.0f) {
+        u = g_arm.follow_s > 1e-4f ? (std::min)(1.0f, g_arm.follow / g_arm.follow_s) : 1.0f;
+        return g_moves.find(g_arm.move);
+    }
+    if (g_swing.busy() && !g_swing.tool().move.empty()) {
+        const engine::player::ToolStats& t = g_swing.tool();
+        u = engine::strike_u(g_swing.time(), t.impact_s, t.recover_s);
+        return g_moves.find(t.move);
+    }
+    if (g_throw.aiming() && throwable_in_hand() >= 0) {
+        const engine::Move* m = g_moves.find(g_items[throwable_in_hand()].thrown.move);
+        if (m) u = -1.0f + (m->drawn + 1.0f) * g_arm.draw;
+        return m;
+    }
+    return nullptr;
+}
+
+// The body goes with the look until the blow or the throw has gone.
+bool move_faces() {
+    float u = 1.0f;
+    return !g_swing.busy() && move_now(u) && u < 0.35f;   // a swing has its own rule, swing_locked
+}
+
+// A THRUST CARRIES THE BODY (moves.json `travel`): the way it covers between
+// this frame's start and end, whatever the frame rate, as a speed along the
+// look. A walk that is already that fast forward gets none on top; one going
+// backwards is still carried. Not over an edge, in the water or off the ground.
+void lunge_frame(float dt, float& vx, float& vz) {
+    g_lunge_speed = 0.0f;
+    if (dt <= 1e-5f || !g_swing.busy() || g_swing.tool().move.empty()) return;
+    const engine::player::ToolStats& t = g_swing.tool();
+    const engine::Move* m = g_moves.find(t.move);
+    if (!m || !m->track[engine::kMvTravel].has() || !g_physics.character_supported() || g_physics.character_held() ||
+        g_physics.medium() == engine::Medium::Swimming)
+        return;
+    const float a = m->travel(engine::strike_u(g_swing.time(), t.impact_s, t.recover_s));
+    const float b = m->travel(engine::strike_u(g_swing.time() + dt, t.impact_s, t.recover_s));
+    const float dx = std::sin(swing_yaw()), dz = std::cos(swing_yaw());
+    const float walk = (std::max)(0.0f, vx * dx + vz * dz);
+    const float add = (b - a) / dt * (g_crouch ? 0.5f : 1.0f) - walk;
+    if (add <= 0.0f) return;
+    const float foot[3] = {g_feet[0] + dx * 0.55f, g_feet[1] + 0.6f, g_feet[2] + dz * 0.55f}, down[3] = {0.0f, -1.0f, 0.0f};
+    int prop = 0;
+    if (g_physics.probe_ray(foot, down, 1.9f, prop) < 0.0f) return;
+    vx += dx * add;
+    vz += dz * add;
+    g_lunge_speed = add;
+}
+
+// A SWING COMMITS (docs/adr-031). Its direction is the look's on the press and
+// its tool says how long the body is not the player's.
+bool  swing_locked() { return g_walk && g_swing.locked(); }
+bool  body_locked() { return swing_locked() || g_dodge.on; }
+float swing_yaw() { return g_swing.aimed() ? g_swing.aim_yaw() : g_camera.yaw; }
+float swing_pitch() { return g_swing.aimed() ? g_swing.aim_pitch() : g_camera.pitch; }
+// ... and its feet: not a swimmer's, a passenger's or a held body's.
+bool swing_holds_feet() {
+    return swing_locked() && g_physics.medium() != engine::Medium::Swimming && !g_physics.character_held() && !raft_aboard();
+}
+
+// The way the body had on the press: on the ground it runs out over a tenth of
+// a second or so, in the air it carries on until the feet are down.
+const float kCommitSkid = 0.10f;
+float g_walk_v[2] = {0.0f, 0.0f};      // what was last asked of physics
+float g_commit_v[2] = {0.0f, 0.0f};
+void commit_frame(float dt, float& vx, float& vz, bool& jump) {
+    if (g_dodge.on) {
+        // Fastest as it goes, down to about a jog as the feet come under again:
+        // the way covered from here to the end of this frame, as a speed.
+        const auto& d = g_surv.tuning().dodge;
+        auto way = [](float u) { u = (std::min)(1.0f, u); return u * (1.35f - 0.35f * u); };
+        const float v = dt > 1e-5f ? g_dodge.dist * (way((g_dodge.t + dt) / d.time_s) - way(g_dodge.t / d.time_s)) / dt : 0.0f;
+        vx = g_walk_v[0] = g_dodge.dir[0] * v;
+        vz = g_walk_v[1] = g_dodge.dir[1] * v;
+        jump = false;
+        g_dodge.t += dt;
+        if (g_dodge.t >= d.time_s || g_physics.medium() == engine::Medium::Swimming || g_physics.character_held()) {
+            g_dodge.on = false;
+            g_dodge.again = d.again_s;
+        }
+        return;
+    }
+    if (!swing_holds_feet()) {
+        g_walk_v[0] = vx;
+        g_walk_v[1] = vz;
+        return;
+    }
+    if (g_physics.character_supported())
+        for (float& v : g_commit_v) v *= std::exp(-dt / kCommitSkid);
+    vx = g_commit_v[0];
+    vz = g_commit_v[1];
+    jump = false;
+}
+
+// Is a creature's blow going through the player this moment?
+bool dodge_safe() {
+    const auto& d = g_surv.tuning().dodge;
+    return g_dodge.on && g_dodge.t >= d.safe_s[0] && g_dodge.t < d.safe_s[1];
+}
+
+// Its clip, and how far into it.
+const char* dodge_clip(float& t) {
+    const auto& d = g_surv.tuning().dodge;
+    t = d.clip_s[0] + (d.clip_s[1] - d.clip_s[0]) * (std::min)(1.0f, g_dodge.t / d.time_s);
+    return d.clip.c_str();
+}
+
+// CROUCH, JUDGED (docs/adr-032), with (wx, wz) the way the player is asking to
+// go and `speed` what they would go at. At a jog or faster, standing, it is a
+// dodge that way; still, slow or already crouched it is the crouch it always
+// was. A dodge pressed while committed to a swing is kept for a moment and goes
+// as the swing lets go -- cutting the rest of its recovery short.
+void dodge_frame(float dt, float wx, float wz, float speed) {
+    const auto& d = g_surv.tuning().dodge;
+    if (!g_dodge.on) g_dodge.again = (std::max)(0.0f, g_dodge.again - dt);
+    g_dodge.want = (std::max)(0.0f, g_dodge.want - dt);
+    const float l = std::sqrt(wx * wx + wz * wz);
+    const bool land = g_walk && !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming;
+    const bool fast = g_surv_ok && l > 0.1f && speed > 0.9f * kJogSpeed && !g_crouch;
+    if (g_dodge.pressed) {
+        g_dodge.pressed = false;
+        if (land && fast) g_dodge.want = 0.3f + dt;
+        else if (land && !body_locked()) g_crouch = !g_crouch;
+    }
+    if (g_dodge.want <= 0.0f || !land || !fast || body_locked() || g_dodge.again > 0.0f || g_arm.on ||
+        !g_physics.character_supported())
+        return;
+    g_dodge.want = 0.0f;
+    if (g_surv_run && !g_surv.spend(d.stamina)) { hud_say("Too tired to dodge"); return; }
+    g_swing.clear();
+    g_anim.set_action_time(-1.0f);
+    g_throw.cancel();
+    g_dodge = DodgeRun();
+    g_dodge.on = true;
+    g_dodge.dir[0] = wx / l;
+    g_dodge.dir[1] = wz / l;
+    g_dodge.yaw = std::atan2(wx, wz);
+    g_dodge.dist = speed > 0.5f * (kJogSpeed + kSprintSpeed) ? d.sprint_m : d.jog_m;
+    sound("jump", g_feet);
+}
+
+// The player's swing begun: its clock, its aim, and its clip or its move.
+void start_swing(const engine::player::ToolStats& tool) {
+    if (!g_swing.begin(tool) || !g_walk) return;
+    g_swing.aim(g_camera.yaw, g_camera.pitch);
+    g_commit_v[0] = g_walk_v[0];
+    g_commit_v[1] = g_walk_v[1];
+    g_char_yaw = g_camera.yaw;
+    if (tool.move.empty() || !g_moves.find(tool.move)) g_anim.trigger_action(tool.anim.c_str(), tool.anim_s);
+}
+
 // LET GO. The thing leaves the bag and flies; another of the same in the bag
 // comes to hand, so a bundle of torches can be thrown one after another. The
 // drop's id, 0 if nothing was thrown.
-uint32_t throw_release(bool quick = false) {
+// `charge` under 0: what the aim has reached. `paid`: its stamina went on the click.
+uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = false) {
     const int item = throwable_in_hand();
     if (item < 0) return 0;
     const engine::player::ThrowStats t = g_items[item].thrown;
-    if (g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
+    if (!paid && g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
         hud_say("Too tired to throw");
         return 0;
     }
     float from[3], vel[3], rot[4], spin[3];
-    throw_launch(t, quick ? engine::player::charge_for(t, t.quick) : g_throw.charge(), from, vel, quick);
+    throw_launch(t, quick ? engine::player::charge_for(t, t.quick) : (charge < 0.0f ? g_throw.charge() : charge), from, vel, quick);
     throw_turn(t, rot, spin);
     float head[3];
     chop_origin(head);
@@ -7826,10 +8081,39 @@ uint32_t throw_release(bool quick = false) {
     g_throw.cancel();
     if (g_walk) {
         g_char_yaw = g_camera.yaw;
-        g_anim.trigger_action(t.anim.c_str(), t.anim_s);
+        if (!g_moves.find(t.move)) g_anim.trigger_action(t.anim.c_str(), t.anim_s);
+    }
+    g_arm = ThrowArm();
+    if (g_moves.find(t.move)) {
+        g_arm.follow = 0.0f;
+        g_arm.follow_s = t.recover_s;
+        g_arm.move = t.move;
     }
     sound("throw", from);
     return id;
+}
+
+// The click: the arm starts, or with no move the thing goes at once.
+void throw_begin(bool quick) {
+    const int item = throwable_in_hand();
+    if (item < 0) return;
+    const engine::player::ThrowStats& t = g_items[item].thrown;
+    const engine::Move* m = g_moves.find(t.move);
+    if (!m) { throw_release(quick); return; }
+    if (g_surv_run && !g_surv.spend(t.stamina * named_skill_effect(t.use_skill, engine::player::Effect::StaminaMult))) {
+        hud_say("Too tired to throw");
+        return;
+    }
+    const float draw = quick ? 0.0f : g_arm.draw;
+    g_arm = ThrowArm();
+    g_arm.on = true;
+    g_arm.quick = quick;
+    g_arm.item = item;
+    g_arm.draw = draw;
+    g_arm.charge = g_throw.charge();
+    g_arm.u0 = -1.0f + (m->drawn + 1.0f) * draw;
+    // Clicked before the arm was half way back, it gets there first.
+    g_arm.len = t.release_s + (quick ? t.draw_s : (std::max)(0.0f, 0.5f - draw) * t.draw_s);
 }
 
 // A frame of the AIM: the strength building, the arc, and the click.
@@ -7837,14 +8121,30 @@ void throw_frame(float dt) {
     static bool drawn = false;
     if (g_throw.aiming() && !throw_ready()) g_throw.cancel();
     g_throw_wait = (std::max)(0.0f, g_throw_wait - dt);
-    if (g_throw.aiming()) {
-        g_throw.update(dt, g_items[throwable_in_hand()].thrown.charge_s);
-        if (g_want_throw && g_throw_wait <= 0.0f) throw_release();
-    } else if (g_want_quick && throw_quick_ready() && g_throw_wait <= 0.0f && !g_swing.busy()) {
-        throw_release(true);
+    if (g_arm.follow >= 0.0f) {
+        g_arm.follow += dt;
+        if (g_arm.follow >= g_arm.follow_s) g_arm = ThrowArm();
+    }
+    if (g_arm.on) {
+        g_arm.t += dt;
+        // Put away, or no longer somewhere it can be thrown from: it is not.
+        if (!throw_ready() || throwable_in_hand() != g_arm.item) g_arm = ThrowArm();
+        else if (g_arm.t >= g_arm.len) throw_release(g_arm.quick, g_arm.charge, true);
+    } else if (g_throw.aiming()) {
+        const engine::player::ThrowStats& t = g_items[throwable_in_hand()].thrown;
+        g_throw.update(dt, t.charge_s);
+        // THE ARM DRAWS WITH THE STRENGTH, up and half way back at once.
+        if (!throw_arm_busy() && !g_swing.busy()) {
+            const float want = 0.5f + 0.5f * g_throw.charge(), step = t.draw_s > 1e-3f ? dt / t.draw_s : 1.0f;
+            g_arm.draw += (std::max)(-step, (std::min)(step, want - g_arm.draw));
+        }
+        if (g_want_throw && g_throw_wait <= 0.0f) throw_begin(false);
+    } else {
+        g_arm.draw = 0.0f;
+        if (g_want_quick && throw_quick_ready() && g_throw_wait <= 0.0f && !g_swing.busy()) throw_begin(true);
     }
     g_want_throw = g_want_quick = false;
-    const bool show = g_throw.aiming() && g_items[throwable_in_hand()].thrown.arc;
+    const bool show = g_throw.aiming() && !g_arm.on && g_items[throwable_in_hand()].thrown.arc;
     if (show) {
         float from[3], vel[3];
         throw_launch(g_items[throwable_in_hand()].thrown, g_throw.charge(), from, vel);
@@ -8049,6 +8349,8 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     if (g_surv.dead()) {
         die_and_wake();
         g_swing.clear();          // a swing in flight dies with them
+        g_arm = ThrowArm();
+        g_dodge = DodgeRun();
         drain_survival_messages();
         hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
@@ -8123,7 +8425,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_unbuild = true;
             // A thing that can be thrown is AIMED while this is held.
-            else if (throw_ready()) g_throw.begin();
+            else if (throw_ready() && !body_locked()) g_throw.begin();
             return 0;
         case WM_RBUTTONUP:
             g_throw.cancel();
@@ -8214,7 +8516,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Left Ctrl crouches (a toggle, as Valheim's), on land: in the
             // water Ctrl dives while held. Right Ctrl (extended) does nothing.
             if (wp == VK_CONTROL && !(lp & (1 << 24)) && !(lp & (1 << 30))) {
-                if (g_walk && g_physics.medium() != engine::Medium::Swimming) g_crouch = !g_crouch;
+                if (g_walk && g_captured && !g_paused) g_dodge.pressed = true;   // a crouch, or at a run a dodge: dodge_frame
                 return 0;
             }
             // F10 flies / walks (Tab is the inventory's now, the script's).
@@ -8261,7 +8563,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == 'F') { g_renderer.set_carried_torch(!g_renderer.carried_torch()); return 0; }
             // E picks up what the crosshair is on: for now a glowing mushroom
             // in a cave (engine/props/glow_mushrooms.h), counted, no inventory.
-            if (wp == 'E') { if (g_captured) g_want_pick = true; return 0; }
+            if (wp == 'E') { if (g_captured && !body_locked()) g_want_pick = true; return 0; }
             // The hammer's own keys: Q turns SNAPPING on and off, and
             // holding Alt is a momentary "free" over whatever it says
             // (ADR-009 decision 9c). Turning the ghost is the WHEEL, not
@@ -10562,6 +10864,7 @@ void watch_data_files() {
     // table nobody has checked against the items it now refers to.
     g_watch.watch("items", "game/data/items.json");
     g_watch.watch("items", "game/data/recipes.json");
+    g_watch.watch("moves", "game/data/moves.json");
     g_watch.watch("pieces", "game/data/pieces.json");
     g_watch.watch("creatures", "game/data/creatures.json");
     g_watch.watch("particles", "game/data/particles.json");
@@ -10585,11 +10888,31 @@ void watch_data_files() {
     watch_glob("minds", "game/scripts/creatures", "*.lua");
 }
 
+// The moves (docs/adr-030), in place of what was there if they load; and every
+// move an item names must be one. The animator holds a pointer into the table.
+std::string moves_unknown(const engine::MoveTable& t, const engine::player::ItemTable& items) {
+    for (int i = 0; i < items.size(); ++i)
+        for (const std::string& m : {items[i].tool.move, items[i].thrown.move})
+            if (!m.empty() && !t.find(m)) return items[i].id + ": no move '" + m + "' in moves.json";
+    return "";
+}
+bool load_moves(std::string& note) {
+    engine::MoveTable fresh;
+    if (!fresh.load("game/data/moves.json", note)) return false;
+    const std::string bad = moves_unknown(fresh, g_items);
+    if (!bad.empty()) { note = bad; return false; }
+    g_anim.drop_move();
+    g_moves = fresh;
+    note = std::to_string(g_moves.moves.size()) + " moves";
+    return true;
+}
+
 // Items and recipes together (rule 1 above). True if the pair went in.
 bool reload_items(std::string& note) {
     engine::player::ItemTable fresh;
     std::string err;
     if (!fresh.load("game/data/items.json", err)) { note = err; return false; }
+    if (!g_moves.moves.empty() && !moves_unknown(g_moves, fresh).empty()) { note = moves_unknown(g_moves, fresh); return false; }
     engine::player::RecipeTable fresh_r;
     if (!fresh_r.load("game/data/recipes.json", fresh, err)) { note = err; return false; }
     if (g_creatures_ok) {
@@ -10805,6 +11128,7 @@ int reload_data(std::vector<std::string>& lines) {
         std::string note;
         bool ok = false;
         if (key == "items") ok = reload_items(note);
+        else if (key == "moves") ok = load_moves(note);
         else if (key == "pieces") ok = reload_pieces(note);
         else if (key == "creatures") ok = reload_creatures(note);
         else if (key == "particles") ok = reload_particle_table(note);
@@ -13212,6 +13536,26 @@ int run_throw_test() {
         check(std::fabs(half - 0.5f) < 1e-4f && full == 1.0f && std::fabs(a.charge() - 0.7f) < 1e-4f, buf);
         a.cancel();
         check(!a.aiming() && a.charge() == 0.0f, "A2 cancelled, it is over");
+        // A3. moves.json's rules (docs/adr-030), and its curve.
+        auto moves = [&](const char* row, engine::MoveTable& T, std::string& e) {
+            FILE* o = std::fopen("build/throw_test_moves.json", "w");
+            if (o) { std::fprintf(o, "{\"moves\": [%s]}", row); std::fclose(o); }
+            e.clear();
+            return T.load("build/throw_test_moves.json", e);
+        };
+        engine::MoveTable T;
+        const bool m0 = moves("{\"id\": \"a\", \"tracks\": {\"hand\": [[-1, 0, 0, 0], [0, 0, 0, 0.6], [0.2, 0, 0, 0.6], [1, 0, 0, 0]]}},"
+                              "{\"id\": \"b\", \"like\": \"a\", \"tracks\": {\"twist\": [[0, 5]]}}", T, err);
+        float lo = 1e9f, hi = -1e9f, x[3] = {0, 0, 0};
+        for (int i = 0; m0 && i <= 200; ++i) { T.moves[1].track[engine::kMvHand].eval(float(i) * 0.01f - 1.0f, x); lo = (std::min)(lo, x[2]); hi = (std::max)(hi, x[2]); }
+        check(m0 && T.moves.size() == 2 && lo >= -1e-5f && hi <= 0.6f + 1e-5f, "A3 a move is read, another made like it, and the curve goes past no key " + err);
+        const char* bad[] = {"{\"id\": \"a\", \"tracks\": {\"hnad\": [[0, 0, 0, 0]]}}", "{\"id\": \"a\", \"tracks\": {\"hand\": [[0, 0, 0]]}}",
+                             "{\"id\": \"a\", \"tracks\": {\"hand\": [[0, 0, 0, 0], [-0.5, 0, 0, 0]]}}", "{\"id\": \"a\", \"like\": \"z\"}",
+                             "{\"id\": \"a\", \"tracks\": {\"hand\": [[0, 0, 0, 90]]}}", "{\"id\": \"a\", \"tracks\": {}}"};
+        int refused = 0;
+        for (const char* b : bad) refused += moves(b, T, err) ? 0 : 1;
+        check(refused == 6, "A3 a mistyped track, a short key, keys out of order, a stranger to be like, a hand 90 m off and no hand are refused");
+        std::remove("build/throw_test_moves.json");
     }
 
     // ---- B. a torch at the spawn --------------------------------------------
@@ -13283,6 +13627,19 @@ int run_throw_test() {
         const int n = int(charge * g_items[torch].thrown.charge_s / dt + 0.5f);
         for (int i = 0; i < n; ++i) tick();
     };
+    // The click, through the window's own frame, to the thing leaving the
+    // hand (docs/adr-030); how long that took, or -1 if nothing went.
+    auto click = [&](bool quick) -> float {
+        const size_t had = D.drops().size();
+        (quick ? g_want_quick : g_want_throw) = true;
+        throw_frame(0.0f);
+        for (int i = 0; i < 60; ++i) {
+            if (D.drops().size() > had) return float(i) * dt;
+            if (!g_arm.on) return -1.0f;
+            tick();
+        }
+        return -1.0f;
+    };
 
     // B1. It lands where the arc said, whichever way and however hard.
     uint32_t last = 0;
@@ -13303,8 +13660,7 @@ int run_throw_test() {
             throw_arc(from, vel, a);
             if (!a.landed) continue;
             ++tried;
-            g_want_throw = true;            // the click
-            throw_frame(0.0f);
+            click(false);
             if (D.drops().empty()) continue;
             last = D.drops().back().id;
             float hit[3] = {0, 0, 0};
@@ -13677,8 +14033,7 @@ int run_throw_test() {
             ThrowArc a;
             throw_arc(from, vel, a, D.held_reach("spear"));
             if (!a.landed || a.creature || a.end[1] < 0.3f) continue;
-            g_want_quick = true;             // the click
-            throw_frame(0.0f);
+            click(true);
             if (D.drops().empty()) continue;
             ++thrown;
             const uint32_t id = D.drops().back().id;
@@ -13915,22 +14270,635 @@ int run_throw_test() {
         while (g_surv.inventory().count_of(spear) < 2 && g_surv.give(spear, 1) == 0) {}
         equip_item("spear");
         g_camera.pitch = 0.1f;
-        g_want_quick = true;
-        throw_frame(0.0f);
+        click(true);
         const size_t one = D.drops().size();
         g_want_quick = true;
         throw_frame(1.0f / 60.0f);
+        const bool idle = !g_arm.on;
         const size_t still_one = D.drops().size();
         wait(t.recover_s + 0.1f);
-        g_want_quick = true;
-        throw_frame(0.0f);
+        click(true);
         std::snprintf(buf, sizeof buf, "G6 two spears: %zu thrown, %zu after a second click at once, %zu once recovered", one, still_one,
                       D.drops().size());
-        check(one == 1 && still_one == 1 && D.drops().size() == 2, buf);
+        check(one == 1 && idle && still_one == 1 && D.drops().size() == 2, buf);
+
+        // ---- H. the arm behind it (docs/adr-030) ------------------------------
+        std::fprintf(f, "\nH. the arm: the wind-up, letting go, and the thrust's step\n");
+        const engine::Move* tm = g_moves.find(t.move);
+        const engine::player::ToolStats thrust = g_items[spear].tool;
+        const engine::Move* sm = g_moves.find(thrust.move);
+        check(tm && sm, "H the spear's throw and thrust are moves (moves.json)");
+        auto ready = [&]() {
+            g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+            D.clear();
+            g_throw.cancel();
+            g_arm = ThrowArm();
+            wait(1.5f);
+            if (g_surv.inventory().count_of(spear) == 0) g_surv.give(spear, 1);
+            equip_item("spear");
+            g_camera.yaw = 0.4f;
+            g_camera.pitch = 0.1f;
+        };
+        ready();
+        const float took_q = click(true);
+        const bool gone = held_item_now() < 0;
+        float u = -2.0f;
+        const bool follows = move_now(u) == tm && u >= 0.0f && u < 0.1f;
+        std::snprintf(buf, sizeof buf, "H1 a quick throw leaves the hand %.3f s after the click (%.2f back, %.2f through), the hand then empty (%d) and following through (%d)",
+                      took_q, t.draw_s, t.release_s, int(gone), int(follows));
+        check(std::fabs(took_q - t.draw_s - t.release_s) < 1.6f * dt && gone && follows, buf);
+        ready();
+        g_throw.begin();
+        float d_at[3] = {0, 0, 0};
+        const float at_s[3] = {t.draw_s * 0.5f, t.charge_s * 0.5f, t.charge_s + 0.05f};
+        float held_s = 0.0f;
+        for (int c = 0; c < 3; ++c) { while (held_s < at_s[c]) { tick(); held_s += dt; } d_at[c] = g_arm.draw; }
+        const float took_a = click(false);
+        std::snprintf(buf, sizeof buf, "H2 aiming, the arm is %.2f, %.2f, %.2f of the way back after %.2f, %.2f, %.2f s; a click then lets go in %.3f s",
+                      d_at[0], d_at[1], d_at[2], at_s[0], at_s[1], at_s[2], took_a);
+        check(d_at[0] > 0.2f && d_at[0] < 0.55f && std::fabs(d_at[1] - 0.75f) < 0.05f && d_at[2] > 0.99f &&
+                  took_a > 0.0f && std::fabs(took_a - t.release_s) < 1.6f * dt, buf);
+        ready();
+        g_throw.begin();
+        for (int i = 0; i < 40; ++i) tick();
+        g_want_throw = true;
+        throw_frame(0.0f);
+        g_throw.cancel();                       // the right button let go as the arm comes through
+        for (int i = 0; i < 12; ++i) tick();
+        const bool went = D.drops().size() == 1;
+        ready();
+        g_want_quick = true;
+        throw_frame(0.0f);
+        for (int i = 0; i < 6; ++i) tick();
+        g_surv.use_slot(g_surv.equipped());     // put away half way back
+        for (int i = 0; i < 40; ++i) tick();
+        check(went && D.drops().empty() && g_surv.inventory().count_of(spear) == 1,
+              "H3 letting the aim go does not stop a throw already coming through; putting the spear away does");
+        // H4. THE THRUST carries the body its `travel`, whichever way it faces,
+        // and the blow lands on time. A walk already faster gets nothing on top.
+        auto thrust_go = [&](float yaw, float walk, float& landed) {
+            g_camera.yaw = yaw;
+            g_camera.pitch = 0.0f;
+            const float a[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            const float fx = std::sin(yaw), fz = std::cos(yaw);
+            g_swing.clear();
+            start_swing(thrust);
+            landed = -1.0f;
+            for (int i = 0; g_swing.busy() && i < 120; ++i) {
+                step_window_physics(dt, tsim, fx * walk, fz * walk, false, 0.0f);
+                update_character(dt, tsim, fx * walk, fz * walk);
+                tsim += dt;
+                if (g_swing.update(dt)) landed = float(i + 1) * dt;
+            }
+            return (g_feet[0] - a[0]) * fx + (g_feet[2] - a[2]) * fz;
+        };
+        std::vector<float> ways;
+        float when = 0.0f, late = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            ready();
+            ways.push_back(thrust_go(float(k) * 0.7853982f, 0.0f, when));
+            late = (std::max)(late, std::fabs(when - thrust.impact_s));
+        }
+        std::sort(ways.begin(), ways.end());
+        ready();
+        const float run = thrust_go(0.4f, kJogSpeed, when);
+        const float plain = kJogSpeed * (thrust.impact_s + thrust.recover_s);
+        const float way = sm ? sm->travel(1.0f) : 0.0f;
+        std::snprintf(buf, sizeof buf, "H4 a thrust carries the body %.2f to %.2f m over eight ways round (its travel %.2f), the blow within %.3f s of its time; at a jog %.2f m against %.2f without",
+                      ways.front(), ways.back(), way, late, run, plain);
+        check(way > 0.3f && std::fabs(ways[4] - way) < 0.08f && ways.back() < way + 0.08f && late < 1.6f * dt && run < plain + 0.25f, buf);
+        // H5. Not over an edge.
+        {
+            ready();
+            const float ey = g_feet[1];
+            float n = 0.0f;
+            const float px = home[0] + 3.4f, pz = home[2];
+            for (int i = 0; i < 2; ++i) g_renderer.dig(px, ey - 1.5f - float(i), pz, 3.0f, -4.0f, 1);
+            for (int i = 0; i < 40; ++i) { tick(); frame(); }
+            // Walk to the brink and stop there.
+            for (int i = 0; i < 200; ++i) {
+                const float foot[3] = {g_feet[0] + 0.55f, g_feet[1] + 0.6f, g_feet[2]}, down[3] = {0.0f, -1.0f, 0.0f};
+                int prop = 0;
+                if (g_physics.probe_ray(foot, down, 1.9f, prop) < 0.0f) break;
+                step_window_physics(dt, tsim, 1.0f, 0.0f, false, 0.0f);
+                tsim += dt;
+            }
+            const float brink = g_feet[0] - home[0], by = g_feet[1];
+            n = thrust_go(1.5707963f, 0.0f, when);
+            std::snprintf(buf, sizeof buf, "H5 at the brink of a pit %.2f m off, it steps %.2f m and stays up (%.2f m down)", brink, n, by - g_feet[1]);
+            check(brink < 3.0f && std::fabs(n) < 0.12f && by - g_feet[1] < 0.3f, buf);
+        }
+        g_swing.clear();
     }
     D.clear();
     g_captured = was_captured;
     return finish();
+}
+
+// --commit-test (docs/adr-031): a swing is committed. Every melee weapon and
+// tool swung at a run while the player does everything they can to get out of
+// it -- turning the camera, running sideways, jumping, changing hands -- and
+// the blow asked for where it was aimed. build/commit_test.txt, exit code =
+// failures.
+int run_commit_test() {
+    FILE* f = std::fopen("build/commit_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    char buf[512];
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    const float dt = 1.0f / 60.0f;
+    float tsim = 0.0f;
+    g_creatures.clear();
+    g_walk = g_surv_run = g_captured = true;
+    g_surv.new_game(12.0f);
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    load_world_for_test();
+    auto step = [&](float vx, float vz, bool jump) {        // the window's order: physics, the body, the swing
+        step_window_physics(dt, tsim, vx, vz, jump, 0.0f);
+        update_character(dt, tsim, vx, vz);
+        place_walk_camera(dt);
+        tsim += dt;
+        if (g_swing.update(dt)) { land_swing(tsim); return true; }
+        return false;
+    };
+    for (int i = 0; i < 90; ++i) step(0.0f, 0.0f, false);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    auto ready = [&](const char* id) {
+        g_swing.clear();
+        g_arm = ThrowArm();
+        g_throw.cancel();
+        g_physics.place_character(home[0], home[1] + 0.2f, home[2]);
+        if (id) equip_item(id);
+        else if (!bare_handed()) g_surv.use_slot(g_surv.equipped());
+        for (int i = 0; i < 40; ++i) step(0.0f, 0.0f, false);
+    };
+    std::fprintf(f, "A. at a jog, everything done to get out of it\n");
+    const char* all[] = {nullptr, "axe", "stone_axe", "club", "spear", "hunting_knife", "horn_pick"};
+    const float yaw = 0.7f, fx = std::sin(yaw), fz = std::cos(yaw), sx = fz, sz = -fx;
+    for (const char* id : all) {
+        const std::string name = id ? id : "fist";
+        if (id && g_items.find(id) < 0) { check(false, name + ": no such item"); continue; }
+        ready(id);
+        g_camera.yaw = yaw;
+        g_camera.pitch = -0.05f;
+        for (int i = 0; i < 15; ++i) step(fx * kJogSpeed, fz * kJogSpeed, false);
+        const engine::player::ToolStats tool = hand_tool();
+        const int slot = g_surv.equipped();
+        const float a[3] = {g_feet[0], g_feet[1], g_feet[2]};
+        start_swing(tool);
+        float turned = 0.0f, aside = 0.0f, ahead = 0.0f, held = 0.0f, landed = -1.0f;
+        int up = 0;
+        bool same = true;
+        while (swing_locked() && held < 3.0f) {
+            g_camera.yaw += 0.08f;
+            use_hotbar_slot(slot == 0 ? 1 : 0);
+            same = same && g_surv.equipped() == slot;
+            const bool hit = step(sx * kJogSpeed, sz * kJogSpeed, true);
+            held += dt;
+            if (hit) landed = held;
+            turned = (std::max)(turned, std::fabs(g_char_yaw - yaw));
+            const float dx = g_feet[0] - a[0], dz = g_feet[2] - a[2];
+            aside = (std::max)(aside, std::fabs(dx * sx + dz * sz));
+            ahead = dx * fx + dz * fz;
+            if (!g_physics.character_supported()) ++up;
+        }
+        const float b[3] = {g_feet[0], g_feet[1], g_feet[2]};
+        for (int i = 0; i < 12; ++i) step(sx * kJogSpeed, sz * kJogSpeed, false);
+        const float after = (g_feet[0] - b[0]) * sx + (g_feet[2] - b[2]) * sz;
+        const engine::Move* m = g_moves.find(tool.move);
+        const float want = tool.impact_s + tool.free_s, way = m ? m->travel(1.0f) : 0.0f;
+        std::snprintf(buf, sizeof buf, "%-13s held %.2f s (blow at %.2f): turned %.3f rad, %.2f m aside, %.2f m on, off the ground %d frames, hands kept %d; free, %.2f m aside in 0.2 s",
+                      name.c_str(), held, landed, turned, aside, ahead, up, int(same), after);
+        check(std::fabs(held - want) < 1.6f * dt && std::fabs(landed - tool.impact_s) < 1.6f * dt && turned < 1e-3f && aside < 0.15f &&
+                  ahead < way + 0.6f && up <= 2 && same && after > 0.6f, buf);
+    }
+
+    std::fprintf(f, "\nB. the blow goes where it was aimed\n");
+    int kind = -1;
+    for (size_t k = 0; g_creatures_ok && k < g_creature_table.kinds.size(); ++k)
+        if (g_creature_table.kinds[k].id == "amalthea") kind = int(k);
+    check(kind >= 0, "there is a sheep to strike");
+    for (int c = 0; kind >= 0 && c < 2; ++c) {
+        ready("club");
+        g_creatures.clear();
+        g_camera.yaw = yaw;
+        g_camera.pitch = -0.35f;
+        place_walk_camera(0.0f);
+        uint32_t id[2] = {0, 0};
+        for (int s = 0; s < 2; ++s) {              // one ahead, one behind
+            const float k = s ? -1.6f : 1.6f, x = g_feet[0] + fx * k, z = g_feet[2] + fz * k;
+            const float p[3] = {x, g_renderer.ground_below(x, z, g_feet[1] + 2.0f), z};
+            id[s] = g_creatures.spawn_at(kind, p, yaw, g_surv.game_seconds(), 0);
+            if (engine::mobs::Mob* mob = g_creatures.find_live(id[s])) mob->health = 200.0f;
+        }
+        if (c == 0) start_swing(hand_tool());
+        else g_swing.begin(hand_tool());           // the control: no aim kept, as it was before
+        for (int i = 0; g_swing.busy() && i < 120; ++i) {
+            if (i == 6) g_camera.yaw = yaw + 3.1415927f;
+            step(0.0f, 0.0f, false);
+        }
+        float lost[2] = {0, 0};
+        for (int s = 0; s < 2; ++s) if (const engine::mobs::Mob* mob = g_creatures.find_live(id[s])) lost[s] = 200.0f - mob->health;
+        std::snprintf(buf, sizeof buf, "%s, the camera turned right round before it lands: the sheep ahead loses %.0f, the one behind %.0f",
+                      c == 0 ? "B1 aimed" : "B2 the control, no aim kept", lost[0], lost[1]);
+        check(c == 0 ? lost[0] > 1.0f && lost[1] == 0.0f : lost[0] == 0.0f && lost[1] > 1.0f, buf);
+    }
+    g_creatures.clear();
+
+    std::fprintf(f, "\nC. in the air\n");
+    {
+        ready("club");
+        g_camera.yaw = yaw;
+        for (int i = 0; i < 15; ++i) step(fx * kJogSpeed, fz * kJogSpeed, false);
+        for (int i = 0; i < 6; ++i) step(fx * kJogSpeed, fz * kJogSpeed, i == 0);
+        const float a[2] = {g_feet[0], g_feet[2]};
+        start_swing(hand_tool());
+        float air = 0.0f;
+        while (!g_physics.character_supported() && air < 1.0f) { step(0.0f, 0.0f, false); air += dt; }
+        const float went = (g_feet[0] - a[0]) * fx + (g_feet[2] - a[1]) * fz;
+        std::snprintf(buf, sizeof buf, "swung in a running jump, it flies on %.2f m in %.2f s with the keys let go", went, air);
+        check(air > 0.1f && went > 0.8f * kJogSpeed * air, buf);
+    }
+    g_swing.clear();
+    std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+    std::fclose(f);
+    return fails;
+}
+
+// --dodge-test (docs/adr-032): crouch judged by the pace, the way a dodge goes,
+// the blow that goes through it, and one asked for in the middle of a swing.
+// `--dodge-stills <n>` instead draws n moments of one, build/move_dodge_side_<nn>
+// and _play_, for tools/profile/move_strip.py. build/dodge_test.txt.
+int run_dodge_test(const std::string& cl) {
+    int stills = 0;
+    const size_t sat = cl.find("--dodge-stills");
+    if (sat != std::string::npos) std::sscanf(cl.c_str() + sat + 14, " %d", &stills);
+    FILE* f = std::fopen(stills ? "build/dodge_stills.txt" : "build/dodge_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    char buf[400];
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    const float dt = 1.0f / 60.0f;
+    float tsim = 0.0f;
+    g_creatures.clear();
+    g_walk = g_surv_run = g_captured = true;
+    g_surv.new_game(12.0f);
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    load_world_for_test();
+    engine::player::PlayerTuning& T = g_items.tuning;
+    const auto D = T.dodge;
+    // The window's order: crouch judged, physics, the body, the swing.
+    auto step = [&](float x, float z, float speed) {
+        dodge_frame(dt, x, z, speed);
+        const bool own = !swing_holds_feet() && !g_dodge.on;
+        step_window_physics(dt, tsim, own ? x * speed : 0.0f, own ? z * speed : 0.0f, false, 0.0f);
+        update_character(dt, tsim, own ? x * speed : 0.0f, own ? z * speed : 0.0f);
+        place_walk_camera(dt);
+        tsim += dt;
+        if (g_swing.update(dt)) land_swing(tsim);
+    };
+    for (int i = 0; i < 90; ++i) step(0.0f, 0.0f, 0.0f);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    auto ready = [&]() {
+        g_swing.clear();
+        g_dodge = DodgeRun();
+        g_crouch = false;
+        g_surv.new_game(12.0f);
+        g_physics.place_character(home[0], home[1] + 0.2f, home[2]);
+        for (int i = 0; i < 40; ++i) step(0.0f, 0.0f, 0.0f);
+    };
+    auto go = [&](float yaw, float speed, int frames) { for (int i = 0; i < frames; ++i) step(std::sin(yaw), std::cos(yaw), speed); };
+
+    if (stills) {
+        const float yaw = 0.0f;
+        for (int view = 0; view < 2; ++view)
+            for (int k = 0; k < stills; ++k) {
+                ready();
+                equip_item("spear");
+                g_camera.yaw = yaw;
+                go(yaw, kJogSpeed, 24);
+                const float at[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                g_dodge.pressed = true;
+                const int n = int((D.time_s + 0.2f) / dt * float(k) / float((std::max)(1, stills - 1)));
+                go(yaw, kJogSpeed, n);
+                publish_character();
+                engine::Camera c = g_camera;
+                c.yaw = view == 0 ? 1.5707963f : 0.0f;
+                c.pitch = view == 0 ? -0.05f : -0.2f;
+                float fw[3], r[3], u[3];
+                c.basis(fw, r, u);
+                const float d = view == 0 ? 4.2f : 4.5f;
+                c.x = (view == 0 ? at[0] : g_feet[0]) - fw[0] * d;
+                c.y = g_feet[1] + 0.9f - fw[1] * d;
+                c.z = (view == 0 ? at[2] + 1.9f : g_feet[2]) - fw[2] * d;
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, 0.0f, v);
+                char path[120];
+                std::snprintf(path, sizeof path, "build/move_dodge_%s_%02d.bmp", view == 0 ? "side" : "play", k);
+                std::string err;
+                g_renderer.capture(v, path, err);
+                std::fprintf(f, "%s: %.3f s in, on %d %s\n", path, float(n) * dt, int(g_dodge.on), err.c_str());
+            }
+        std::fclose(f);
+        return 0;
+    }
+
+    std::fprintf(f, "A. what crouch is, by the pace\n");
+    {
+        const struct { const char* what; float speed; bool dodge, crouch; } pace[] = {
+            {"standing still", 0.0f, false, true}, {"a slow walk", kWalkSpeed, false, true},
+            {"a jog", kJogSpeed, true, false}, {"a sprint", kSprintSpeed, true, false}};
+        for (const auto& p : pace) {
+            ready();
+            const float mx = p.speed > 0.0f ? 1.0f : 0.0f;
+            for (int i = 0; i < 20; ++i) step(mx, 0.0f, p.speed);
+            const float was = g_surv.stamina();
+            g_dodge.pressed = true;
+            step(mx, 0.0f, p.speed);
+            std::snprintf(buf, sizeof buf, "%s: dodging %d, crouched %d, stamina spent %.0f", p.what, int(g_dodge.on), int(g_crouch), was - g_surv.stamina());
+            check(g_dodge.on == p.dodge && g_crouch == p.crouch && std::fabs(was - g_surv.stamina() - (p.dodge ? D.stamina : 0.0f)) < 0.5f, buf);
+        }
+        ready();
+        g_crouch = true;
+        go(0.4f, g_stealth.tuning().crouch_speed, 20);
+        g_dodge.pressed = true;
+        go(0.4f, g_stealth.tuning().crouch_speed, 1);
+        check(!g_dodge.on && !g_crouch, "sneaking: it stands the player up, no dodge");
+        ready();
+        g_surv.drain(1000.0f);
+        go(0.4f, kJogSpeed, 10);
+        g_dodge.pressed = true;
+        go(0.4f, kJogSpeed, 2);
+        check(!g_dodge.on && !g_crouch, "with no stamina: neither a dodge nor a crouch");
+    }
+
+    std::fprintf(f, "\nB. where it goes\n");
+    for (int s = 0; s < 2; ++s) {
+        const float speed = s ? kSprintSpeed : kJogSpeed, want = s ? D.sprint_m : D.jog_m;
+        std::vector<float> ways;
+        float aside = 0.0f, turned = 0.0f, longest = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            ready();
+            const float yaw = float(k) * 0.7853982f, fx = std::sin(yaw), fz = std::cos(yaw);
+            g_camera.yaw = yaw + 1.3f;               // the look is not the way
+            go(yaw, speed, 20);
+            g_dodge.pressed = true;
+            const float a[2] = {g_feet[0], g_feet[2]};
+            float t = 0.0f;
+            do { if (t == 0.0f) step(fx, fz, speed); else step(fz, -fx, speed); t += dt; } while (g_dodge.on && t < 3.0f);
+            const float dx = g_feet[0] - a[0], dz = g_feet[2] - a[1];
+            ways.push_back(dx * fx + dz * fz);
+            aside = (std::max)(aside, std::fabs(dx * fz - dz * fx));
+            float d = g_char_yaw - yaw;
+            d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
+            turned = (std::max)(turned, std::fabs(d));
+            longest = (std::max)(longest, t);
+        }
+        std::sort(ways.begin(), ways.end());
+        std::snprintf(buf, sizeof buf, "from %s: %.2f to %.2f m over eight ways (asked %.1f), %.2f m aside at most with the keys held sideways, over in %.2f s, the body %.2f rad off its way",
+                      s ? "a sprint" : "a jog", ways.front(), ways.back(), want, aside, longest, turned);
+        check(std::fabs(ways[4] - want) < 0.4f && ways.back() < want + 0.3f && aside < 0.35f && std::fabs(longest - D.time_s) < 2.6f * dt && turned < 0.3f, buf);
+    }
+    ready();
+    go(0.4f, kJogSpeed, 20);
+    g_dodge.pressed = true;
+    go(0.4f, kJogSpeed, 5);
+    const bool low = g_physics.character_crouched();
+    go(0.4f, kJogSpeed, 60);
+    check(low && !g_physics.character_crouched() && !g_crouch, "B3 it goes low, and comes up standing");
+
+    std::fprintf(f, "\nC. a blow in the middle of it\n");
+    {
+        const int kind = g_creature_table.find("mimic");
+        for (int c = 0; c < 4; ++c) {        // in its safe part; late; no safe part; not dodging
+            ready();
+            T.dodge.jog_m = 0.0f;            // on the spot, so only the timing can save it
+            if (c == 2) T.dodge.safe_s[0] = T.dodge.safe_s[1] = 0.0f;
+            g_creatures.clear();
+            g_combat.clear();
+            const float p[3] = {home[0], home[1], home[2] + 1.3f};
+            const uint32_t id = g_creatures.spawn_at(kind, p, 3.1415927f, g_surv.game_seconds(), 0);
+            const float full = g_surv.health();
+            if (const engine::mobs::Mob* m = g_creatures.find_live(id)) g_combat.begin(*m);
+            const float lead = c == 1 ? D.safe_s[1] + 0.12f : 0.5f * (D.safe_s[0] + D.safe_s[1]);
+            bool asked = c == 3;
+            for (int i = 0; i < 120 && g_combat.winding_up(id); ++i) {
+                if (!asked && g_combat.windup_left(id) <= lead) {
+                    asked = true;
+                    g_dodge.pressed = true;
+                    dodge_frame(dt, 1.0f, 0.0f, kJogSpeed);
+                } else dodge_frame(dt, 0.0f, 0.0f, 0.0f);
+                step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+                tsim += dt;
+                combat_frame(dt);
+            }
+            const float lost = full - g_surv.health();
+            static const char* what[] = {"in its safe part", "past its safe part", "the control, no safe part", "not dodging"};
+            std::snprintf(buf, sizeof buf, "a mimic's blow %s takes %.1f", what[c], lost);
+            check(c == 0 ? lost == 0.0f : lost > 1.0f, buf);
+            T.dodge = D;
+        }
+        g_creatures.clear();
+        g_combat.clear();
+    }
+
+    std::fprintf(f, "\nD. asked for in the middle of a swing\n");
+    for (int c = 0; c < 2; ++c) {
+        ready();
+        equip_item("spear");
+        const engine::player::ToolStats tool = hand_tool();
+        g_camera.yaw = 0.4f;
+        go(0.4f, kJogSpeed, 10);
+        start_swing(tool);
+        const float free = tool.impact_s + tool.free_s, press = c == 0 ? free - 0.15f : 0.1f;
+        float began = -1.0f;
+        bool pressed = false;
+        for (float t = 0.0f; t < free + tool.recover_s && began < 0.0f; t += dt) {
+            if (!pressed && t >= press) { g_dodge.pressed = true; pressed = true; }
+            step(std::sin(0.4f), std::cos(0.4f), kJogSpeed);
+            if (g_dodge.on) began = t;
+        }
+        std::snprintf(buf, sizeof buf, "pressed %.2f s into the spear's thrust, held until %.2f: %s %.2f", press, free,
+                      began >= 0.0f ? "dodges at" : "nothing,", began);
+        check(c == 0 ? std::fabs(began - free) < 2.6f * dt && !g_swing.busy() : began < 0.0f, buf);
+    }
+    g_dodge = DodgeRun();
+    std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+    std::fclose(f);
+    return fails;
+}
+
+// --move-sheet [id] [--move-frames <n>] [--move-pitch <rad>] [--move-numbers] [--move-view v]
+// (docs/adr-030): every move of moves.json, or the one named, by the item that
+// uses it and at that item's own timing: build/move_<id>_<view>_<nn>.bmp from
+// the right, from ahead and from over the shoulder, for tools/profile/
+// move_strip.py to lay out as strips and slow GIFs, and build/move_sheet[_<id>].txt
+// -- where the fist and the point are, what the joints were asked for, and how
+// near the hand a throw lets go. Exit code = what is out of reach or bounds.
+int run_move_sheet(const std::string& cl) {
+    char tok[96] = {};
+    std::string only;
+    if (std::sscanf(cl.c_str() + cl.find("--move-sheet") + 12, " %95s", tok) == 1 && tok[0] != '-') only = tok;
+    int frames = 16;
+    float pitch = 0.0f;
+    size_t at = cl.find("--move-frames");
+    if (at != std::string::npos) std::sscanf(cl.c_str() + at + 13, " %d", &frames);
+    if ((at = cl.find("--move-pitch")) != std::string::npos) std::sscanf(cl.c_str() + at + 12, " %f", &pitch);
+    const bool numbers = cl.find("--move-numbers") != std::string::npos;
+    std::string view;      // --move-view side|front|play: one alone, so they can run at once
+    if ((at = cl.find("--move-view")) != std::string::npos && std::sscanf(cl.c_str() + at + 11, " %95s", tok) == 1) view = tok;
+    FILE* f = std::fopen(("build/move_sheet" + (only.empty() ? "" : "_" + only) + (view.empty() ? "" : "_" + view) + ".txt").c_str(), "w");
+    if (!f) return 1;
+    int fails = 0;
+    g_walk = true;
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    load_world_for_test();
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    for (int i = 0; i < 90; ++i) step_window_physics(1.0f / 60.0f, 0.0f, 0.0f, 0.0f, false, 0.0f);
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    for (const engine::Move& m : g_moves.moves) {
+        if (!only.empty() && m.id != only) continue;
+        int item = -1;
+        bool thrown = false;
+        for (int i = 0; i < g_items.size() && item < 0; ++i) {
+            if (g_items[i].tool.move == m.id) item = i;
+            else if (g_items[i].thrown.move == m.id) { item = i; thrown = true; }
+        }
+        if (item < 0) { std::fprintf(f, "%s: no item uses it\n", m.id.c_str()); continue; }
+        const engine::player::ThrowStats& T = g_items[item].thrown;
+        const engine::player::ToolStats& W = g_items[item].tool;
+        const float before = thrown ? T.draw_s + T.release_s : W.impact_s, after = thrown ? T.recover_s : W.recover_s;
+        auto u_at = [&](float t) {
+            if (!thrown) return engine::strike_u(t, before, after);
+            if (t < T.draw_s) return -1.0f + (m.drawn + 1.0f) * t / T.draw_s;
+            if (t < before) return m.drawn * (1.0f - (t - T.draw_s) / T.release_s);
+            return (std::min)(1.0f, (t - before) / after);
+        };
+        const float reach = g_renderer.drops().held_reach(g_items[item].id) + g_thrown_mid[size_t(item) * 3 + 1];
+        std::fprintf(f, "\n%s, by the %s: %.2f s to the moment, %.2f s after; its point %.2f m past the fist\n", m.id.c_str(),
+                     g_items[item].id.c_str(), before, after, reach);
+        engine::LocomotionInput in;
+        in.held = true;
+        in.hold_anim = nullptr;
+        float fist[3], tip[3], last_tip[3] = {0, 0, 0};
+        auto pose = [&](float t, float dt) {
+            const float u = u_at(t);
+            g_feet[0] = home[0];
+            g_feet[2] = home[2] + m.travel(u);
+            g_held_force_item = thrown && u > 0.0f ? -1 : item;
+            in.dt = dt;
+            in.held = g_held_force_item >= 0;
+            in.move = &m;
+            in.move_u = u;
+            in.aim_pitch = pitch;
+            in.held_mid = g_thrown_mid[size_t(item) * 3 + 1];
+            g_anim.update(in);
+            float s[12];
+            if (g_anim.held_matrix(g_feet, 0.0f, s))
+                for (int k = 0; k < 3; ++k) {
+                    const float grip = m.value(engine::kMvBalance, u) * in.held_mid;
+                    tip[k] = s[k * 4 + 1] * reach + s[k * 4 + 3];
+                    fist[k] = s[k * 4 + 1] * grip + s[k * 4 + 3];
+                }
+        };
+        auto settle = [&]() {
+            in = engine::LocomotionInput();
+            in.held = true;
+            in.dt = 0.05f;
+            g_anim.drop_move();
+            for (int i = 0; i < 60; ++i) { in.time = float(i) * 0.05f; g_anim.update(in); }
+        };
+        // The numbers, finely; then the pictures.
+        settle();
+        const float step = 1.0f / 240.0f;
+        float fastest = 0.0f, fastest_t = 0.0f, at_blow = 0.0f, far_tip = 0.0f;
+        std::fprintf(f, "   t      u     fist (right, up, fwd)    point (right, up, fwd)   elbow  roll  lean  short  foot\n");
+        int row = 0, said = 0;
+        float arm_m = 0.0f;
+        for (float t = 0.0f; t <= before + after + 1e-4f; t += step, ++row) {
+            pose(t, step);
+            const engine::MoveReport& r = g_anim.move_report();
+            arm_m = (std::max)(arm_m, r.arm);
+            float v = 0.0f;
+            for (int k = 0; k < 3; ++k) v += (tip[k] - last_tip[k]) * (tip[k] - last_tip[k]);
+            v = row ? std::sqrt(v) / step : 0.0f;
+            std::memcpy(last_tip, tip, sizeof tip);
+            const bool holding = !thrown || t <= before;
+            if (holding && v > fastest) { fastest = v; fastest_t = t; }
+            if (std::fabs(t - before) < 0.5f * step) at_blow = v;
+            if (holding) far_tip = (std::max)(far_tip, tip[2] - g_feet[2]);
+            if (r.weight > 0.95f && (r.reach_short > 0.06f || r.foot_short > 0.05f || r.elbow_deg < 25.0f)) {
+                ++fails;
+                if (++said <= 3) std::fprintf(f, "%5.3f OUT OF BOUNDS: elbow %.0f, hand short %.2f, foot short %.2f\n", t, r.elbow_deg,
+                                          r.reach_short, r.foot_short);
+            }
+            if (row % 6 == 0)
+                std::fprintf(f, "%5.3f %6.2f  %6.2f %5.2f %6.2f     %6.2f %5.2f %6.2f     %4.0f  %4.0f  %4.0f  %5.2f %5.2f\n", t, u_at(t),
+                             home[0] - fist[0], fist[1] - g_feet[1], fist[2] - g_feet[2], home[0] - tip[0], tip[1] - g_feet[1],
+                             tip[2] - g_feet[2], r.elbow_deg, r.roll_deg, r.tilt_deg, r.reach_short, r.foot_short);
+        }
+        std::fprintf(f, "arm %.4f m; the point: fastest %.1f m/s at %.3f s, %.1f at the moment (%.3f); at most %.2f m ahead of the feet, carried %.2f\n",
+                     arm_m, fastest, fastest_t, at_blow, before, far_tip, m.travel(1.0f));
+        if (thrown) {
+            settle();
+            for (float t = 0.0f; t <= before; t += step) pose(t, step);
+            const int keep = g_held_force_item;
+            g_camera.yaw = 0.0f;
+            g_camera.pitch = pitch;
+            float from[3], vel[3];
+            throw_launch(T, 0.5f, from, vel);
+            const float d[3] = {fist[0] - from[0], fist[1] - from[1], fist[2] - from[2]};
+            std::fprintf(f, "let go %.2f m from where the throw starts (right %.2f, up %.2f, fwd %.2f)\n",
+                         std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), -d[0], d[1], d[2]);
+            g_held_force_item = keep;
+        }
+        if (numbers) continue;
+        const struct { const char* name; float yaw, pitch, dist, up; } views[] = {
+            {"side", 1.5707963f, -0.05f, 2.7f, 0.95f}, {"front", 2.4f, -0.08f, 2.7f, 0.95f}, {"play", -0.2f, -0.22f, 4.5f, 1.45f}};
+        for (const auto& w : views) {
+            if (!view.empty() && view != w.name) continue;
+            settle();
+            float t = 0.0f;
+            for (int k = 0; k < frames; ++k) {
+                const float want = (before + after) * float(k) / float((std::max)(1, frames - 1));
+                while (t < want) { const float d = (std::min)(step, want - t); t += d; pose(t, d); if (d < 1e-6f) break; }
+                if (k == 0) pose(0.0f, 0.0f);
+                g_char_yaw = 0.0f;
+                publish_character();
+                engine::Camera c = g_camera;
+                c.yaw = w.yaw;
+                c.pitch = w.pitch;
+                float fw[3], r[3], u[3];
+                c.basis(fw, r, u);
+                c.x = home[0] - fw[0] * w.dist;
+                c.y = home[1] + w.up - fw[1] * w.dist;
+                c.z = home[2] + 0.45f - fw[2] * w.dist;
+                engine::ViewConstants v = {};
+                fill_view(c, g_res_w, g_res_h, 0.0f, v);
+                char path[200];
+                std::snprintf(path, sizeof path, "build/move_%s_%s_%02d.bmp", m.id.c_str(), w.name, k);
+                std::string err;
+                g_renderer.capture(v, path, err);
+                if (!err.empty()) { std::fprintf(f, "%s: %s\n", path, err.c_str()); ++fails; }
+            }
+        }
+    }
+    std::fprintf(f, "\n%d out of bounds\n", fails);
+    std::fclose(f);
+    g_held_force_item = -1;
+    g_renderer.shutdown();
+    g_physics.shutdown();
+    return fails;
 }
 
 // --combat-test (ADR-007's "Later": combat): blows both ways. Section A is
@@ -14516,6 +15484,69 @@ int run_combat_test() {
             if (w3) g_structures.remove(w2);
             build_world_changed();
         }
+    }
+
+    // ---- C4. every creature commits (docs/adr-031) -------------------------
+    // Told to face the player every frame, as its script tells it. A player who
+    // stands is hit; one who jogs round it from the moment it commits is not --
+    // and is, when nothing holds the creature (the control).
+    {
+        std::fprintf(f, "\nC4. stepping round a blow\n");
+        const auto keep = g_loco.held;
+        g_walk = true;
+        g_swing.clear();
+        for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
+            const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
+            if (K.npc || K.attack.damage <= 0.0f) continue;
+            float hurt[3] = {0, 0, 0}, off[3] = {0, 0, 0}, went = 0.0f;
+            for (int c = 0; c < 3; ++c) {          // standing, stepping round, the control
+                C.clear();
+                g_combat.clear();
+                g_loco.clear();
+                if (c == 2) g_loco.held = nullptr; else g_loco.held = keep;
+                g_physics.place_character(player[0], player[1] + 0.3f, player[2]);
+                for (int i = 0; i < 30; ++i) step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
+                const float reach = K.attack.reach_m * 0.8f;
+                const float dx = M[0] - player[0], dz = M[2] - player[2], l = std::sqrt(dx * dx + dz * dz);
+                const float x = player[0] + dx / l * reach, z = player[2] + dz / l * reach;
+                const float at[3] = {x, g_renderer.ground_below(x, z, player[1] + 2.0f) + 0.05f, z};
+                const uint32_t id = C.spawn_at(int(k), at, std::atan2(-dx, -dz), 0.0, 0);
+                float dealt = 0.0f;
+                for (int i = 0; i < 10; ++i) { g_loco.update(1.0f / 60.0f, C.live(), g_feet); tsim += 1.0f / 60.0f; }
+                if (const Mob* m = C.find_live(id)) g_combat.begin(*m);
+                for (int i = 0; i < 240 && g_combat.winding_up(id); ++i) {
+                    const Mob* m = C.find_live(id);
+                    if (!m) break;
+                    float vx = 0.0f, vz = 0.0f;
+                    const float rx = g_feet[0] - m->pos[0], rz = g_feet[2] - m->pos[2], r = std::sqrt(rx * rx + rz * rz);
+                    if (c > 0 && g_combat.windup_left(id) <= K.attack.commit_s) {
+                        vx = rz / r * kJogSpeed;
+                        vz = -rx / r * kJogSpeed;
+                    }
+                    step_window_physics(1.0f / 60.0f, tsim, vx, vz, false, 0.0f);
+                    g_loco.face(*m, g_feet[0], g_feet[2]);
+                    g_loco.update(1.0f / 60.0f, C.live(), g_feet);
+                    tsim += 1.0f / 60.0f;
+                    m = C.find_live(id);
+                    float d = std::atan2(g_feet[0] - m->pos[0], g_feet[2] - m->pos[2]) - m->yaw;
+                    d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
+                    off[c] = std::fabs(d) * 57.29578f;
+                    Combat::Target tg;
+                    tg.present = true;
+                    std::memcpy(tg.feet, g_feet, sizeof tg.feet);
+                    g_combat.update(1.0f / 60.0f, C.live(), tg, [&](const Combat::Blow& b) { dealt += b.damage; });
+                }
+                hurt[c] = dealt;
+                if (c == 1) went = std::hypot(g_feet[0] - player[0], g_feet[2] - player[2]);
+            }
+            std::snprintf(buf, sizeof buf, "%-14s arc %.0f, set for its last %.2f s: standing takes %.0f, stepping %.1f m round takes %.0f (%.0f degrees off its face); "
+                          "the control, nothing set, %.0f (%.0f degrees)", K.id.c_str(), K.attack.arc_deg, K.attack.commit_s, hurt[0], went, hurt[1], off[1], hurt[2], off[2]);
+            check(hurt[0] > 0.0f && hurt[1] == 0.0f && hurt[2] > 0.0f, buf);
+        }
+        g_loco.held = keep;
+        C.clear();
+        g_combat.clear();
+        g_loco.clear();
     }
 
     // ---- D. quality stars and what a kill leaves (ADR-017 phase 1) --------
@@ -26023,6 +27054,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool wildlife_mode = hl.find("--wildlife-test") != std::string::npos;
     // --throw-test (docs/adr-027): throwing what is in the hand.
     const bool throw_mode = hl.find("--throw-test") != std::string::npos;
+    const bool commit_mode = hl.find("--commit-test") != std::string::npos;
+    const bool dodge_mode = hl.find("--dodge-test") != std::string::npos;
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
     const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
@@ -26052,7 +27085,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
-                          combat_mode || wildlife_mode || throw_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -26061,6 +27094,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                           std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
                           craft_mode || skills_mode || audio_mode || build_mode || stress_mode ||
                           std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos ||
+                          std::string(cmdline ? cmdline : "").find("--move-sheet") != std::string::npos ||
                           std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos;
 
     // THE MAIN MENU: a window opens on it unless it is reproducing a
@@ -26244,6 +27278,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             build_guide_model();
             std::string nerr;
             g_nav_ok = g_nav.init(&wg.world(), &wg.params(), &wg.table(), g_creature_table.zones.size_m, 3, nerr);
+            g_loco.held = [](uint32_t id) { return g_combat.committed(id); };   // a blow commits (docs/adr-031)
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
             if (g_creatures_ok) {
                 std::string merr;
@@ -26447,6 +27482,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     {
         std::string err;
         g_surv_ok = g_items.load("game/data/items.json", err);
+        {
+            std::string note;      // with none, a tool with a move plays its clip
+            const bool ok = load_moves(note);
+            if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                std::fprintf(sf, "          moves -- %s%s\n", ok ? "" : "NOT loaded: ", note.c_str());
+                std::fclose(sf);
+            }
+        }
         std::string rerr;
         if (g_surv_ok) {
             g_surv.init(&g_items);
@@ -30900,7 +31943,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || smoke_mode ||
+        nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode ||
         progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
@@ -33255,6 +34298,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (dodge_mode) {
+        const int r = run_dodge_test(hl);
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (commit_mode) {
+        const int r = run_commit_test();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -45608,6 +46663,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     if (std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos)
         return hair_test(cmdline ? cmdline : "");
 
+    if (std::string(cmdline ? cmdline : "").find("--move-sheet") != std::string::npos)
+        return run_move_sheet(cmdline ? cmdline : "");
+
     if (std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos) {
         // --pose-sheet: the character in fixed poses from fixed cameras, to
         // judge the procedural animation without playing. Stands it at spawn,
@@ -46573,16 +47631,22 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const bool sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && moving && !swimming && !g_throw.aiming() &&
                                    (!g_surv_run || g_surv.can_sprint());
             // Swimming and sprinting stand the player up; crouched is slow.
-            if (swimming || sprinting) g_crouch = false;
+            if (swimming || (sprinting && !swing_holds_feet())) g_crouch = false;
             if (g_crouch) sp = g_stealth.tuning().crouch_speed;
             if (sprinting) sp = kSprintSpeed;
             walk_moving = moving;
             walk_sprinting = sprinting;
+            // Committed to a swing: no stride, no sprint's cost, no turning.
+            {
+                const float dl = (std::max)(1.0f, std::sqrt(mx * mx + mz * mz));
+                dodge_frame(float(dt), (sy * mz - cy * mx) / dl, (cy * mz + sy * mx) / dl, sp);
+            }
+            if (swing_holds_feet() || g_dodge.on) { mx = mz = 0.0f; walk_moving = walk_sprinting = false; }
             const float ml = std::sqrt(mx * mx + mz * mz);
             if (ml > 1.0f) { mx /= ml; mz /= ml; }
             const float vx = (sy * mz - cy * mx) * sp;
             const float vz = (cy * mz + sy * mx) * sp;
-            const bool space_key = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0 && g_captured && keys;
+            const bool space_key = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0 && g_captured && keys && !swing_holds_feet() && !g_dodge.on;
             // ABOARD A RAFT (ADR-023), Space stops piloting and stands the
             // player up on the deck -- and is not also a jump.
             const bool seated_now = raft_aboard() != nullptr;
@@ -46697,6 +47761,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_want_chop = false;
         }
         if (g_swing.take_buffered()) g_want_chop = true;
+        if (throw_arm_busy()) g_want_chop = false;   // the arm is in the middle of a throw
+        // A swing asked for in a dodge goes as it ends.
+        if (g_dodge.on) { g_dodge.strike = g_dodge.strike || g_want_chop; g_want_chop = false; }
+        else if (g_dodge.strike) { g_dodge.strike = false; g_want_chop = true; }
         if (g_want_chop && g_surv_run) {
             // The axe or a club: a weapon fights but fells nothing (that
             // part is land_swing's). Empty hands PUNCH. A torch or a hammer
@@ -46718,11 +47786,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // looks and its upper body plays the tool's clip over whatever
             // the legs are doing. What it hits is settled at the impact.
             const engine::player::ToolStats tool = hand_tool();
-            g_swing.begin(tool);
-            if (g_walk) {
-                g_char_yaw = g_camera.yaw;
-                g_anim.trigger_action(tool.anim.c_str(), tool.anim_s);
-            }
+            start_swing(tool);
         }
         if (g_want_pick) {
             g_want_pick = false;

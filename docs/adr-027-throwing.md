@@ -90,6 +90,8 @@ begins as a speculative one**, so a fast glancing bounce went unseen and the thi
 flew on armed to its second: a thrown thing's knock is read from its velocity too
 (`Drops::update`).
 
+**The arm behind a throw, and when the thing leaves the hand: docs/adr-030-moves.md.**
+
 ## How it lands (2026-12-23)
 
 - **The body is the thing's own shape** (`build_thrown_models`,
