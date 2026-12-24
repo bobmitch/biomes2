@@ -3319,6 +3319,13 @@ replaces its base, and the rest becomes a chain of things:
   `build/fell_chain.bmp`. **`--fell-chain` holds `--fell` inside it**, and
   `find()` does not care: the longer name is tested first and excluded
   from the shorter (CLAUDE.md's `--ground` trap again).
+- **`--fell` picks a tree with ROOM TO FALL** (2026-12-24): the way it
+  leans, 6 m clear either side (a crown's reach, and a run-up to the bole),
+  ground under 1 in 5, a trunk of 0.28 m or more (a thinner bole is stepped
+  over, Jolt's 0.4 m, with no knock). By standing room alone v52's start gave
+  an oak that hung up in its neighbour 39 degrees over, and the walk-ins
+  passed under it: "0 kg, jogged into 0 times". Read phase 3's "it lies ...
+  degrees off level" first when a later phase reads zeros.
 - **What felling throws** (2026-12-14; `FxStats`, asserted by `--fell` and
   `--fell-chain`). **Landing dust**: every ground contact the landing code
   already uses (up to six places a piece, 1.2 m apart) throws `dust`,
