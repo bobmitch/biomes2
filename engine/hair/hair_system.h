@@ -35,7 +35,7 @@ public:
     static const UINT kMaxBodies = 8;               // hair_sim.hlsl's 1 / 8
     static const UINT kLayers = 4;                  // HAIR_LAYERS
     static const UINT kGrid = 64, kVGrid = 24;
-    static const UINT kVisPixels = 2u * 1024u * 1024u;
+    static const UINT kVisPixels = 1024u * 1024u;   // of the layer buffer, at detail 0; twice that at 1
     static const UINT kCastStrands = 3000;
 
     struct Body {
@@ -50,6 +50,10 @@ public:
     struct Settings {
         bool  on = true;
         float density = 1.0f;            // strands: the player's option
+        // How many pixels hair may be drawn at before it halves its resolution to
+        // fit: 0 a million, 1 two, 2 the whole screen. Only a head that fills the
+        // view ever meets it.
+        int   detail = 1;
         float self_shadow = 1.0f, ambient = 1.0f;
         float wind = 1.0f;
         float water = 1.0f;              // how lively the water is round it: its slow eddies
@@ -183,6 +187,10 @@ private:
     Settings set_;
     Frame frame_;
     int live_ = 0;
+    UINT   vis_pixels_ = 0;                         // what vis_ holds
+    struct Retired { ComPtr<ID3D12Resource> r; int frames; };
+    std::vector<Retired> retired_;                  // a frame in flight may still read it
+    void size_vis(UINT w, UINT h);
     UINT64 bytes_ = 0;
     std::vector<Report> report_;
 };

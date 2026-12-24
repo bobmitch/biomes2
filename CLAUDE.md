@@ -8476,7 +8476,11 @@ work in). No editor for now; a preset library for the player comes later.
   is a line in startup.txt, not an engine that does not start. The scalp under
   strands takes their colour (the material word's bits 16-23, the tint record's
   `r1.w`).
-- **Options**: Graphics "Strand hair" and "Strand hair density"; the tuning panel's
+- **WET it is heavy** (`mass` in hair_sim.hlsl, 2.6x soaked): it sinks out of its
+  style and flies less; the weight dries off before the look.
+- **Options**: Graphics "Strand hair", "Strand hair density" and "Strand hair close-up
+  detail" (`--hair-detail 0..2`: the layer buffer; hair halves its resolution to fit,
+  so at 4K a head filling the view is 1/4, 1/2, 1/1 at 2.6, 4.5, 9.9 ms); the tuning panel's
   Hair group; `--no-hair`, `--hair-density`, `--hair-wet`, `--hair-debug 1|2`,
   `--hair-rigid`.
 - **The player wears `long_loose`** (60,000 strands of 25 points): locks, waves that

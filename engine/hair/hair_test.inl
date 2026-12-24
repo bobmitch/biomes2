@@ -346,6 +346,19 @@ int hair_test(const std::string& cl) {
         hair_measure(me, gm, b);
         check(hair_moved(a, b) < 0.006f, "dry again, it goes back (%.1f mm rms)", 1000.0f * hair_moved(a, b));
 
+        // The close-up detail changed as an option is, frames in flight and all.
+        {
+            const int was = H.settings().detail;
+            const UINT64 held = H.bytes();
+            UINT64 low = held;
+            for (int i = 0; i < 12; ++i) { H.settings().detail = i & 1; still(1.0f / 60.0f); low = (std::min)(low, H.bytes()); }
+            H.settings().detail = was;
+            still(0.2f);
+            hair_measure(me, gm, b);
+            check(H.bytes() == held && low < held && b.nans == 0, "its close-up detail changes under it: %.0f MB, %.0f at the lowest",
+                  double(held) / 1048576.0, double(low) / 1048576.0);
+        }
+
         // Rain on it, then the table again under it (F12).
         reset();
         g_renderer.set_rain(1.0f);

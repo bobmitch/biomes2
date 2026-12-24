@@ -157,7 +157,7 @@ bool HairSystem::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12Des
     // ---- the shared buffers
     grid_ = make(UINT64(kGrid) * kGrid * kGrid * 4, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
     vgrid_ = make(UINT64(kVGrid) * kVGrid * kVGrid * 16, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
-    vis_ = make(UINT64(kVisPixels) * (kLayers + 1) * 4, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
+    size_vis(0, 0);
     if (!grid_ || !vgrid_ || !vis_) { error = "hair buffers"; return false; }
     {
         D3D12_HEAP_PROPERTIES hp = {};
@@ -457,12 +457,31 @@ bool HairSystem::wake(Inst& in, int groom, uint64_t id, std::string& error) {
     return true;
 }
 
+// The layer buffer, sized to the detail asked for and never shrunk below it. If it
+// cannot be made the old one stays: hair is then coarser close up, not gone.
+void HairSystem::size_vis(UINT w, UINT h) {
+    for (size_t i = retired_.size(); i-- > 0;)
+        if (--retired_[i].frames <= 0) retired_.erase(retired_.begin() + ptrdiff_t(i));
+    UINT want = kVisPixels * (set_.detail <= 0 ? 1u : 2u);
+    if (set_.detail >= 2) want = (std::max)(want, (w + 4) * (h + 4));
+    if (want == vis_pixels_) return;
+    ComPtr<ID3D12Resource> r = make(UINT64(want) * (kLayers + 1) * 4, D3D12_HEAP_TYPE_DEFAULT, kUa, true);
+    if (!r) return;
+    if (vis_) {
+        bytes_ -= UINT64(vis_pixels_) * (kLayers + 1) * 4;
+        retired_.push_back({vis_, 4});
+    }
+    vis_ = r;
+    vis_pixels_ = want;
+}
+
 void HairSystem::prepare(const Frame& f) {
     frame_ = f;
     report_.clear();
     live_ = 0;
     for (Inst& in : inst_) in.live = false;
     if (!ready_ || !set_.on) return;
+    size_vis(f.w, f.h);
     const float focal = float(f.h) * 0.5f / (std::max)(f.tan_half, 1e-3f);
 
     // ---- who has it: the nearest bodies whose heads are big enough to see
@@ -705,7 +724,7 @@ void HairSystem::prepare(const Frame& f) {
         UINT64 sum = 0;
         for (const Inst& in : inst_)
             if (in.live && in.visible) sum += UINT64((in.rect[2] + ds * 2) / ds) * UINT64((in.rect[3] + ds * 2) / ds);
-        if (sum <= kVisPixels || ds >= 16) break;
+        if (sum <= vis_pixels_ || ds >= 16) break;
     }
     UINT at = 0;
     for (Inst& in : inst_) {

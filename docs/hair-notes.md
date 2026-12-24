@@ -99,6 +99,32 @@ it: hair is held to a combed shape, and a combed shape is hair HANGING.
 - It hardly shines: water to hair is an eighth of the step from air.
 - "Water's eddies" in the tuning panel's Hair group is how lively it is (0 still).
 
+## Wet
+
+Soaked hair is 2.6 times as heavy, so it sinks out of its style (tips 3 cm lower,
+2.8 through the body of it), the wind moves it 1.3 cm where dry it moves 3.0, and it
+swings late and long. It dries over about a minute and a half, sooner in a wind, and
+the weight goes before the wet look does. Rain does the same, slower.
+
+## The options, and what they buy
+
+At 3840 x 2160, what hair adds to the frame:
+
+| Option | In play | A head filling the view | Memory |
+| --- | --- | --- | --- |
+| Density 0.25x | 0.45 ms | 1.8 ms | |
+| Density 1x (ships) | 0.55 ms | 4.5 ms | |
+| Every strand always (`--hair-density 100`) | 1.5 ms | 4.4 ms | |
+| Close-up detail Low | the same | 2.6 ms, a quarter of the resolution each way | 20 MB |
+| Close-up detail Medium (ships) | the same | 4.5 ms, half | 40 MB |
+| Close-up detail High | the same | 9.9 ms, every pixel | 160 MB |
+
+- **Close-up detail is the quality option**: single hairs where there were flecks. It
+  is a buffer (`HairSystem::size_vis`), and hair halves its resolution until it fits,
+  so at smaller resolutions Medium is often whole already.
+- **Density over 1 shows nothing** in play: the count follows the size on screen.
+- Not worth an option: the physics (0.25 ms whatever is set).
+
 ## Cost at 3840 x 2160, RX 7900 XT, `long_loose`
 
 About 0.5 ms in play, 1.5 under water from 2.5 m, 4.1 with a head filling the view.

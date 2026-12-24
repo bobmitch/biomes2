@@ -9529,6 +9529,9 @@ void register_tunables() {
     toggle("hair", G, "Strand hair", [&] { return R.hair().settings().on; }, [&](bool b) { R.hair().settings().on = b; });
     range("hair_density", G, "Strand hair density", 0.25f, 2.0f, 0.05f, "x",
           [&] { return R.hair().settings().density; }, [&](float v) { R.hair().settings().density = v; });
+    // Counts only where a head fills the view: at half size, or a quarter, to fit.
+    choice("hair_detail", G, "Strand hair close-up detail", {"Low", "Medium", "High (full resolution)"},
+           [&] { return float(R.hair().settings().detail); }, [&](float v) { R.hair().settings().detail = int(v); });
     range("hair_shadow", "Hair", "Self shadow", 0.0f, 3.0f, 0.05f, "x",
           [&] { return R.hair().settings().self_shadow; }, [&](float v) { R.hair().settings().self_shadow = v; });
     range("hair_ambient", "Hair", "Sky light", 0.0f, 3.0f, 0.05f, "x",
@@ -26994,8 +26997,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // 1 each strand its own colour, 2 how much of each pixel it covers.
         {
             engine::HairSystem::Settings& S = g_renderer.hair().settings();
-            float dbg = 0.0f;
-            const struct { const char* f; float* v; } dial[] = {{"--hair-density ", &S.density}, {"--hair-wet ", &S.wet}, {"--hair-debug ", &dbg},
+            float dbg = 0.0f, detail = float(S.detail);
+            const struct { const char* f; float* v; } dial[] = {{"--hair-detail ", &detail}, {"--hair-density ", &S.density}, {"--hair-wet ", &S.wet}, {"--hair-debug ", &dbg},
                                                                 {"--hair-shadow ", &S.self_shadow}, {"--hair-ambient ", &S.ambient},
                                                                 {"--hair-wind ", &S.wind}};
             for (const auto& d : dial) {
@@ -27003,6 +27006,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (at != std::string::npos) *d.v = float(std::atof(c2.c_str() + at + std::strlen(d.f)));
             }
             S.debug = int(dbg);
+            S.detail = int(detail);
             if (c2.find("--hair-rigid") != std::string::npos) S.sim = false;
             if (c2.find("--no-hair") != std::string::npos) S.on = false;
         }
