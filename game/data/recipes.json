@@ -1,5 +1,5 @@
 {
-  "_note": "What can be made, from what, and where (engine/player/recipes.h, docs/adr-009-materials-recipes-construction.md). Gameplay data, never in the golden hash. A recipe makes an ITEM (crafting) or a PIECE (building) -- the only structural difference between the two: the cost, the station and the discovery rule are the same and share one evaluator. `station` empty or absent means the hands, craftable from the inventory screen with nothing else; otherwise a station of at least `station_level` must be within its radius. DISCOVERY IS A PROPERTY OF MATERIALS: a recipe is known once the player has HELD every item in its `cost`, which is a set saved on the player, so a recipe added to this table later unlocks retroactively in an older save. Nothing stores which recipes are known. `hidden` is for something granted rather than learned: never announced, never in the journal, never in the craft list. Costs name items by id (game/data/items.json) and pieces by id (game/data/pieces.json, phase 2).",
+  "_note": "What can be made, from what, and where (engine/player/recipes.h, docs/adr-009-materials-recipes-construction.md). Gameplay data, never in the golden hash. A recipe makes an ITEM (crafting) or a PIECE (building) -- the only structural difference between the two: the cost, the station and the discovery rule are the same and share one evaluator. `station` empty or absent means the hands, craftable from the inventory screen with nothing else; otherwise a station of at least `station_level` must be within its radius. DISCOVERY IS A PROPERTY OF MATERIALS: a recipe is known once the player has HELD every item in its `cost`, which is a set saved on the player, so a recipe added to this table later unlocks retroactively in an older save. Nothing stores which recipes are known. `hidden` is for something granted rather than learned: never announced, never in the journal, never in the craft list. `needs` names one of items.json's capabilities the player must have as well (ADR-028: the furnace and every metal thing wait for Hephaestus). Costs name items by id (game/data/items.json) and pieces by id (game/data/pieces.json, phase 2).",
   "recipes": [
     {
       "id": "hammer",
@@ -89,7 +89,8 @@
     {
       "id": "furnace",
       "name": "Furnace",
-      "_note": "Known once stone and copper ore have both been held: the first chunk of ore broken off a node teaches it.",
+      "needs": "forge",
+      "_note": "Taught by Hephaestus (ADR-028): copper ore held is not enough without the `forge` capability his tongs grant.",
       "description": "A stone box with a fire in its mouth. Use it with E to smelt ore.",
       "piece": "furnace",
       "station": "workbench",
@@ -101,16 +102,16 @@
      "_note": "The Satyr Lord's trophy is the head: the first boss pays for the first pick, as Eikthyr's antler does. Copper (and tin) are tool_tier 1.",
      "description": "The Satyr Lord's horn bound to a haft. Breaks copper out of the rock.",
      "cost": [{"item": "wood", "count": 3}, {"item": "satyr_horns", "count": 1}]},
-    {"id": "smelt_copper", "name": "Copper", "item": "copper",
+    {"id": "smelt_copper", "needs": "forge", "name": "Copper", "item": "copper",
      "station": "furnace", "category": "smelting",
      "_note": "Instant, a wood of fuel a bar. Charcoal, a kiln and smelting time are not built (docs/gaps.md).",
      "description": "Ore and a wood for the fire: a bar of copper.",
      "cost": [{"item": "copper_ore", "count": 1}, {"item": "wood", "count": 1}]},
-    {"id": "copper_pick", "name": "Copper pick", "item": "copper_pick",
+    {"id": "copper_pick", "needs": "forge", "name": "Copper pick", "item": "copper_pick",
      "station": "workbench", "category": "tools",
      "description": "A copper head on a haft. Breaks sulphur and meteoric iron.",
      "cost": [{"item": "wood", "count": 2}, {"item": "copper", "count": 6}]},
-    {"id": "copper_axe", "name": "Copper axe", "item": "copper_axe",
+    {"id": "copper_axe", "needs": "forge", "name": "Copper axe", "item": "copper_axe",
      "station": "workbench", "category": "tools",
      "description": "A copper head on a haft. Fells the conifers -- pine, fir and spruce.",
      "cost": [{"item": "wood", "count": 2}, {"item": "copper", "count": 5}]},
@@ -281,6 +282,11 @@
      "station": "workbench", "category": "offerings",
      "_temporary": "ADR-015 phase 6: its real cost is horn x4, satyr hoof x2 and honey x2 (game/data/drafts), and nothing provides any of the three yet. This stands in until hunting does -- then replace the cost and drop this key.",
      "description": "Crushed berries in a hollowed branch, standing in for wine and horn. Laid at a satyr shrine, something answers.",
-     "cost": [{"item": "wood", "count": 4}, {"item": "strawberry", "count": 6}]}
+     "cost": [{"item": "wood", "count": 4}, {"item": "strawberry", "count": 6}]},
+    {"id": "stone_block_1x1x1", "_note": "LOCKED: nothing grants `masonry` yet (ADR-028), so only --free-build shows it. The costs are guesses until the stonecutter is designed.", "needs": "masonry", "name": "Stone block 1x1x1", "piece": "stone_block_1x1x1", "station": "workbench", "category": "building/walls", "cost": [{"item": "stone", "count": 4}]},
+    {"id": "stone_block_1x2x2", "needs": "masonry", "name": "Stone block 1x2x2", "piece": "stone_block_1x2x2", "station": "workbench", "category": "building/walls", "cost": [{"item": "stone", "count": 12}]},
+    {"id": "stone_block_2x2x2", "needs": "masonry", "name": "Stone block 2x2x2", "piece": "stone_block_2x2x2", "station": "workbench", "category": "building/walls", "cost": [{"item": "stone", "count": 20}]},
+    {"id": "stone_floor_1x1", "needs": "masonry", "name": "Stone paving 1x1", "piece": "stone_floor_1x1", "station": "workbench", "category": "building/floors", "cost": [{"item": "stone", "count": 2}]},
+    {"id": "stone_floor_2x2", "needs": "masonry", "name": "Stone paving 2x2", "piece": "stone_floor_2x2", "station": "workbench", "category": "building/floors", "cost": [{"item": "stone", "count": 6}]}
   ]
 }

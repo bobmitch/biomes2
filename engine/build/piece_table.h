@@ -58,7 +58,11 @@ namespace build {
 // owns it, not Structures, because everything Structures hangs off a
 // placement assumes the piece never moves.
 enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
-                       Gable, RoofCap, RoofHip, RoofValley, Spit, Rack, Raft };
+                       Gable, RoofCap, RoofHip, RoofValley, Spit, Rack, Raft,
+                       // A BLOCK OF ASHLAR (ADR-028): w across, h up, thickness deep, a
+                       // solid box to everything but the eye, which is drawn dressed
+                       // stones in half-metre courses (build_block).
+                       Block };
 
 // HOW A RAFT SAILS (pieces.json `vessel`, ADR-023). Every speed is data,
 // because they get tuned in play. Forces in newtons, speeds in m/s, the
@@ -398,6 +402,8 @@ static constexpr float kGiOccludeArea = float(kGiOccludeCells) * kGiPitch * kGiP
 // dependence on what is in the gutter. A one-texel face is constant over
 // its whole face, which is what one texel means.
 static constexpr float kLightmapTexel = 0.125f;
+// ...and a BLOCK of masonry's (PieceDef::lm_texel says why).
+static constexpr float kBlockTexel = 0.25f;
 // The most texels a single face may be asked for along one axis -- 64 m at
 // the density above, which is far past anything a piece is. The loader
 // refuses a row over it; it is not a clamp.
@@ -500,6 +506,10 @@ struct PieceDef {
     // here, so a shallower roof is one more row and no code.
     float rise = 0.0f;
     float thickness = 0.12f;
+    // How long a texel of its surface cache is, metres. A block of stone takes
+    // twice the boards' 12.5 cm: a 2 m cube has six 2 m faces, which at the
+    // boards' density is over the trace's groupshared tile (kTileTexels).
+    float lm_texel = kLightmapTexel;
     // A STAIR'S STEPS: the riser height the row asks for, and the count
     // derived from it (see kStairRisePerStep). Zero for every other kind.
     float step_rise = kStairRisePerStep;

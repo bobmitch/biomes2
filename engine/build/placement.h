@@ -110,7 +110,7 @@ struct Ghost {
     // the solver had landed but nothing about where else it could have,
     // so the only way to find the next join was to walk up to it. Dots
     // show the whole lattice you are building against at once.
-    static const int kMaxMarks = 64;
+    static const int kMaxMarks = 128;   // four of the fullest pieces: a 2 m block has 27
     int   marks = 0;
     float mark_p[kMaxMarks][3] = {};
     bool  mark_chosen[kMaxMarks] = {};

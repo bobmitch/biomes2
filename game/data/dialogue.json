@@ -1,25 +1,25 @@
 {
-  "_note": "What is SAID (docs/adr-022-guide-and-hermit.md decision 1). Gameplay data, outside the golden hash; F12 reloads it with progression.lua. A conversation is a speaker (the name shown over its lines) and its lines, shown one at a time; E or a click goes on, and only one heard to its LAST line raises progression.lua's on_dialogue_done -- walking further than leave_m from the speaker abandons it and raises nothing. Every line shown is copied into the journal (the Spoken tab). talk_m is how near an npc E talks to it. PLACEHOLDER LINES: the voices of the eagle and the hermit are still to be written.",
+  "_note": "What is SAID (docs/adr-022-guide-and-hermit.md decision 1). Gameplay data, outside the golden hash; F12 reloads it with progression.lua. A conversation is a speaker (the name shown over its lines) and its lines, shown one at a time; E or a click goes on, and only one heard to its LAST line raises progression.lua's on_dialogue_done -- walking further than leave_m from the speaker abandons it and raises nothing. Every line shown is copied into the journal (the Spoken tab). talk_m is how near an npc E talks to it. DRAFT LINES: the voices are Mitch's to rewrite. The kind `hermit` is Dionysus, a stranger to anyone he has not given his name.",
   "leave_m": 6.0,
   "talk_m": 3.0,
   "conversations": {
     "hermit_rebuke": {
-      "speaker": "Old hermit",
+      "speaker": "The stranger",
       "lines": [
-        "Who let you this deep into the woods? Go on, back the way you came.",
-        "You want something of me. They all do, sooner or later.",
-        "Your hands are soft and you carry nothing that bites stone. You have not earned the right to ask me anything.",
-        "Come back when you have broken a horn off the goat-lord and made a pick of it. Then we will talk."
+        "Mind the vines. They took me longer than you would believe.",
+        "You want something of me. They all do, sooner or later. Nobody walks all this way for the fruit.",
+        "Your hands are soft and you carry nothing that bites stone. I have nothing to tell hands like that.",
+        "Come back when you have a pick to your name. Then we will talk."
       ]
     },
     "hermit_copper": {
-      "speaker": "Old hermit",
+      "speaker": "The stranger",
       "lines": [
-        "Hm. That is the goat-lord's horn on that haft. So he is dead, and you are the one who did it.",
-        "Then you have earned an answer. Ask, and I know what you will ask.",
-        "Copper. Green-streaked rock, standing out of the ground in the open places. Your horn will bite it.",
-        "There is a seam not far from here, and two more beyond it. I have put them on your map.",
-        "Take what you need and leave the rest. And do not bring the goat-lord's kin to my door."
+        "Sit, sit. The figs are... what is that on your haft?",
+        "That is a satyr's horn. A lord's. I knew the head it grew on.",
+        "No. No, I am not angry. He had it coming to him a long while. Give an old man a moment.",
+        "You want ore, then. Copper. Green-streaked rock, standing out of the ground in the open places. Your horn will bite it.",
+        "There is a seam not far from here, and two more beyond it. I have put them on your map. I would like to see a piece of it again, if you pass this way."
       ]
     },
     "eagle_first_morning": {
@@ -51,26 +51,125 @@
       "speaker": "Aetos Dios",
       "lines": [
         "You have made a pick. Good. But a pick is nothing to one who does not know where to dig.",
-        "An old man lives alone in the dark woods. He has walked these hills longer than anyone. I have marked his hut on your map.",
+        "A stranger keeps an orchard where the meadow meets the dark woods. He has walked these hills longer than anyone. I have marked his hut on your map.",
         "Show him what you carry. He will not speak to those who have not earned it."
       ]
     },
-    "hermit_again": {
-      "speaker": "Old hermit",
+    "eagle_copper": {
+      "speaker": "Aetos Dios",
       "lines": [
-        "You again. I told you where the copper is. It has not moved.",
-        "Go and dig, and let an old man sit by his fire."
+        "Copper. I could see the shine of it from above.",
+        "It is only heavy rock to you as it is. You have no fire hot enough, nor anyone to teach you one.",
+        "Take a piece of it back to the stranger in the orchard and put it in his hands. I think he has forgotten something, and I think that will remind him."
+      ]
+    },
+    "hermit_again": {
+      "speaker": "The stranger",
+      "lines": [
+        "The copper has not moved. It stands where I told you, out in the open.",
+        "I would show you myself, but the grapes are nearly in. There is always something nearly in.",
+        "Bring me a piece when you have one. I like the weight of it."
+      ]
+    },
+    "hermit_show": {
+      "speaker": "The stranger",
+      "lines": [
+        "You found it, then! I can see it in how you walk.",
+        "But your hands are empty. Bring me a piece. Let me hold it."
+      ]
+    },
+    "hermit_memory": {
+      "speaker": "The stranger",
+      "lines": [
+        "Give it here. Oh, that is heavy. That is just as heavy as it was.",
+        "I had a friend who could make this sing. A big man, lame in one leg, soot to the elbows. He made me a cup once. I wept into it.",
+        "Hephaestus. That is his name. Hephaestus! How does one forget that? How much have I had to drink?",
+        "They took him. There is a camp of pale stone in the dark forest, and a one-eyed brute at the gate of it. His own bellows-hands used to be of that kind. One of them has turned jailer.",
+        "I heard his hammer from here, the first year. Then I stopped hearing it, and I planted another row of vines so as not to listen.",
+        "You showed me a horn, so I owe you a name as well. I am Dionysus. The satyr was one of mine. He went bad, and I let him, and I hid here from the shame of it.",
+        "I should go with you. I think of it every spring, the far hills, the sea past them. But who would pick the figs? They fall in a day, you know. I would miss it all too much.",
+        "So you go. I have marked the camp. The brute keeps the key on his belt. Bring my friend out, and tell him the cup is still whole."
+      ]
+    },
+    "hermit_after": {
+      "speaker": "Dionysus",
+      "lines": [
+        "You have not been yet? No, no, I am not hurrying you. I hid from it for years.",
+        "Pale walls, in the dark forest. It is on your map. The brute has the key. He is slow, and he does not look behind him."
+      ]
+    },
+    "hermit_freed": {
+      "speaker": "Dionysus",
+      "lines": [
+        "I heard a hammer this morning. Far off. I had to sit down.",
+        "Thank you. Take whatever has fallen, the wasps get the rest.",
+        "One year I will walk over and see him. After the grapes. Or after the olives."
+      ]
+    },
+    "smith_caged": {
+      "speaker": "The captive smith",
+      "lines": [
+        "Quiet! Keep the bars between us and your voice down.",
+        "You have copper dust on you. So somebody out there still digs.",
+        "The big one keeps the key. He was my own bellows-hand once, and now he will not look at me. Get it from him, and get me out of this."
+      ]
+    },
+    "smith_freed": {
+      "speaker": "Hephaestus",
+      "lines": [
+        "That is the key. Then he is dead. He was a good bellows-hand, before.",
+        "Stand back, this leg does not bend. There. There! Air with no goat in it.",
+        "Dionysus sent you? He remembered? Ha! Then the cup must still be whole.",
+        "Here. My tongs. They are all I kept hold of, and what I know goes with them: stone and clay for the box, a hard draught, and never take your eye off the colour.",
+        "Build a furnace where you live. I will find it by the smoke, and I will not be behind bars when I get there."
+      ]
+    },
+    "smith_teach": {
+      "speaker": "Hephaestus",
+      "lines": [
+        "Another pair of hands. Good. There is never enough of them.",
+        "Take these. Tongs first, talk after. Stone for the box, a hard draught, and watch the colour, not the flame."
+      ]
+    },
+    "smith_waiting": {
+      "speaker": "Hephaestus",
+      "lines": [
+        "Go on, build that furnace. Stone, wood, and a piece of the ore to prove it on.",
+        "I will rest this leg and follow your smoke."
+      ]
+    },
+    "smith_home": {
+      "speaker": "Hephaestus",
+      "lines": [
+        "This will do. It draws a little to the left. They all do.",
+        "Bring me copper and we will make something that lasts. There are harder metals further out, when you are ready for them."
       ]
     }
   },
-  "_note_npcs": "A creatures.json kind whose row says npc: true, and what progression.lua does when E talks to it. The WHOLE row is the script's (dialogue.npc(kind)); the loader only checks that the kind is a creature, that every earned_by id is an item and that rebuke / first / again name conversations. The hermit: someone who has EVER held an item in earned_by (any pick) is heard -- `first` the first time, which marks `reveal.count` nodes of the layer 9 rock kind `reveal.rock` nearest him, within reveal.max_m, labelled reveal.label with the map icon reveal.icon -- and `again` after that; anyone else is given `rebuke`.",
+  "_note_npcs": "A creatures.json kind whose row says npc: true, and what progression.lua does when E talks to it. The WHOLE row is the script's (dialogue.npc(kind)); the loader only checks that the kind is a creature, that every earned_by id is an item and that rebuke / first / again name conversations. The hermit: someone who has EVER held an item in earned_by (any pick) is heard -- `first` the first time, which marks `reveal.count` nodes of the layer 9 rock kind `reveal.rock` nearest him, within reveal.max_m, labelled reveal.label with the map icon reveal.icon -- and `again` after that; anyone else is given `rebuke`. THE SMITH'S QUEST (ADR-028): told of the copper and carrying `ore`, the stranger remembers (`memory`, which marks the camp and gives his `name`); having held some but carrying none he asks for it (`show`); `after` until the smith is free, then `home`. Hephaestus: `caged` without the `key`, `freed` with it (or once the warden is dead), `teach` for a player who has never held his `gift`, `waiting` until a furnace is built, `home` beside it. Every one of these names a conversation, and the loader checks that it exists.",
   "npcs": {
     "hermit": {
       "earned_by": ["horn_pick", "copper_pick"],
       "rebuke": "hermit_rebuke",
       "first": "hermit_copper",
       "again": "hermit_again",
+      "ore": "copper_ore",
+      "show": "hermit_show",
+      "memory": "hermit_memory",
+      "after": "hermit_after",
+      "home": "hermit_freed",
+      "name": "Dionysus",
       "reveal": {"rock": "copper_outcrop", "count": 3, "max_m": 3000.0, "label": "Copper", "icon": "ore"}
+    },
+    "hephaestus": {
+      "caged": "smith_caged",
+      "freed": "smith_freed",
+      "teach": "smith_teach",
+      "waiting": "smith_waiting",
+      "home": "smith_home",
+      "key": "cage_key",
+      "gift": "hephaestus_tongs",
+      "name": "Hephaestus"
     }
   }
 }

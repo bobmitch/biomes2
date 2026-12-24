@@ -594,6 +594,12 @@ ArchetypeTable load_archetypes(const std::string& path) {
                         throw std::runtime_error("archetypes: sites " + k.name +
                                                  ".anchor.landmass is home, prefer or any");
                 }
+                if (av.has("all")) k.anchor_all = av.boolean("all");
+                if (av.has("apart_m")) k.anchor_apart_m = static_cast<float>(av.number("apart_m"));
+                if (k.anchor_all && k.per_km2 > 0.0f)
+                    throw std::runtime_error("archetypes: sites " + k.name + ".anchor.all needs a count, not a density");
+                if (k.anchor_apart_m < 0.0f || (k.anchor_apart_m > 0.0f && !k.anchor_all))
+                    throw std::runtime_error("archetypes: sites " + k.name + ".anchor.apart_m wants all, and >= 0");
             }
             if (c.has("order")) {
                 const std::string on = c.string("order");
@@ -612,6 +618,13 @@ ArchetypeTable load_archetypes(const std::string& path) {
                                              "layer 5's channels are dry valleys");
                 if (nv.has("on_high_ground")) k.needs.on_high_ground = nv.boolean("on_high_ground");
                 if (nv.has("on_saddle"))      k.needs.on_saddle      = nv.boolean("on_saddle");
+                if (nv.has("beside")) {
+                    const jsonlite::Value& bv = nv.obj.at("beside");
+                    k.beside_name = bv.string("biome");
+                    k.needs.beside_m = static_cast<float>(bv.number("within_m"));
+                    if (!(k.needs.beside_m > 0.0f))
+                        throw std::runtime_error("archetypes: sites " + k.name + ".needs.beside.within_m must be > 0");
+                }
                 if (k.needs.above_sea_m > -1.0e8f && k.needs.below_sea_m > -1.0e8f)
                     throw std::runtime_error("archetypes: sites " + k.name +
                                              " asks for above_sea_m and below_sea_m at once");
@@ -1123,6 +1136,13 @@ ArchetypeTable load_archetypes(const std::string& path) {
             k.biome_min[b] = w;
         }
         k.biome_names.clear();
+        if (!k.beside_name.empty()) {
+            for (size_t e = 0; e < t.biomes.size(); ++e)
+                if (t.biomes[e].name == k.beside_name) k.needs.beside = static_cast<int>(e);
+            if (k.needs.beside < 0)
+                throw std::runtime_error("archetypes: sites " + k.name + ".needs.beside names no biome " +
+                                         k.beside_name);
+        }
     }
 
     validate_archetypes(t);

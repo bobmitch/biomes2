@@ -855,6 +855,106 @@ void build_stair(PieceDef& d) {
     }
 }
 
+// --- A BLOCK OF ASHLAR, DRAWN (ADR-028) -------------------------------------
+// Hellenistic isodomic masonry: courses kCourse high of dressed stones, each
+// face flat inside a chamfer kBevel wide, so a joint is a real V that catches
+// the light. Alternate courses run STRETCHERS a metre long and HEADERS of half
+// one, so joints break over each other and every pattern starts and ends on a
+// whole joint at the piece's edge: any two blocks set on the 1 m lattice read
+// as one wall. Its top and foot are flags a metre square.
+//
+// Where the chamfer runs along the BLOCK'S own edge it stops half way round
+// (half the bevel in and half back), because the face round the corner draws
+// the other half; two coplanar blocks' halves make the same V a joint inside a
+// block does. A box a little inside it closes what a mitred corner leaves open.
+// Drawn only: the hull, the snaps, the light's box and the six lightmap faces
+// are the plain box's.
+//
+// `mat` kMatAshlar is the shader's; a stone's own tone rides in tan[0], -1..1.
+const float kMatAshlar = 18.0f;
+const float kCourse = 0.5f, kBevel = 0.018f;
+
+void build_block(PieceDef& d) {
+    std::vector<PieceDef::Vertex>& v = d.draw_verts;
+    std::vector<uint32_t>& idx = d.draw_idx;
+    uint32_t seed = 0x9E3779B9u;
+    auto tone = [&seed]() {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        return float(seed & 0xFFFFu) / 32767.5f - 1.0f;
+    };
+    // Whole parts of `step` along an extent, at least one, even.
+    auto parts = [](float len, float step) { return (std::max)(1, int(std::floor(len / step + 0.5f))); };
+    // One dressed stone on face (ax, side): a1/a2 from (p0, q0) to (p1, q1).
+    auto stone = [&](int ax, bool top, int a1, int a2, float p0, float p1, float q0, float q1) {
+        const float s = top ? 1.0f : -1.0f, face = top ? d.hi[ax] : d.lo[ax];
+        const float t = tone();
+        const float lim[4] = {d.lo[a1], d.hi[a1], d.lo[a2], d.hi[a2]};
+        const float at[4] = {p0, p1, q0, q1};
+        float out[4], deep[4], in[4];                // per edge: where its chamfer ends, how deep, where the flat starts
+        for (int e = 0; e < 4; ++e) {
+            const float inward = (e & 1) ? -1.0f : 1.0f;
+            const bool rim = std::fabs(at[e] - lim[e]) < 1e-4f;
+            out[e] = at[e] + (rim ? inward * 0.5f * kBevel : 0.0f);
+            deep[e] = rim ? 0.5f * kBevel : kBevel;
+            in[e] = at[e] + inward * kBevel;
+        }
+        const size_t first = v.size();
+        auto point = [&](float p, float q, float depth, float o[3]) { o[ax] = face - s * depth; o[a1] = p; o[a2] = q; };
+        float nrm[3] = {0, 0, 0};
+        nrm[ax] = s;
+        float f[4][3], c[4][3];                      // the flat's corners and the chamfer's, in a ring
+        static const int kP[4] = {0, 1, 1, 0}, kQ[4] = {2, 2, 3, 3};
+        for (int k = 0; k < 4; ++k) {
+            point(in[kP[k]], in[kQ[k]], 0.0f, f[k]);
+            point(out[kP[k]], out[kQ[k]], (std::max)(deep[kP[k]], deep[kQ[k]]), c[k]);
+        }
+        add_quad_out(v, idx, f[0], f[1], f[2], f[3], nrm, kMatAshlar);
+        for (int k = 0; k < 4; ++k) {
+            const int m = (k + 1) & 3;
+            add_quad_out(v, idx, f[k], f[m], c[m], c[k], nrm, kMatAshlar);
+        }
+        // Upright on a side (v down the image), planar on a flag; each stone
+        // from its own place in the scan, or a wall repeats one photograph.
+        const float ju = 7.3f * (t + 1.0f), jv = 4.1f * (t + 1.0f);
+        for (size_t i = first; i < v.size(); ++i) {
+            PieceDef::Vertex& x = v[i];
+            x.uv[0] = (ax == 1 ? x.pos[0] : x.pos[ax == 0 ? 2 : 0]) + ju;
+            x.uv[1] = (ax == 1 ? x.pos[2] : -x.pos[1]) + jv;
+            x.tan[0] = t;
+        }
+    };
+    const int courses = parts(d.hi[1] - d.lo[1], kCourse);
+    for (int side = 0; side < 4; ++side) {
+        const int ax = side < 2 ? 2 : 0, along = side < 2 ? 0 : 2;
+        const float len = d.hi[along] - d.lo[along], ch = (d.hi[1] - d.lo[1]) / float(courses);
+        for (int c = 0; c < courses; ++c) {
+            // Headers on every other course, and on the faces round the corner
+            // the other way about, so a corner is quoined.
+            const bool header = ((c + (ax == 0 ? 1 : 0)) & 1) != 0 && len > 0.75f;
+            const float step = header ? 0.5f : 1.0f;
+            const int n = parts(len, step);
+            for (int i = 0; i < n; ++i) {
+                const float p0 = d.lo[along] + len * float(i) / float(n), p1 = d.lo[along] + len * float(i + 1) / float(n);
+                stone(ax, (side & 1) != 0, along, 1, p0, p1, d.lo[1] + ch * float(c), d.lo[1] + ch * float(c + 1));
+            }
+        }
+    }
+    for (int cap = 0; cap < 2; ++cap) {
+        const int nx = parts(d.hi[0] - d.lo[0], 1.0f), nz = parts(d.hi[2] - d.lo[2], 1.0f);
+        for (int i = 0; i < nx; ++i)
+            for (int k = 0; k < nz; ++k)
+                stone(1, cap != 0, 0, 2, d.lo[0] + (d.hi[0] - d.lo[0]) * float(i) / float(nx),
+                      d.lo[0] + (d.hi[0] - d.lo[0]) * float(i + 1) / float(nx),
+                      d.lo[2] + (d.hi[2] - d.lo[2]) * float(k) / float(nz),
+                      d.lo[2] + (d.hi[2] - d.lo[2]) * float(k + 1) / float(nz));
+    }
+    float lo[3], hi[3];
+    for (int k = 0; k < 3; ++k) { lo[k] = d.lo[k] + kBevel; hi[k] = d.hi[k] - kBevel; }
+    const size_t core = v.size();
+    add_box(v, idx, lo, hi, kMatAshlar);
+    for (size_t i = core; i < v.size(); ++i) v[i].tan[0] = -1.0f;
+}
+
 // --- A WALL'S BRACES, DRAWN ------------------------------------------------
 // The wall as the box mesh has it, then two RAILS laid across its inside
 // face -- the -z one, which is the side the outside face is NOT -- each
@@ -2582,7 +2682,7 @@ void PieceTable::build_lightmap(PieceDef& d) {
         }
         for (int a = 0; a < 2; ++a) {
             const float len = std::sqrt(e[a]);
-            int n = int(std::ceil(len / kLightmapTexel - 1e-4f));
+            int n = int(std::ceil(len / d.lm_texel - 1e-4f));
             if (n < 1) n = 1;
             if (n > kMaxFaceTexels)
                 throw std::runtime_error(d.id + ": a face is " + std::to_string(len) +
@@ -2786,6 +2886,15 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_rack(d);
             break;
         }
+        // A BLOCK OF ASHLAR: the box, drawn as dressed stones.
+        case PieceKind::Block: {
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
+            add_box(d.verts, d.idx, lo, hi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            build_block(d);
+            break;
+        }
         // A RAFT (ADR-023): the box is the whole of it, mast and rudder
         // included -- the draw culls on it -- and what is drawn is logs,
         // rope and a leather sail (build_raft).
@@ -2979,7 +3088,9 @@ void PieceTable::build_geometry(PieceDef& d) {
         // its own normal took a plate's UNDERSIDE and drew a black band along
         // every ridge. It takes the top face its own side faces.
         float straw[3];
-        if (x.mat > 3.5f && x.mat < 4.5f || x.mat > 5.5f) {
+        // (BOUNDED: ashlar is 18, and read as straw every block's sides took the
+        // light of its top face, which the next course buries.)
+        if ((x.mat > 3.5f && x.mat < 4.5f) || (x.mat > 5.5f && x.mat < 17.5f)) {
             straw[0] = x.nrm[0];
             straw[1] = std::fabs(x.nrm[1]) + 1.0f;
             straw[2] = x.nrm[2];
@@ -3118,12 +3229,13 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "spit") d.kind = PieceKind::Spit;
             else if (kind == "rack") d.kind = PieceKind::Rack;
             else if (kind == "raft") d.kind = PieceKind::Raft;
+            else if (kind == "block") { d.kind = PieceKind::Block; d.lm_texel = kBlockTexel; }
             // A SHIP is a vessel like a raft, drawn and collided as a planked
             // hull (HolkasLines).
             else if (kind == "holkas") { d.kind = PieceKind::Raft; d.vessel.form = VesselForm::Holkas; }
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
                                                  "campfire, stair, gable, roof_cap, roof_ocorner, "
-                                                 "roof_icorner, spit, rack, raft or holkas");
+                                                 "roof_icorner, spit, rack, block, raft or holkas");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -3446,6 +3558,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                 const std::string& shakes = mt.scan_shingles.empty() ? boards : mt.scan_shingles;
                 const std::string& timber = mt.scan_timber.empty() ? boards : mt.scan_timber;
                 switch (d.kind) {
+                    case PieceKind::Block:
                     case PieceKind::Wall:
                     case PieceKind::Floor: d.scan_primary = d.scan_secondary = boards; break;
                     case PieceKind::Roof45:

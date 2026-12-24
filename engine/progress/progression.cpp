@@ -48,6 +48,7 @@ void read_pos(lua_State* L, int idx, float out[3]) {
 
 void push_site(lua_State* L, const SiteInfo& s, const SiteMeanings* m) {
     lua_createtable(L, 0, 8);
+    lua_pushboolean(L, s.home); lua_setfield(L, -2, "home");
     lua_pushinteger(L, lua_Integer(s.id)); lua_setfield(L, -2, "id");
     lua_pushstring(L, s.kind_name.c_str()); lua_setfield(L, -2, "kind");
     const SiteMeaning* sm = m ? m->of(s.kind) : nullptr;
@@ -224,6 +225,38 @@ int b_prefab(lua_State* L) {
     return 1;
 }
 
+// The world's pieces of a type near a place, taken away; the player's, found.
+int b_remove(lua_State* L) {
+    const std::string piece = luaL_checkstring(L, 1);
+    float p[3];
+    read_pos(L, 2, p);
+    const float r = float(luaL_checknumber(L, 3));
+    const Verbs& V = self(L)->verbs();
+    lua_pushinteger(L, V.remove_pieces ? V.remove_pieces(piece, p, r) : 0);
+    return 1;
+}
+int b_find(lua_State* L) {
+    const std::string piece = luaL_checkstring(L, 1);
+    const Verbs& V = self(L)->verbs();
+    lua_newtable(L);
+    if (!V.find_pieces) return 1;
+    const std::vector<std::vector<float> > at = V.find_pieces(piece);
+    for (size_t i = 0; i < at.size(); ++i) {
+        const float q[3] = {at[i][0], at[i][1], at[i][2]};
+        push_pos(L, q);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+int m_explored(lua_State* L) {
+    float p[3];
+    read_pos(L, 1, p);
+    const int who = int(luaL_checkinteger(L, 2));
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.explored && V.explored(who, p));
+    return 1;
+}
+
 // --- guide -----------------------------------------------------------------
 int g_visit(lua_State* L) {
     const int who = int(luaL_checkinteger(L, 1));
@@ -287,6 +320,35 @@ int v_spawn_creature(lua_State* L) {
     const uint32_t id = V.spawn_creature ? V.spawn_creature(kind, p) : 0;
     if (!id) { lua_pushnil(L); return 1; }
     lua_pushinteger(L, lua_Integer(id));
+    return 1;
+}
+
+int v_remove_creature(lua_State* L) {
+    const uint32_t id = uint32_t(luaL_checkinteger(L, 1));
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.remove_creature && V.remove_creature(id));
+    return 1;
+}
+int v_arrive(lua_State* L) {
+    const std::string kind = luaL_checkstring(L, 1);
+    float p[3];
+    read_pos(L, 2, p);
+    const Verbs& V = self(L)->verbs();
+    lua_pushboolean(L, V.arrive && V.arrive(kind, p));
+    return 1;
+}
+int v_carries(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const Verbs& V = self(L)->verbs();
+    lua_pushinteger(L, V.carries ? V.carries(who, luaL_checkstring(L, 2)) : 0);
+    return 1;
+}
+int v_take(lua_State* L) {
+    const int who = int(luaL_checkinteger(L, 1));
+    const std::string item = luaL_checkstring(L, 2);
+    const int n = int(luaL_optinteger(L, 3, 1));
+    const Verbs& V = self(L)->verbs();
+    lua_pushinteger(L, V.take ? V.take(who, item, n) : 0);
     return 1;
 }
 
@@ -555,7 +617,7 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     static const luaL_Reg kEdit[] = {
         {"crater", e_crater}, {"prepare_crater", e_prepare}, {"commit_crater", e_commit},
         {"breach", e_breach}, {nullptr, nullptr}};
-    static const luaL_Reg kMap[] = {{"mark", m_mark}, {nullptr, nullptr}};
+    static const luaL_Reg kMap[] = {{"mark", m_mark}, {"explored", m_explored}, {nullptr, nullptr}};
     static const luaL_Reg kSites[] = {
         {"list", s_list}, {"nearest", s_nearest}, {"get", s_get}, {"meaning", s_meaning},
         {"reveal", s_reveal}, {nullptr, nullptr}};
@@ -563,12 +625,13 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     static const luaL_Reg kPlayerState[] = {{"get", ps_get}, {"set", ps_set}, {"keys", ps_keys}, {nullptr, nullptr}};
     static const luaL_Reg kRocks[] = {{"nearest", r_nearest}, {nullptr, nullptr}};
     static const luaL_Reg kDialogue[] = {{"start", d_start}, {"npc", d_npc}, {"exists", d_exists}, {nullptr, nullptr}};
-    static const luaL_Reg kBuild[] = {{"prefab", b_prefab}, {nullptr, nullptr}};
+    static const luaL_Reg kBuild[] = {{"prefab", b_prefab}, {"remove", b_remove}, {"find", b_find}, {nullptr, nullptr}};
     static const luaL_Reg kGuide[] = {{"visit", g_visit}, {nullptr, nullptr}};
     static const luaL_Reg kGlobals[] = {
         {"players_within", v_players_within}, {"player_pos", v_player_pos}, {"give", v_give},
         {"spawn_creature", v_spawn_creature}, {"say", v_say}, {"journal", v_journal},
-        {"clock", v_clock}, {"log", v_log}, {"held", v_held}, {nullptr, nullptr}};
+        {"clock", v_clock}, {"log", v_log}, {"held", v_held}, {"carries", v_carries}, {"take", v_take},
+        {"remove_creature", v_remove_creature}, {"arrive", v_arrive}, {nullptr, nullptr}};
     struct Lib { const char* name; const luaL_Reg* fns; };
     const Lib libs[] = {{"world_state", kWorldState}, {"edit", kEdit}, {"map", kMap}, {"sites", kSites},
                         {"items", kItems}, {"player_state", kPlayerState}, {"rocks", kRocks},
@@ -684,6 +747,22 @@ void Progression::slept(int player) {
     if (!push_hook("on_slept")) return;
     lua_pushinteger(L_, player);
     call(1, "on_slept");
+}
+
+void Progression::piece_placed(const std::string& piece, const float pos[3], int player) {
+    if (!push_hook("on_piece_placed")) return;
+    lua_pushstring(L_, piece.c_str());
+    push_pos(L_, pos);
+    lua_pushinteger(L_, player);
+    call(3, "on_piece_placed");
+}
+
+void Progression::creature_arrived(const std::string& kind, uint32_t id, const float pos[3]) {
+    if (!push_hook("on_creature_arrived")) return;
+    lua_pushstring(L_, kind.c_str());
+    lua_pushinteger(L_, lua_Integer(id));
+    push_pos(L_, pos);
+    call(3, "on_creature_arrived");
 }
 
 void Progression::guide_done(const std::string& id, int player) {

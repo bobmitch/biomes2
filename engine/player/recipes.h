@@ -50,6 +50,11 @@ struct RecipeDef {
     // Granted rather than learned (the jackhammer): never announced, never
     // in the journal, and not shown in the craft list.
     bool hidden = false;
+    // KNOWLEDGE (ADR-028): a capability (items.json's closed list) the player
+    // must have as well as every ingredient held, "" for none. Hephaestus'
+    // tongs grant `forge`, so the furnace waits for him however much ore is
+    // in the bag. Derived like the rest: from what has ever been held.
+    std::string needs;
     std::vector<Ingredient> cost;
 
     bool builds() const { return !piece.empty(); }

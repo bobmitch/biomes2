@@ -58,10 +58,16 @@
       "tier": 3
     },
     "hermit_hut": {
-      "name": "Hermit's hut", "map_icon": "hut",
+      "name": "Stranger's hut", "map_icon": "hut",
       "prefab": "hermit_hut", "npc": "hermit",
       "tier": 1,
       "_note": "ADR-022: the old hermit's hut in the dark woods. `prefab` is put up from world-owned pieces by progression.lua the first time a player comes within discover_m (game/data/prefabs.json), and `npc` (a creatures.json kind) is put down at the prefab's mark of the same name -- once a world, both remembered in world_state. E on HIM talks; the site itself does nothing."
+    },
+    "smith_camp": {
+      "name": "Camp of pale stone",
+      "camp_prefab": "smith_camp", "map_icon_told": "forge",
+      "tier": 2,
+      "_note": "ADR-028: where Hephaestus is held. Three stand in a world and ONE is his: progression.lua picks it when the stranger remembers, puts `camp_prefab` up there with its guards, and marks it with `map_icon_told`. No `prefab` and no `map_icon`, on purpose: the other two are empty glades and coming on one must neither build it nor pin it."
     },
     "arch": {
       "name": "Wind-carved arch",

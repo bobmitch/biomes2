@@ -101,6 +101,7 @@ static float look_kind(PieceKind k) {
         case PieceKind::RoofHip:
         case PieceKind::RoofValley: return float(int(PieceKind::Roof45));
         case PieceKind::Gable: return 7.0f;
+        case PieceKind::Block:
         case PieceKind::Raft: return float(int(PieceKind::Campfire));   // drawn detail only
         default: return float(int(k));
     }

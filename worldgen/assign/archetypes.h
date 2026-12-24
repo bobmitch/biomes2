@@ -479,6 +479,12 @@ struct SiteNeeds {
     float below_sea_m = -1.0e9f;  // ... or this far below it
     bool  on_high_ground = false; // a local maximum: most directions descend
     bool  on_saddle      = false; // a pass: one axis descends, the other rises
+    // v53: BESIDE another biome -- the ground some way within beside_m of the
+    // middle is mostly that biome's (its raw blended weight at least a half).
+    // The hermit's hut stands in the meadow at the wood's edge, which no
+    // weight at the site's own middle can say. -1 asks nothing.
+    int   beside   = -1;
+    float beside_m = 0.0f;
 };
 
 // Which side of the ring a kind may sit on. An ENUM rather than a bool so
@@ -550,6 +556,12 @@ struct SiteKind {
     // with no boat yet a hut across a 300 m strait cannot be reached, so a
     // forest on the start's own island wins when there is one in range.
     bool  anchor_prefer_home = false;
+    // v53: "all" -- EVERY site of the kind is taken by the anchor's rule, the
+    // nearest first and each at least apart_m from the last, rather than one
+    // near the start and the rest scattered over the world. The smith's camps:
+    // the story picks one of them later, and any of them must be reachable.
+    bool  anchor_all = false;
+    float anchor_apart_m = 0.0f;
 
     // How many a world. Either an absolute count drawn per seed from
     // [count_min, count_max], or a density over the kind's own biomes' land.
@@ -573,6 +585,7 @@ struct SiteKind {
     // biomes refer to tree, rock and forage kinds by name and those have to
     // exist first). Cleared when resolved; a name no biome has is refused.
     std::vector<std::pair<std::string, float> > biome_names;
+    std::string beside_name;     // needs.beside's biome, resolved with them
 };
 
 struct SiteTable {

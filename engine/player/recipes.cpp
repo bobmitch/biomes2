@@ -25,6 +25,11 @@ bool RecipeTable::load(const char* path, const ItemTable& items, std::string& er
             if (e.has("station_level")) d.station_level = int(e.number("station_level"));
             if (e.has("category")) d.category = e.string("category");
             if (e.has("hidden")) d.hidden = e.boolean("hidden");
+            if (e.has("needs")) {
+                d.needs = e.string("needs");
+                if (!items.is_capability(d.needs))
+                    throw std::runtime_error(d.id + ": needs '" + d.needs + "', which is not in items.json's `capabilities`");
+            }
 
             if (d.item.empty() == d.piece.empty())
                 throw std::runtime_error(d.id + ": a recipe makes an item OR a piece, not both and not neither");

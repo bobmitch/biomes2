@@ -25,6 +25,12 @@
       "_note": "Dressed stone: a furnace's. The ring's own rock scan, retinted to each piece's colour."
     },
     {
+      "id": "ashlar",
+      "_note": "Dressed limestone (ADR-028): what the smith's fort is built of, and the player's masonry to come.",
+      "albedo": "#c4b89c",
+      "scans": {"boards": "Concrete012"}
+    },
+    {
       "id": "thatch",
       "albedo": "#9a8450",
       "scans": {
@@ -824,6 +830,13 @@
       },
       "occludes_light": false,
       "placement": "water"
-    }
+    },
+    {"id": "stone_block_1x1x1", "_note": "ADR-028: the masonry set, w across, h up, thickness deep, on the same 1 m lattice as the wood. The smith's fort is built of it; the player's recipes are locked (recipes.json, `needs`: masonry).", "material": "ashlar", "name": "Stone block 1x1x1", "category": "walls", "shape": {"kind": "block", "w": 1.0, "h": 1.0, "thickness": 1.0}, "colour": "#d3c7aa", "health": 600},
+    {"id": "stone_block_1x2x2", "material": "ashlar", "name": "Stone block 1x2x2", "category": "walls", "shape": {"kind": "block", "w": 2.0, "h": 2.0, "thickness": 1.0}, "colour": "#d3c7aa", "health": 1400},
+    {"id": "stone_block_2x2x2", "material": "ashlar", "name": "Stone block 2x2x2", "category": "walls", "shape": {"kind": "block", "w": 2.0, "h": 2.0, "thickness": 2.0}, "colour": "#d3c7aa", "health": 2400},
+    {"id": "stone_floor_1x1", "material": "ashlar", "name": "Stone paving 1x1", "category": "floors", "shape": {"kind": "block", "w": 1.0, "h": 0.2, "thickness": 1.0}, "colour": "#d3c7aa", "health": 500},
+    {"id": "stone_floor_2x2", "material": "ashlar", "name": "Stone paving 2x2", "category": "floors", "shape": {"kind": "block", "w": 2.0, "h": 0.2, "thickness": 2.0}, "colour": "#d3c7aa", "health": 1200},
+    {"id": "cage_bar", "_note": "The bars of the smith's cage: the world's, with no recipe.", "material": "wood", "name": "Cage bar", "category": "frame", "shape": {"kind": "post", "w": 0.09, "h": 2.0, "thickness": 0.09}, "colour": "#4a3322", "health": 400},
+    {"id": "cage_door_bar", "_note": "The bars that go when the cage is opened (progression.lua build.remove): a type of their own, so the door is found by what it is and not by an id a load would change.", "material": "wood", "name": "Cage door", "category": "frame", "shape": {"kind": "post", "w": 0.09, "h": 2.0, "thickness": 0.09}, "colour": "#5a3a22", "health": 400}
   ]
 }

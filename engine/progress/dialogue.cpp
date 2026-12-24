@@ -63,7 +63,7 @@ bool DialogueTable::load(const char* path, const player::ItemTable* items,
                             throw std::runtime_error(e.first + ": earned_by '" + it.str +
                                                      "', which items.json does not list");
                     }
-                for (const char* key : {"rebuke", "first", "again"})
+                for (const char* key : {"rebuke", "first", "again", "show", "memory", "after", "caged", "freed", "teach", "waiting", "home"})
                     if (r.has(key) && !find(r.string(key)))
                         throw std::runtime_error(e.first + ": " + key + " names no conversation '" + r.string(key) + "'");
             }
