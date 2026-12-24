@@ -191,6 +191,12 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
     const bool fresh = h_org_prev.w < 0.5f;
     const uint subs = h_sdf_n.z, sweeps = h_sdf_n.w;
     const float h = h_accel.w, wet = h_phys.z;
+    // THE WATER IN IT. Soaked hair holds more than its own weight of water, and
+    // most of that runs off early: the weight goes before the wet does. The springs
+    // of the style and the air have that much more to move, and neither got any
+    // stronger -- so it sinks out of its shape, flies less in a wind, and swings
+    // late and long.
+    const float mass = 1.0f + 1.6f * wet * sqrt(wet);
     uint i;
     [loop] for (i = 0u; i < P; ++i) {
         if (fresh) {
@@ -219,7 +225,9 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
             const float3 q = w0 - h_wind.xyz * (h_origin.w * 1.7f);
             const float3 turb = float3(vn(q), vn(q + 31.7f), vn(q + 67.3f));
             float3 air = (h_wind.xyz + turb * (wind * h_wind.w)) * open;
-            float drag = h_phys.x * lerp(1.0f, 0.45f, wet);
+            const float heavy = lerp(mass, 1.0f, under);
+            // ... and in strings it shows the air a fraction of itself.
+            float drag = h_phys.x * lerp(1.0f, 0.4f, wet) / heavy;
             float3 acc = h_accel.xyz;
             [branch] if (under > 0.0f) {
                 // THE WATER CARRIES IT. Hair is as heavy as water, near enough,
@@ -248,7 +256,7 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
             v = lerp(air, v, exp(-drag * h));
             const float4 nb = vgrid_at(p);
             // Water ties neighbours together harder than air does: they share it.
-            v = lerp(v, nb.xyz, nb.w * (1.0f - pow(abs(1.0f - lerp(h_phys.y, 0.75f, under)), h * 60.0f)));
+            v = lerp(v, nb.xyz, nb.w * (1.0f - pow(abs(1.0f - lerp(lerp(h_phys.y, max(h_phys.y, 0.6f), wet), 0.75f, under)), h * 60.0f)));
             g_v[L + i] = v;
             g_p[L + i] = p + v * h;
         }
@@ -268,13 +276,15 @@ void cs_sim(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
                 float3 n = g_p[L + i + 1u];
                 // Bend: the rest segment carried down the strand's own frame.
                 turn = normalize(qmul(qarc(qrot(turn, r1 - r0), c - a), turn));
-                n = lerp(n, c + qrot(turn, r2 - r1), kb * (1.0f - 0.5f * hair_under(n.y)));
+                n = lerp(n, c + qrot(turn, r2 - r1), kb * (1.0f - 0.5f * max(hair_under(n.y), wet)));
                 // Shape: towards where the groom would have it.
                 const float t = float(i + 1u) / float(P - 1u);
                 // A style is hair HANGING. Under water nothing hangs, so only the
                 // roots still know it.
                 const float in_w = hair_under(n.y);
-                const float w = lerp(h_stiff.x, h_stiff.y, saturate(t / h_stiff.z)) * h * lerp(1.0f, 0.75f, wet) *
+                const float w = lerp(h_stiff.x, h_stiff.y, saturate(t / h_stiff.z)) * h *
+                                // Soaked, it is heavy, and forgets how it was dressed.
+                                lerp(rsqrt(mass) * lerp(1.0f, 0.5f, wet), 0.75f, in_w) *
                                 (1.0f - in_w * smoothstep(0.0f, 0.35f, t) * 0.96f) * (1.0f - 0.45f * in_w);
                 n = lerp(n, r2, 1.0f - exp(-w * w / float(sweeps)));
                 // With the style let go, a chain folds up like a carpenter's rule. A

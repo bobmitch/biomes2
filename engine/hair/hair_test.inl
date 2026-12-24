@@ -316,6 +316,30 @@ int hair_test(const std::string& cl) {
         still(3.0f);
         hair_measure(me, gm, b);
         check(b.tip_off[1] < a.tip_off[1] - 0.002f, "wet, the tips hang %.1f cm lower", 100.0f * (a.tip_off[1] - b.tip_off[1]));
+        {
+            // The body of it, not its ends: a third of the way down, how far it has
+            // sunk towards the head.
+            float sunk = 0.0f;
+            for (int g = 0; g < a.guides; ++g) {
+                const size_t i = size_t(g * a.points + a.points / 3) * 3 + 1;
+                sunk += (a.pos[i] - b.pos[i]) / float(a.guides);
+            }
+            check(sunk > 0.008f, "... and its body has sunk %.1f cm", 100.0f * sunk);
+            // In a wind, wet and dry.
+            float blown[2] = {0, 0};
+            for (int w = 1; w >= 0; --w) {
+                H.settings().wet = float(w);
+                W.set_wind(0.0f);
+                still(3.0f);
+                HairMeasure c;
+                hair_measure(me, gm, c);
+                W.set_wind(9.0f);
+                still(2.0f);
+                for (int i = 0; i < 8; ++i) { still(0.25f); hair_measure(me, gm, b); blown[w] += (b.tip_off[0] - c.tip_off[0]) / 8.0f; }
+            }
+            check(blown[1] < 0.6f * blown[0], "9 m/s of wind moves it %.1f cm wet and %.1f dry", 100.0f * blown[1], 100.0f * blown[0]);
+            W.set_wind(0.0f);
+        }
         H.settings().wet = -1.0f;
         H.set_wetness(me, 0.0f);
         still(4.0f);
@@ -379,9 +403,12 @@ int hair_test(const std::string& cl) {
             hair_measure(me, gm, u1);
             const float past = u1.tip_off[2] - fore;
             check(past > 0.02f, "stopped, it drifts on %.1f cm past where it floated", 100.0f * past);
-            // Up through the surface, over a second: it comes down, and lies as it did.
+            // Up through the surface, over a second, and dried: it comes down, and lies
+            // as it did.
             for (int i = 0; i < 60; ++i) { g_feet[1] += 2.1f / 60.0f; publish_character(); still(1.0f / 59.0f); }
+            H.settings().wet = 0.0f;
             still(4.0f);
+            H.settings().wet = -1.0f;
             hair_measure(me, gm, u1);
             float dn = 0.0f;
             for (int c = 0; c < 3; ++c) dn += (u1.tip_off[c] - calm.tip_off[c]) * (u1.tip_off[c] - calm.tip_off[c]);
@@ -478,6 +505,19 @@ int hair_test(const std::string& cl) {
             settle(2.5f);
             take("wet_front", kPi * 0.85f, 0.0f, 0.75f, 1.60f);
             take("wet_back", 0.3f, 0.0f, 0.75f, 1.60f);
+            // Dry, soaked and half dry, in the same turn and the same wind.
+            for (int k = 0; k < 3; ++k) {
+                const float wetness[3] = {0.0f, 1.0f, 0.5f};
+                const std::string tag = std::to_string(int(100.0f * wetness[k]));
+                reset();
+                H.settings().wet = wetness[k];
+                settle(2.5f);
+                rig.yaw = kPi; rig.dist = 0.9f; rig.up = 1.6f; rig.pitch = 0.0f;
+                rig.shot("wet_still_" + tag);
+                rig.run(0.35f, 1.0f / 60.0f, 0.0f, 0.0f, 9.0f);
+                rig.yaw = g_char_yaw + kPi;
+                rig.shot("wet_turn_" + tag);
+            }
             H.settings().wet = -1.0f;
             H.set_wetness(me, 0.0f);
         }
