@@ -1,4 +1,4 @@
--- The mimic (game/data/creatures.json): the player's own shape, ashen.
+-- The satyr (game/data/creatures.json), and whoever else its row says (the cyclops).
 -- docs/adr-007-creatures-perception-navigation.md, decision 6.
 --
 --   IDLE      wanders near home, a short walk every so often

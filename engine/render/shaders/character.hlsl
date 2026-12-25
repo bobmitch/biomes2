@@ -311,6 +311,15 @@ void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float 
         const float turn = frac(i.uv.x);
         albedo *= lerp(1.0f, 0.7f + 0.3f * smoothstep(0.0f, 0.25f, turn) * smoothstep(1.0f, 0.7f, turn), q.kr);
         rough = 0.78f;
+    } else if (q.cls == 13u) {
+        // HAIR STAND-IN: a beard where no strands are drawn (a satyr's, far off).
+        albedo *= 0.72f + 0.5f * lerp(0.5f, q.hair, k2);
+        rough = 0.6f;
+        ns = q_bump(n, q, 0.03f);
+    } else if (q.cls == 14u) {
+        // EAR: short velvet, or the bare inside of it.
+        albedo *= 0.9f + 0.1f * q.crimp * k2;
+        rough = 0.7f;
     } else if (q.cls == 12u) {
         // WORKED HORN (a knife's blade, a pick's point): polished, faint
         // streaks along its length (uv.x runs along it).

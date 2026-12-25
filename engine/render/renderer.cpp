@@ -5641,7 +5641,7 @@ int Renderer::hair_groom(const std::string& id, const CharacterModel& model) {
                 // Its own skin to lie on. Without it, only the skull keeps hair out.
                 hair::BodySurface skin;
                 std::string why;
-                const int s = hair::add_surface(model, model, def.joint, skin, why) ? hair_.add_surface(skin, why) : -1;
+                const int s = hair::add_surface(model, model, def.joint, skin, why, def.pelt) ? hair_.add_surface(skin, why) : -1;
                 hair_skin_.resize(size_t(g) + 1, -1);
                 hair_skin_[size_t(g)] = s;
                 mesh.note += s >= 0 ? "; lies on " + std::to_string(skin.points.size()) + " points of skin" : "; NO SKIN to lie on: " + why;

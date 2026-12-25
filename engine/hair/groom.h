@@ -38,6 +38,10 @@ struct PartDef {
     std::vector<std::pair<float, float> > region;
     std::vector<std::string> joints;
     float band_x = 0.0f, band_up = 0.0f, band_z0 = -1e9f, band_z1 = 1e9f;
+    // A band's heights over `centre`, frayed as its sides are; and `all`: skin
+    // facing any way at all, for a pelt.
+    float band_y0 = -1e9f, band_y1 = 1e9f;
+    bool  band_all = false;
     float edge = 0.006f;               // how far the region's edge frays, m
     // HOW IT LIES.
     Curve length;                      // by degrees round, m
@@ -65,6 +69,9 @@ struct GroomDef {
     std::string id;
     std::string joint = "Head";        // what the groom rides on
     float centre[3] = {0.0f, 0.125f, -0.003f};   // from that joint, bind space: the middle of the skull
+    // A PELT: it covers limbs that move apart from its joint (a pelvis's legs), so
+    // no part of the skin is rigid to it. It is kept out of the body as posed alone.
+    bool  pelt = false;
     float extent = 0.27f;              // half the SDF's box round the centre, m
     int   points = 16;                 // a strand
     int   guides = 900;
@@ -139,7 +146,7 @@ struct BodySurface {
 // Adds `worn` -- the body itself, or a garment skinned to joints of the same names --
 // to what is there. Its share above `head` is left to the head's own finer field.
 bool add_surface(const CharacterModel& body, const CharacterModel& worn, const std::string& head, BodySurface& out,
-                 std::string& error);
+                 std::string& error, bool nothing_rigid = false);
 
 // The body as it is DRAWN, for a test to ask: `bones` 3 x 4 rows a joint, model to
 // world, the field in metres round the world point `at`.

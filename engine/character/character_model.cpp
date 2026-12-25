@@ -685,6 +685,7 @@ void CharacterAnimator::update(const LocomotionInput& in) {
     // kSwimHeadY is in the WORLD's metres and the drop in the model's.
     if (swim_ > 0.0f && head_ >= 0)
         drop_ -= swim_ * (kSwimHeadY / scale_ - global_m_[size_t(head_) * 12 + 7]);
+    solve_digitigrade();
 }
 
 // --- clips --------------------------------------------------------------------
@@ -1258,6 +1259,124 @@ void CharacterAnimator::apply_move(const LocomotionInput& in) {
     const float* G = &global_m_[size_t(hand_[1]) * 12];
     for (int k = 0; k < 3; ++k)
         mv_report_.fist[k] = G[k * 4] * grip_[3] + G[k * 4 + 1] * grip_[7] + G[k * 4 + 2] * grip_[11] + G[k * 4 + 3];
+}
+
+// A GOAT'S LEG UNDER A MAN'S CLIP (CharacterModel::Digitigrade). The hoof goes
+// where that foot's ball is, which is what the clip keeps still on the ground;
+// the cannon follows about half of the foot's pitch, so the hock closes as the
+// heel would have lifted; thigh and shank reach the hock from the hip. Where
+// they cannot, the cannon stands up towards the hip until they can, so the hoof
+// is never pulled off its mark by a long stride.
+void CharacterAnimator::solve_digitigrade() {
+    if (!model_ || !model_->digi.on) return;
+    const CharacterModel& M = *model_;
+    const CharacterModel::Digitigrade& D = M.digi;
+    const float X[3] = {1, 0, 0}, id[4] = {0, 0, 0, 1};
+    for (int s = 0; s < 2; ++s) {
+        if (thigh_[s] < 0 || calf_[s] < 0 || foot_[s] < 0 || ball_[s] < 0) return;
+        const float mx = s == 0 ? 1.0f : -1.0f;
+        auto rest = [&](const float a[3], const float b[3], float o[3]) {   // a to b, on this side
+            o[0] = mx * (b[0] - a[0]); o[1] = b[1] - a[1]; o[2] = b[2] - a[2];
+        };
+        auto turned = [&](int j, float o[4]) {      // a joint's turn from its rest
+            float g[4], inv[4];
+            joint_q(j, g);
+            qconj(M.joints[size_t(j)].rest_q, inv);
+            qmul(g, inv, o);
+        };
+        float hip[3], hk[3], ha[3], hb[3], qf[4], qb[4], r[3], v[3];
+        joint_p(thigh_[s], hip);
+        joint_p(calf_[s], hk);
+        joint_p(foot_[s], ha);
+        joint_p(ball_[s], hb);
+        turned(foot_[s], qf);
+        turned(ball_[s], qb);
+        // The hoof, turning about the ball as the toes do.
+        const float* br = M.joints[size_t(ball_[s])].rest_p;
+        const float from_ball[3] = {mx * D.hoof[0] - br[0], D.hoof[1] - br[1], D.hoof[2] - br[2]};
+        qrot(qb, from_ball, v);
+        float hoof[3], fet[3];
+        for (int k = 0; k < 3; ++k) hoof[k] = hb[k] + v[k];
+        rest(D.hoof, D.fetlock, r);
+        qrot(qb, r, v);
+        for (int k = 0; k < 3; ++k) fet[k] = hoof[k] + v[k];
+        // The cannon.
+        float d1[3], d2[3], d3[3], up[3], qc[4];
+        rest(D.hip, D.knee, d1);
+        rest(D.knee, D.hock, d2);
+        rest(D.hock, D.fetlock, d3);
+        const float l1 = vnorm(d1), l2 = vnorm(d2), l3 = vnorm(d3);
+        qnlerp(id, qf, 0.55f, qc);
+        const float back[3] = {-d3[0], -d3[1], -d3[2]};
+        qrot(qc, back, up);
+        float to_hip[3] = {hip[0] - fet[0], hip[1] - fet[1], hip[2] - fet[2]}, away[3];
+        vnorm(to_hip);
+        for (int k = 0; k < 3; ++k) away[k] = -to_hip[k];
+        const float most = 0.985f * (l1 + l2), least = std::fabs(l1 - l2) + 0.16f;
+        float hock[3], dir[3];
+        auto place = [&](const float* target, float t) {
+            for (int k = 0; k < 3; ++k) dir[k] = up[k] + (target ? (target[k] - up[k]) * t : 0.0f);
+            vnorm(dir);
+            float l = 0.0f;
+            for (int k = 0; k < 3; ++k) { hock[k] = fet[k] + dir[k] * l3; l += (hock[k] - hip[k]) * (hock[k] - hip[k]); }
+            return std::sqrt(l);
+        };
+        const float l = place(nullptr, 0.0f);
+        if (l > most || l < least) {
+            const float* target = l > most ? to_hip : away;
+            float a = 0.0f, b = l > most ? 1.0f : 0.45f;
+            for (int it = 0; it < 12; ++it) {
+                const float t = 0.5f * (a + b), x = place(target, t);
+                if (l > most ? x > most : x < least) a = t; else b = t;
+            }
+            place(target, b);
+        }
+        // Thigh and shank, the knee the way the man's bends.
+        float line[3], pole[3], knee[3], end[3], bend[3], n[3], pelvis_q[4];
+        const float ahead[3] = {0, 0, 1};
+        for (int k = 0; k < 3; ++k) { line[k] = ha[k] - hip[k]; pole[k] = hk[k] - hip[k]; }
+        vnorm(line);
+        if (!vsquare(pole, line)) pole[0] = pole[1] = pole[2] = 0.0f;
+        turned(pelvis_, pelvis_q);
+        qrot(pelvis_q, ahead, v);
+        for (int k = 0; k < 3; ++k) pole[k] = pole[k] + 0.6f * v[k];
+        hoof_short_[s] = two_bone(hip, hock, l1, l2, pole, knee, end, bend);
+        float b1[3], b2[3], b3[3], q[4];
+        for (int k = 0; k < 3; ++k) { b1[k] = knee[k] - hip[k]; b2[k] = end[k] - knee[k]; b3[k] = fet[k] - end[k]; line[k] = end[k] - hip[k]; }
+        vnorm(b1);
+        vnorm(b2);
+        vnorm(b3);
+        vnorm(line);
+        vcross(bend, line, n);
+        auto put = [&](int j, const float d0[3], const float d[3], const float at[3]) {
+            frame_to_frame(d0, X, d, n, q);
+            float m[9];
+            q_to_mat(q, m);
+            float* g = &global_m_[size_t(j) * 12];
+            for (int row = 0; row < 3; ++row) {
+                for (int c = 0; c < 3; ++c) g[row * 4 + c] = m[row * 3 + c];
+                g[row * 4 + 3] = at[row];
+            }
+        };
+        put(thigh_[s], d1, b1, hip);
+        put(calf_[s], d2, b2, knee);
+        put(foot_[s], d3, b3, end);
+        float m[9];
+        q_to_mat(qb, m);
+        float* g = &global_m_[size_t(ball_[s]) * 12];
+        for (int row = 0; row < 3; ++row) {
+            for (int c = 0; c < 3; ++c) g[row * 4 + c] = m[row * 3 + c];
+            g[row * 4 + 3] = end[row] + b3[row] * l3;
+        }
+        for (int k = 0; k < 3; ++k) hoof_[s][k] = hoof[k];
+    }
+}
+
+bool CharacterAnimator::hoof(int s, float out[3], float& shortfall) const {
+    if (!model_ || !model_->digi.on || s < 0 || s > 1) return false;
+    std::memcpy(out, hoof_[s], sizeof hoof_[s]);
+    shortfall = hoof_short_[s];
+    return true;
 }
 
 // The fallback when there is no animation library: a gait from tables.

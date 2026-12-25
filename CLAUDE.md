@@ -168,12 +168,33 @@ names a groom (`hair` in creatures.json; the Satyr Lord, the stranger, the goat
 today). A groom is a ROW of `game/data/hair.json`, GROWN on the wearer's own skin
 at startup. See "Strand hair" below; `--hair-test` is the guard.
 
+**THE SATYR (2026-12-24)** stands where the mimic did (`was: ["mimic"]` carries
+saves over; `--mimic-test` is `--satyr-test`), built, not yet played. `"model": "satyr"` (`engine/character/satyr.{h,cpp}`) is the
+MALE pack to the waist -- its skin, face, clips and moves -- on a goat's legs made
+at startup: the haunches and tail one surface-nets skin, hooves, horns, ears, reed
+pipes and satchel as tubes, numbers in the row's `body`. The Satyr Lord wears it too.
+- **THE LEGS ARE SOLVED, NOT PLAYED** (`CharacterModel::Digitigrade`,
+  `solve_digitigrade`, last thing in the animator's update): the joints keep the
+  man's REST pose, which the clips and moves are written on, and a goat's BIND
+  pose; each hoof goes where that foot's ball is, and thigh, shank and cannon fold
+  between it and the hip. Anything reading a posed leg after `update` gets the goat's.
+- **Its fur is a second groom, a PELT** (hair.json `"pelt": true`, a creature's
+  `pelt`): bands with heights (`y0`, `y1`) on skin facing any way (`all`), no rigid
+  field (its joint's legs move apart), guides matched by skinning. Two of
+  HairSystem's eight bodies a satyr; past them the coat's shading and a stand-in
+  beard (character.hlsl classes 13, 14). Nothing grows on horn, hoof or leather.
+  Three satyrs within 5 m at 4K: +3.4 ms, 0.3 of it without strands.
+- **A creature HOLDS an item** (`"holds": "club"`, `set_creature_held`) and swings
+  it by a MOVE (`attack.move`, `club_smash`) on the blow's own clock
+  (`Combat::swing_u`), so the club comes down as the windup ends. `--creature satyr
+  3 0 0 1 0 3.5` stands one at the blow (pose 3 to 4 is the move, 3.5 landing).
+
 **ADR-023 (`docs/adr-023-raft.md`, 2026-12-19) is the RAFT**, the first thing
 that crosses water: built in water near a workbench (50 wood, 12 leather, 6
 wool), boarded with E, sailed with the weather's wind at four sail levels on
 a Valheim ladder (W/S), steered by a tiller (A/D) that also paddles it in a
 calm, riding the swimmer's own sea and never capsizing, damaged by ramming
-land and by a mimic's blows, sunk at zero health, saved with the world. Not
+land and by a satyr's blows, sunk at zero health, saved with the world. Not
 yet played; see "The raft" below and `--raft-test`.
 
 **ADR-026 (`docs/adr-026-water-interaction.md`, 2026-12-20) is WAKES,
@@ -1053,9 +1074,9 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--mob-test` (creatures: spawning, freezing, saving, thawing; see Creatures and stealth),
 `--nav-report` (the navmesh round the spawn: tiles, coverage, trunks, paths, a swim, a log, a dig, a hut walked round and into, and a map),
 `--move-test` (creatures walking, running, swimming, handed from the mesh to physics, frozen mid-walk, and one walked ROUND a hut),
-`--mimic-test` (the mimic's script: heard, unheard, seen, chased, stared, lost, by moonlight and torchlight),
+`--satyr-test` (the satyr's script: heard, unheard, seen, chased, stared, lost, by moonlight and torchlight),
 `--combat-test` (blows both ways: a windup that lands or is stepped out of, the player's axe, a death),
-`--wildlife-test` (ADR-017: sheep fleeing, a herd's alarm, a goat ignoring the player at 15 m and butting them at 4, fighting a mimic, a knife's sneak attack, loot from a creature's kill),
+`--wildlife-test` (ADR-017: sheep fleeing, a herd's alarm, a goat ignoring the player at 15 m and butting them at 4, fighting a satyr, a knife's sneak attack, loot from a creature's kill),
 `--clock-jump` (with `--shot`: the light under the ground after the clock
 jumps or runs, `build/time_jump.txt`; see The near field),
 `--sky-report` (CPU only, no device: the atmosphere against clear-sky
@@ -4212,7 +4233,7 @@ Valheim's rules, deliberately (`engine/player/`, data in
   taken off each slice would cancel a crushing weight. The two sets, made
   at the workbench: **wool** (hood, tunic, leggings: 2, 4, 3 wool) is armour
   2.5 for no stamina; **leather** (cap, tunic, trousers: 1, 3, 2 leather) is
-  armour 6 for +16% on every stamina cost -- a mimic's 8-point blow takes
+  armour 6 for +16% on every stamina cost -- a satyr's 8-point blow takes
   5.5 through wool and 2.67 through leather. The **leather-wrapped spear**
   (4 wood, 2 stone, a leather) is a weapon of 24 damage at 2.8 m in a
   narrow 40-degree wedge, against the club's 18 at 2.4 m over 110: it must
@@ -4222,7 +4243,7 @@ Valheim's rules, deliberately (`engine/player/`, data in
   `wear_slot`, `armor`, `stamina_cost`, `damage`, `reach`; `engine.player`'s
   `worn`, `armor`, `stamina_scale`). `--survival-test` A1b (the curve, wearing,
   swapping, the stamina multiplier, a blow through armour, a move and a
-  save) and `--combat-test` 1b (the mimic's real blow on a player in the
+  save) and `--combat-test` 1b (the satyr's real blow on a player in the
   shipping leather set, put on through the hotbar: 2.67 taken) are the
   guards, with `--craft-test` B for the recipes. Nothing is drawn on the
   character, and the spear is not thrown (gaps.md).
@@ -5261,7 +5282,7 @@ nearest the crosshair and the way to pick another is to point at it.
   opened the path in is complete, 7.3 m against 7.0 m straight, ends
   0.00 m from the middle and crosses the ring of walls only at the
   doorway. **`--move-test` L walks a CREATURE down it**, because a path
-  query is the mesh's own answer and what phase 3 is for is a mimic that
+  query is the mesh's own answer and what phase 3 is for is a satyr that
   does not walk through a hut: a sealed one across its route, and the
   walker is there in 15.1 s, 0.59 m off, its closest approach to the
   middle **2.30 m** and **0 frames** inside the walls (not rasterised:
@@ -6521,7 +6542,7 @@ nearest the crosshair and the way to pick another is to point at it.
     health and no second scale exists. The HAMMER is still how a piece
     comes back whole (middle mouse); this is how one is destroyed, and
     decision 12 gives the same full refund either way.
-  - **A MIMIC SWINGING AT SOMEONE BEHIND A DOOR BREAKS THE DOOR, with no
+  - **A SATYR SWINGING AT SOMEONE BEHIND A DOOR BREAKS THE DOOR, with no
     line in any behaviour script.** It already swings when the player is
     within `reach_m`, and reach does not know about walls -- so the blow
     simply asks what is in its way first and gives itself to whichever is
@@ -6529,7 +6550,7 @@ nearest the crosshair and the way to pick another is to point at it.
     the way `TreeFelling` holds one for the same reason.
   - **ONE DOOR FOR EVERY CAUSE.** `build_take_blow` damages and, when the
     piece comes down, refunds its full cost to the ground through
-    `build_piece_down` -- the falling tree, the axe and the mimic all
+    `build_piece_down` -- the falling tree, the axe and the satyr all
     spend through it, so there is one place where a destroyed piece's
     cost is decided and it cannot drift between them.
   - **The return means CAME DOWN, not took it**, following
@@ -6538,10 +6559,10 @@ nearest the crosshair and the way to pick another is to point at it.
     312, the player untouched) while the check went red. A guard whose
     own printed figures say PASS is reading the wrong thing.
   - `--combat-test` C: the axe takes 60 off a 320 wall, a wall worn to one
-    swing comes down and leaves 4 wood on the ground, and a mimic's blow
+    swing comes down and leaves 4 wood on the ground, and a satyr's blow
     meets the wall first -- 8 off it, and the player **9 -> 9**.
   - `--combat-test`, `--fell`, `--build-test`, `--craft-test` and
-    `--mimic-test` all pass.
+    `--satyr-test` all pass.
 - **A PIECE CAN BURN, AND THAT IS A DIFFERENT THING FROM GLOWING**
   (2026-12-05). A `light` block in pieces.json gives a placed piece a
   LocalLight of its own -- lumens, range, colour, height up its own axis,
@@ -7586,7 +7607,7 @@ built, not yet played.**
   tree, split and billeted: 14 XP of woodcutting.
 - **Not done**: see gaps.md -- `thrown` is trained by nothing (hidden at
   0), no way to set a level for playtesting, every number a guess until
-  played, and sneaking 100 makes a crouch walk inaudible to the mimic even
+  played, and sneaking 100 makes a crouch walk inaudible to the satyr even
   at a metre (23 dB against its 34), which may be too strong.
 
 ### Recipes, crafting and the journal (ADR-009 phase 1)
@@ -7694,7 +7715,7 @@ behaviour scripts): every phase of the ADR.**
   wading, nothing in the air -- and decaying spikes (30 dB/s): jump 62,
   landing 64 + 2 a metre fallen, the axe 82, a dig 78. A creature hears
   it within its `hear_range` where L - 20 log10(d) reaches its threshold
-  (`engine/mobs/perception.h`): the mimic's 20 m and 34 dB hear a jog to
+  (`engine/mobs/perception.h`): the satyr's 20 m and 34 dB hear a jog to
   20 m, a walk to 6.3, a crouch walk to 1.1.
 - **Sight**: visibility by posture and speed (crouched still 0.35, moving
   0.5; standing 0.7, walk 0.85, jog 0.95, sprint 1; swimming 0.5) x the
@@ -7724,17 +7745,17 @@ behaviour scripts): every phase of the ADR.**
   and none from a line looking down steeper than ~20-40 degrees (a slope
   above). All in items.json's `stealth` block. A crouched player treads a
   narrower, gentler patch into the trample map (0.35 m at 0.45 of the lean)
-  so they are not drawn in a clearing of their own. `--mimic-test` 8: in a
-  0.62 m sward 12 m from a mimic, crouched and still, the grass hides 48%
+  so they are not drawn in a clearing of their own. `--satyr-test` 8: in a
+  0.62 m sward 12 m from a satyr, crouched and still, the grass hides 48%
   and it never sees them; the same spot with the grass left out of the
-  input, standing up (28%), and a mimic 2.5 m off all see them.
+  input, standing up (28%), and a satyr 2.5 m off all see them.
 - **The HUD** shows it bottom right while walking (brighter crouched): the
   level in dB and the share seen in full light, as two bars
   (`engine.player()` has `crouching`, `noise_db`, `visibility` -- with the
   grass in it, as a creature out across the sward sees -- `light`, `lux`).
 - `--survival-test` section A2 checks the gaits, spikes and decay, the
   hearing distances, the visibility table, the light curve, the cone and
-  the sight ranges against the mimic's numbers, on the default tuning (so
+  the sight ranges against the satyr's numbers, on the default tuning (so
   retuning items.json moves nothing there).
 - **Zones** (`engine/mobs/creatures.h`): 64 m, the forage and rock tiles'
   grid. A zone whose centre is within `zones.active_m` (128 m) of the
@@ -7755,7 +7776,7 @@ behaviour scripts): every phase of the ADR.**
   head) blocked (`player_could_see`). Rolls hash the field id, the zone,
   the rule and the zone's attempt count. Measured at the spawn
   (`--mob-test`): the area cap (4) is reached in ~1.5 game hours (~2 real
-  minutes), every mimic 61-94 m off, out of view.
+  minutes), every satyr 61-94 m off, out of view.
 - **Saving**: F6 / F9 write and read `mobs.bin` in the world's folder
   (live creatures written into their zones as frozen; kinds by id, so the
   table may change under a save; another world's save is refused).
@@ -7811,7 +7832,7 @@ behaviour scripts): every phase of the ADR.**
   follows a navmesh path to its goal -- re-planned when the goal moves 0.5
   m or every 1.5 s (3 s far off), corners passed within 0.5 m (or within half the gap to the corner before or after, if shorter: Detour rounds an obstacle with corners 0.4 m apart, and taking both at 0.5 m left a walker on the mesh heading into the obstacle for good -- found on v51's seed 0), the goal
   within 0.6 m, easing in over the last 1.5 m -- at its kind's speed,
-  filtered by how it moves (walkers walk and wade, the mimic swims too).
+  filtered by how it moves (walkers walk and wade, the satyr swims too).
 - **Creatures and each other**: pushed apart within 1.2 m; one ahead within
   3 m and 1 m of the line of travel is steered round -- away from the side
   it is on, or, met head on, to the same hand, which both take, so they
@@ -7838,17 +7859,17 @@ behaviour scripts): every phase of the ADR.**
   for a creature with a body, 1 further out, staggered: it HEARS the
   player (their level through `perception::hears`) and SEES them (its
   range x their visibility x the light on them, the cone HORIZONTAL and
-  `view_vertical_deg` up or down -- the mimic's 120, no limit -- and a
+  `view_vertical_deg` up or down -- the satyr's 120, no limit -- and a
   clear physics ray to their chest or head from its eye or a head's width
   either side). As a 3D cone, a player on a slope 2 m off, or lower down
   30 m away, fell out of 45 degrees; from one point, a trunk beside the
   creature blinded it to a whole sector. No player while flying.
-- **What hides a player on a slope** (`--mimic-test` 7: 12 slopes of grade
+- **What hides a player on a slope** (`--satyr-test` 7: 12 slopes of grade
   0.25-0.75 near the spawn, the player walking 8, 20 and 35 m up or down
   the slope in the cone, 67 placements): the steepest look was 33
   degrees, so a vertical limit of 60 never hid anyone; what did was a rise
   between them (7), trees and rocks (7), and a trunk right beside the
-  mimic's eye (3), which the wider eye fixed: 49 seen, now 54, the other
+  satyr's eye (3), which the wider eye fixed: 49 seen, now 54, the other
   13 behind real crests and trunks.
 - **Behaviour is Lua**: a kind's `script` returns hooks -- `on_wake`,
   `on_see(c, ev)` every tick it sees them, `on_lose` the tick it stops,
@@ -7859,7 +7880,7 @@ behaviour scripts): every phase of the ADR.**
   does not stop them). Errors go to `build/creature_log.txt` and leave
   the creature standing. A kind with no script wanders
   (`Locomotion::wander`).
-- **The mimic** (`game/scripts/creatures/mimic.lua`): IDLE wanders near
+- **The satyr** (`game/scripts/creatures/satyr.lua`): IDLE wanders near
   home; HEARD, it stops, turns to the sound and listens (ALERT, 4 s after
   the last sound) -- turned, it often then sees; SEEN within its sight it
   walks over (APPROACH), within 40 m runs (CHASE), and closes to just
@@ -7874,7 +7895,7 @@ behaviour scripts): every phase of the ADR.**
   RETURNs home.
 - **A standing creature keeps its facing**: only a creature asked to move
   turns to its travel. A body settling on a slope slid fast enough to swing
-  an idle mimic 8 degrees, and a player 15 degrees off its facing fell out
+  an idle satyr 8 degrees, and a player 15 degrees off its facing fell out
   of the cone.
 - **Blows, both ways** (`engine/mobs/combat.h`). A kind's `attack` block in
   creatures.json is the arithmetic -- `damage` and `stamina` off the player,
@@ -7894,7 +7915,7 @@ behaviour scripts): every phase of the ADR.**
   later the blow lands, aimed from where the player stands and looks THEN,
   so a turn away mid-swing is a miss -- their side of the rule a creature's
   windup gives them -- and `recover_s` after that the next swing may start.
-  Before this the tree lost a chop and the mimic its health on the button,
+  Before this the tree lost a chop and the satyr its health on the button,
   a third of a second before the axe reached either. The timing is per TOOL, in items.json's `tool`
   block: the axe `impact_s` 0.47 and `recover_s` 0.33, measured from UAL's
   `Sword_Attack` -- its hand accelerates from 0.33 s and stops at 0.50,
@@ -7964,15 +7985,15 @@ behaviour scripts): every phase of the ADR.**
   `tool` block). A creature at zero health leaves the live list
   (`Creatures::kill`) and its drops go down. The blow calls `on_hurt(c, ev)`
   at once, not on its tick, so a creature cannot be killed from behind
-  without ever turning round: the mimic turns on whoever struck it and chases. The
+  without ever turning round: the satyr turns on whoever struck it and chases. The
   axe is HEARD where it bites (the 82 dB spike, stealth.h), not on the
   press. The swing is session state, like a creature's windup: a death
   drops one in flight, and nothing saves it.
 - **Being hit**: health and stamina go (`Survival::drain` takes what is
   there and never refuses, where `spend` would), the HUD's `#hurt` reddens
   and fades over 0.8 s (`engine.player().hurt`), and death is the survival
-  layer's own -- the player wakes at the spawn, foods gone. The mimic's
-  ATTACK state is state 8; `--mimic-test` knows it as "reached them"
+  layer's own -- the player wakes at the spawn, foods gone. The satyr's
+  ATTACK state is state 8; `--satyr-test` knows it as "reached them"
   alongside STARE.
 - `--combat-test` (`build/combat_test.txt`, exit code = failures): section A
   is the arithmetic on a table of its own, so retuning creatures.json moves
@@ -7985,7 +8006,7 @@ behaviour scripts): every phase of the ADR.**
   `swing_buffer_s` of its end, replaced rather than queued, handed back
   once as the swing ends, and cleared with it).
   Section B is
-  the shipping world at the spawn: a mimic 10 m off sees the player, walks
+  the shipping world at the spawn: a satyr 10 m off sees the player, walks
   up and lands a blow in 2.3 s (health 25 -> 17, stamina 50 -> 44), does not
   swing again inside its recovery and does once it is over; the player's
   first blow lands 0.48 s after the press (the axe's impact_s 0.47) through
@@ -7998,11 +8019,11 @@ behaviour scripts): every phase of the ADR.**
   and resting logs are streamed within 40 m of one point
   (`TreeFelling::update`) and terrain mesh shapes round the PLAYER, so a
   sight line cast from a creature's end while the player is somewhere
-  else runs through an empty world and comes back CLEAR. `--mimic-test`
+  else runs through an empty world and comes back CLEAR. `--satyr-test`
   searches for a site with 48 m of clear sight and was checking its
   candidates exactly that way: it chose one with a trunk two metres from
   the far end, and section 3 -- a sprinting player unseen at 45 m -- was
-  red from the day v18 moved the world. The mimic was right not to see
+  red from the day v18 moved the world. The satyr was right not to see
   them; the check was wrong to promise it could. The cheap pass is kept
   as a pre-filter and the two lines the test asserts are SEEN along are
   now re-cast with the player STANDING at the far end and the world let
@@ -8011,7 +8032,7 @@ behaviour scripts): every phase of the ADR.**
   facing, both rays, visibility, lux -- and, when a ray is stopped,
   whether the GENERATED ground reaches the line, which is what told a
   trunk from a rise in one reading.
-- `--mimic-test` (`build/mimic_test.txt`): a player whose speed, crouch and
+- `--satyr-test` (`build/satyr_test.txt`): a player whose speed, crouch and
   light the test sets, at places along a line of clear sight: a jog 15 m
   behind (ALERT 0.7 s, standing, CHASE at 1.2 s as it turns and sees); a
   walk 15 m behind and a crouch-walk 3 m behind unheard, a crouch-walk 0.8
@@ -8019,7 +8040,7 @@ behaviour scripts): every phase of the ADR.**
   runs from 39 m, stares, facing them); 30 degrees off unseen, 15 seen; a
   chase lost, searched, looked about 0.6 m from where it lost them, home;
   a sprinter 25 m off unseen by moonlight, seen by torchlight; a chase
-  through a save. `build/mimic_stare.bmp` is the stare.
+  through a save. `build/satyr_stare.bmp` is the stare.
 - `--move-test` (`build/move_test.txt`): a walk near the player (1.40 m/s
   measured against 1.4; feet within 0.10 m of the mesh; a body all the
   way), a run back (5.19 against 5.0), a walk 70 m out (on the mesh, no
@@ -8075,7 +8096,7 @@ behaviour scripts): every phase of the ADR.**
   victim out of the list it walks. Eyes are by size class now (0.7 / 1.6 /
   2.2 m). `amalthea.lua` grazes about its herd's middle and flees anything
   it fears, telling the herd; `goat.lua` stamps, charges and butts what
-  it hunts; the mimic fights back when a creature strikes it.
+  it hunts; the satyr fights back when a creature strikes it.
   `--wildlife-test` (`build/wildlife_test.txt`, exit code = failures) is the
   guard, and its herd check goes red with the alarm deleted (1 of 3 runs).
 - **Four-legged bodies, built from a row** (ADR-017 phase 3,
@@ -8113,15 +8134,15 @@ behaviour scripts): every phase of the ADR.**
   the MASS-WEIGHTED speed and puts it to sleep, then it swells and
   bursts (below); at most 8 in physics, a death past that sinking the
   oldest. Bodies press the grass. `--wildlife-test`
-  W12 is the guard: a sheep, a goat and a mimic killed together, 82 /
+  W12 is the guard: a sheep, a goat and a satyr killed together, 82 /
   101 / 79 kg, at rest in 1.1 / 1.0 / 1.8 s, thrown 0.6-0.9 m from the
   blow, no part centre under the ground, all gone after; +0.09 ms of
   physics for three falling. Stills `build/ragdoll_falling.bmp`,
   `ragdoll_rest.bmp`.
-- **THE CYCLOPS** (2026-12-23) is a PLACEHOLDER in the forest: the mimic's
+- **THE CYCLOPS** (2026-12-23) is a PLACEHOLDER in the forest: the satyr's
   mesh and script at `scale` 3 and `tempo` 0.5. `tempo` is how fast a body's
   clips play and how fast it turns; the GAIT is not in it (feet keep to the
-  ground), so its walk speed (1.55) is what makes it half the mimic's steps.
+  ground), so its walk speed (1.55) is what makes it half the satyr's steps.
   Size class `giant` (r 0.7, h 5.1, eyes 4.6 m) is where it is struck and sees
   from; its own blow is struck from 1.2 m up (`strike_height`), and the `dist`
   its script hears is from there too -- from its eyes, it had to stand on the
@@ -8139,7 +8160,7 @@ behaviour scripts): every phase of the ADR.**
   lying there, `knock_character` pushing the player -- that hurts nothing.
   creatures.json's top-level `gore` block is the numbers (swell, chunks a
   kg, chunk size and life, the blast); a kind's own `gore` block names its
-  rows (`blood`, `mist`, `bits`: particles.json ids, so the mimic bleeds
+  rows (`blood`, `mist`, `bits`: particles.json ids, so a kind can bleed
   black through `gore_ichor` with no colour override) and its chunk palette
   (`shape` meat / bone / fleece, a colour, a share), and an `amount` (the
   Satyr Lord 2). **The Gore slider** (Graphics, saved, `--gore <k>`, 0-6,
@@ -8232,7 +8253,7 @@ behaviour scripts): every phase of the ADR.**
   TERRITORIAL, not hostile** (`goat.lua`'s `PROVOKE_M` 5): the player
   within 5 m and seen or heard, or a blow, sets it off; once after them it
   follows at any range while it senses them; past 5 m it grazes on whatever
-  it sees. Mimics and foreign creatures it still hunts on sight. The horn
+  it sees. Satyrs and foreign creatures it still hunts on sight. The horn
   teaches the **hunting knife** (2 wood and a horn at a workbench, the
   `knives` skill): 10 damage, 2.2 m, a 60 degree wedge, on the punch's own
   `Punch_Jab` (impact 0.22 s, recover 0.12), and a tool's `sneak_mult` --

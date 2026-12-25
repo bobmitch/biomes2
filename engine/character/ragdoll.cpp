@@ -162,6 +162,8 @@ bool ragdoll_def_humanoid(const CharacterModel& m, RagdollDef& out) {
         ok = ok && add(la.c_str(), hd.c_str(), 0.042f, 60.0f, 20.0f);
         ok = ok && add(th.c_str(), ca.c_str(), 0.075f, 50.0f, 15.0f);
         ok = ok && add(ca.c_str(), ft.c_str(), 0.055f, 60.0f, 10.0f);
+        // A goat's cannon, from the hock to the fetlock.
+        if (m.digi.on) ok = ok && add(ft.c_str(), ("ball" + sd).c_str(), 0.032f, 45.0f, 10.0f);
     }
     if (!ok || !finish(m, out)) { out = RagdollDef(); return false; }
     return true;

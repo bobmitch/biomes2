@@ -2,7 +2,7 @@
 // The navmesh round the player (ADR-007, decision 4): one Detour tile per
 // 64 m zone, built from the field on worker threads (nav_tile.h), added on
 // the main thread, dropped when the player has left. One mesh per agent size
-// class; only the human class (the mimic's) is built so far.
+// class; only the human class (the satyr's) is built so far.
 //
 // The main thread GATHERS what a tile needs that lives in engine state -- the
 // trunks, rocks, stumps and resting logs in its box, and a copy of the edited

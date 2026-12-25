@@ -60,6 +60,10 @@ public:
     bool ready() const { return ready_; }
     const std::string& note() const { return note_; }
     const CharacterModel& model() const { return model_; }
+    // The MALE character, whatever the player's pack is: what a satyr is built
+    // from. Its materials are its layers of the texture arrays -- its own, after
+    // the player's, when the player is not him. Null if his pack is not there.
+    const CharacterModel* man() const { return !ready_ ? nullptr : (man_.joints.empty() ? (man_is_player_ ? &model_ : nullptr) : &man_); }
 
     // This frame's pose: 12 floats a joint. visible false draws nothing.
     void set_pose(const std::vector<float>& bones, bool visible);
@@ -103,6 +107,11 @@ public:
     // left out of the draw and their scalp takes the hair's colour.
     void set_player_groom(int groom) { player_groom_ = groom; }
     void set_creature_grooms(const std::vector<int>& g) { creature_grooms_ = g; }
+    // ... and a second groom a body, its PELT (hair.json `pelt`), -1 none.
+    void set_creature_pelts(const std::vector<int>& g) { creature_pelts_ = g; }
+    // What each creature holds, as set_held is for the player: a model a body
+    // (-1 none) and 12 floats a body. After set_creatures.
+    void set_creature_held(const std::vector<int>& models, const std::vector<float>& sockets);
     void hair_bodies(std::vector<HairSystem::Body>& out) const;
     void strands_on(const HairSystem& hair, const std::vector<uint32_t>& groom_rgb);
     static const uint64_t kPlayerHairId = 1;
@@ -174,7 +183,13 @@ private:
     std::vector<uint64_t> creature_ids_;
     size_t creature_n_ = 0;
     int player_groom_ = -1;
-    std::vector<int> creature_grooms_;
+    std::vector<int> creature_grooms_, creature_pelts_;
+    std::vector<int> creature_held_;
+    std::vector<float> creature_sockets_;
+    std::unordered_map<uint64_t, std::vector<float>> prev_sockets_;
+    int held_model_of_[kFrames][kMaxBodies] = {};      // by block, what its hand holds; 0 none
+    CharacterModel man_;
+    bool man_is_player_ = false;
     uint32_t strand_rgb_[kMaxBodies] = {};      // 0 none, else the hair's sRGB | 1
     const hair::GroomDef* scalp_def_ = nullptr;
     float room_[kMaxBodies][7] = {};            // set_body_light's, last frame's

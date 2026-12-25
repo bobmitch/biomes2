@@ -295,7 +295,7 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         }
         // Face where it is going; standing, where it was told to look.
         // Only a creature asked to move turns to its travel: a body settling
-        // on a slope slid fast enough to swing a standing mimic 8 degrees.
+        // on a slope slid fast enough to swing a standing satyr 8 degrees.
         const bool travelling = asked && v > 0.2f;
         if (!held_now && (travelling || (b.facing && m.gait == 0))) {
             const float want_yaw = travelling ? std::atan2(m.pos[0] - before[0], m.pos[2] - before[2]) : b.face_yaw;

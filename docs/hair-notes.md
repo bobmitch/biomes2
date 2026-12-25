@@ -15,6 +15,8 @@ comes later, as rows of `game/data/hair.json`. The player's default is `long_loo
 | `long_waves` | the player (female) | long, centre-parted, on the shoulders |
 | `satyr_mane` | Satyr Lord | three parts: mane, beard, moustache |
 | `old_grey` | the stranger | thin on top, grey strands, a long beard |
+| `satyr_curls` | satyrs | tight curls round a pair of horns, a short beard |
+| `satyr_pelt`, `satyr_lord_pelt` | satyrs, their lord | a PELT: fur over limbs, by bands of height |
 | `goat_beard` | goats | a body with no face: `band` regions along joints |
 
 ## Making a preset

@@ -58,6 +58,15 @@ bool Combat::committed(uint32_t id) const {
     return s && (s->windup > 0.0f ? s->windup <= s->commit : s->follow > 0.0f);
 }
 
+bool Combat::swing_u(uint32_t id, float after_s, float& u) const {
+    const Swing* s = find(id);
+    if (!s) return false;
+    if (s->windup > 0.0f) { u = s->whole > 1e-4f ? -s->windup / s->whole : 0.0f; return true; }
+    if (s->recover <= 0.0f || s->since >= after_s) return false;
+    u = s->since / after_s;
+    return true;
+}
+
 float Combat::windup_left(uint32_t id) const {
     const Swing* s = find(id);
     return s && s->windup > 0.0f ? s->windup : 0.0f;
@@ -73,6 +82,8 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     // fine: the player simply has no telegraph.
     s.windup = a.windup_s > 0.0f ? a.windup_s : 1e-6f;
     s.recover = 0.0f;
+    s.whole = s.windup;
+    s.since = 0.0f;
     s.target = target;
     s.commit = a.commit_s;
     s.follow = 0.0f;
@@ -87,6 +98,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
         if (it == swings_.end()) continue;
         Swing& s = it->second;
         s.follow = (std::max)(0.0f, s.follow - dt);
+        if (s.windup <= 0.0f) s.since += dt;
         if (s.windup > 0.0f) {
             s.windup -= dt;
             if (s.windup > 0.0f) continue;
