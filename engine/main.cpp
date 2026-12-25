@@ -41240,6 +41240,20 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                      g_felling.felled());
         std::fprintf(f, "blows that landed on a log already down: %d, of which %d broke it\n",
                      log_blows, log_breaks);
+        // A tree a falling one brings down only FALLS: whatever that blow had
+        // left over is ignored, so none of its wood was ever hurt by the tree
+        // that felled it (it went straight to firewood, 2026-12-25).
+        int own_faller = 0;
+        for (const engine::TreeFelling::Impact& im : g_felling.impacts()) {
+            if (!im.piece) continue;
+            for (const engine::TreeFelling::Impact& down : g_felling.impacts())
+                if (down.felled && down.faller == im.faller && down.struck == uint64_t(im.tree)) {
+                    ++own_faller;
+                    break;
+                }
+        }
+        std::fprintf(f, "logs hurt by the very tree that knocked them down (0 wanted): %d -- %s\n",
+                     own_faller, own_faller == 0 ? "ok" : "FAIL");
         std::fprintf(f, "%d took a blow and held; the worst off needs %d chops now where it"
                         " needed %d\n", weakened, saved_now, saved_was);
         std::fprintf(f, "the tree it was aimed at (%08x, %.0f health): %s\n", B.id, bhealth,
@@ -41253,8 +41267,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // and enough of it brought a second tree down.
         // The mechanism, not the body count: a blow landed and was worth
         // real damage; a big enough one brought a tree down and a smaller
-        // one only weakened what it hit; and a log already on the ground
-        // was broken up by a tree coming down on it.
+        // one only weakened what it hit; and a tree brought down was left a
+        // whole log by the one that did it.
         // WHAT THE BLOWS THREW (2026-12-14): wood meeting wood throws chips
         // where it struck and leaves out of the crowns, paid out of the energy
         // a chop at a time -- so a blow is a few bursts, never one a frame
@@ -41269,7 +41283,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                      fx.impact_bursts, fx.impact_chips, fx.impact_leaves, blows, fx.landing_dust,
                      fx.landing_bursts, fx.crown_leaves, fx_ok ? "ok" : "FAIL");
         const bool pass = dropped && !a_standing && blows > 0 && hit_energy > 0.0f &&
-                          chained > 0 && weakened > 0 && saved_chops > 0 && log_breaks > 0 && fx_ok;
+                          chained > 0 && weakened > 0 && saved_chops > 0 && own_faller == 0 && fx_ok;
         (void)hit;
         std::fprintf(f, "\n%s\n", pass ? "PASS" : "FAIL");
         std::fclose(f);

@@ -174,6 +174,7 @@ TreeFelling::Piece* TreeFelling::make_piece(const Piece& from, float lo, float h
     p.tree = from.tree;
     p.model = from.model;
     p.scale = from.scale;
+    p.felled_by = from.felled_by;
     p.stage = stage;
     p.lo = lo;
     p.hi = hi;
@@ -919,7 +920,7 @@ void TreeFelling::impacts_frame() {
     if (pieces_.empty()) return;
     const TreeRenderer& tr = renderer_->trees();
     const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
-    struct Knock { uint32_t id = 0; float away[3] = {0, 0, 0}; };
+    struct Knock { uint32_t id = 0, by = 0; float away[3] = {0, 0, 0}; };
     std::vector<Knock> knocked;
     struct Hurt { uint64_t key = 0; float damage = 0.0f; };
     std::vector<Hurt> hurt;
@@ -1044,8 +1045,8 @@ void TreeFelling::impacts_frame() {
             return h.energy >= tune_.impact_per_chop;
         };
         // One entry per pair, added to as the blow grows.
-        auto record = [&](uint64_t struck, bool is_piece, int stage, const Hit& h, float dmg,
-                          bool done) {
+        auto record = [&](uint64_t struck, bool is_piece, int stage, uint32_t tree, const Hit& h,
+                          float dmg, bool done) {
             Impact* im = nullptr;
             for (size_t i = impacts_.size(); i-- > 0;)
                 if (impacts_[i].faller == p.tree && impacts_[i].struck == struck) {
@@ -1060,6 +1061,7 @@ void TreeFelling::impacts_frame() {
                 im->struck = struck;
                 im->piece = is_piece;
                 im->stage = stage;
+                im->tree = tree;
             }
             im->speed = (std::max)(im->speed, h.speed);
             im->mass = (std::max)(im->mass, h.mass);
@@ -1134,12 +1136,13 @@ void TreeFelling::impacts_frame() {
             const float took = damage_[t.id] + dmg;
             damage_[t.id] = took;
             const bool down = took >= health;
-            record(uint64_t(t.id), false, 0, h, dmg, down);
+            record(uint64_t(t.id), false, 0, t.id, h, dmg, down);
             if (!down) continue;
             // It goes down the way it was pushed, and the faller carries on
             // with what it has left.
             Knock k;
             k.id = t.id;
+            k.by = p.tree;
             const float hl = std::sqrt(h.n[0] * h.n[0] + h.n[2] * h.n[2]);
             if (hl > 1e-3f) { k.away[0] = h.n[0] / hl; k.away[2] = h.n[2] / hl; }
             else { k.away[0] = 1.0f; }
@@ -1157,6 +1160,12 @@ void TreeFelling::impacts_frame() {
              p.stage == 0 && jt != pieces_.end(); ++jt) {
             const Piece& q = jt->second;
             if (q.key == p.key || q.stage > 1) continue;
+            // Not the tree this one has just knocked down. Its log is a new
+            // target with a fresh health and a fresh peak, and the faller is
+            // still inside it, so the same blow landed again on the next
+            // frame and the next: a small tree went from standing to firewood
+            // in three hundredths of a second without ever falling.
+            if (q.felled_by == uint64_t(p.tree)) continue;
             float c[3], d[3];
             model_point(q.pos, q.rot, q.scale, q.ax_lo[0], q.lo, q.ax_lo[1], c);
             model_point(q.pos, q.rot, q.scale, q.ax_hi[0], q.hi, q.ax_hi[1], d);
@@ -1172,7 +1181,7 @@ void TreeFelling::impacts_frame() {
             hu.damage = dmg;
             const bool breaks = q.health - hurt_so_far(q.key) - dmg <= 0.0f;
             hurt.push_back(hu);
-            record(q.key, true, q.stage, h, dmg, breaks);
+            record(q.key, true, q.stage, q.tree, h, dmg, breaks);
         }
 
         // ... and the player, standing in the way. One blow per pair as
@@ -1294,8 +1303,9 @@ void TreeFelling::impacts_frame() {
             float rot[4];
             tree_standing_rotation(t, rot);
             const float base[3] = {t.x, t.y, t.z};
-            fell(t.id, t.species * kTreeVariants + (t.variant % kTreeVariants), s, base, rot,
-                 knocked[i].away, true);
+            Piece* log = fell(t.id, t.species * kTreeVariants + (t.variant % kTreeVariants), s, base,
+                              rot, knocked[i].away, true);
+            if (log) log->felled_by = knocked[i].by;
             break;
         }
     }

@@ -262,6 +262,7 @@ public:
         uint64_t struck = 0;       // a tree id, or a piece key if `piece`
         bool     piece = false;    // what it landed on was a felled log
         int      stage = 0;        // ... and which stage of one
+        uint32_t tree = 0;         // ... and the tree that log came from
         float    speed = 0.0f;     // the CLOSING speed where it struck, m/s
         float    mass = 0.0f;      // the mass the blow met there (not the tree's)
         float    energy = 0.0f;    // joules it carried there
@@ -408,6 +409,12 @@ private:
         // Tree ids and piece keys share the map; piece keys start above
         // every tree id, so the two can never collide.
         std::unordered_map<uint64_t, float> struck;
+        // The tree whose fall brought this one down (kNoFaller: it was cut or
+        // blasted), kept by every piece it breaks into. That tree has done
+        // all it may to this one: a struck tree FALLS and no more, however
+        // hard the blow. Not saved -- a fall is over long before a load.
+        static const uint64_t kNoFaller = ~0ull;
+        uint64_t felled_by = kNoFaller;
         // ...and what of that energy has not yet been PAID OUT as chips and
         // leaves (impacts_frame). A blow grows over a dozen frames, and a
         // burst on every frame of it would be a dozen thin sprays; owed and

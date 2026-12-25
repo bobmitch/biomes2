@@ -3849,7 +3849,9 @@ same checks fail, most with the same numbers:
   faller aimed at a 7.5 m tree 20.6 m off never reaches it: three runs gave 0
   blows, 0 blows, and 3 (one tree down, two logs broken, but nothing struck
   that HELD, which it also asserts). The picker looks at trunks and not at
-  the ground, and what else stands beside the fall is left to luck.
+  the ground, and what else stands beside the fall is left to luck. Seed 2
+  passes (2026-12-25); seeds 1 and 3 to 7 fail on the pair as seed 0 does.
+  Nothing tests a log broken by a tree OTHER than the one that felled it.
 - `--build-test` (four) and `--satyr-test` 5 are logged above.
 
 The loading screen covers entering a game. F9 in a running session loads the
