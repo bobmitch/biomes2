@@ -3301,6 +3301,13 @@ replaces its base, and the rest becomes a chain of things:
     `PlayerHit` is aggregated per log the same way `Impact` is -- a caller
     that drains it every frame gets that frame's share, one that reads it at
     the end gets the whole blow.
+- **A tree a falling one brings down only FALLS** (2026-12-25): the rest of
+  that blow is ignored. `Piece::felled_by` is the tree that knocked it over,
+  kept by its halves, and that tree's fall cannot hurt it again. Its log is a
+  new target with fresh health and the faller is still inside it, so small
+  trees had gone from standing to firewood in 0.03 s. Any OTHER falling tree
+  may still break it. `--fell-chain` asserts it (seeds 2 and 4 bring a tree
+  down; seed 2 passes whole).
 - **A log on the ground takes the same blow against its own health**, and
   the chain it already has: enough and a whole one **breaks in two**,
   enough again and a half **comes apart into rounds of firewood**, which E
@@ -3308,8 +3315,8 @@ replaces its base, and the rest becomes a chain of things:
   into. It needs no knock: it is a real body and the contact has shoved it
   already. `split` and `billet` rebuild `pieces_`, so the blows are
   collected and applied after the loop over them, never inside it.
-- **Measured** (`--fell-chain`, seed 0, repeatable to the health over three
-  runs): a 23.8 m oak is cut at a 10.1 m sapling 8.4 m off. On the way it
+- **Measured** (`--fell-chain`, seed 0 before v52 and before `felled_by`, so
+  its own faller no longer breaks that log; repeatable over three runs): a 23.8 m oak is cut at a 10.1 m sapling 8.4 m off. On the way it
   bears down on two big trees at 11.6 and 12.1 m/s -- 29.3 and 27.4 kJ on
   431 and 375 kg -- and **neither goes down**: they take 110 and 103
   health and hold. It fells the sapling it was aimed at (26.3 kJ on 719 kg,
@@ -3367,7 +3374,7 @@ replaces its base, and the rest becomes a chain of things:
   then checks the mechanism rather than the body count: a blow landed and
   was worth real damage, a big enough one brought a tree down, a smaller
   one only weakened what it hit (and says how many chops that saved), and
-  a log already on the ground was broken up by a tree coming down on it.
+  no log was hurt by the tree that knocked it down.
   `build/fell_chain.bmp`. **`--fell-chain` holds `--fell` inside it**, and
   `find()` does not care: the longer name is tested first and excluded
   from the shorter (CLAUDE.md's `--ground` trap again).
