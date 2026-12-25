@@ -305,6 +305,15 @@ public:
     float cloud_cirrus() const { return clouds_.settings().cirrus; }
     void set_cloud_cirrus(float k) { cirrus_set_ = k; clouds_.set_cirrus(k); }
     float stars() const { return stars_; }
+    // The golden hours (archetypes.json `sky`): how many times slower the sun
+    // crosses the horizon (Sky::solar_hour), and how far the picture's hues are
+    // pushed while it does (post.hlsl golden_grade; 0 leaves them alone).
+    float golden_stretch() const { return Sky::golden_stretch(); }
+    void set_golden_stretch(float k) { golden_stretch_set_ = k; Sky::set_golden_stretch(k); }
+    float golden_hues() const { return golden_hues_; }
+    void set_golden_hues(float k) { golden_hues_set_ = golden_hues_ = k; }
+    // This frame's push: the dial, by the sun, the cloud and the open sky.
+    float golden_now() const;
     void set_stars(float k) { stars_ = k; }
     // The sky's light by the way a surface faces, and the green light through
     // the crowns (lighting.hlsli); 0 is the old one colour from everywhere.
@@ -1633,6 +1642,7 @@ private:
     bool pom_on_ = true;
     float pom_depth_ = 0.75f;
     float ao_strength_ = 2.0f;
+    float golden_hues_ = 1.0f, golden_hues_set_ = -1.0f, golden_stretch_set_ = -1.0f;   // _set_: the command line's, < 0 none
     float scan_aniso_ = 4.0f;
     ComPtr<ID3D12PipelineState> mesh_top_pso_;
     void record_hfgi(const float vp[16]);

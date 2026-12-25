@@ -60,6 +60,19 @@ public:
 
     static void light_dirs(float hours, float sun[3], float moon[3]);
 
+    // THE GOLDEN HOURS ARE LONGER THAN THE SKY'S. The clock is untouched --
+    // the day's length, sunrise (05:08), noon and sunset (18:52) are where they
+    // were -- but the sun runs along its path at 1 / golden_stretch of its true
+    // rate as it crosses the horizon, and makes the time up through the middle
+    // of the day and of the night. 1 is the true sun. light_dirs applies it, so
+    // everything that asks where the sun is agrees.
+    static void  set_golden_stretch(float k);   // 1..8
+    static float golden_stretch();
+    static float solar_hour(float clock_hours);
+    // How far into a golden hour a sun at this elevation is, 0..1: whole from
+    // 5 degrees under the horizon to 6 over it.
+    static float golden(float sun_elevation_deg);
+
 private:
     std::vector<float> trans_, ms_;
 };

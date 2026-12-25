@@ -1060,7 +1060,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 jumps or runs, `build/time_jump.txt`; see The near field),
 `--sky-report` (CPU only, no device: the atmosphere against clear-sky
 references), `--pose-sheet` (the character in nineteen fixed poses from fixed
-cameras -- idle, walk, jog, sprint, jump, swim, torch, the axe, crouch -- `build/pose_*.bmp` and `pose_sheet.txt`), `--shot ... --gpu-profile [frames]` (per-pass GPU times,
+cameras -- idle, walk, jog, sprint, jump, swim, torch, the axe, crouch, and towards and away from the sun -- `build/pose_*.bmp` and `pose_sheet.txt`; `--pose-only a,b` those alone, `--pose-hours 18,19.5` each at each hour in one process, `--pose-at x z` somewhere other than the spawn, `--pose-run` with the clock RUN between them: the first still after a clock jump keeps the old hour's bounce), `--shot ... --gpu-profile [frames]` (per-pass GPU times,
 pipeline statistics and the trees' overdraw, `<shot>.gpu.txt`; see Trees),
 `--leak-test`
 (ADR-004 L6: a sealed chamber, unlit and torch-lit, the heightfield GI against
@@ -9289,7 +9289,8 @@ the display floor), `--ev-floor <open> <under>`, `--indoor-stops <n>`,
   unlit: the floor (1.5) in ~3.5 s; back to the day in ~2 s.
   `live_exposure()` reads u_expo[0..1] back every frame.
 - **The display's dark floor** (`ps_final`'s `dark_floor`, after the
-  tonemap): colour fades below 0.015 scene nits (gone by a tenth of it)
+  tonemap): colour fades round 0.015 scene nits (all there by ten times it,
+  gone by a thirtieth)
   towards a slightly blue grey -- rod vision, the Purkinje shift: a
   moonlit meadow (~0.005) goes grey, a torch-lit tunnel (0.05-0.2) keeps
   its colour; then true black lifts 1.5% of the range towards a dark
@@ -9701,6 +9702,36 @@ by its depth. Scene shaders no longer fog.
   of south at the same hour (14:00 was (0.466, 0.807, 0.362), now
   (-0.466, 0.807, 0.362)), so a shadow-dependent number may not reproduce.
   `--map-test` B asserts the sunrise is on the right facing north.
+- **THE GOLDEN HOURS ARE STRETCHED** (2026-12-24, not yet played;
+  archetypes.json `sky`, the tuning panel's Time group, `--golden-stretch
+  <k>`, `--golden-hues <k>`). The clock is untouched -- day length, sunrise
+  05:08, noon, sunset 18:52 -- but the sun crosses the horizon at 1 / 4 of its
+  true rate and makes it up by day and by night (`Sky::solar_hour`, inside
+  `light_dirs`, so everything that asks where the sun is agrees; at most 1.32x
+  the true rate). Within 8 degrees of the horizon for 3.4 clock hours a
+  morning, 4.3 real minutes, against 1.5 and 1.9. **So an hour no longer names
+  the sun it used to**: 18:00 is 2.8 degrees up (was 9.6), 20:00 is -4.5 (was
+  -11.7), 14:00 47 (was 54); `--golden-stretch 1` is the old sky for any view
+  measured before this.
+- **Their hues are pushed** (`golden_grade` in post.hlsl, `Renderer::
+  golden_now`): before the tonemap, warm to amber and rose, cool to violet,
+  luminance kept, green spared, and least where a colour is saturated already
+  (evenly, bark and skin went radioactive). By the sun's elevation, less under
+  cloud, none in a cave or a sealed room; 0 is the A/B.
+- **THE BRONZE BODY AT DUSK AND BEFORE DAWN WAS THE REFLECTED SKY** (fixed
+  2026-12-24). `sky_radiance` (lighting.hlsli) puts the narrow lobe under the
+  KEY light, and after sunset the key is the MOON: the afterglow, thousands of
+  times the sky's mean, was the "opposite" horizon and filled nearly every
+  direction, so skin and seed stalks mirrored it. The narrow side is now
+  whichever horizon is brighter, and a rough surface's horizons are held to 3x
+  the mean (a puddle's are not). Noon is unchanged. **It shows only from BELOW**:
+  a camera looking down sees the body mirror the ground, so the ordinary poses
+  missed it and the fix was once reverted as worthless; judge it on
+  `--pose-only low_front,low_side` or a snapshot of the place.
+- Two smaller things beside it: the display's dark-floor colour fade is two and
+  a half decades wide (over one, a body in low moonlight broke into orange and
+  silver), and `moonlight` (sky.cpp) takes most of the red off the moon's light,
+  not its disc.
 - **Night is a full moon opposite the sun**, 0.19 lux on the ground. The
   meter's floor decides what night looks like: anything metered darker
   renders darker than middle grey. At EV100 -2 a moonlit meadow metered up

@@ -368,7 +368,8 @@ struct PostConstants {
     UINT  out_w, out_h;    // the WINDOW's size, for what follows the upscale (ADR-024 phase 2)
     float out_inv[2];
     float ao_strength;     // the composite's power on the AO
-    float pad_ao[3];
+    float golden;          // the golden hours' push on the hues (golden_now)
+    float pad_ao[2];
 };
 static_assert(sizeof(PostConstants) == 672, "PostConstants must match post.hlsl");
 
@@ -2205,6 +2206,19 @@ bool Renderer::create_fog(std::string& error) {
     if (!far_wakes_.init(device_.Get(), srv_heap_.Get(), kFarWakeSrv, kFarWakeUav, error)) return false;
     if (!clouds_.load("worldgen/data/archetypes.json", error)) return false;
     if (crisp_set_ >= 0.0f) clouds_.set_crisp(crisp_set_);
+    try {
+        const jsonlite::Value root = jsonlite::parse_file("worldgen/data/archetypes.json");
+        if (root.has("sky")) {
+            const jsonlite::Value& s = root.at("sky");
+            if (s.has("golden_stretch")) Sky::set_golden_stretch(float(s.number("golden_stretch")));
+            if (s.has("golden_hues")) golden_hues_ = float(s.number("golden_hues"));
+        }
+    } catch (const std::exception& e) {
+        error = std::string("archetypes.json sky: ") + e.what();
+        return false;
+    }
+    if (golden_stretch_set_ >= 0.0f) Sky::set_golden_stretch(golden_stretch_set_);
+    if (golden_hues_set_ >= 0.0f) golden_hues_ = golden_hues_set_;
     if (cirrus_set_ >= 0.0f) clouds_.set_cirrus(cirrus_set_);
     if (!clouds_.init(device_.Get(), srv_heap_.Get(), trans_tex_.Get(), sky_view_tex_.Get(), kCloudWork,
                       rw_, rh_, error)) return false;
@@ -3860,6 +3874,15 @@ float Renderer::outdoor_ev100() const {
     // (post.hlsl: EV100 = log2(nits) + 3).
     const float grey = 0.18f * e / kPi;
     return std::log2((std::max)(grey, 1.0e-6f)) + 3.0f;
+}
+
+// A closed deck has no colour to push, and a cave's torchlight is not the
+// evening's: the hues go by the cloud's cover and by the eye's open sky.
+float Renderer::golden_now() const {
+    if (golden_hues_ <= 0.0f) return 0.0f;
+    const float cov = clouds_on_ && clouds_.ready() ? clouds_.coverage() : 0.0f;
+    const float open = hfgi_on_ ? (std::min)(1.0f, hfgi_.camera_open() * 2.0f) : 1.0f;
+    return golden_hues_ * Sky::golden(sky_frame_.sun_elevation_deg) * (1.0f - 0.9f * cov * cov) * open * build_cam_enclosure_;
 }
 
 float Renderer::clouds_sunlit() const {
@@ -5943,6 +5966,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     pc.frame = static_cast<UINT>(post_frame_);
     pc.ao_radius = 1.2f;
     pc.ao_strength = ao_strength_;
+    pc.golden = golden_now();
     pc.contact_len = 0.5f;
     pc.debug = post_debug_;
     // Exposure (ADR-004 L1). The time since the last post pass drives the

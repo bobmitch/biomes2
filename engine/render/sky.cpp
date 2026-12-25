@@ -69,6 +69,12 @@ AtmLights lights_of(const SkyFrame& f) {
     return l;
 }
 
+// A LOW MOON'S LIGHT IS NOT A LAMP'S. Reddened as the setting sun is, it lit
+// one side of everything in a hard orange with no sky to fill the other. The
+// eye has little colour by moonlight, so most of the colour goes and the
+// strength stays.
+atm_f3 moonlight(atm_f3 c) { return c * 0.4f + ATM3(0.90f, 1.0f, 1.16f) * (luminance(c) * 0.6f); }
+
 void put(float out[3], atm_f3 v) { out[0] = v.x; out[1] = v.y; out[2] = v.z; }
 
 }  // namespace
@@ -101,6 +107,39 @@ void Sky::build() {
     g_ms = ms_.data();
 }
 
+namespace {
+float g_golden_stretch = 4.0f;
+const float kLat = 40.0f * kDeg, kDec = 15.0f * kDeg;
+}  // namespace
+
+void Sky::set_golden_stretch(float k) { g_golden_stretch = k < 1.0f ? 1.0f : (k > 8.0f ? 8.0f : k); }
+float Sky::golden_stretch() { return g_golden_stretch; }
+
+float Sky::solar_hour(float clock_hours) {
+    float h = std::fmod(clock_hours, 24.0f);
+    if (h < 0.0f) h += 24.0f;
+    if (h > 12.0f) return 24.0f - solar_hour(24.0f - h);   // the evening is the morning's mirror
+    // Either side of sunrise, out to midnight and to noon: the rate climbs from
+    // 1 / stretch at the horizon to a constant over the first kRamp of the way,
+    // the constant being whatever makes the ends meet. So nothing jumps, and
+    // the fastest the sun ever goes is under 1.5 times its true rate.
+    static const float rise = 12.0f - std::acos(-std::tan(kLat) * std::tan(kDec)) / (15.0f * kDeg);
+    const float kRamp = 0.6f;
+    const float side = h < rise ? -1.0f : 1.0f;
+    const float span = h < rise ? rise : 12.0f - rise;
+    const float y = (h - rise) * side / span;
+    const float slow = 1.0f / g_golden_stretch;
+    const float extra = (1.0f - slow) / (1.0f - 0.5f * kRamp);
+    const float t = y / kRamp;
+    const float g = y < kRamp ? kRamp * t * t * t * (1.0f - 0.5f * t) : y - 0.5f * kRamp;
+    return rise + side * span * (slow * y + extra * g);
+}
+
+float Sky::golden(float e) {
+    auto ease = [](float x) { x = atm_saturate(x); return x * x * (3.0f - 2.0f * x); };
+    return ease((e + 14.0f) / 9.0f) * ease((18.0f - e) / 12.0f);
+}
+
 void Sky::light_dirs(float hours, float sun[3], float moon[3]) {
     // A sun at latitude 40 N on a day of declination +15. World +x is EAST and
     // +z SOUTH -- the handedness the VIEW has (Camera::basis puts +x on the
@@ -113,8 +152,8 @@ void Sky::light_dirs(float hours, float sun[3], float moon[3]) {
     // noticed until the map had to pick a handedness. 14:00's sun is now
     // (-0.466, 0.807, 0.362), so every measured view in CLAUDE.md that names
     // an hour was lit from the other side of south.
-    const float lat = 40.0f * kDeg, dec = 15.0f * kDeg;
-    const float h = (hours - 12.0f) * 15.0f * kDeg;
+    const float lat = kLat, dec = kDec;
+    const float h = (solar_hour(hours) - 12.0f) * 15.0f * kDeg;
     const float east = -std::cos(dec) * std::sin(h);
     const float north = std::sin(dec) * std::cos(lat) - std::cos(dec) * std::sin(lat) * std::cos(h);
     const float up = std::sin(lat) * std::sin(dec) + std::cos(lat) * std::cos(dec) * std::cos(h);
@@ -150,6 +189,8 @@ bool Sky::turn(SkyFrame& f, float hours) const {
         at_ground[k] = atm_sample_transmittance(r, mu) * atm_planet_visibility(r, mu) *
                        ATM3(tops[k][0], tops[k][1], tops[k][2]);
     }
+    const atm_f3 moon_seen = at_ground[1];   // its disc and glow keep their colour
+    at_ground[1] = moonlight(at_ground[1]);
     const bool was = f.key_is_moon;
     f.key_is_moon = luminance(at_ground[1]) > luminance(at_ground[0]);
     const int key = f.key_is_moon ? 1 : 0;
@@ -158,7 +199,7 @@ bool Sky::turn(SkyFrame& f, float hours) const {
     const float sun_omega = 2.0f * kAtmPi * (1.0f - std::cos(kSunRadius));
     const float moon_omega = 2.0f * kAtmPi * (1.0f - std::cos(kMoonRadius));
     put(f.sun_disk, at_ground[0] / sun_omega);
-    put(f.moon_disk, at_ground[1] / moon_omega);
+    put(f.moon_disk, moon_seen / moon_omega);
     return was == f.key_is_moon;
 }
 
@@ -173,8 +214,8 @@ SkyFrame Sky::evaluate(float hours, float cam_y) const {
     const atm_f3 at_ground[2] = {
         atm_sample_transmittance(r, f.sun_dir[1]) * atm_planet_visibility(r, f.sun_dir[1]) *
             ATM3(kSunTop[0], kSunTop[1], kSunTop[2]),
-        atm_sample_transmittance(r, f.moon_dir[1]) * atm_planet_visibility(r, f.moon_dir[1]) *
-            ATM3(kMoonTop[0], kMoonTop[1], kMoonTop[2])};
+        moonlight(atm_sample_transmittance(r, f.moon_dir[1]) * atm_planet_visibility(r, f.moon_dir[1]) *
+                  ATM3(kMoonTop[0], kMoonTop[1], kMoonTop[2]))};
     const float* dirs[2] = {f.sun_dir, f.moon_dir};
 
     // The sky's irradiance on level ground: the upper hemisphere, integrated
@@ -282,11 +323,41 @@ bool write_sky_report(const char* path, std::string& error) {
 
     std::fprintf(f, "\nThe day as the engine runs it (latitude 40 N, declination +15), camera at sea level:\n");
     std::fprintf(f, "  hour | sun elev | key light | key on ground lux | sky on level ground lux | zenith nits\n");
-    for (int hr = 0; hr <= 24; hr += 2) {
+    for (int hr = 0; hr <= 24; ++hr) {
         const SkyFrame fr = sky.evaluate(float(hr), 0.0f);
         std::fprintf(f, "  %4d | %8.1f | %-9s | %17.4g | %23.4g | %11.4g\n", hr, fr.sun_elevation_deg,
                      fr.key_is_moon ? "moon" : "sun", luminance(fr.key_lux), kAtmPi * luminance(fr.sky_mean),
                      luminance(fr.zenith));
+    }
+    // The golden hours: how long the sun spends near the horizon, and that
+    // the clock's own marks have not moved.
+    {
+        const float had = Sky::golden_stretch();
+        std::fprintf(f, "\nGolden hours (sun within 8 degrees of the horizon), a morning's:\n");
+        std::fprintf(f, "  stretch | clock hours | sunrise | noon elev | fastest sun, x true | jumps\n");
+        for (float k : {1.0f, had}) {
+            Sky::set_golden_stretch(k);
+            float gold = 0.0f, rise = -1.0f, fast = 0.0f, was_rate = 0.0f, jump = 0.0f;
+            const float dh = 0.01f;
+            for (int i = 0; i < 1200; ++i) {
+                const float h = dh * float(i);
+                float s[3], m[3], s2[3];
+                Sky::light_dirs(h, s, m);
+                Sky::light_dirs(h + dh, s2, m);
+                const float e = std::asin(s[1]) / kDeg;
+                if (e > -8.0f && e < 8.0f) gold += dh;
+                if (rise < 0.0f && s2[1] >= 0.0f) rise = h + dh;
+                const float rate = (Sky::solar_hour(h + dh) - Sky::solar_hour(h)) / dh;
+                if (i && std::fabs(rate - was_rate) > jump) jump = std::fabs(rate - was_rate);
+                if (rate > fast) fast = rate;
+                was_rate = rate;
+            }
+            float n[3], m[3];
+            Sky::light_dirs(12.0f, n, m);
+            std::fprintf(f, "  %7.2f | %11.2f | %7.2f | %9.2f | %19.2f | %.4f\n", k, gold, rise,
+                         std::asin(n[1]) / kDeg, fast, jump);
+        }
+        Sky::set_golden_stretch(had);
     }
     // What a time-lapse pays: evaluate() runs every frame while the hour moves.
     {

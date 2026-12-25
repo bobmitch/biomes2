@@ -48,12 +48,28 @@ float3 srgb_to_linear(float3 c) {
 // sunward glow is narrow, so the blend round the horizon is cubed towards
 // it. Good enough for what reads it -- rough specular and the sea's
 // reflection; the sky itself is drawn from the full sky-view table.
-float3 sky_radiance(float3 dir) {
+//
+// THE GLOW IS NOT ALWAYS UNDER THE KEY LIGHT. Just after sunset the key is the
+// MOON, and the horizon "opposite" it is the one the sun went under: cubed
+// towards the moon, that afterglow -- thousands of times the sky's mean --
+// filled nearly every direction there is, and skin and cloth took on a grey
+// polished sheen from dusk to dark and again before dawn. So the narrow side is
+// whichever horizon is the brighter.
+//
+// And a rough surface does not mirror a glow a few degrees across; it sees it
+// spread over the whole of its lobe. Its horizons are held to a few times the
+// sky's mean, as sky_facing's are; a puddle's are not.
+float3 sky_radiance(float3 dir, float roughness) {
     const float2 hd = dir.xz, hs = l_sun_dir.xz;
     const float lh = length(hd), ls = length(hs);
     const float a = (lh > 1e-4f && ls > 1e-4f) ? dot(hd / lh, hs / ls) : 0.0f;
     const float s = 0.5f + 0.5f * a;
-    const float3 horizon = lerp(l_sky_horizon_away.rgb, l_sky_horizon_sun.rgb, s * s * s);
+    const float k = smoothstep(0.1f, 0.45f, roughness);
+    const float3 cap = kSkyMean * (3.0f * exp2(10.0f * (1.0f - k))) + 1e-6f;
+    const float3 sunward = min(l_sky_horizon_sun.rgb, cap), away = min(l_sky_horizon_away.rgb, cap);
+    const float o = 1.0f - s;
+    const float w = dot(away - sunward, float3(0.2126f, 0.7152f, 0.0722f)) > 0.0f ? 1.0f - o * o * o : s * s * s;
+    const float3 horizon = lerp(away, sunward, w);
     return lerp(horizon, l_sky_zenith.rgb, saturate(dir.y * 1.4f));
 }
 
@@ -203,7 +219,7 @@ float3 gi_specular(float3 world, float3 n, float3 view, float roughness) {
     const float3 r = reflect(-view, n);
     const float sky = g_gi_sky >= 0.0f ? g_gi_sky : gi_canopy(world);
     const float all = g_gi_all >= 0.0f ? g_gi_all : 1.0f;
-    const float3 sharp = lerp(kGroundRadiance, sky_radiance(r) * sky, smoothstep(-0.15f, 0.15f, r.y));
+    const float3 sharp = lerp(kGroundRadiance, sky_radiance(r, roughness) * sky, smoothstep(-0.15f, 0.15f, r.y));
     const float3 broad = lerp(kGroundRadiance, kSkyMean * sky, 0.5f + 0.5f * n.y);
     // The ground's share is NOT in `sky`, and a building has to take it as
     // well: the lit meadow a shed stands on is outside its walls, where a
