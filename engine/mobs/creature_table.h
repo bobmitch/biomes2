@@ -10,6 +10,7 @@
 #define ENGINE_MOBS_CREATURE_TABLE_H
 
 #include "engine/character/quad_body.h"
+#include "engine/character/satyr_body.h"
 
 #include <string>
 #include <vector>
@@ -28,11 +29,14 @@ enum class Size { Small, Human, Large, Giant };
 
 struct CreatureKind {
     std::string id, name;
-    // The body: "player" (the player's own pack, tinted and scaled) or
-    // "quadruped" (built from `body`, ADR-017 decision 5).
+    // The body: "player" (the player's own pack, tinted and scaled),
+    // "quadruped" (built from `body`, ADR-017 decision 5) or "satyr" (the male
+    // pack on a goat's legs, engine/character/satyr.h; it moves as the player's).
     std::string model = "player";
     bool quadruped() const { return model == "quadruped"; }
+    bool satyr() const { return model == "satyr"; }
     QuadBody body;
+    SatyrBody satyr_body;
     float tint[3] = {1.0f, 1.0f, 1.0f};  // multiplies the body's albedo (linear)
     Move move = Move::Ground;
     Size size = Size::Human;
@@ -51,6 +55,9 @@ struct CreatureKind {
     // STRAND HAIR (docs/adr-029): a groom of game/data/hair.json, grown on this
     // kind's own body; none for almost everything, which its shader does for.
     std::string hair;
+    std::string pelt;                    // a second groom, over the body (its `pelt` flag set)
+    // An items.json id whose held mesh is in its right hand (docs/adr-025).
+    std::string holds;
     // Perception (engine/mobs/perception.h).
     float hear_range_m = 20.0f, hear_threshold_db = 34.0f;
     float view_range_m = 50.0f, view_cone_deg = 45.0f, dark_gain = 1.0f;
@@ -71,6 +78,9 @@ struct CreatureKind {
         // and its feet are set, whatever its script asks, so stepping round it
         // is a miss. Before that it follows its mark.
         float commit_s = 0.35f;
+        // A move of moves.json its body makes of it (docs/adr-030), on the blow's
+        // own clock; none: the library's one swing.
+        std::string move;
     };
     Attack attack;
     std::string script;                  // game/scripts/<script>
@@ -98,7 +108,7 @@ struct CreatureKind {
     std::vector<std::string> was;
     std::vector<Drop> drops;
     // WHAT ITS BODY BURSTS INTO (docs/adr-018 decision 6): which particle
-    // rows (particles.json ids, so a mimic can bleed black with no colour
+    // rows (particles.json ids, so a kind can bleed black with no colour
     // override anywhere -- a colour is a row), the chunks' palette, and how
     // much of it there is against the table's own numbers. A kind with no
     // `gore` block takes the defaults (red blood, meat and bone).

@@ -70,6 +70,20 @@ struct CharacterModel {
     // (normal x, normal y down the texture, roughness, 1).
     std::vector<std::vector<uint8_t> > tex_a, tex_b;
     float height = 1.8f;   // the rest pose's top, metres
+    // Of `indices`, those before the SCULPTED hair, which must then be last: a
+    // body with strands draws no further (0: all of them are drawn).
+    uint32_t bald = 0;
+
+    // LEGS THAT STAND ON THEIR TOES (engine/character/satyr.h). The joints and
+    // clips are a man's; these are where the goat's own are in the bind pose, the
+    // LEFT leg's, in model space (the right's mirrored). The four leg joints'
+    // inverse binds must be pure translations to them. The animator poses the
+    // man's leg and then puts this one's hoof where his foot is.
+    struct Digitigrade {
+        bool  on = false;
+        float hip[3] = {0, 0, 0}, knee[3] = {0, 0, 0}, hock[3] = {0, 0, 0}, fetlock[3] = {0, 0, 0}, hoof[3] = {0, 0, 0};
+    };
+    Digitigrade digi;
 
     bool load(const std::string& path, std::string& error);
     int  find(const char* name) const;
@@ -208,6 +222,10 @@ public:
     // in this frame's pose and the fist's: 0 when the fist is held exactly.
     float fist_error_deg() const;
 
+    // A digitigrade body's hooves as posed, model space: where the sole's middle
+    // is, and how far its leg fell short of it.
+    bool hoof(int s, float out[3], float& shortfall) const;
+
     // Instruments, for a report.
     float phase() const { return phase_; }
     void  set_phase(float p) { phase_ = p - std::floor(p); }
@@ -230,6 +248,9 @@ private:
     void joint_p(int j, float p[3]) const;
     void turn_joint(int j, const float q_model[4]);     // turn it about itself, where it is posed
     void set_joint(int j, const float q_model[4]);      // give it this rotation
+    // A digitigrade body's legs, from the man's as they are posed: the last
+    // thing done to a pose, on the globals alone.
+    void solve_digitigrade();
     void solve_arm(int s, const float target[3], const float pole[3], const float* hand_q, float roll_share);
 
     const CharacterModel* model_ = nullptr;
@@ -276,6 +297,7 @@ private:
     float mv_u_ = 0.0f, mv_pitch_ = 0.0f, mv_mid_ = 0.0f;
     float mv_w_ = 0.0f, mv_mix_ = 0.0f;
     std::vector<float> mv_last_;      // the last solved pose, to cross from into another move
+    float hoof_[2][3] = {{0, 0, 0}, {0, 0, 0}}, hoof_short_[2] = {0, 0};
     float item_q_[4] = {0, 0, 0, 1}, item_t_[3] = {0, 0, 0};
     MoveReport mv_report_;
     float hold_ = 0.0f;           // how far the arm is into hold_clip_

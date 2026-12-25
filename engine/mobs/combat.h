@@ -97,6 +97,9 @@ public:
     // flank and not its face.
     bool committed(uint32_t id) const;
     static constexpr float kFollowThrough = 0.3f;
+    // The blow as a MOVE's clock has it (moves.h): -1 as the windup begins, 0 as
+    // it lands, 1 `after_s` later. False when it is making none.
+    bool swing_u(uint32_t id, float after_s, float& u) const;
     // Seconds until the blow lands, or 0.
     float windup_left(uint32_t id) const;
 
@@ -113,7 +116,7 @@ public:
     // caller can give the blow to whichever is NEARER and the same rule
     // holds for a creature as for the player's own axe.
     //
-    // A mimic swinging at someone behind a door therefore breaks the
+    // A satyr swinging at someone behind a door therefore breaks the
     // door, with no line in any behaviour script: it already swings when
     // they are within reach, and reach does not know about walls.
     using BuildFn = std::function<bool(const float from[3], const float dir[3], float reach,
@@ -140,6 +143,8 @@ private:
     struct Swing {
         float windup = 0.0f;    // > 0: in flight
         float recover = 0.0f;
+        float whole = 0.0f;     // the windup it began with
+        float since = 0.0f;     // seconds since the blow landed
         uint32_t target = 0;    // a creature's id; 0 the player
         float commit = 0.0f;    // commit_s
         float follow = 0.0f;    // of kFollowThrough, left

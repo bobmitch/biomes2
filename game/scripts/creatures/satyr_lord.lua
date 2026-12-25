@@ -2,7 +2,7 @@
 -- SUMMONED by an offering at a satyr shrine (game/scripts/progression.lua),
 -- never spawned by a rule, and its home is the shrine it was called to.
 --
--- The mimic's own state machine (creatures/mimic.lua), copied rather than
+-- The satyr's own state machine (creatures/satyr.lua), copied rather than
 -- shared so tuning one cannot move the other, with a boss's numbers: it
 -- RUNS at anything it sees (it was called to fight, there is no approach),
 -- keeps within a few metres of its shrine when idle, and hunts longer

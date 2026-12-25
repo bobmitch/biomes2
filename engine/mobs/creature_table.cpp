@@ -72,6 +72,31 @@ void parse_body(const jsonlite::Value& b, QuadBody& q, const std::string& who) {
     }
 }
 
+void parse_satyr(const jsonlite::Value& b, SatyrBody& q, const std::string& who) {
+    for (const auto& kv : b.obj) {
+        bool ok = !kv.first.empty() && kv.first[0] == '_';
+        for (const char* k : {"horns", "horn_r", "ear", "pipes", "satchel", "colours"}) ok = ok || kv.first == k;
+        if (!ok) throw std::runtime_error(who + ": a satyr's body has no '" + kv.first + "'");
+    }
+    if (b.has("horns")) q.horns = float(b.number("horns"));
+    if (b.has("horn_r")) q.horn_r = float(b.number("horn_r"));
+    if (b.has("ear")) q.ear = float(b.number("ear"));
+    if (b.has("pipes")) q.pipes = b.boolean("pipes");
+    if (b.has("satchel")) q.satchel = b.boolean("satchel");
+    if (!(q.horns >= 0.05f && q.horns <= 1.5f && q.horn_r >= 0.005f && q.horn_r <= 0.08f && q.ear >= 0.03f && q.ear <= 0.3f))
+        throw std::runtime_error(who + ": horns 0.05..1.5 m, horn_r 0.005..0.08, ear 0.03..0.3");
+    if (b.has("colours")) {
+        const jsonlite::Value& c = b.at("colours");
+        auto col = [&](const char* key, float v[3]) { if (c.has(key)) parse_rgb(c.string(key), v, who); };
+        col("coat", q.coat);
+        col("dark", q.dark);
+        col("shank", q.shank);
+        col("horn", q.horn);
+        col("hoof", q.hoof);
+        col("skin", q.skin);
+    }
+}
+
 }  // namespace
 
 const StarLevel& CreatureTable::level(int s) const {
@@ -213,8 +238,9 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (find(k.id) >= 0) throw std::runtime_error("kind '" + k.id + "' twice");
             auto num = [&](const char* key, float& v) { if (e.has(key)) v = float(e.number(key)); };
             if (e.has("model")) k.model = e.string("model");
-            if (k.model != "player" && k.model != "quadruped")
-                throw std::runtime_error(k.id + ": model is 'player' or 'quadruped'");
+            if (k.model != "player" && k.model != "quadruped" && k.model != "satyr")
+                throw std::runtime_error(k.id + ": model is 'player', 'quadruped' or 'satyr'");
+            if (k.satyr() && e.has("body")) parse_satyr(e.at("body"), k.satyr_body, k.id);
             if (k.quadruped()) {
                 if (!e.has("body")) throw std::runtime_error(k.id + ": a quadruped needs a body block");
                 parse_body(e.at("body"), k.body, k.id);
@@ -231,6 +257,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
             num("tempo", k.tempo);
             if (e.has("hair")) k.hair = e.string("hair");
+            if (e.has("pelt")) k.pelt = e.string("pelt");
+            if (e.has("holds")) k.holds = e.string("holds");
             if (k.tempo < 0.1f || k.tempo > 4.0f) throw std::runtime_error(k.id + ": tempo must be in [0.1, 4]");
             num("walk_speed", k.walk_speed);
             num("run_speed", k.run_speed);
@@ -250,6 +278,7 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 anum("arc_deg", k.attack.arc_deg);
                 anum("stamina", k.attack.stamina);
                 anum("commit_s", k.attack.commit_s);
+                if (a.has("move")) k.attack.move = a.string("move");
                 if (a.has("commit_s") && (k.attack.commit_s < 0.0f || k.attack.commit_s > k.attack.windup_s))
                     throw std::runtime_error(k.id + ": attack commit_s is 0 to windup_s");
                 if (k.attack.damage < 0.0f || k.attack.reach_m <= 0.0f || k.attack.windup_s < 0.0f ||

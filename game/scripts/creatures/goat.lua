@@ -4,7 +4,7 @@
 -- there (or strikes it), then it stamps, charges and butts. Out of that
 -- range it grazes on, whatever it sees. docs/adr-017-wildlife.md, decision 4.
 --
--- What else it goes for is its row's `hunts`: mimics and any creature
+-- What else it goes for is its row's `hunts`: satyrs and any creature
 -- native to another biome, on sight -- never its own herd or the sheep.
 --
 --   IDLE    grazes, a short walk about home every so often

@@ -50,6 +50,7 @@
 #include "engine/render/sky.h"
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
+#include "engine/character/satyr.h"
 #include "engine/character/bird.h"
 #include "engine/character/held_item.h"
 #include "engine/guide/guide.h"
@@ -856,7 +857,7 @@ void footstep_frame() {
     if (!step) return;
     // ...and HEARD (docs/adr-020-audio.md): on wood where a built piece is
     // underfoot, else on the ground, as loud as the gait the stealth model
-    // gives this pace -- one number for the ear and for the mimic.
+    // gives this pace -- one number for the ear and for the satyr.
     footstep_sound();
     // Up, and BACK the way they came: a planting foot pushes the ground
     // behind it, which is where the grit goes.
@@ -1877,7 +1878,7 @@ void audio_frame() {
 
 // A step HEARD (footstep_frame decides when): on wood where a built piece
 // is underfoot, else on the ground, as loud as the gait the stealth model
-// gives this pace -- one number for the ear and for the mimic.
+// gives this pace -- one number for the ear and for the satyr.
 void footstep_sound() {
     float lo = 1e30f, hi = -1e30f;
     if (g_build_ok) g_structures.column_span(g_feet[0] - 0.25f, g_feet[2] - 0.25f, 0.5f, 1, &lo, &hi);
@@ -4288,7 +4289,10 @@ std::unordered_map<uint32_t, engine::CharacterAnimator> g_mob_anim;
 // point at, and its rig; per live quadruped its animator.
 std::vector<int> g_kind_model;
 std::vector<int> g_kind_groom;   // its strand hair (HairSystem's index), -1 none
-std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;
+std::vector<int> g_kind_pelt;    // ... and its pelt's
+std::unordered_map<uint32_t, float> g_mob_move_u;   // --creature's pose 3: a move held for a still
+engine::AnimLibrary g_man_lib;   // the clips on the male pack, when the player is not him
+std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;   // a quadruped's, or a satyr's
 std::vector<engine::QuadRig> g_kind_rig;
 std::unordered_map<uint32_t, engine::QuadAnimator> g_mob_quad;
 // A BODY (docs/adr-018 decision 5): a RAGDOLL, posed from the animator's
@@ -5212,6 +5216,8 @@ void guide_frame(float dt) {
     g_guide_drawn = true;
 }
 
+const float kCreatureMoveAfter = 0.75f;   // seconds from a blow landing to the end of its move
+
 void publish_creatures(float dt, const float from[3]) {
     engine::CharacterRenderer& cr = g_renderer.character();
     if (!g_creatures_ok || !cr.can_draw()) return;
@@ -5231,8 +5237,13 @@ void publish_creatures(float dt, const float from[3]) {
     // last pose for the motion vectors: a creature's serial, a ragdoll's
     // creature with the top bit set, the guide's own.
     static std::vector<uint64_t> ids;
-    static std::vector<int> grooms;   // strand hair, by kind (docs/adr-029)
+    static std::vector<int> grooms, pelts;   // strand hair, by kind (docs/adr-029)
+    static std::vector<int> held;            // what is in its hand, and the grip
+    static std::vector<float> sockets;
     grooms.clear();
+    pelts.clear();
+    held.clear();
+    sockets.clear();
     bones.clear();
     tints.clear();
     models.clear();
@@ -5274,12 +5285,13 @@ void publish_creatures(float dt, const float from[3]) {
             // other colours are in its vertices (character.hlsl).
             tints.insert(tints.end(), K.body.saddle_c, K.body.saddle_c + 3);
         } else {
-            if (!cr.ready()) continue;
+            if (!cr.ready() || (K.satyr() && (mi <= 0 || !g_kind_quad[size_t(m.kind)]))) continue;
             seen[m.id] = true;
             auto it = g_mob_anim.find(m.id);
             if (it == g_mob_anim.end()) {
                 it = g_mob_anim.emplace(m.id, engine::CharacterAnimator()).first;
-                it->second.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
+                it->second.bind(K.satyr() ? g_kind_quad[size_t(m.kind)].get() : &cr.model(),
+                                !g_anim.clips() ? nullptr : (K.satyr() && !g_man_lib.clips.empty() ? &g_man_lib : &g_anim_lib));
                 // A creature walks in the same body, at its kind's own scale.
                 // A starred one is drawn a little bigger (ADR-017 decision 1);
                 // its physics capsule is still the size class's.
@@ -5287,14 +5299,33 @@ void publish_creatures(float dt, const float from[3]) {
                 it->second.set_tempo(K.tempo);
                 in.dt += float(m.id % 97u) * 0.031f;
             }
+            // What it holds, and the blow it is making with it: a move of
+            // moves.json on the swing's own clock.
+            const int item = K.holds.empty() ? -1 : g_items.find(K.holds);
+            const int hm = item >= 0 && size_t(item) < g_held_models.size() ? g_held_models[size_t(item)] : -1;
+            in.held = hm > 0;
+            if (!K.attack.move.empty()) {
+                const auto still = g_mob_move_u.find(m.id);
+                float u = 0.0f;
+                if (still != g_mob_move_u.end()) { in.move = g_moves.find(K.attack.move); in.move_u = still->second; }
+                else if (g_combat.swing_u(m.id, kCreatureMoveAfter, u)) { in.move = g_moves.find(K.attack.move); in.move_u = u; }
+            }
             it->second.update(in);
             it->second.skin(m.pos, m.yaw, one);
+            float socket[12];
+            if (hm > 0 && it->second.held_matrix(m.pos, m.yaw, socket)) {
+                held.resize(drawn, -1);
+                held.push_back(hm);
+                sockets.resize(drawn * 12, 0.0f);
+                sockets.insert(sockets.end(), socket, socket + 12);
+            }
             tints.insert(tints.end(), K.tint, K.tint + 3);
         }
         bones.insert(bones.end(), one.begin(), one.end());
-        models.push_back(K.quadruped() ? mi : 0);
+        models.push_back(K.quadruped() || K.satyr() ? mi : 0);
         ids.push_back(m.serial);
         grooms.push_back(size_t(m.kind) < g_kind_groom.size() ? g_kind_groom[size_t(m.kind)] : -1);
+        pelts.push_back(size_t(m.kind) < g_kind_pelt.size() ? g_kind_pelt[size_t(m.kind)] : -1);
         ++drawn;
     }
     // THE BODIES of quadrupeds killed a moment ago: rolled onto their side,
@@ -5324,6 +5355,7 @@ void publish_creatures(float dt, const float from[3]) {
         models.push_back(k.model);
         ids.push_back((uint64_t(1) << 63) | uint64_t(k.id));
         grooms.push_back(size_t(k.kind) < g_kind_groom.size() ? g_kind_groom[size_t(k.kind)] : -1);
+        pelts.push_back(size_t(k.kind) < g_kind_pelt.size() ? g_kind_pelt[size_t(k.kind)] : -1);
         ++drawn;
     }
     // The guide's bodies (ADR-022): posed by whoever owns them, drawn here.
@@ -5368,6 +5400,9 @@ void publish_creatures(float dt, const float from[3]) {
             // A slow body plays the clip's FIRST strike alone: at half time
             // the second it holds would be a whole swing that hits nothing.
             const engine::mobs::Mob* m = g_creatures.find_live(id);
+            if (m && !g_creature_table.kinds[size_t(m->kind)].attack.move.empty() &&
+                g_moves.find(g_creature_table.kinds[size_t(m->kind)].attack.move))
+                continue;   // it makes a move of its own of it
             const bool slow = m && g_creature_table.kinds[size_t(m->kind)].tempo < 1.0f;
             a->second.trigger_action(nullptr, slow ? 0.78f : 0.0f);
         }
@@ -5384,6 +5419,10 @@ void publish_creatures(float dt, const float from[3]) {
     cr.set_creatures(bones, tints, models, drawn, &fades, &ids);
     grooms.resize(drawn, -1);
     cr.set_creature_grooms(grooms);
+    pelts.resize(drawn, -1);
+    cr.set_creature_pelts(pelts);
+    held.resize(drawn, -1);
+    cr.set_creature_held(held, sockets);
 }
 
 // The eagle's body (ADR-022 phase 3), once: from guide.json's numbers, handed
@@ -5418,14 +5457,17 @@ void grow_kind_grooms() {
     const engine::CharacterRenderer& cr = g_renderer.character();
     const size_t nk = g_creature_table.kinds.size();
     g_kind_groom.assign(nk, -1);
+    g_kind_pelt.assign(nk, -1);
     for (size_t k = 0; k < nk; ++k) {
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
-        if (K.hair.empty()) continue;
-        const engine::CharacterModel* m = K.quadruped() ? g_kind_quad[k].get() : (cr.ready() ? &cr.model() : nullptr);
-        if (m) g_kind_groom[k] = g_renderer.hair_groom(K.hair, *m);
+        const std::string worn = K.hair + (K.pelt.empty() ? "" : (K.hair.empty() ? "" : " and ") + K.pelt);
+        if (worn.empty()) continue;
+        const engine::CharacterModel* m = K.quadruped() || K.satyr() ? g_kind_quad[k].get() : (cr.ready() ? &cr.model() : nullptr);
+        if (m && !K.hair.empty()) g_kind_groom[k] = g_renderer.hair_groom(K.hair, *m);
+        if (m && !K.pelt.empty()) g_kind_pelt[k] = g_renderer.hair_groom(K.pelt, *m);
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
-            std::fprintf(sf, "           %s: strand hair %s%s\n", K.id.c_str(), K.hair.c_str(),
-                         g_kind_groom[k] < 0 ? " NOT grown" : "");
+            std::fprintf(sf, "           %s: strand hair %s%s\n", K.id.c_str(), worn.c_str(),
+                         (!K.hair.empty() && g_kind_groom[k] < 0) || (!K.pelt.empty() && g_kind_pelt[k] < 0) ? " NOT grown" : "");
             std::fclose(sf);
         }
     }
@@ -5452,21 +5494,36 @@ void build_creature_models() {
     engine::CharacterRenderer& cr = g_renderer.character();
     for (size_t k = 0; k < nk; ++k) {
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
-        if (!K.quadruped()) continue;
+        if (!K.quadruped() && !K.satyr()) continue;
         g_kind_model[k] = -1;
         std::unique_ptr<engine::CharacterModel> m(new engine::CharacterModel());
-        engine::build_quadruped(K.body, *m, g_kind_rig[k]);
         std::string err;
-        const int mi = cr.can_draw() ? cr.add_model(*m, err) : -1;
+        bool built = true;
+        if (K.satyr()) {
+            built = cr.man() && engine::build_satyr(K.satyr_body, *cr.man(), *m, err);
+            if (!cr.man()) err = "no male character pack to build it from";
+            // The shade under its curls and beard, before it goes to the GPU.
+            const int hd = g_renderer.hair_table().find(K.hair);
+            if (built && hd >= 0) {
+                std::vector<uint8_t> cover;
+                engine::hair::scalp_cover(g_renderer.hair_table().grooms[size_t(hd)], *m, cover);
+                for (size_t i = 0; i < cover.size(); ++i)
+                    if ((m->vertices[i].material & 0x80000000u) == 0u) m->vertices[i].material |= uint32_t(cover[i]) << 16;
+            }
+        } else {
+            engine::build_quadruped(K.body, *m, g_kind_rig[k]);
+        }
+        const int mi = built && cr.can_draw() ? cr.add_model(*m, err) : -1;
         if (FILE* sf = std::fopen("build/startup.txt", "a")) {
-            std::fprintf(sf, "           %s: a quadruped of %zu joints, %zu vertices, %zu triangles, %.2f m tall%s%s\n",
-                         K.id.c_str(), m->joints.size(), m->vertices.size(), m->indices.size() / 3, m->height,
+            std::fprintf(sf, "           %s: a %s of %zu joints, %zu vertices, %zu triangles, %.2f m tall%s%s\n",
+                         K.id.c_str(), K.model.c_str(), m->joints.size(), m->vertices.size(), m->indices.size() / 3, m->height,
                          mi < 0 ? " -- NOT drawn: " : "", mi < 0 ? err.c_str() : "");
             std::fclose(sf);
         }
         g_kind_model[k] = mi;
         // ... and the ragdoll its body becomes (ADR-018 decision 5).
-        engine::ragdoll_def_quadruped(*m, g_kind_rig[k], K.body, g_kind_ragdef[k]);
+        if (K.satyr()) { if (built) engine::ragdoll_def_humanoid(*m, g_kind_ragdef[k]); }
+        else engine::ragdoll_def_quadruped(*m, g_kind_rig[k], K.body, g_kind_ragdef[k]);
         g_kind_quad[k] = std::move(m);
     }
     grow_kind_grooms();
@@ -5731,10 +5788,12 @@ bool strike_bush(uint64_t id, const float point[3], const float dir[3], float da
 // ADR-017 decision 2: a kind's drops name items.json ids, and a typo would
 // be a kind that silently drops nothing. "" when every one is known.
 std::string creature_drops_unknown(const engine::mobs::CreatureTable& t, const engine::player::ItemTable& items) {
-    for (const engine::mobs::CreatureKind& k : t.kinds)
+    for (const engine::mobs::CreatureKind& k : t.kinds) {
+        if (!k.holds.empty() && (items.find(k.holds) < 0 || !items[items.find(k.holds)].held.has)) return k.id + " holds '" + k.holds + "', which has no `held` mesh";
         for (const engine::mobs::CreatureKind::Drop& d : k.drops)
             if (items.find(d.item) < 0)
                 return "creatures.json: " + k.id + " drops '" + d.item + "', which items.json does not list";
+    }
     return "";
 }
 
@@ -5891,12 +5950,13 @@ bool corpse_from(const engine::mobs::Mob& m) {
     } else {
         const auto a = g_mob_anim.find(m.id);
         if (a == g_mob_anim.end() || !cr.ready()) return false;
-        c.model = 0;
+        const bool own = K.satyr() && k < g_kind_model.size() && g_kind_model[k] > 0;
+        c.model = own ? g_kind_model[k] : 0;
         std::memcpy(c.saddle, K.tint, sizeof c.saddle);
         a->second.skin(m.pos, m.yaw, c.skin);
-        model = &cr.model();
+        model = own ? g_kind_quad[k].get() : &cr.model();
         scale = a->second.scale();
-        c.def = g_human_ragdef.ok() ? &g_human_ragdef : nullptr;
+        c.def = own ? (g_kind_ragdef[k].ok() ? &g_kind_ragdef[k] : nullptr) : (g_human_ragdef.ok() ? &g_human_ragdef : nullptr);
     }
     if (c.def && model && c.skin.size() == model->joints.size() * 12) {
         std::vector<engine::PhysicsWorld::RagdollPart> parts;
@@ -6065,6 +6125,11 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
             const float vel[3] = {dir[0] * sp, dir[1] * sp + T.blast_lift * (0.5f + 0.5f * rnd()), dir[2] * sp};
             const float spin[3] = {(rnd() - 0.5f) * 30.0f, (rnd() - 0.5f) * 30.0f, (rnd() - 0.5f) * 30.0f};
             const float size = (T.chunk_m[0] + (T.chunk_m[1] - T.chunk_m[0]) * rnd() * rnd()) * sizek;
+            // Clear of the ground: a shin lying in the grass is thinner than what
+            // comes out of it, the terrain is one-sided, and a chunk born under it
+            // fell for good (one or two a burst, more on a slope).
+            const float gy = g_renderer.ground_below(pos[0], pos[2], pos[1] + 0.6f);
+            if (gy > pos[1] - 1.0f) pos[1] = (std::max)(pos[1], gy + 0.6f * size + 0.02f);
             if (g_renderer.drops().throw_gib(pal[ci].shape, size, pal[ci].colour, pos, vel, spin, T.chunk_life_s))
                 ++R.chunks;
         }
@@ -6198,7 +6263,7 @@ void corpses_frame(float dt) {
             // RIGOR: after the fall, the joints stiffen. A forearm lying on
             // the ground against its own cone limit otherwise swings eight
             // centimetres either way at 3 Hz for seconds (traced on the
-            // mimic), which reads as a twitch.
+            // satyr), which reads as a twitch.
             if (c.t - dt < kCorpseStiffen && c.t >= kCorpseStiffen)
                 g_physics.ragdoll_damping(c.rag, 0.6f, 4.0f);
             // At rest when the BODY has stopped -- the mass-weighted speed,
@@ -7392,7 +7457,7 @@ int apply_creature_blows() {
 void combat_frame(float dt) {
     // WHAT A CREATURE'S BLOW MEETS FIRST (ADR-009 decision 12). Installed
     // once: combat holds the hook and knows nothing about `engine/build`,
-    // and this is the only place that knows both. A mimic swinging at
+    // and this is the only place that knows both. A satyr swinging at
     // someone behind a door breaks the door, with no line in any
     // behaviour script -- it already swings when they are within reach,
     // and reach does not know about walls.
@@ -12812,15 +12877,15 @@ int run_nav_report(const char* cmdline) {
     return fails;
 }
 
-// --mimic-test (ADR-007, phase 5): the mimic's script against a player whose
+// --satyr-test (ADR-007, phase 5): the satyr's script against a player whose
 // sound, visibility and light the test sets, at places along a line of clear
 // sight from it: heard and turned to, unheard, seen and walked to, run at,
 // stared at; out of the cone; lost, searched for, given up; by moonlight
-// and by torchlight; a chase through a save. build/mimic_test.txt and the
-// stare from behind the player, build/mimic_stare.bmp.
-int run_mimic_test() {
-    std::remove("build/mimic_test.txt");
-    FILE* f = std::fopen("build/mimic_test.txt", "w");
+// and by torchlight; a chase through a save. build/satyr_test.txt and the
+// stare from behind the player, build/satyr_stare.bmp.
+int run_satyr_test() {
+    std::remove("build/satyr_test.txt");
+    FILE* f = std::fopen("build/satyr_test.txt", "w");
     if (!f) return 1;
     int fails = 0;
     auto check = [&](bool ok, const std::string& what) {
@@ -12830,7 +12895,7 @@ int run_mimic_test() {
     char buf[500];
     check(g_nav_ok && g_creatures_ok && g_minds_ok, "the navmesh, the creature table and the scripts");
     if (!g_nav_ok || !g_creatures_ok || !g_minds_ok) { std::fclose(f); return fails; }
-    const int mimic = g_creature_table.find("mimic");
+    const int satyr = g_creature_table.find("satyr");
     const engine::WorldGpu& wg = g_renderer.world();
     using engine::mobs::Mob;
     static const char* kState[] = {"IDLE", "ALERT", "APPROACH", "CHASE", "STARE", "SEARCH", "LOOK",
@@ -12838,7 +12903,7 @@ int run_mimic_test() {
     auto sname = [](int st) { return st >= 0 && st < 9 ? kState[st] : "?"; };
     enum { IDLE, ALERT, APPROACH, CHASE, STARE, SEARCH, LOOK, RETURN, ATTACK };
     // Reaching the player is STARE for a kind with no attack and ATTACK for
-    // one with it (game/scripts/creatures/mimic.lua); the mimic has one.
+    // one with it (game/scripts/creatures/satyr.lua); the satyr has one.
     auto reached = [&](int st) { return st == STARE || st == ATTACK; };
     engine::mobs::Creatures& C = g_creatures;
     C.clear();
@@ -12864,7 +12929,100 @@ int run_mimic_test() {
         const float p[3] = {x, wg.height(x, z), z}, ext[3] = {0.6f, 4.0f, 0.6f};
         return g_nav.nearest(p, ext, walk, out) && std::fabs(out[0] - x) < 0.6f && std::fabs(out[2] - z) < 0.6f;
     };
-    // Trunk colliders round a point, then a clear ray from a mimic's eyes to
+    // 0. ITS BODY: a man to the waist on a goat's legs (engine/character/satyr.h).
+    std::fprintf(f, "0. the body: hooves that stay where the clips plant them, and the club\n");
+    {
+        const engine::mobs::CreatureKind& SK = g_creature_table.kinds[size_t(satyr)];
+        const engine::CharacterModel* body = g_kind_quad[size_t(satyr)].get();
+        check(SK.id == "satyr" && g_creature_table.find("mimic") == satyr, "a save's mimic is a satyr now");
+        check(SK.satyr() && body && body->digi.on && g_kind_model[size_t(satyr)] > 0 && g_kind_ragdef[size_t(satyr)].ok(),
+              "built, drawn and with a ragdoll of its own");
+        check(g_kind_groom[size_t(satyr)] >= 0 && g_kind_pelt[size_t(satyr)] >= 0, "its curls and its pelt grown");
+        const int club = g_items.find(SK.holds);
+        check(club >= 0 && g_held_models[size_t(club)] > 0 && g_moves.find(SK.attack.move), "a club in its hand and a move to swing it by");
+        if (body && body->digi.on && g_anim.clips()) {
+            const float speeds[3] = {0.0f, SK.walk_speed, SK.run_speed};
+            const char* names[3] = {"standing", "walking", "running"};
+            for (int g = 0; g < 3; ++g) {
+                engine::CharacterAnimator A;
+                A.bind(body, g_man_lib.clips.empty() ? &g_anim_lib : &g_man_lib);
+                A.set_scale(g_anim.scale());
+                engine::LocomotionInput in;
+                in.dt = 1.0f / 60.0f;
+                in.speed = speeds[g];
+                in.held = true;
+                const float feet[3] = {0, 0, 0};
+                const int jb[2] = {body->find("ball_l"), body->find("ball_r")};
+                std::vector<float> skin;
+                float last[2] = {0, 0}, slip = 0.0f, low = 1e9f, apart = 0.0f, reach = 0.0f;
+                int planted = 0;
+                for (int i = 0; i < 360; ++i) {
+                    A.update(in);
+                    A.skin(feet, 0.0f, skin);
+                    for (int s = 0; s < 2; ++s) {
+                        // The sole as DRAWN, by the skinning, against where the solver put it.
+                        const float* M = &skin[size_t(jb[s]) * 12];
+                        const float sole[3] = {(s ? -1.0f : 1.0f) * body->digi.hoof[0], body->digi.hoof[1], body->digi.hoof[2]};
+                        float p[3], h[3], sh = 0.0f;
+                        for (int k = 0; k < 3; ++k) p[k] = M[k * 4] * sole[0] + M[k * 4 + 1] * sole[1] + M[k * 4 + 2] * sole[2] + M[k * 4 + 3];
+                        A.hoof(s, h, sh);
+                        const float w[3] = {h[0] * A.scale(), (h[1] - A.foot_drop()) * A.scale(), h[2] * A.scale()};
+                        if (i > 120) {
+                            apart = (std::max)(apart, std::sqrt((p[0] - w[0]) * (p[0] - w[0]) + (p[1] - w[1]) * (p[1] - w[1]) + (p[2] - w[2]) * (p[2] - w[2])));
+                            reach = (std::max)(reach, sh);
+                            low = (std::min)(low, p[1]);
+                            // On the ground it goes back under him exactly as fast as he goes on.
+                            if (p[1] < 0.02f) { slip += std::fabs((p[2] - last[s]) * 60.0f + in.speed); ++planted; }
+                        }
+                        last[s] = p[2];
+                    }
+                }
+                slip /= float((std::max)(planted, 1));
+                std::snprintf(buf, sizeof buf, "%s: hooves drawn within %.1f mm of their marks (leg short by %.1f mm), lowest %.1f cm, "
+                              "slipping %.2f m/s while planted (%d samples)", names[g], apart * 1000.0f, reach * 1000.0f, low * 100.0f, slip, planted);
+                check(apart < 0.004f && reach < 0.004f && low > -0.05f && planted > 20 && slip < 0.10f + 0.22f * in.speed, buf);
+            }
+            // The blow: the club's head behind and over him, then out in front as it lands.
+            float tip[2][3] = {};
+            for (int k = 0; k < 2; ++k) {
+                engine::CharacterAnimator A;
+                A.bind(body, g_man_lib.clips.empty() ? &g_anim_lib : &g_man_lib);
+                A.set_scale(g_anim.scale());
+                engine::LocomotionInput in;
+                in.dt = 1.0f / 60.0f;
+                in.held = true;
+                in.move = g_moves.find(SK.attack.move);
+                in.move_u = k ? 0.0f : -0.34f;
+                for (int i = 0; i < 90; ++i) A.update(in);
+                const float feet[3] = {0, 0, 0};
+                float S[12];
+                if (A.held_matrix(feet, 0.0f, S))
+                    for (int c = 0; c < 3; ++c) tip[k][c] = S[c * 4 + 1] * 0.7f + S[c * 4 + 3];
+            }
+            std::snprintf(buf, sizeof buf, "the club's head %.2f m up and %.2f m behind drawn back, %.2f m up and %.2f m out as it lands",
+                          tip[0][1], -tip[0][2], tip[1][1], tip[1][2]);
+            check(tip[0][1] > 1.6f && tip[0][2] < 0.0f && tip[1][2] > 0.9f && tip[1][1] > 0.6f && tip[1][1] < 1.7f, buf);
+        }
+        // On the blow's own clock.
+        engine::mobs::Combat cb;
+        cb.set_table(&g_creature_table);
+        std::vector<Mob> one(1);
+        one[0].id = 7;
+        one[0].kind = satyr;
+        float u = 9.0f, at_land = 9.0f;
+        const bool none = !cb.swing_u(7, 0.75f, u);
+        cb.begin(one[0]);
+        cb.swing_u(7, 0.75f, u);
+        const float first = u;
+        engine::mobs::Combat::Target nobody;
+        for (int i = 0; i < 600 && cb.winding_up(7); ++i) cb.update(1.0f / 60.0f, one, nobody, [](const engine::mobs::Combat::Blow&) {});
+        cb.swing_u(7, 0.75f, at_land);
+        for (int i = 0; i < 46; ++i) cb.update(1.0f / 60.0f, one, nobody, [](const engine::mobs::Combat::Blow&) {});
+        const bool over = !cb.swing_u(7, 0.75f, u) && cb.busy(7);
+        std::snprintf(buf, sizeof buf, "its move runs on the blow's clock: from %.2f, %.2f as it lands, over before it may swing again", first, at_land);
+        check(none && std::fabs(first + 1.0f) < 1e-3f && std::fabs(at_land) < 1e-3f && over, buf);
+    }
+    // Trunk colliders round a point, then a clear ray from a satyr's eyes to
     // a player's chest.
     auto sight_clear = [&](const float m[3], const float p[3]) {
         const float eye[3] = {m[0], m[1] + 1.6f, m[2]}, chest[3] = {p[0], p[1] + 1.2f, p[2]};
@@ -12880,7 +13038,7 @@ int run_mimic_test() {
     // sight line it checked ran through an empty world and came back
     // clear. It picked a site with a trunk two metres from the far end,
     // and section 3 was red for it from the day v18 moved the world --
-    // the mimic was right not to see them, and the check was wrong to
+    // the satyr was right not to see them, and the check was wrong to
     // promise it could. This stands the player where the test will stand
     // them, lets the world arrive, and asks again.
     int confirmed = 0;
@@ -12903,7 +13061,7 @@ int run_mimic_test() {
         ++confirmed;
         return sight_clear(m, p);
     };
-    // A mimic's place and a line both ways of clear sight over the mesh, out
+    // A satyr's place and a line both ways of clear sight over the mesh, out
     // to 48 m ahead and 16 m behind, with points 30 m out 15 and 30 degrees
     // off the line.
     float M[3] = {0, 0, 0}, dir[2] = {0, 1};
@@ -12931,7 +13089,7 @@ int run_mimic_test() {
                 // The two lines the test asserts are SEEN along, re-cast
                 // with the player standing at the far end of each. The
                 // cheap pass above stays as the pre-filter -- it is free
-                // and it does reject the hopeless sites near the mimic.
+                // and it does reject the hopeless sites near the satyr.
                 const float conf[2][2] = {{45.0f, 0.0f}, {30.0f, 0.2617994f}};
                 for (int c = 0; c < 2 && ok; ++c) {
                     float q[3];
@@ -12943,7 +13101,7 @@ int run_mimic_test() {
                 if (ok) { std::memcpy(M, m0, sizeof M); dir[0] = dx; dir[1] = dz; found = true; }
             }
         }
-    std::snprintf(buf, sizeof buf, "a place for the mimic with clear sight 48 m ahead and 16 behind: "
+    std::snprintf(buf, sizeof buf, "a place for the satyr with clear sight 48 m ahead and 16 behind: "
                   "(%.1f, %.1f, %.1f) facing (%.2f, %.2f), %d line(s) confirmed with the player standing "
                   "at the far end", M[0], M[1], M[2], dir[0], dir[1], confirmed);
     check(found, buf);
@@ -12998,14 +13156,14 @@ int run_mimic_test() {
     };
     auto fresh = [&]() {
         // The last scenario's player out of the way and quiet before the new
-        // mimic wakes, or it starts out alerted or chasing.
+        // satyr wakes, or it starts out alerted or chasing.
         float away[3] = {M[0] - dir[0] * 150.0f, 0.0f, M[2] - dir[1] * 150.0f};
         away[1] = wg.height(away[0], away[2]);
         put_player(away);
         act = Act();
         C.clear();
         run(0.2f, nullptr, nullptr);    // bodies and minds go
-        mid = C.spawn_at(mimic, M, face_yaw, 10.0 * 3600.0);
+        mid = C.spawn_at(satyr, M, face_yaw, 10.0 * 3600.0);
         run(0.3f, nullptr, nullptr);    // it wakes
     };
     auto trace = [&](const Seen& s) {
@@ -13115,7 +13273,7 @@ int run_mimic_test() {
                             "to head %d, visibility %.2f, lux %.0f, range %.0f m\n",
                          flat, dy2, ang * 57.29578f, int(minds_clear(eye, chest)),
                          int(minds_clear(eye, head2)), g_stealth.visibility(), g_stealth.lux(),
-                         g_creature_table.kinds[size_t(mimic)].view_range_m * g_stealth.visibility());
+                         g_creature_table.kinds[size_t(satyr)].view_range_m * g_stealth.visibility());
             // WHAT blocks it: the GENERATED ground along the line, against
             // the ray's own height, so a rise is told from a trunk, a rock
             // or a chunk with no collider.
@@ -13199,9 +13357,9 @@ int run_mimic_test() {
         engine::ViewConstants v = {};
         fill_view(g_camera, g_res_w, g_res_h, tsim, v);
         std::string err;
-        g_renderer.capture(v, "build/mimic_stare.bmp", err);
+        g_renderer.capture(v, "build/satyr_stare.bmp", err);
         g_walk = walk_was;
-        std::fprintf(f, "      build/mimic_stare.bmp: the stare, from behind the player\n");
+        std::fprintf(f, "      build/satyr_stare.bmp: the stare, from behind the player\n");
     }
     // 4. The cone: 30 m out, 30 degrees off (outside its 22.5) and 15 off.
     std::fprintf(f, "\n4. the cone (45 degrees wide)\n");
@@ -13226,7 +13384,7 @@ int run_mimic_test() {
             const float eye[3] = {w->pos[0], w->pos[1] + 1.6f, w->pos[2]};
             const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
             const float ang = std::atan2(chest[0] - eye[0], chest[2] - eye[2]) - w->yaw;
-            std::fprintf(f, "      mimic at (%.1f, %.1f, %.1f) yaw %.3f (set %.3f); player feet (%.1f, %.1f, %.1f) put at (%.1f, %.1f, %.1f); "
+            std::fprintf(f, "      satyr at (%.1f, %.1f, %.1f) yaw %.3f (set %.3f); player feet (%.1f, %.1f, %.1f) put at (%.1f, %.1f, %.1f); "
                          "%.1f m, %.1f deg off, ray clear %d, visibility %.2f lux %.0f\n",
                          w->pos[0], w->pos[1], w->pos[2], w->yaw, face_yaw, g_feet[0], g_feet[1], g_feet[2], p[0], p[1], p[2],
                          std::sqrt((chest[0] - eye[0]) * (chest[0] - eye[0]) + (chest[2] - eye[2]) * (chest[2] - eye[2])),
@@ -13267,7 +13425,7 @@ int run_mimic_test() {
         check(has(s, SEARCH) && has(s, LOOK) && has(s, RETURN) && state() == IDLE && look_dist >= 0.0f && look_dist < 1.5f &&
                   home < 1.5f, buf);
     }
-    // 7. Open slopes: the mimic facing up or down a slope, a player walking
+    // 7. Open slopes: the satyr facing up or down a slope, a player walking
     // (0.85 visibility) by day 8, 20 and 35 m along it, in its cone. Each is
     // seen unless something real hides them; what hid the rest is counted.
     std::fprintf(f, "\n7. open slopes\n");
@@ -13311,13 +13469,13 @@ int run_mimic_test() {
                     fresh();
                     {
                         Mob* w = C.find_live(mid);
-                        // Re-seat this mimic at the site, facing along the slope.
+                        // Re-seat this satyr at the site, facing along the slope.
                         w->pos[0] = st.p[0]; w->pos[1] = st.p[1]; w->pos[2] = st.p[2];
                         std::memcpy(w->home, st.p, sizeof w->home);
                         w->yaw = std::atan2(st.up[0] * sgn, st.up[1] * sgn);
                         C.clear();
                         run(0.1f, nullptr, nullptr);
-                        mid = C.spawn_at(mimic, st.p, std::atan2(st.up[0] * sgn, st.up[1] * sgn), 10.0 * 3600.0);
+                        mid = C.spawn_at(satyr, st.p, std::atan2(st.up[0] * sgn, st.up[1] * sgn), 10.0 * 3600.0);
                     }
                     put_player(q);
                     act = Act();
@@ -13373,11 +13531,11 @@ int run_mimic_test() {
         check(has(s2, CHASE), "the same with a torch: " + trace(s2));
         // Through a save.
         std::string err;
-        C.save("build/mimic_test.bin", err);
+        C.save("build/satyr_test.bin", err);
         engine::mobs::Creatures D;
         D.set_table(&g_creature_table);
         D.set_world(wg.field_id());
-        const bool loaded = D.load("build/mimic_test.bin", err);
+        const bool loaded = D.load("build/satyr_test.bin", err);
         D.update(10.0 * 3600.0, player, engine::mobs::SpawnEnv());
         const Mob* a = C.find_live(mid);
         const Mob* b = D.find_live(mid);
@@ -13388,7 +13546,7 @@ int run_mimic_test() {
     // daylight; in a deep sward at 12 m the grass hides them, and the
     // controls say why: the same spot with the grass left out of the input
     // is seen (so the line and the light are good), standing up is seen (a
-    // body taller than the grass), and a mimic 2.5 m off sees down into it.
+    // body taller than the grass), and a satyr 2.5 m off sees down into it.
     std::fprintf(f, "\n8. grass\n");
     {
         const engine::perception::CoverRule& R = g_stealth.tuning().grass_rule;
@@ -13397,7 +13555,7 @@ int run_mimic_test() {
                   engine::perception::grass_cover(0.6f, 12.0f, 9.0f, 8.0f, R) == 0.0f,
               "the rule: nothing hidden within grass_near_m, all of it from grass_full_m on, nothing from a "
               "slope looking down");
-        // A deep sward on the mesh near the spawn, a mimic 12 m off it on
+        // A deep sward on the mesh near the spawn, a satyr 12 m off it on
         // level ground with a clear line, and the 2.5 m point between.
         float P[3] = {0, 0, 0}, Mg[3] = {0, 0, 0}, Mn[3] = {0, 0, 0};
         float gh = 0.0f, gd = 0.0f;
@@ -13428,7 +13586,7 @@ int run_mimic_test() {
                     site = true;
                 }
             }
-        std::snprintf(buf, sizeof buf, "a deep sward near the spawn with a mimic 12 m off in clear sight: "
+        std::snprintf(buf, sizeof buf, "a deep sward near the spawn with a satyr 12 m off in clear sight: "
                       "(%.1f, %.1f, %.1f), mean blade %.2f m, density %.2f", P[0], P[1], P[2], gh, gd);
         check(site, buf);
         if (site) {
@@ -13439,7 +13597,7 @@ int run_mimic_test() {
                 act = Act();
                 C.clear();
                 run(0.2f, nullptr, nullptr);
-                mid = C.spawn_at(mimic, m, std::atan2(P[0] - m[0], P[2] - m[2]), 10.0 * 3600.0);
+                mid = C.spawn_at(satyr, m, std::atan2(P[0] - m[0], P[2] - m[2]), 10.0 * 3600.0);
                 run(0.3f, nullptr, nullptr);
                 put_player(P);
                 act.crouch = crouch;
@@ -13463,7 +13621,7 @@ int run_mimic_test() {
             check(has(up, APPROACH) || has(up, CHASE), buf);
             const Seen close = watch(Mn, true, true, cv);
             check(has(close, APPROACH) || has(close, CHASE) || has(close, ALERT) || reached(state()),
-                  "... crouched in it with a mimic 2.5 m off: seen (the near rule itself is the arithmetic check above): " + trace(close));
+                  "... crouched in it with a satyr 2.5 m off: seen (the near rule itself is the arithmetic check above): " + trace(close));
         }
         // Built or dug ground grows nothing to hide in.
         float bh = 0.0f, bd = 0.0f;
@@ -14683,7 +14841,7 @@ int run_dodge_test(const std::string& cl) {
 
     std::fprintf(f, "\nC. a blow in the middle of it\n");
     {
-        const int kind = g_creature_table.find("mimic");
+        const int kind = g_creature_table.find("satyr");
         for (int c = 0; c < 4; ++c) {        // in its safe part; late; no safe part; not dodging
             ready();
             T.dodge.jog_m = 0.0f;            // on the spot, so only the timing can save it
@@ -14708,7 +14866,7 @@ int run_dodge_test(const std::string& cl) {
             }
             const float lost = full - g_surv.health();
             static const char* what[] = {"in its safe part", "past its safe part", "the control, no safe part", "not dodging"};
-            std::snprintf(buf, sizeof buf, "a mimic's blow %s takes %.1f", what[c], lost);
+            std::snprintf(buf, sizeof buf, "a satyr's blow %s takes %.1f", what[c], lost);
             check(c == 0 ? lost == 0.0f : lost > 1.0f, buf);
             T.dodge = D;
         }
@@ -14909,8 +15067,8 @@ int run_move_sheet(const std::string& cl) {
 // the arithmetic on a table of its own, so retuning creatures.json moves
 // nothing here: the windup, a step out of reach, a step round behind, the
 // recovery, and the player's ray against a body. Section B is the shipping
-// world at the spawn: a mimic that sees the player walks up, swings, and
-// takes health off them; the player swings back until it dies; and a mimic
+// world at the spawn: a satyr that sees the player walks up, swings, and
+// takes health off them; the player swings back until it dies; and a satyr
 // left half dead is still half dead after a freeze and a thaw.
 // build/combat_test.txt, still build/combat_hit.bmp. Exit code = failures.
 int run_combat_test() {
@@ -15092,7 +15250,7 @@ int run_combat_test() {
     }
 
     // ---- B. the shipping world, at the spawn ------------------------------
-    std::fprintf(f, "\nB. a mimic at the spawn (game/data/creatures.json, game/data/items.json)\n");
+    std::fprintf(f, "\nB. a satyr at the spawn (game/data/creatures.json, game/data/items.json)\n");
     check(g_nav_ok && g_creatures_ok && g_minds_ok && g_surv_ok,
           "the navmesh, the creature table, the scripts and the item table");
     if (!g_nav_ok || !g_creatures_ok || !g_minds_ok || !g_surv_ok) {
@@ -15100,8 +15258,8 @@ int run_combat_test() {
         std::fclose(f);
         return fails;
     }
-    const int mimic = g_creature_table.find("mimic");
-    const engine::mobs::CreatureKind& MK = g_creature_table.kinds[size_t(mimic)];
+    const int satyr = g_creature_table.find("satyr");
+    const engine::mobs::CreatureKind& MK = g_creature_table.kinds[size_t(satyr)];
     const engine::WorldGpu& wg = g_renderer.world();
     engine::mobs::Creatures& C = g_creatures;
     C.clear();
@@ -15124,7 +15282,7 @@ int run_combat_test() {
         if (i >= 90 && g_nav.settled()) break;
     }
     float player[3] = {g_feet[0], g_feet[1], g_feet[2]};
-    // A mimic 10 m away on the mesh, facing the player, in broad daylight.
+    // A satyr 10 m away on the mesh, facing the player, in broad daylight.
     const unsigned short walkflag = engine::nav::kFlagWalk;
     float M[3] = {0, 0, 0};
     bool placed = false;
@@ -15139,7 +15297,7 @@ int run_combat_test() {
         std::memcpy(M, out, sizeof M);
         placed = true;
     }
-    std::snprintf(buf, sizeof buf, "a mimic 10 m from the spawn with clear sight: (%.1f, %.1f, %.1f)", M[0], M[1], M[2]);
+    std::snprintf(buf, sizeof buf, "a satyr 10 m from the spawn with clear sight: (%.1f, %.1f, %.1f)", M[0], M[1], M[2]);
     check(placed, buf);
     if (!placed) {
         std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
@@ -15147,7 +15305,7 @@ int run_combat_test() {
         return fails;
     }
     const float face = std::atan2(player[0] - M[0], player[2] - M[2]);
-    const uint32_t mid = C.spawn_at(mimic, M, face, 12.0 * 3600.0);
+    const uint32_t mid = C.spawn_at(satyr, M, face, 12.0 * 3600.0);
 
     // The window's own creature loop, with the player standing where they
     // were put, loud and lit so it sees them at once.
@@ -15256,7 +15414,7 @@ int run_combat_test() {
               "the axe does damage (game/data/items.json)");
         equip_item("axe");     // a new game starts with nothing: the test brings its own
         check(g_surv.hand() == engine::player::ToolUse::Axe, "the axe is in hand");
-        check(mob() != nullptr, "the mimic is still alive");
+        check(mob() != nullptr, "the satyr is still alive");
         if (mob() && axe >= 0) {
             const float full = MK.health;
             const engine::player::ToolStats axe_tool = g_items[axe].tool;
@@ -15301,7 +15459,7 @@ int run_combat_test() {
                                   waited, axe_tool.impact_s);
                     check(landed && std::fabs(waited - axe_tool.impact_s) < 0.03f, buf);
                     // It may be dead already: the axe's damage is data, and
-                    // one swing of a sharp enough one is the whole mimic.
+                    // one swing of a sharp enough one is the whole satyr.
                     std::snprintf(buf, sizeof buf, "the first swing hits: health %.0f -> %s of %.0f",
                                   before, after ? std::to_string(int(after->health)).c_str() : "dead", full);
                     check(hit && (!after || after->health < before), buf);
@@ -15318,12 +15476,12 @@ int run_combat_test() {
         }
     }
 
-    // 3. A wounded mimic stays wounded through a save, and the still.
+    // 3. A wounded satyr stays wounded through a save, and the still.
     std::fprintf(f, "\n3. a wound is saved, and the still\n");
     {
         C.clear();
         g_combat.clear();
-        const uint32_t id2 = C.spawn_at(mimic, M, face, 12.0 * 3600.0);
+        const uint32_t id2 = C.spawn_at(satyr, M, face, 12.0 * 3600.0);
         // It has to walk over before a swing can reach it.
         run(25.0f, [&] {
             const Mob* w = C.find_live(id2);
@@ -15352,15 +15510,15 @@ int run_combat_test() {
         const bool loaded = D.load("build/combat_test.bin", err);
         D.update(12.0 * 3600.0, player, engine::mobs::SpawnEnv());
         const Mob* back = D.find_live(id2);
-        std::snprintf(buf, sizeof buf, "a wounded mimic (%.0f of %.0f) comes back wounded: %.0f",
+        std::snprintf(buf, sizeof buf, "a wounded satyr (%.0f of %.0f) comes back wounded: %.0f",
                       left, MK.health, back ? back->health : -1.0f);
         check(loaded && back && std::fabs(back->health - left) < 0.01f && left < MK.health, buf);
 
-        // The still: over the player's shoulder, the mimic in front of them.
+        // The still: over the player's shoulder, the satyr in front of them.
         if (const Mob* w = C.find_live(id2)) {
             const float bx = w->pos[0] - player[0], bz = w->pos[2] - player[2];
             const float d = std::sqrt(bx * bx + bz * bz);
-            const float fx = bx / d, fz = bz / d;        // player -> mimic
+            const float fx = bx / d, fz = bz / d;        // player -> satyr
             const float rx = -fz, rz = fx;               // and across it
             // Behind the player and off to one side, or the player's own
             // back fills the frame and hides what they are fighting.
@@ -15380,7 +15538,7 @@ int run_combat_test() {
             engine::ViewConstants v = {};
             fill_view(g_camera, g_res_w, g_res_h, tsim, v);
             g_renderer.capture(v, "build/combat_hit.bmp", err);
-            std::fprintf(f, "      build/combat_hit.bmp: the player facing a wounded mimic\n");
+            std::fprintf(f, "      build/combat_hit.bmp: the player facing a wounded satyr\n");
         }
     }
 
@@ -15394,7 +15552,7 @@ int run_combat_test() {
     // One swing, one target, both ways round: a wall in front of the axe
     // takes the blow where the creature behind it would have, and a wall
     // in front of a creature takes the blow the player behind it would
-    // have. Neither needs a line of behaviour script -- a mimic already
+    // have. Neither needs a line of behaviour script -- a satyr already
     // swings when the player is within reach, and reach does not know
     // about walls.
     if (g_build_ok) {
@@ -15454,7 +15612,7 @@ int run_combat_test() {
             check(down && !g_structures.find(w) && wood1 > wood0, buf);
 
             // C3. A CREATURE'S BLOW MEETS IT FIRST. The wall goes back
-            // between the mimic and the player, and the mimic swings at
+            // between the satyr and the player, and the satyr swings at
             // the player as it always would: the wall is nearer, so the
             // wall takes it and the player is untouched.
             const uint32_t w2 = g_structures.place(t_wall, wp, wr, 0.0);
@@ -15464,7 +15622,7 @@ int run_combat_test() {
             const float hp2 = wq2 ? wq2->health : 0.0f;
             const float was = g_surv.health();
             // The blow's own arithmetic, driven as section A drives it:
-            // the mimic stands beyond the wall and swings at the player.
+            // the satyr stands beyond the wall and swings at the player.
             float from[3] = {g_feet[0] + 3.0f, g_feet[1], g_feet[2]};
             float d3[3] = {-1.0f, 0.0f, 0.0f};
             bool aimed3 = false;
@@ -15474,12 +15632,12 @@ int run_combat_test() {
                 const float f3[3] = {from[0], from[1] + 0.9f, from[2]};
                 aimed3 = g_structures.aim(f3, d3, f3, MK.attack.reach_m, id3, dist3);
                 // The return says whether it CAME DOWN; one blow of a
-                // mimic's does not take a 2 x 2 wall down, and should not.
+                // satyr's does not take a 2 x 2 wall down, and should not.
                 if (aimed3) build_take_blow(id3, MK.attack.damage);
             }
             const engine::build::Placed* w3 = g_structures.find(w2);
             std::snprintf(buf, sizeof buf,
-                          "C3 a mimic's blow meets the wall first: %.0f health -> %.0f (%.0f a "
+                          "C3 a satyr's blow meets the wall first: %.0f health -> %.0f (%.0f a "
                           "blow), the player %.0f -> %.0f",
                           double(hp2), w3 ? double(w3->health) : 0.0,
                           double(MK.attack.damage), double(was), double(g_surv.health()));
@@ -16024,7 +16182,7 @@ int run_combat_test() {
 // --wildlife-test (docs/adr-017-wildlife.md, phase 2): creatures that see
 // and strike each other, on the shipping world at the spawn. The amalthea
 // flees the player, a herd runs together on one sheep's alarm, the
-// goat charges the player, fights a mimic (which fights back) and kills
+// goat charges the player, fights a satyr (which fights back) and kills
 // it, a sheep runs from a goat that leaves it alone, and a creature
 // killed by a creature leaves its loot. build/wildlife_test.txt; exit code
 // = failures.
@@ -16051,20 +16209,20 @@ int run_wildlife_test() {
     check(g_creatures_ok && g_minds_ok && g_nav_ok && g_surv_ok, "the creatures, their scripts, the navmesh and the items");
     if (!g_creatures_ok || !g_minds_ok || !g_nav_ok || !g_surv_ok) return done();
     const engine::mobs::CreatureTable& T = g_creature_table;
-    const int sheep = T.find("amalthea"), mouf = T.find("goat"), mimic = T.find("mimic"), lord = T.find("satyr_lord");
-    check(sheep >= 0 && mouf >= 0 && mimic >= 0 && lord >= 0, "the amalthea, the goat, the mimic and the satyr lord");
-    if (sheep < 0 || mouf < 0 || mimic < 0 || lord < 0) return done();
-    std::snprintf(buf, sizeof buf, "W1 homes: amalthea %s, goat %s, mimic %s, satyr lord %s",
+    const int sheep = T.find("amalthea"), mouf = T.find("goat"), satyr = T.find("satyr"), lord = T.find("satyr_lord");
+    check(sheep >= 0 && mouf >= 0 && satyr >= 0 && lord >= 0, "the amalthea, the goat, the satyr and the satyr lord");
+    if (sheep < 0 || mouf < 0 || satyr < 0 || lord < 0) return done();
+    std::snprintf(buf, sizeof buf, "W1 homes: amalthea %s, goat %s, satyr %s, satyr lord %s",
                   T.kinds[size_t(sheep)].home_name.c_str(), T.kinds[size_t(mouf)].home_name.c_str(),
-                  T.kinds[size_t(mimic)].home_name.c_str(),
+                  T.kinds[size_t(satyr)].home_name.c_str(),
                   T.kinds[size_t(lord)].home < 0 ? "(none)" : T.kinds[size_t(lord)].home_name.c_str());
     check(T.kinds[size_t(sheep)].home >= 0 && T.kinds[size_t(sheep)].home == T.kinds[size_t(mouf)].home &&
               T.kinds[size_t(lord)].home < 0, buf);
-    check(T.fears(sheep, mouf) && T.fears(sheep, mimic) && !T.fears(sheep, sheep) && T.kinds[size_t(sheep)].fears.player,
-          "W1 the amalthea fears the player, the goat and the mimic, and not its own");
-    check(T.hunts(mouf, mimic) && !T.hunts(mouf, sheep) && !T.hunts(mouf, mouf) && T.kinds[size_t(mouf)].hunts.player &&
+    check(T.fears(sheep, mouf) && T.fears(sheep, satyr) && !T.fears(sheep, sheep) && T.kinds[size_t(sheep)].fears.player,
+          "W1 the amalthea fears the player, the goat and the satyr, and not its own");
+    check(T.hunts(mouf, satyr) && !T.hunts(mouf, sheep) && !T.hunts(mouf, mouf) && T.kinds[size_t(mouf)].hunts.player &&
               !T.hunts(mouf, lord),
-          "W1 the goat hunts the player and the mimic; not the sheep, its own, or a boss with no home");
+          "W1 the goat hunts the player and the satyr; not the sheep, its own, or a boss with no home");
     {
         engine::mobs::CreatureTable T2 = T;
         int other = -1;
@@ -16287,8 +16445,8 @@ int run_wildlife_test() {
         g_surv.new_game(12.0f);
     }
 
-    // ---- W5. a goat and a mimic, the player away ----------------------------
-    std::fprintf(f, "\nW5. a goat and a mimic 8 m apart, the player not there\n");
+    // ---- W5. a goat and a satyr, the player away ----------------------------
+    std::fprintf(f, "\nW5. a goat and a satyr 8 m apart, the player not there\n");
     {
         C.clear();
         g_combat.clear();
@@ -16298,19 +16456,19 @@ int run_wildlife_test() {
         check(ok, "two spots 20 m out");
         if (ok) {
             const uint32_t mf = C.spawn_at(mouf, a, facing(a, b), noon);
-            const uint32_t mm = C.spawn_at(mimic, b, facing(b, a), noon);
+            const uint32_t mm = C.spawn_at(satyr, b, facing(b, a), noon);
             const uint64_t kills0 = g_creature_kills_by_creatures;
-            float mimic_low = T.kinds[size_t(mimic)].health, mouf_low = T.kinds[size_t(mouf)].health;
+            float satyr_low = T.kinds[size_t(satyr)].health, mouf_low = T.kinds[size_t(mouf)].health;
             const float took = run(40.0f, [&] {
-                if (const Mob* x = C.find_live(mm)) mimic_low = (std::min)(mimic_low, x->health);
+                if (const Mob* x = C.find_live(mm)) satyr_low = (std::min)(satyr_low, x->health);
                 if (const Mob* x = C.find_live(mf)) mouf_low = (std::min)(mouf_low, x->health);
                 return !C.find_live(mm) || !C.find_live(mf);
             });
-            std::snprintf(buf, sizeof buf, "W5 they fought for %.1f s: the mimic down to %.0f, the goat to %.0f",
-                          took, mimic_low, mouf_low);
-            check(mimic_low < T.kinds[size_t(mimic)].health && mouf_low < T.kinds[size_t(mouf)].health, buf);
+            std::snprintf(buf, sizeof buf, "W5 they fought for %.1f s: the satyr down to %.0f, the goat to %.0f",
+                          took, satyr_low, mouf_low);
+            check(satyr_low < T.kinds[size_t(satyr)].health && mouf_low < T.kinds[size_t(mouf)].health, buf);
             std::snprintf(buf, sizeof buf, "W5 one killed the other (%s left), through creature_died (%llu kills by creatures)",
-                          C.find_live(mm) ? "the mimic" : (C.find_live(mf) ? "the goat" : "neither"),
+                          C.find_live(mm) ? "the satyr" : (C.find_live(mf) ? "the goat" : "neither"),
                           (unsigned long long)(g_creature_kills_by_creatures - kills0));
             check(g_creature_kills_by_creatures - kills0 == 1 && (!C.find_live(mm) != !C.find_live(mf)), buf);
         }
@@ -16728,7 +16886,7 @@ int run_wildlife_test() {
             const engine::build::Placed* bq = g_structures.find(bed);
             if (bq) g_surv.set_bed(g_renderer.world().field_id(), bq->pos);
             g_surv.set_game_seconds(5.0 * 86400.0 + 23.0 * 3600.0);
-            const int mimic = C.table()->find("mimic");
+            const int satyr = C.table()->find("satyr");
             const float at10[3] = {bp[0] + 10.0f, bp[1], bp[2]};
             const float at25[3] = {bp[0] + 25.0f, bp[1], bp[2]};
             // COVER, with a fire burning beside it: the open, walls alone, a
@@ -16767,14 +16925,14 @@ int run_wildlife_test() {
             const float warm_at[3] = {bp[0], bp[1], bp[2] + 3.0f};
             const uint32_t warm = g_structures.place(fire_t, warm_at, q0, g_surv.game_seconds());
             check(bed_is_mine(bed) && sleep_refusal(bed).empty(), "W10b the claimed bed at 23:00, nothing near: sleep allowed");
-            C.spawn_at(mimic, at10, 0.0f, g_surv.game_seconds());
+            C.spawn_at(satyr, at10, 0.0f, g_surv.game_seconds());
             const std::string why = sleep_refusal(bed);
             const bool refused = !try_sleep(bed) && !sleeping();
             check(refused && why.find("enemy nearby") != std::string::npos,
-                  "W10b a mimic 10 m from the bed: \"" + why + "\"");
+                  "W10b a satyr 10 m from the bed: \"" + why + "\"");
             C.clear();
-            C.spawn_at(mimic, at25, 0.0f, g_surv.game_seconds());
-            check(sleep_refusal(bed).empty(), "W10b a mimic 25 m off: sleep allowed");
+            C.spawn_at(satyr, at25, 0.0f, g_surv.game_seconds());
+            check(sleep_refusal(bed).empty(), "W10b a satyr 25 m off: sleep allowed");
             C.clear();
             C.spawn_at(sheep, at10, 0.0f, g_surv.game_seconds());
             check(sleep_refusal(bed).empty(), "W10b a sheep 10 m off is no enemy: sleep allowed");
@@ -17013,7 +17171,7 @@ int run_wildlife_test() {
     }
 
     // ---- W12. the bodies go limp (docs/adr-018 phase 2) --------------------
-    // A sheep, a goat and a mimic side by side 9 m out, killed together
+    // A sheep, a goat and a satyr side by side 9 m out, killed together
     // by a blow from the player's side: each leaves a RAGDOLL of the
     // right parts and a plausible mass, thrown away from the blow, which
     // comes to rest on the ground with no part inside it, lies there, then
@@ -17040,9 +17198,9 @@ int run_wildlife_test() {
         }
         std::fprintf(f, "      ... and %.2f on the levellest, taken\n", best);
         check(ok, "W12 a spot 9 m out");
-        const int kinds[3] = {sheep, mouf, mimic};
-        const char* names[3] = {"amalthea", "goat", "mimic"};
-        const int want_parts[3] = {15, 15, 11};
+        const int kinds[3] = {sheep, mouf, satyr};
+        const char* names[3] = {"amalthea", "goat", "satyr"};
+        const int want_parts[3] = {15, 15, 13};   // a satyr's cannons over the man's 11
         if (ok) {
             // Across the line of sight, 2.4 m apart.
             const float fx = a[0] - player[0], fz = a[2] - player[2];
@@ -17088,7 +17246,7 @@ int run_wildlife_test() {
                 float p0[3] = {0, 0, 0}, r0[4];
                 g_physics.ragdoll_pose(c.rag, 0, p0, r0);
                 std::memcpy(born[i], p0, sizeof p0);
-                const bool human = kinds[i] == mimic;
+                const bool human = kinds[i] == satyr;
                 std::snprintf(buf, sizeof buf, "W12 %s: a ragdoll of %d parts (want %d), %.0f kg", names[i], np,
                               want_parts[i], c.mass);
                 check(c.rag && np == want_parts[i] && c.mass > (human ? 40.0f : 15.0f) &&
@@ -17304,7 +17462,10 @@ int run_wildlife_test() {
                 }
                 timing = false;
                 float meat1[3] = {meat0[0], meat0[1], meat0[2]};
-                for (int k = 0; k < 360; ++k) {
+                // Past items.json's air_max_s: one still flying then has gone through
+                // the ground (docs/gaps.md), and is not merely rolling.
+                const int settle = int((g_items.drops.air_max_s + 0.5f) / dt);
+                for (int k = 0; k < settle; ++k) {
                     tick();
                     press();
                 }
@@ -17356,7 +17517,7 @@ int run_wildlife_test() {
                 const float dx = d.pos[0] - a[0], dz = d.pos[2] - a[2];
                 if (dx * dx + dz * dz > 12.0f * 12.0f) ++past12;
             }
-            std::snprintf(buf, sizeof buf, "W13 six seconds on: %d chunks lying (%d still flying), within %.2f m of the "
+            std::snprintf(buf, sizeof buf, "W13 all settled: %d chunks lying (%d still flying), within %.2f m of the "
                           "ground, %d past 12 m", lying, flying, worst, past12);
             check(lying >= r1.chunks - 2 && flying <= 2 && worst < 0.6f && past12 == 0, buf);
             check(g_physics.ragdolls() == 0 && g_corpses.empty(), "W13 the body is gone, physics and all");
@@ -17950,7 +18111,7 @@ int run_wildlife_test() {
 
     // ---- W16. the cyclops: three times the size, half the time ----------------
     // Fast enough to be a threat and slow enough to run from: it sees the
-    // player, comes up and lands a blow; its walk takes half the mimic's
+    // player, comes up and lands a blow; its walk takes half the satyr's
     // steps; its body is struck where it is drawn; and it dies and falls.
     std::fprintf(f, "\nW16. the cyclops\n");
     {
@@ -17965,10 +18126,10 @@ int run_wildlife_test() {
         check(ok, "W16 a clear spot 14 m out");
         if (ok) {
             const engine::mobs::CreatureKind& K = T.kinds[size_t(cyc)];
-            const engine::mobs::CreatureKind& MK = T.kinds[size_t(mimic)];
+            const engine::mobs::CreatureKind& MK = T.kinds[size_t(satyr)];
             bool forest = false;
             for (const engine::mobs::SpawnRule& r : T.spawns) forest = forest || (r.kind == cyc && r.biome_name == "forest");
-            check(forest && K.scale == 3.0f * MK.scale, "W16 it spawns in the forest, at three times the mimic's size");
+            check(forest && K.scale == 3.0f * MK.scale, "W16 it spawns in the forest, at three times the satyr's size");
             // Steps a second, each at its own walk, on the shipping clips.
             auto cadence = [&](const engine::mobs::CreatureKind& k) {
                 engine::CharacterAnimator A;
@@ -17990,7 +18151,7 @@ int run_wildlife_test() {
                 return 2.0f * total / 10.0f;
             };
             const float cm = cadence(MK), cc = cadence(K);
-            std::snprintf(buf, sizeof buf, "W16 its walk takes %.2f steps a second against the mimic's %.2f (%.2fx; half is "
+            std::snprintf(buf, sizeof buf, "W16 its walk takes %.2f steps a second against the satyr's %.2f (%.2fx; half is "
                           "the lumber), its swings play at %.2fx", cc, cm, cc / cm, K.tempo);
             check(cc / cm > 0.45f && cc / cm < 0.55f && K.tempo == 0.5f, buf);
             const uint32_t id = C.spawn_at(cyc, at, facing(at, player), noon, 0);
@@ -18132,8 +18293,8 @@ int run_move_test() {
     char buf[500];
     check(g_nav_ok && g_creatures_ok, "the navmesh and the creature table");
     if (!g_nav_ok || !g_creatures_ok) { std::fclose(f); return fails; }
-    const int mimic = g_creature_table.find("mimic");
-    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(mimic)];
+    const int satyr = g_creature_table.find("satyr");
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(satyr)];
     const engine::WorldGpu& wg = g_renderer.world();
     const float sea = wg.table().sea_level;
     using engine::mobs::Mob;
@@ -18225,7 +18386,7 @@ int run_move_test() {
     // A. Walk, near: a physics body.
     if (found) {
         std::fprintf(f, "\nA. a walk near the player\n");
-        const uint32_t id = C.spawn_at(mimic, a, 0.0f, now);
+        const uint32_t id = C.spawn_at(satyr, a, 0.0f, now);
         Mob* m = C.find_live(id);
         m->gait = 1;
         std::memcpy(m->goal, b, sizeof b);
@@ -18277,7 +18438,7 @@ int run_move_test() {
         if (!ok) {
             check(false, "no start 70 m out with a goal beyond");
         } else {
-            const uint32_t id = C.spawn_at(mimic, c0, 0.0f, now);
+            const uint32_t id = C.spawn_at(satyr, c0, 0.0f, now);
             Mob* m = C.find_live(id);
             m->gait = 1;
             std::memcpy(m->goal, c1, sizeof c1);
@@ -18336,7 +18497,7 @@ int run_move_test() {
         if (!ok) {
             check(false, "no straight run in from 50 m");
         } else {
-            const uint32_t id = C.spawn_at(mimic, c0, 0.0f, now);
+            const uint32_t id = C.spawn_at(satyr, c0, 0.0f, now);
             Mob* m = C.find_live(id);
             m->gait = 2;
             std::memcpy(m->goal, c1, sizeof c1);
@@ -18359,7 +18520,7 @@ int run_move_test() {
     if (found) {
         engine::mobs::SpawnEnv none;
         none.ground = [](float, float, float&) { return false; };   // no spawning here
-        const uint32_t id = C.spawn_at(mimic, a, 0.0f, now);
+        const uint32_t id = C.spawn_at(satyr, a, 0.0f, now);
         C.update(now, player, none);
         Mob* m = C.find_live(id);
         m->gait = 1;
@@ -18411,7 +18572,7 @@ int run_move_test() {
         return t;
     };
     auto head_on = [&](const char* label, const float p0[3], const float p1[3]) {
-        const uint32_t x = C.spawn_at(mimic, p0, 0.0f, now), y = C.spawn_at(mimic, p1, 0.0f, now);
+        const uint32_t x = C.spawn_at(satyr, p0, 0.0f, now), y = C.spawn_at(satyr, p1, 0.0f, now);
         Mob* mx = C.find_live(x);
         mx->gait = 1;
         std::memcpy(mx->goal, p1, sizeof mx->goal);
@@ -18457,7 +18618,7 @@ int run_move_test() {
             const float ang = float(k) * 1.5707963f + 0.4f;
             float q[3];
             if (on_mesh(g0[0] + std::sin(ang) * 9.0f, g0[2] + std::cos(ang) * 9.0f, q)) {
-                const uint32_t id = C.spawn_at(mimic, q, 0.0f, now);
+                const uint32_t id = C.spawn_at(satyr, q, 0.0f, now);
                 Mob* m = C.find_live(id);
                 m->gait = 1;
                 std::memcpy(m->goal, g0, sizeof m->goal);
@@ -18496,8 +18657,8 @@ int run_move_test() {
                 if (dd < bestd) { bestd = dd; mid[0] = pp[0]; mid[2] = pp[2]; }
             }
         on_mesh(mid[0], mid[2], q);
-        const uint32_t stander = C.spawn_at(mimic, q, 0.0f, now);
-        const uint32_t walker = C.spawn_at(mimic, a, 0.0f, now);
+        const uint32_t stander = C.spawn_at(satyr, q, 0.0f, now);
+        const uint32_t walker = C.spawn_at(satyr, a, 0.0f, now);
         Mob* m = C.find_live(walker);
         m->gait = 1;
         std::memcpy(m->goal, b, sizeof m->goal);
@@ -18516,7 +18677,7 @@ int run_move_test() {
         // player (a chasing one has to come up to them), so the body stops
         // it and it must sidestep.
         g_physics.place_character(q[0], q[1] + 0.05f, q[2]);
-        const uint32_t w2 = C.spawn_at(mimic, a, 0.0f, now);
+        const uint32_t w2 = C.spawn_at(satyr, a, 0.0f, now);
         m = C.find_live(w2);
         m->gait = 1;
         std::memcpy(m->goal, b, sizeof m->goal);
@@ -18555,7 +18716,7 @@ int run_move_test() {
             const float la[3] = {q[0] - uz * 1.0f, q[1] + 0.35f, q[2] + ux * 1.0f};
             const float lb[3] = {q[0] + uz * 1.0f, q[1] + 0.35f, q[2] - ux * 1.0f};
             const uint32_t logb = g_physics.add_static_capsule(la, lb, 0.35f);
-            const uint32_t w3 = C.spawn_at(mimic, a, 0.0f, now);
+            const uint32_t w3 = C.spawn_at(satyr, a, 0.0f, now);
             m = C.find_live(w3);
             m->gait = 1;
             std::memcpy(m->goal, b, sizeof m->goal);
@@ -18579,7 +18740,7 @@ int run_move_test() {
         // --nav-report H already asks the navmesh whether a route round a
         // wall exists; this walks a CREATURE down it. The two are not the
         // same claim -- a path query is the mesh's own answer, and what
-        // phase 3 is for is a mimic that does not walk through a hut --
+        // phase 3 is for is a satyr that does not walk through a hut --
         // and this layer has been bitten twice by a test that stood in
         // for the caller.
         {
@@ -18640,7 +18801,7 @@ int run_move_test() {
                     }
                 };
                 settle_nav();
-                const uint32_t w4 = C.spawn_at(mimic, a, 0.0f, now);
+                const uint32_t w4 = C.spawn_at(satyr, a, 0.0f, now);
                 m = C.find_live(w4);
                 m->gait = 1;
                 std::memcpy(m->goal, b, sizeof m->goal);
@@ -18685,7 +18846,7 @@ int run_move_test() {
 
     // F. The still of a walk: one walking past the camera.
     if (found) {
-        const uint32_t id = C.spawn_at(mimic, a, 0.0f, now);
+        const uint32_t id = C.spawn_at(satyr, a, 0.0f, now);
         Mob* m = C.find_live(id);
         m->gait = 1;
         std::memcpy(m->goal, b, sizeof b);
@@ -18738,7 +18899,7 @@ int run_move_test() {
             settle_at(shore[0], shore[2]);
             float s0[3];
             on_mesh(shore[0], shore[2], s0);
-            const uint32_t id = C.spawn_at(mimic, s0, 0.0f, now);
+            const uint32_t id = C.spawn_at(satyr, s0, 0.0f, now);
             Mob* m = C.find_live(id);
             m->gait = 1;
             std::memcpy(m->goal, deep, sizeof deep);
@@ -19165,9 +19326,9 @@ int run_progress_test(const char* cmdline) {
               "however long it waits, a held plan does not land");
 
         // C5. A kill, by the player's own swing.
-        const int kind = g_creature_table.find("mimic");
+        const int kind = g_creature_table.find("satyr");
         if (kind < 0 || !g_creatures_ok) {
-            check(false, "creatures.json has a mimic to kill");
+            check(false, "creatures.json has a satyr to kill");
         } else {
             const float at[3] = {g_feet[0], g_feet[1], g_feet[2] + 1.6f};
             const uint32_t id = g_creatures.spawn_at(kind, at, 3.14159f, g_surv.game_seconds());
@@ -19183,7 +19344,7 @@ int run_progress_test(const char* cmdline) {
             const size_t err0 = g_progress.errors();
             const bool hit = swing_at_creature(eye, dir, tool);
             check(hit && !g_creatures.find_live(id), "swing_at_creature killed it");
-            check(ws_text("t.kill") == "mimic/1", "on_creature_killed: the kind and the killer: " + ws_text("t.kill"));
+            check(ws_text("t.kill") == "satyr/1", "on_creature_killed: the kind and the killer: " + ws_text("t.kill"));
             check(ws_text("t.committed") == "true" && !g_renderer.dig_prepared(),
                   "the script's edit.commit_crater released the held plan");
             g_renderer.finish_async_dig(true);
@@ -19245,9 +19406,9 @@ int run_progress_test(const char* cmdline) {
             check(false, "a shrine and items.json's satyr_offering");
         }
         const float at[3] = {g_spawn.x, g_spawn.ground, g_spawn.z};
-        g_progress.creature_killed("mimic", at, 77, 1);
-        g_progress.creature_killed("mimic", at, 78, 0);
-        check(ws_text("killed.mimic") == "2", "every kill is counted by kind: killed.mimic = " + ws_text("killed.mimic"));
+        g_progress.creature_killed("satyr", at, 77, 1);
+        g_progress.creature_killed("satyr", at, 78, 0);
+        check(ws_text("killed.satyr") == "2", "every kill is counted by kind: killed.satyr = " + ws_text("killed.satyr"));
         check(g_progress.errors() == 0, "no script errors " + g_progress.last_error());
     }
 
@@ -20825,9 +20986,9 @@ int run_mob_test() {
     check(g_creatures_ok, "game/data/creatures.json loads");
     if (!g_creatures_ok) { std::fclose(f); return fails; }
     const engine::mobs::CreatureTable& T = g_creature_table;
-    const int mimic = T.find("mimic");
-    check(mimic >= 0 && !T.spawns.empty(), "the mimic and its spawn rule");
-    if (mimic < 0 || T.spawns.empty()) { std::fclose(f); return fails; }
+    const int satyr = T.find("satyr");
+    check(satyr >= 0 && !T.spawns.empty(), "the satyr and its spawn rule");
+    if (satyr < 0 || T.spawns.empty()) { std::fclose(f); return fails; }
     const engine::mobs::SpawnRule& R = T.spawns[0];
 
     // Stand at the spawn and let the world and physics settle round it.
@@ -20861,9 +21022,9 @@ int run_mob_test() {
         now += 60.0;
         C.update(now, home, env);
         for (const Mob& m : C.live()) {
-            // The mimic's rule is the one being checked: the wildlife's own
+            // The satyr's rule is the one being checked: the wildlife's own
             // rules (a goat from the forest's, at 0.5) are not held to it.
-            if (m.kind != mimic) continue;
+            if (m.kind != satyr) continue;
             if (known.count(m.id)) continue;
             known[m.id] = true;
             ++born;
@@ -20877,9 +21038,9 @@ int run_mob_test() {
                          biome_weight_at(m.pos[0], m.pos[2], R.biome), int(std::fmod(now / 3600.0, 24.0)),
                          int(std::fmod(now / 60.0, 60.0)));
         }
-        if (C.live_of_kind(mimic) > R.max_active) ++bad_cap;
+        if (C.live_of_kind(satyr) > R.max_active) ++bad_cap;
         for (const Mob& m : C.live())
-            if (C.in_zone(C.zone_of(m.pos[0], m.pos[2]), mimic) > R.max_per_zone) ++bad_zone;
+            if (C.in_zone(C.zone_of(m.pos[0], m.pos[2]), satyr) > R.max_per_zone) ++bad_zone;
     }
     const engine::mobs::Creatures::Stats& st = C.stats();
     std::snprintf(buf, sizeof buf, "      %zu zones awake; %llu attempts, %llu rolls won, %llu spawned, %llu capped, "
@@ -20887,13 +21048,13 @@ int run_mob_test() {
                   (unsigned long long)st.rolls_won, (unsigned long long)st.spawned, (unsigned long long)st.capped,
                   (unsigned long long)st.no_point);
     std::fputs(buf, f);
-    check(born > 0, "mimics spawned: " + std::to_string(born));
+    check(born > 0, "satyrs spawned: " + std::to_string(born));
     check(bad_dist == 0, "none within " + std::to_string(int(R.min_player_m)) + " m of the player");
     check(bad_biome == 0, "every one where " + R.biome_name + " weighs at least the rule's minimum");
     check(bad_seen == 0, "none where the player could see it");
-    check(bad_cap == 0 && C.live_of_kind(mimic) <= R.max_active,
+    check(bad_cap == 0 && C.live_of_kind(satyr) <= R.max_active,
           "never more than " + std::to_string(R.max_active) + " awake at once (now " +
-              std::to_string(C.live_of_kind(mimic)) + ")");
+              std::to_string(C.live_of_kind(satyr)) + ")");
     check(bad_zone == 0, "never more than " + std::to_string(R.max_per_zone) + " in a zone");
 
     // B. Walk away: every one freezes as it stands, and its zone's clock stops.
@@ -21219,7 +21380,7 @@ int run_skills_test() {
                   close_to(stand, I.stealth.walk_db, 0.5), buf);
         const float heard0 = engine::perception::hear_distance(db0, 20.0f, 34.0f);
         const float heard1 = engine::perception::hear_distance(db1, 20.0f, 34.0f);
-        std::snprintf(buf, sizeof buf, "the mimic hears a crouch walk to %.2f m at sneaking 0, %.2f m at 100", heard0, heard1);
+        std::snprintf(buf, sizeof buf, "the satyr hears a crouch walk to %.2f m at sneaking 0, %.2f m at 100", heard0, heard1);
         check(heard1 < heard0, buf);
     }
 
@@ -21753,7 +21914,7 @@ int run_audio_test() {
         in.body = true;
         in.swung = true;
         st.update(0.0f, in);
-        // A listener whose range does not cap it (the mimic's 20 m would
+        // A listener whose range does not cap it (the satyr's 20 m would
         // hear both at 20 m and say nothing).
         const float d90 = st.heard_at(5000.0f, 34.0f);
         engine::player::StealthTuning s82;
@@ -22503,11 +22664,11 @@ int run_guide_test() {
             if (engine::mobs::Mob* hw = g_creatures.find_live(hermit)) hw->health = h0;
         }
         const int sheep = g_creature_table.find("amalthea"), goat = g_creature_table.find("goat"),
-                  mimic = g_creature_table.find("mimic");
-        check(sheep >= 0 && goat >= 0 && mimic >= 0 && !g_creature_table.fears(sheep, hk) &&
-                  g_creature_table.fears(sheep, mimic) && !g_creature_table.hunts(goat, hk) &&
-                  g_creature_table.hunts(goat, mimic),
-              "the sheep fear `any` and the goat hunts the mimic -- and neither means him");
+                  satyr = g_creature_table.find("satyr");
+        check(sheep >= 0 && goat >= 0 && satyr >= 0 && !g_creature_table.fears(sheep, hk) &&
+                  g_creature_table.fears(sheep, satyr) && !g_creature_table.hunts(goat, hk) &&
+                  g_creature_table.hunts(goat, satyr),
+              "the sheep fear `any` and the goat hunts the satyr -- and neither means him");
 
         // D6. What he told is the character's, through a save; and per world.
         const std::string cp = root + "/told.txt";
@@ -23327,9 +23488,9 @@ int run_smith_test() {
     g_creatures.update(g_surv.game_seconds(), eye0, creature_env(g_camera, 1.7f));
     int guards = 0;
     for (const engine::mobs::Mob& m : g_creatures.live())
-        if (g_creature_table.kinds[size_t(m.kind)].id == "mimic" && std::hypot(m.pos[0] - camp->x, m.pos[2] - camp->z) < 14.0f) ++guards;
+        if (g_creature_table.kinds[size_t(m.kind)].id == "satyr" && std::hypot(m.pos[0] - camp->x, m.pos[2] - camp->z) < 14.0f) ++guards;
     check(g_creatures.find_live(smith) && g_creatures.find_live(warden) && guards == 3,
-          num("inside: the smith, the warden and %.0f mimics", guards));
+          num("inside: the smith, the warden and %.0f satyrs", guards));
     // Who can reach him, by the navmesh: nobody through the bars.
     auto reach = [&](float& miss) {
         std::vector<float> corners;
@@ -24446,8 +24607,8 @@ int run_map_test(HWND hwnd) {
                                            " then for _, d in ipairs(rmlui.contexts['main'].documents) do "
                                            "local e = d:GetElementById('mk' .. m.id) if e then n = n + 1 ";
                 const bool tagged = g_ui.run(others + "e:SetAttribute('probe', '1') end end end end assert(n > 0)");
-                const bool took = type("Mimic jam 1");
-                check(took && newest().label == "Mimic jam 1" && g_map_draw.shown() && g_ui.typing(),
+                const bool took = type("Satyr jam 1");
+                check(took && newest().label == "Satyr jam 1" && g_map_draw.shown() && g_ui.typing(),
                       "typed: \"" + newest().label + "\", and M, J and 1 did nothing else");
                 g_ui.run("for _, d in ipairs(rmlui.contexts['main'].documents) do local e = d:GetElementById('edit-icons') "
                          "if e then e.child_nodes[5]:Click() end end");
@@ -24458,7 +24619,7 @@ int run_map_test(HWND hwnd) {
                 check(g_renderer.capture(v, "build/map_edit.bmp", err), "build/map_edit.bmp " + err);
                 key(VK_RETURN, L'\r');
                 const Mark cave = newest();
-                check(!g_ui.typing() && g_map_draw.shown() && cave.label == "Mimic jam 1" && cave.kind == "cave",
+                check(!g_ui.typing() && g_map_draw.shown() && cave.label == "Satyr jam 1" && cave.kind == "cave",
                       "Enter keeps it and closes the box");
                 float mx, my;
                 mp::world_to_screen(g_map_draw.resolved(), cave.pos[0], cave.pos[2], mx, my);
@@ -24466,7 +24627,7 @@ int run_map_test(HWND hwnd) {
                 type("zz");
                 const std::string during = newest().label;
                 key(VK_ESCAPE, 0);
-                check(count() == n0 + 1 && during == "zz" && newest().label == "Mimic jam 1" && g_map_draw.shown(),
+                check(count() == n0 + 1 && during == "zz" && newest().label == "Satyr jam 1" && g_map_draw.shown(),
                       "right click on it edits it (\"" + during + "\"), and Escape puts the name back with the map still open");
                 press(WM_RBUTTONDOWN, WM_RBUTTONUP, 0.7f * W, 0.6f * H);
                 const size_t with = count();
@@ -24491,7 +24652,7 @@ int run_map_test(HWND hwnd) {
                     none = none || (m.id == bare && m.label.empty() && m.kind == "pin");
                 }
                 check(io && back && none, "40 accented letters, the icon and an unnamed marker come back through a save " + e);
-                g_host.map_edit(cave.id, "Mimic jam 1", "cave");
+                g_host.map_edit(cave.id, "Satyr jam 1", "cave");
                 tick(0.02f);
                 press(WM_RBUTTONDOWN, WM_RBUTTONUP, mx, my);
                 g_ui.run("map.edit_delete()");
@@ -25140,8 +25301,8 @@ int run_survival_test(HWND hwnd) {
 
     // --- A2. stealth and perception (ADR-007) ---------------------------------
     // The default tuning (stealth.h), not items.json's, so retuning the data
-    // moves nothing here; and the mimic's numbers from the ADR.
-    std::fprintf(f, "\nA2. the player as heard and seen, against the mimic (range 20 m, 34 dB; 50 m, 45 deg)\n");
+    // moves nothing here; and the satyr's numbers from the ADR.
+    std::fprintf(f, "\nA2. the player as heard and seen, against the satyr (range 20 m, 34 dB; 50 m, 45 deg)\n");
     {
         namespace pc = engine::perception;
         using engine::player::Stealth;
@@ -27053,7 +27214,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool mob_mode = hl.find("--mob-test") != std::string::npos;
     const bool nav_mode = hl.find("--nav-report") != std::string::npos;
     const bool move_mode = hl.find("--move-test") != std::string::npos;
-    const bool mimic_mode = hl.find("--mimic-test") != std::string::npos;
+    const bool satyr_mode = hl.find("--satyr-test") != std::string::npos;
     const bool combat_mode = hl.find("--combat-test") != std::string::npos;
     const bool wildlife_mode = hl.find("--wildlife-test") != std::string::npos;
     // --throw-test (docs/adr-027): throwing what is in the hand.
@@ -27088,7 +27249,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_mode = hl.find("--session-test") != std::string::npos;
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || mimic_mode ||
+                          pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || satyr_mode ||
                           combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
@@ -27224,6 +27385,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fclose(sf);
         }
         g_anim.bind(&g_renderer.character().model(), clips ? &g_anim_lib : nullptr);
+        const engine::CharacterModel* man = g_renderer.character().man();
+        if (clips && man && man != &g_renderer.character().model() &&
+            !g_man_lib.load("assets/models/packed/ual.anim", *man, aerr))
+            g_man_lib.clips.clear();
         // DRAWN TO FIT THE BODY IT WALKS IN: the model's own top is its hair,
         // 1.84 m on the male pack, and the capsule is 1.70 -- unscaled, a
         // head that physics lets under an eave goes through it on screen.
@@ -28446,6 +28611,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (spd > 0.0f) g_anim_speed_override[id] = spd;
                 if (engine::mobs::Mob* m = g_creatures.find_live(id)) {
                     m->anim = int(pose) <= 2 ? int(pose) : 0;
+                    // 3 to 4 is how far through the blow's move it stands, 3.5 landing.
+                    if (int(pose) == 3) g_mob_move_u[id] = (pose - 3.0f) * 2.0f - 1.0f;
                     if (int(pose) >= 3) still_actions.push_back(std::make_pair(id, int(pose)));
                     if (share < 1.0f) {
                         m->health = engine::mobs::mob_max_health(g_creature_table, *m) * share;
@@ -28469,6 +28636,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         for (const auto& sa : still_actions) {
                             const auto q = g_mob_quad.find(sa.first);
                             const auto h = g_mob_anim.find(sa.first);
+                            const engine::mobs::Mob* sm = g_creatures.find_live(sa.first);
+                            if (sm && !g_creature_table.kinds[size_t(sm->kind)].attack.move.empty()) continue;
                             if (h != g_mob_anim.end() && sa.second == 3) h->second.trigger_action(nullptr, 0.78f);
                             if (q != g_mob_quad.end()) {
                                 if (sa.second == 3) q->second.trigger_action(0.6f);
@@ -31951,7 +32120,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || mimic_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode ||
+        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || smoke_mode ||
         progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
@@ -34341,8 +34510,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         return r;
     }
 
-    if (mimic_mode) {
-        const int r = run_mimic_test();
+    if (satyr_mode) {
+        const int r = run_satyr_test();
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
@@ -44210,7 +44379,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // out of a bench's reach; D the four sail levels before the wind, a
         // beam and a head wind, the paddle in a calm and the tiller; E the
         // waves; C boarded through E (update_prompt, pick_up); F ramming the
-        // shore; G a mimic's blow; J a save and a load aboard; K a real
+        // shore; G a satyr's blow; J a save and a load aboard; K a real
         // strait near the spawn crossed by an autopilot on the tiller and the
         // ladder alone; I the hammer's refund; H sinking.
         std::remove("build/raft_test.txt");
@@ -44948,26 +45117,26 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_rafts.board(keep);
         }
 
-        // --- G. a mimic's blow --------------------------------------------------
-        std::fprintf(f, "\nG. a mimic in the water strikes at the passenger: the hull takes it\n");
+        // --- G. a satyr's blow --------------------------------------------------
+        std::fprintf(f, "\nG. a satyr in the water strikes at the passenger: the hull takes it\n");
         {
-            const int mimic = g_creatures_ok ? g_creature_table.find("mimic") : -1;
+            const int satyr = g_creatures_ok ? g_creature_table.find("satyr") : -1;
             const engine::build::Raft* r = g_rafts.find(raft_id);
-            check(mimic >= 0 && r && raft_aboard(), "a mimic kind, and the passenger aboard");
-            if (mimic >= 0 && r) {
+            check(satyr >= 0 && r && raft_aboard(), "a satyr kind, and the passenger aboard");
+            if (satyr >= 0 && r) {
                 for (int i = 0; i < 10; ++i) frame(false);
                 r = g_rafts.find(raft_id);
                 const float rx = std::cos(r->yaw), rz = -std::sin(r->yaw);
                 const float mp[3] = {r->pos[0] + rx * 1.6f, r->water_y - engine::PhysicsWorld::kFloatDepth, r->pos[2] + rz * 1.6f};
                 const float face = std::atan2(g_feet[0] - mp[0], g_feet[2] - mp[2]);
-                const uint32_t mob_id = g_creatures.spawn_at(mimic, mp, face, g_surv.game_seconds());
+                const uint32_t mob_id = g_creatures.spawn_at(satyr, mp, face, g_surv.game_seconds());
                 engine::mobs::Mob* m = g_creatures.find_live(mob_id);
                 const float h0 = r->health, hp0 = g_surv.health();
                 const uint64_t st0 = g_raft_struck;
                 const bool began = m && g_combat.begin(*m, 0);
                 for (int i = 0; i < 120; ++i) combat_frame(dt);
                 r = g_rafts.find(raft_id);
-                const float dmg = g_creature_table.kinds[size_t(mimic)].attack.damage;
+                const float dmg = g_creature_table.kinds[size_t(satyr)].attack.damage;
                 std::snprintf(buf, sizeof buf, "a swing begun %s; the hull %.0f -> %.0f (its blow is %.0f), the passenger %.0f -> %.0f",
                               began ? "yes" : "no", double(h0), r ? double(r->health) : 0.0, double(dmg), double(hp0), double(g_surv.health()));
                 check(began && r && g_raft_struck == st0 + 1 && std::fabs((h0 - r->health) - dmg) < 0.01f && g_surv.health() == hp0, buf);

@@ -1670,7 +1670,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   and two pictures that no longer hold still between captures. Not looked into.
 - **Nothing SHOWS a creature committing**: its windup looks the same before and after,
   so the moment to step is learnt by its timing alone.
-- **`--mimic-test`'s hillside check fails** (65 of 71 placements seen), the same before
+- **`--satyr-test`'s hillside check fails** (65 of 71 placements seen), the same before
   creatures committed. Not looked into.
 - **Looking 40 degrees up or down, a thrown thing starts 0.2 to 0.4 m from the
   drawn hand** (0.1 m level): the throw starts from the head's line, the arm turns
@@ -1748,7 +1748,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 - **Every phase of ADR-007 is built**, and the chase has been played in the
   window (four mimics at once); the blows have not. Each part is tested
-  headless (`--mob-test`, `--nav-report`, `--move-test`, `--mimic-test`,
+  headless (`--mob-test`, `--nav-report`, `--move-test`, `--satyr-test`,
   `--combat-test`). [Creatures and stealth]
 - **Combat is one blow each way and nothing round it.** Built: a creature's
   windup, reach and arc, its recovery, the player's axe, death both ways,
@@ -3834,7 +3834,7 @@ difference; not run down.
 - **It walks in the player's capsule** (physics and the navmesh have one body),
   so its arms and head pass through trunks and branches, and it follows a
   player through a doorway its drawn body could not fit.
-- **`--mimic-test` 5 is red at seed 0's v52 start**: one slope placement lies
+- **`--satyr-test` 5 is red at seed 0's v52 start**: one slope placement lies
   past the mimic's sight range. Green on seed 1; it is the ground there.
 
 ## Tests red on seed 0's v52 start, and it is not the loading (2026-12-23)
@@ -3850,7 +3850,7 @@ same checks fail, most with the same numbers:
   blows, 0 blows, and 3 (one tree down, two logs broken, but nothing struck
   that HELD, which it also asserts). The picker looks at trunks and not at
   the ground, and what else stands beside the fall is left to luck.
-- `--build-test` (four) and `--mimic-test` 5 are logged above.
+- `--build-test` (four) and `--satyr-test` 5 are logged above.
 
 The loading screen covers entering a game. F9 in a running session loads the
 world under the player with no screen.
@@ -3915,3 +3915,19 @@ world under the player with no screen.
 - **Blotches where thin hair lies on the temple, at 4K from 0.75 m**: probably the
   sun's shadow map, one texel to many pixels there. Not the layers' depth: a bit
   more of it changed nothing. The play camera stops at 1.2 m.
+
+## The satyr (2026-12-24)
+
+- **Not played.** Its numbers are the mimic's own (40 health, 8 a blow, 0.6 s of
+  windup); only its body, its club and its swing are new.
+- **The club goes with the body**: a dead satyr's hand is empty and nothing drops
+  (its row has no `drops`). A horn, a hoof and the club are the obvious ones.
+- **The Satyr Lord carries the same club** at his own scale, and his script is his own.
+- **No foot IK**, as for the player: across a slope one hoof stands off the ground.
+- **No strands on the eighth body and up**: a satyr takes two, so four fill the
+  system and a fifth (or the player among four) shows the plain coat.
+- **Cost**: the strands' posed-body field is made twice a satyr, once for the head
+  and once for the pelt (1.4 ms for three at 4K). One field over both would halve it.
+- **A burst's chunk can still fall through the ground** (`--wildlife-test` W13, 0 or 1
+  of 49; it was 1 to 4 before chunks were started clear of it). It sinks "in water"
+  below sea level and never settles, out of sight, until its 20 s are up.

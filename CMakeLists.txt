@@ -317,6 +317,7 @@ if(BIOMES2_ENGINE)
     engine/player/icons.cpp
     engine/character/character_model.cpp
     engine/character/quadruped.cpp
+    engine/character/satyr.cpp
     engine/character/held_item.cpp
     engine/character/moves.cpp
     engine/character/bird.cpp

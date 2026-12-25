@@ -6,7 +6,7 @@
 // sound is a row and no code. A row carries what is PLAYED (files, volume,
 // pitch, distances, bus) and, where creatures can hear it, what is HEARD:
 // `db`, the source level at 1 m that the stealth model raises its spike to.
-// ONE TABLE for both is the point -- what the player hears and what a mimic
+// ONE TABLE for both is the point -- what the player hears and what a satyr
 // hears cannot drift apart.
 //
 // No device, no miniaudio: a headless test loads it and reads it.

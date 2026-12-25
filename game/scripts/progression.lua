@@ -64,7 +64,7 @@ end
 --   smith.id           his creature, wherever he stands
 --   smith.warden       the warden's; smith.warden_dead once he is
 --   smith.free         out of the cage;  smith.home  beside a furnace
-local SMITH_GUARDS = {guard1 = "mimic", guard2 = "mimic", guard3 = "mimic"}
+local SMITH_GUARDS = {guard1 = "satyr", guard2 = "satyr", guard3 = "satyr"}
 
 -- A creature or site id out of world state, an integer again.
 local function id_of(key) return math.tointeger(world_state.get(key) or nil) end

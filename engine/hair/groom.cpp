@@ -177,10 +177,16 @@ V3 bind_pos(const CharacterJoint& J) {
     return (c0 * t.x + c1 * t.y + c2 * t.z) * (-1.0f / (std::fabs(det) > 1e-12f ? det : 1.0f));
 }
 
+// The procedural classes (character.hlsl): 13 stands in for strands far off, and
+// nothing grows on horn, hoof, leather, wood or an ear.
 bool hair_material(const CharacterModel& m, uint32_t mat) {
-    if ((mat & 0x80000000u) != 0u) return false;
+    if ((mat & 0x80000000u) != 0u) return ((mat >> 24) & 0x7Fu) == 13u;
     const uint32_t k = mat & 0xFFFFu;
     return k < m.materials.size() && m.materials[k].name.find("Hair") != std::string::npos;
+}
+bool bare(uint32_t mat) {
+    const uint32_t c = (mat >> 24) & 0x7Fu;
+    return (mat & 0x80000000u) != 0u && c != 0u && c != 1u;
 }
 bool eye_material(const CharacterModel& m, uint32_t mat) {
     if ((mat & 0x80000000u) != 0u) return ((mat >> 24) & 0x7Fu) == 4u;
@@ -226,9 +232,9 @@ float inside(const PartDef& P, const std::set<int>& joints, const CharacterVerte
     if (!joints.empty() && tri && !joints.count(main_joint(*tri[0])) && !joints.count(main_joint(*tri[1])) &&
         !joints.count(main_joint(*tri[2])))
         return -1.0f;
-    if (P.band_up >= 0.0f ? n.y < P.band_up : n.y > P.band_up) return -1.0f;
+    if (!P.band_all && (P.band_up >= 0.0f ? n.y < P.band_up : n.y > P.band_up)) return -1.0f;
     if (p.z < P.band_z0 || p.z > P.band_z1) return -1.0f;
-    return P.band_x - std::fabs(p.x);
+    return (std::min)(P.band_x - std::fabs(p.x), (std::min)(p.y - c.y - P.band_y0, P.band_y1 - (p.y - c.y)));
 }
 
 // ---- the table ------------------------------------------------------------------
@@ -281,7 +287,10 @@ PartDef read_part(const jsonlite::Value& v) {
     if (v.has("joints")) for (const jsonlite::Value& e : v.array("joints")) p.joints.push_back(e.str);
     if (v.has("band")) {
         const jsonlite::Value& b = v.at("band");
-        only(b, "band", {"x", "up", "z0", "z1"});
+        only(b, "band", {"x", "up", "z0", "z1", "y0", "y1", "all"});
+        num(b, "y0", p.band_y0, -10.0f, 10.0f);
+        num(b, "y1", p.band_y1, -10.0f, 10.0f);
+        if (b.has("all")) p.band_all = b.boolean("all");
         num(b, "x", p.band_x, 0.001f, 1.0f);
         num(b, "up", p.band_up, -1.0f, 1.0f);
         num(b, "z0", p.band_z0, -10.0f, 10.0f);
@@ -353,7 +362,8 @@ bool HairTable::load(const char* path, std::string& error) {
         for (const jsonlite::Value& v : root.array("grooms")) {
             GroomDef g;
             g.id = v.string("id");
-            only(v, g.id.c_str(), {"id", "joint", "centre", "extent", "points", "guides", "parts", "look", "physics"});
+            only(v, g.id.c_str(), {"id", "joint", "centre", "extent", "points", "guides", "parts", "look", "physics", "pelt"});
+            if (v.has("pelt")) g.pelt = v.boolean("pelt");
             if (t.find(g.id) >= 0) throw std::runtime_error("two grooms called " + g.id);
             if (v.has("joint")) g.joint = v.string("joint");
             vec3(v, "centre", g.centre);
@@ -435,12 +445,12 @@ float Sdf::at(const float p[3], float grad[3]) const {
 }
 
 bool add_surface(const CharacterModel& body, const CharacterModel& worn, const std::string& head, BodySurface& out,
-                 std::string& error) {
+                 std::string& error, bool nothing_rigid) {
     const int hj = find_joint(body, head);
     if (hj < 0) { error = "no joint " + head; return false; }
     std::vector<uint8_t> under(body.joints.size(), 0);
     for (size_t j = 0; j < body.joints.size(); ++j)
-        under[j] = int(j) == hj || (body.joints[j].parent >= 0 && under[size_t(body.joints[j].parent)]);
+        under[j] = !nothing_rigid && (int(j) == hj || (body.joints[j].parent >= 0 && under[size_t(body.joints[j].parent)]));
     std::vector<int> to(worn.joints.size(), -1);
     for (size_t j = 0; j < worn.joints.size(); ++j) to[j] = &worn == &body ? int(j) : find_joint(body, worn.joints[j].name);
     // A point every 8 mm: half a cell of the field on a head's box.
@@ -684,9 +694,17 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
     }
     if (skin.empty()) { error = def.id + ": no skin near " + def.joint; return false; }
     Sdf body;   // everything, as it stands in the bind pose: what the strands are grown round
-    const float cell = def.extent / 45.0f;
-    bake_sdf(m.vertices, m.indices, skin, cc, def.extent, cell, body);
-    bake_sdf(m.vertices, m.indices, rigid.empty() ? skin : rigid, cc, def.extent, cell, out.sdf);
+    const float cell = def.extent / 45.0f;       // a pelt lies on limbs: grown round them at half that
+    bake_sdf(m.vertices, m.indices, skin, cc, def.extent, def.pelt ? 0.5f * cell : cell, body);
+    if (def.pelt) {
+        // Nowhere near anything: a small box of open air.
+        out.sdf.nx = out.sdf.ny = out.sdf.nz = 2;
+        out.sdf.cell = 0.01f;
+        for (int k = 0; k < 3; ++k) out.sdf.lo[k] = cc[k];
+        out.sdf.d.assign(8, 1.0f);
+    } else {
+        bake_sdf(m.vertices, m.indices, rigid.empty() ? skin : rigid, cc, def.extent, cell, out.sdf);
+    }
 
     // ---- roots ------------------------------------------------------------------
     struct Root { V3 p, n; uint8_t j[4], w[4]; float phi, y, edge; int part; };
@@ -708,6 +726,7 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
         for (uint32_t t : skin) {
             const CharacterVertex* v[3] = {&m.vertices[m.indices[t * 3]], &m.vertices[m.indices[t * 3 + 1]],
                                            &m.vertices[m.indices[t * 3 + 2]]};
+            if (bare(v[0]->material)) continue;
             bool any = false;
             for (int k = 0; k < 3; ++k)
                 any = any || inside(P, js, v, v3(v[k]->pos), v3(v[k]->nrm), C) > -0.03f;
@@ -989,12 +1008,27 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
     auto joint_of = [&](int j) {
         auto it = pal.find(j);
         if (it != pal.end()) return it->second;
-        if (out.palette.size() >= 16) return 0;
+        // No room: it moves with the nearest thing above it that has one.
+        if (out.palette.size() >= 16) {
+            for (int a = m.joints[size_t(j)].parent; a >= 0; a = m.joints[size_t(a)].parent) {
+                const auto up = pal.find(a);
+                if (up != pal.end()) return pal[j] = up->second;
+            }
+            return 0;
+        }
         const int k = int(out.palette.size());
         out.palette.push_back(j);
         pal[j] = k;
         return k;
     };
+    // The joints that carry the most of it first: a pelt reaches past sixteen.
+    {
+        std::vector<std::pair<double, int> > load(m.joints.size());
+        for (size_t j = 0; j < load.size(); ++j) load[j] = std::make_pair(0.0, int(j));
+        for (const Root& R : roots) for (int k = 0; k < 4; ++k) load[R.j[k]].first += R.w[k];
+        std::sort(load.rbegin(), load.rend());
+        for (const auto& l : load) if (l.first > 0.0) joint_of(l.second);
+    }
     auto pack_skin = [&](const Root& R, uint32_t o[2]) {
         o[0] = o[1] = 0;
         for (int k = 0; k < 4; ++k) {
@@ -1054,7 +1088,17 @@ bool build_groom(const GroomDef& def, const CharacterModel& m, GroomMesh& out, s
                 if (roots[size_t(guide[size_t(g)])].part != roots[size_t(s)].part) continue;
                 V3 kg[3];
                 key(guide[size_t(g)], kg);
-                const float d = far2(ks, kg);
+                float d = far2(ks, kg);
+                // Across a pelt the nearest guide may be on the other leg, or past
+                // a joint: one skinned as this strand is, first.
+                if (def.pelt) {
+                    const Root &a = roots[size_t(s)], &b = roots[size_t(guide[size_t(g)])];
+                    float same = 0.0f;
+                    for (int x = 0; x < 4; ++x)
+                        for (int y = 0; y < 4; ++y)
+                            if (a.j[x] == b.j[y] && a.w[x] && b.w[y]) same += float((std::min)(a.w[x], b.w[y])) / 255.0f;
+                    d += 0.02f * (1.0f - same) * (1.0f - same);
+                }
                 if (d >= bd[2]) continue;
                 int at = 2;
                 while (at > 0 && d < bd[at - 1]) { bd[at] = bd[at - 1]; bi[at] = bi[at - 1]; --at; }

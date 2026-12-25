@@ -86,7 +86,27 @@ bool CharacterRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID
         }
     }
 
-    const UINT nm = UINT(model_.materials.size()), size = model_.tex_size, mips = model_.tex_mips;
+    // The male pack's own materials after the player's, when they are not one.
+    const size_t player_mats = model_.materials.size();
+    man_ = CharacterModel();
+    {
+        const size_t cut = pack.find_last_of("/\\") + 1;
+        man_is_player_ = pack.substr(cut) == "male.chr";
+        std::string e2;
+        if (!man_is_player_ && man_.load(pack.substr(0, cut) + "male.chr", e2) && man_.tex_size == model_.tex_size &&
+            man_.joints.size() <= kHeldBone) {
+            for (CharacterVertex& v : man_.vertices) v.material += uint32_t(player_mats);
+            man_.materials.insert(man_.materials.begin(), model_.materials.begin(), model_.materials.end());
+            for (size_t k = 0; k < man_.tex_a.size(); ++k) {
+                model_.tex_a.push_back(std::move(man_.tex_a[k]));
+                model_.tex_b.push_back(std::move(man_.tex_b[k]));
+            }
+            man_.release_textures();
+        } else {
+            man_ = CharacterModel();
+        }
+    }
+    const UINT nm = UINT(model_.tex_a.size()), size = model_.tex_size, mips = model_.tex_mips;
     const UINT64 vbytes = model_.vertices.size() * sizeof(CharacterVertex), ibytes = model_.indices.size() * 4;
     vb_ = buffer(device, vbytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
     ib_ = buffer(device, ibytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -346,7 +366,8 @@ int CharacterRenderer::add_model(const CharacterModel& m, std::string& error) {
     me.ibv.BufferLocation = me.ib->GetGPUVirtualAddress();
     me.ibv.SizeInBytes = UINT(ibytes);
     me.ibv.Format = DXGI_FORMAT_R32_UINT;
-    me.indices = me.bald = UINT(m.indices.size());
+    me.indices = UINT(m.indices.size());
+    me.bald = m.bald ? m.bald : me.indices;
     me.joints = m.joints.size();
     me.height = m.height;
     for (const CharacterVertex& v : m.vertices)
@@ -439,6 +460,9 @@ void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std
         off += per;
     }
     creature_n_ = k;
+    creature_grooms_.clear();
+    creature_pelts_.clear();
+    creature_held_.clear();
     creature_bones_.assign(bones.begin(), bones.begin() + std::ptrdiff_t(off));
     creature_tints_.assign(tints.begin(), tints.begin() + std::ptrdiff_t(k * 3));
     creature_fades_.assign(k, 0.0f);
@@ -447,6 +471,17 @@ void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std
         for (size_t i = 0; i < k && i < ids->size(); ++i) creature_ids_[i] = (*ids)[i];
     if (fades)
         for (size_t i = 0; i < k && i < fades->size(); ++i) creature_fades_[i] = (*fades)[i];
+}
+
+void CharacterRenderer::set_creature_held(const std::vector<int>& models, const std::vector<float>& sockets) {
+    creature_held_ = models;
+    creature_sockets_ = sockets;
+    creature_sockets_.resize(creature_held_.size() * 12, 0.0f);
+    for (size_t i = 0; i < creature_held_.size(); ++i) {
+        const int h = creature_held_[i];
+        if (i >= creature_n_ || h <= 0 || size_t(h) >= meshes_.size() || meshes_[size_t(creature_models_[i])].joints > kHeldBone)
+            creature_held_[i] = -1;
+    }
 }
 
 bool CharacterRenderer::creature_near(const float p[3], float r) const {
@@ -476,6 +511,10 @@ void CharacterRenderer::hair_bodies(std::vector<HairSystem::Body>& out) const {
     for (size_t i = 0; i < creature_n_ && i < creature_grooms_.size(); ++i)
         if (creature_grooms_[i] >= 0 && i < creature_ids_.size() && creature_ids_[i] != 0)
             add(UINT(i + 1), hair_id(creature_ids_[i]), creature_grooms_[i], &creature_bones_[creature_off_[i]],
+                meshes_[size_t(creature_models_[i])].joints);
+    for (size_t i = 0; i < creature_n_ && i < creature_pelts_.size(); ++i)
+        if (creature_pelts_[i] >= 0 && i < creature_ids_.size() && creature_ids_[i] != 0)
+            add(UINT(i + 1), hair_id(creature_ids_[i]) + 1u, creature_pelts_[i], &creature_bones_[creature_off_[i]],
                 meshes_[size_t(creature_models_[i])].joints);
 }
 
@@ -551,7 +590,8 @@ void CharacterRenderer::prepare(UINT frame) {
         prev_pose_.clear();
         prev_held_ok_ = false;
     }
-    std::unordered_map<uint64_t, std::vector<float>> seen;
+    std::unordered_map<uint64_t, std::vector<float>> seen, sockets;
+    held_model_of_[frame][0] = 0;
     for (size_t i = 0; i < creature_n_; ++i) {
         const size_t per = meshes_[size_t(creature_models_[i])].joints * 12;
         const float* cur = &creature_bones_[creature_off_[i]];
@@ -565,8 +605,25 @@ void CharacterRenderer::prepare(UINT frame) {
         write(UINT(i + 1), cur, per, &creature_tints_[i * 3],
               i < creature_fades_.size() ? creature_fades_[i] : 0.0f, prev);
         body_model_[frame][i + 1] = creature_models_[i];
+        const int h = i < creature_held_.size() ? creature_held_[i] : -1;
+        held_model_of_[frame][i + 1] = h > 0 ? h : 0;
+        if (h > 0) {
+            float* dst = bones_cpu_[frame] + (i + 1) * block;
+            const float* now = &creature_sockets_[i * 12];
+            const float* last = now;
+            const auto it = prev_sockets_.find(id);
+            if (id != 0 && it != prev_sockets_.end()) {
+                const float* q = it->second.data();
+                const float dx = q[3] - now[3], dy = q[7] - now[7], dz = q[11] - now[11];
+                if (dx * dx + dy * dy + dz * dz < 16.0f) last = q;
+            }
+            std::memcpy(dst + size_t(kHeldBone) * 12, now, 48);
+            std::memcpy(dst + size_t(kMaxJoints + kHeldBone) * 12, last, 48);
+            if (id != 0) sockets[id].assign(now, now + 12);
+        }
     }
     prev_creature_.swap(seen);
+    prev_sockets_.swap(sockets);
     body_model_[frame][0] = 0;
     bodies_[frame] = UINT(creature_n_ + 1);
 }
@@ -624,8 +681,8 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
         }
         cmd->SetGraphicsRootShaderResourceView(1, base + stride * b);
         cmd->DrawIndexedInstanced(strand_rgb_[b] ? me.bald : me.indices, 1, 0, 0, 0);
-        // What the player holds, with the same block bound (ADR-025).
-        const int hm = b == 0 ? held_draw_[frame] : -1;
+        // What the hand holds, with the same block bound (ADR-025).
+        const int hm = b == 0 ? held_draw_[frame] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
         if (hm >= 0 && size_t(hm) < meshes_.size()) {
             const Mesh& hmesh = meshes_[size_t(hm)];
             cmd->IASetVertexBuffers(0, 1, &hmesh.vbv);
