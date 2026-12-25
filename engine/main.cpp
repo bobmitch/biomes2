@@ -9951,6 +9951,10 @@ void register_tunables() {
     // Time.
     range("time", "Time", "Time of day", 0.0f, 24.0f, 0.05f, "h",
           [&] { return R.time_of_day(); }, [&](float v) { R.set_time_of_day(v); });
+    range("golden_stretch", "Time", "Golden hours: length", 1.0f, 8.0f, 0.25f, "x",
+          [&] { return R.golden_stretch(); }, [&](float v) { R.set_golden_stretch(v); });
+    range("golden_hues", "Time", "Golden hours: colour", 0.0f, 2.0f, 0.05f, "x",
+          [&] { return R.golden_hues(); }, [&](float v) { R.set_golden_hues(v); });
     toggle("time_lapse", "Time", "Run the clock (1 h / 10 s)", [] { return g_time_lapse; },
            [](bool b) { g_time_lapse = b; });
 
@@ -27914,7 +27918,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // four pixels a frame and TAA throws most of it away, which is
             // a still lying about the picture rather than showing it.
             if (dropped > 0 && c2.find("--burn") == std::string::npos) {
-                g_renderer.set_post_dt_override(1.0f / 60.0f);
+                g_renderer.set_post_dt_override(1.0f / 30.0f);
                 g_renderer.set_capture_tick([] { drops_cue_frame(1.0f / 60.0f); }, 180);
             }
         }
@@ -27950,7 +27954,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (!puffs.empty()) {
                 puff_tick = 0;
                 g_renderer.set_particle_readback(true);
-                g_renderer.set_post_dt_override(1.0f / 60.0f);
+                g_renderer.set_post_dt_override(1.0f / 30.0f);
                 g_renderer.set_capture_tick([] {
                     if (puff_tick++ != 0) return;
                     const float up[3] = {0.0f, 1.0f, 0.0f};
@@ -28017,6 +28021,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t lfb = c2.find("--leaf-bounce ");
             if (lfb != std::string::npos) g_renderer.set_leaf_bounce(float(std::atof(c2.c_str() + lfb + 14)));
             const size_t sta = c2.find("--stars ");
+            const size_t gst = c2.find("--golden-stretch ");
+            if (gst != std::string::npos) g_renderer.set_golden_stretch(float(std::atof(c2.c_str() + gst + 17)));
+            const size_t ghu = c2.find("--golden-hues ");
+            if (ghu != std::string::npos) g_renderer.set_golden_hues(float(std::atof(c2.c_str() + ghu + 14)));
             if (sta != std::string::npos) g_renderer.set_stars(float(std::atof(c2.c_str() + sta + 8)));
             // The RENDER SCALE (ADR-024 phase 2): the scene drawn at this
             // share of the window's size and upscaled. 1 is the window's.
@@ -30892,7 +30900,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const double h0 = double(g_renderer.time_of_day());
                 FILE* ff = std::fopen((shot_path + ".flicker.txt").c_str(), "w");
                 g_renderer.set_capture_raw(true);
-                g_renderer.set_post_dt_override(1.0f / 60.0f);
+                g_renderer.set_post_dt_override(1.0f / 30.0f);
                 const int n = int(secs * 60.0f), warm = 60;
                 for (int i = -warm; i < n && ok; ++i) {
                     const double ts = double(i) / 60.0;
@@ -46674,7 +46682,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // per pose to build/pose_sheet.txt.
         g_walk = true;
         g_cam_dist = g_cam_dist_now = 4.5f;
-        const float sx = g_spawn.x, sz = g_spawn.z;
+        float sx = g_spawn.x, sz = g_spawn.z;
+        // --pose-at x z: somewhere other than the spawn (a hilltop, for a low sun or moon).
+        {
+            const std::string pat = cmdline ? cmdline : "";
+            const size_t at = pat.find("--pose-at ");
+            if (at != std::string::npos) std::sscanf(pat.c_str() + at + 10, "%f %f", &sx, &sz);
+        }
         g_physics.place_character(sx, Spawn::above(sx, sz), sz);
         g_physics.character_position(g_feet);
         for (int i = 0; i < 240; ++i) {
@@ -46715,6 +46729,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             {"crouch_front", 1.4f, false, false, false, -1.0f, 0.0f, front, -0.05f, 3.2f, 0.8f, true},
             // Close on the right hand (ADR-025: what it holds), from the
             // character's right: idle, crouched, and the swing.
+            // From low down, looking UP at it: only then does its front mirror
+            // the horizon rather than the ground (lighting.hlsli sky_radiance).
+            {"low_front", 0.0f, false, false, false, -1.0f, 0.0f, front, 0.2f, 4.0f, 1.1f},
+            {"low_side", 0.0f, false, false, false, -1.0f, 0.0f, side, 0.2f, 4.0f, 1.1f},
+            // Towards the sun and away from it, wherever the hour has it.
+            {"to_sun", 0.0f, false, false, false, -1.0f, 0.0f, 100.0f, 0.0f, 4.5f, 2.6f},
+            {"from_sun", 0.0f, false, false, false, -1.0f, 0.0f, 200.0f, -0.05f, 3.2f, 1.0f},
             {"hand_idle", 0.0f, false, false, false, -1.0f, 0.0f, -side, -0.15f, 0.9f, 0.95f},
             {"hand_crouch", 0.0f, false, false, false, -1.0f, 0.0f, -side, -0.25f, 1.0f, 0.65f, true},
             {"hand_chop", 0.0f, false, false, false, 0.55f, 0.0f, -side + 0.6f, -0.1f, 1.4f, 1.0f},
@@ -46749,7 +46770,50 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!gr.ok || g_held_force_item < 0) ++held_fails;
             if (g_held_force_item < 0) std::fprintf(rf, "held: FAIL -- no item '%s'\n", held_id.c_str());
         }
+        // --pose-only a,b,c: those poses alone. --pose-hours h,h,...: each at
+        // each of those hours, build/pose_<name>_<hour>.bmp -- one process for
+        // a whole evening.
+        auto list_after = [&](const char* flag) {
+            std::vector<std::string> out;
+            const size_t at = pcl.find(flag);
+            if (at == std::string::npos) return out;
+            char tok[256] = {};
+            if (std::sscanf(pcl.c_str() + at + std::strlen(flag), " %255s", tok) != 1) return out;
+            std::string cur;
+            for (const char* q = tok;; ++q) {
+                if (*q == ',' || !*q) { if (!cur.empty()) out.push_back(cur); cur.clear(); if (!*q) break; }
+                else cur += *q;
+            }
+            return out;
+        };
+        const std::vector<std::string> only = list_after("--pose-only");
+        std::vector<std::string> at_hours = list_after("--pose-hours");
+        if (at_hours.empty()) at_hours.push_back("");
+        // --pose-run: from each hour to the next the clock RUNS there as in play
+        // (75 s an hour, 30 frames a second), every frame drawn, so what a
+        // still shows is what the light's histories really hold by then. The
+        // first hour is run up to from ten game minutes before it. Without it
+        // the clock jumps, and a still taken first after a jump keeps some of
+        // the old hour's bounce.
+        const bool pose_run = pcl.find("--pose-run") != std::string::npos;
+        std::string at_run;
+        for (const std::string& at_hour : at_hours)
         for (const Pose& p : poses) {
+            if (pose_run && !at_hour.empty() && at_hour != at_run) {
+                const float to = float(std::atof(at_hour.c_str()));
+                float h = at_run.empty() || float(std::atof(at_run.c_str())) > to ? to - 1.0f / 6.0f : g_renderer.time_of_day();
+                at_run = at_hour;
+                g_renderer.set_post_dt_override(1.0f / 30.0f);
+                for (int i = 0; h < to; ++i, h += 1.0f / 2250.0f) {
+                    g_renderer.set_time_of_day(h);
+                    engine::ViewConstants v = {};
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    g_renderer.render(v);
+                }
+                g_renderer.set_post_dt_override(-1.0f);
+            }
+            if (!only.empty() && std::find(only.begin(), only.end(), p.name) == only.end()) continue;
+            if (!at_hour.empty()) g_renderer.set_time_of_day(float(std::atof(at_hour.c_str())));
             engine::LocomotionInput in;
             in.dt = 0.05f;
             in.speed = p.speed;
@@ -46772,6 +46836,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             publish_character();
             engine::Camera c = g_camera;
             c.yaw = p.cam_yaw;
+            if (p.cam_yaw >= 100.0f) {
+                float sun[3], moon[3];
+                engine::Sky::light_dirs(g_renderer.time_of_day(), sun, moon);
+                c.yaw = std::atan2(sun[0], sun[2]) + (p.cam_yaw >= 200.0f ? 3.1415927f : 0.0f);
+            }
             c.pitch = p.cam_pitch;
             float f[3], r[3], u[3];
             c.basis(f, r, u);
@@ -46781,7 +46850,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             engine::ViewConstants v = {};
             fill_view(c, g_res_w, g_res_h, 0.0f, v);
             std::string err;
-            const std::string path = std::string("build/pose_") + p.name + ".bmp";
+            const std::string path = std::string("build/pose_") + p.name + (at_hour.empty() ? "" : "_" + at_hour) + ".bmp";
             g_renderer.capture(v, path.c_str(), err);
             if (rf) std::fprintf(rf, "%-13s speed %.1f %s phase %.2f: run %.2f air %.2f drop %.3f m%s%s\n", p.name,
                                  p.speed, p.swim ? "swim  " : (p.air ? "air   " : "ground"), g_anim.phase(), g_anim.run_blend(),

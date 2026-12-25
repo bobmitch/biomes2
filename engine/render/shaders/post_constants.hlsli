@@ -59,7 +59,8 @@ cbuffer PostConstants : register(b0) {
     uint   out_w;     uint out_h;
     float2 out_inv;
     float  ao_strength;   // a power on the AO: 1 as computed, more is darker
-    float3 pad_ao;
+    float  golden;        // the golden hours' push on the hues (golden_grade), 0 none
+    float2 pad_ao;
 };
 
 #endif

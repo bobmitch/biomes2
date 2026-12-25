@@ -1267,14 +1267,16 @@ float3 linear_to_srgb(float3 c) {
 
 // Dark vision's display floor, on the display-encoded colour, after the
 // tonemap -- never in the lighting, so a sealed space stays sealed and a
-// torch keeps its contrast. Below `dark.y` scene nits colour fades (gone by a
-// tenth of it) towards a slightly blue grey: rod vision and its Purkinje
-// shift. Then true black is lifted towards a dark blue-grey, `dark.x` of the
+// torch keeps its contrast. Round `dark.y` scene nits colour fades towards a
+// slightly blue grey: rod vision and its Purkinje shift. The fade is spread
+// over two and a half decades, in log: over one, a body under a low moon had
+// its lit side in full colour and its turning edges in silver, inside a hand's
+// breadth, and skin read as oiled at moonrise and moonset. Then true black is lifted towards a dark blue-grey, `dark.x` of the
 // display range, so the darkest shapes near the player are not a void. Then
 // the player's Brightness, a gamma (1 none).
 float3 dark_floor(float3 o, float scene_nits) {
     if (dark.z > 0.5f) {
-        const float rods = 1.0f - smoothstep(0.1f * dark.y, dark.y, scene_nits);
+        const float rods = 1.0f - smoothstep(-1.5f, 1.0f, log2(max(scene_nits, 1e-7f) / dark.y) * 0.30103f);
         const float l = dot(o, float3(0.2126f, 0.7152f, 0.0722f));
         o = lerp(o, saturate(l * float3(0.86f, 0.96f, 1.14f)), 0.85f * rods);
         const float3 lift = dark.x * float3(0.78f, 0.88f, 1.0f);
@@ -1282,6 +1284,28 @@ float3 dark_floor(float3 o, float scene_nits) {
     }
     if (abs(dark.w - 1.0f) > 1e-3f) o = pow(saturate(o), 1.0f / max(dark.w, 0.1f));
     return o;
+}
+
+// THE GOLDEN HOURS' COLOURS, PUSHED (Renderer::golden_now). In exposed linear
+// light, before the tonemap: what is warm goes further towards amber and rose,
+// what is cool towards violet, and everything but green gains saturation -- a
+// meadow at dusk is meant to go gold, not neon -- and the more colour a thing
+// has already the less it is given, or bark in the last sun and skin turn
+// radioactive while the pale sky, which this is for, hardly moves. Luminance is kept, so the meter
+// and the shape of the light are not touched.
+float3 golden_grade(float3 c, float k) {
+    const float3 w = float3(0.2126f, 0.7152f, 0.0722f);
+    const float y = dot(c, w), mx = max(c.r, max(c.g, c.b));
+    if (mx <= 1e-6f) return c;
+    const float green = saturate((c.g - max(c.r, c.b)) / mx * 2.0f);
+    const float lean = (c.r - c.b) / mx;
+    const float room = 1.0f - saturate((mx - min(c.r, min(c.g, c.b))) / mx * 1.15f);
+    float3 g = max(y + (c - y) * (1.0f + 0.9f * k * room * (1.0f - green)), 0.0f);
+    const float warm = saturate(lean * 4.0f) * (0.25f + 0.75f * room), cool = saturate(-lean * 4.0f) * (0.25f + 0.75f * room);
+    g *= lerp(1.0f, float3(1.20f, 0.92f, 0.86f), k * warm * (1.0f - 0.5f * green));
+    g *= lerp(1.0f, float3(1.12f, 0.90f, 1.12f), k * cool);
+    g = max(g, 0.0f);
+    return g * (y / max(dot(g, w), 1e-6f));
 }
 
 float4 ps_final(FsOut i) : SV_Target {
@@ -1346,6 +1370,7 @@ float4 ps_final(FsOut i) : SV_Target {
     if (tonemap == 0u) return float4(tonemap_raw(o), 1.0f);
     const float scene_nits = dot(o, float3(0.2126f, 0.7152f, 0.0722f));
     o *= u_expo[0].y;
+    if (golden > 0.0f) o = golden_grade(o, golden);
     o = tonemap == 2u ? linear_to_srgb(aces_fitted(o)) : agx(o);
     return float4(dark_floor(o, scene_nits), 1.0f);
 }
