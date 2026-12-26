@@ -718,6 +718,9 @@ uint32_t PhysicsWorld::add_compound(const std::vector<HullPart>& parts, const fl
     const uint32_t h = id.GetIndexAndSequenceNumber();
     props_[h] = id;
     ++dynamic_props_;
+    // BIOMES_THROWN_SOLID=1: the player runs into it, as it was (--throw-test S).
+    static const bool solid = std::getenv("BIOMES_THROWN_SOLID") != nullptr;
+    if (!solid) thrown_.insert(h);
     return h;
 }
 
@@ -929,6 +932,7 @@ void PhysicsWorld::remove_body(uint32_t handle) {
     bi.DestroyBody(it->second);
     props_.erase(it);
     float_density_.erase(handle);
+    thrown_.erase(handle);
     wet_.erase(handle);
     asleep_surf_.erase(handle);
 }
@@ -1360,7 +1364,11 @@ void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
             const float dl = dir.Length();
             if (dl < 1e-3f) continue;
             dir /= dl;
-            const float j = char_mass * closing * bump_transfer_;
+            // NOTHING LEAVES FASTER THAN IT WAS WALKED INTO. The character's
+            // whole momentum is right for a log heavier than they are; given
+            // to a 0.7 kg torch it was 800 m/s, and one run into in the air
+            // was a kilometre off two seconds later.
+            const float j = (std::min)(char_mass * bump_transfer_, m) * closing;
             bi.AddImpulse(cl[i].mBodyB, dir * j, cl[i].mPosition);
             bump_cd_[h] = kBumpCooldown;
             Bump b;
@@ -1791,10 +1799,18 @@ void PhysicsWorld::step_body(void* character, BodyState& b, float dt, float vx, 
     if (medium_ == Medium::Swimming && submerged_ >= kSwimLeave) {
         s.mStickToFloorStepDown = JPH::Vec3::sZero();
     }
+    // What the player has thrown does not meet the player: at a sprint they
+    // overtake a soft throw, and the arc shown is to be the arc flown.
+    struct NotThrown : public JPH::BodyFilter {
+        const std::unordered_set<uint32_t>* thrown;
+        bool ShouldCollide(const JPH::BodyID& id) const override { return !thrown->count(id.GetIndexAndSequenceNumber()); }
+    } not_thrown;
+    not_thrown.thrown = &thrown_;
+    static const JPH::BodyFilter any;
     c->ExtendedUpdate(dt, gravity, s,
                       impl_->system.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
                       impl_->system.GetDefaultLayerFilter(Layers::MOVING),
-                      {}, {}, impl_->temp);
+                      &b == &player_ ? static_cast<const JPH::BodyFilter&>(not_thrown) : any, {}, impl_->temp);
 }
 
 bool PhysicsWorld::set_character_crouched(bool crouched) {

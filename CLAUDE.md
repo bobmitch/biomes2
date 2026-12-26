@@ -353,7 +353,9 @@ drawn as its held mesh by the character renderer, that never merges or despawns
 its light and the water puts it out; it does 1 damage. The arc shown is the arc
 flown (its own turning shape swept along it: within 9 cm). It lands as a compound
 of haft and head, and a drop presses the grass only while physics has it on the
-GROUND (`Drop::grounded`). `--throw-test` is the
+GROUND (`Drop::grounded`). **What is thrown passes through the player, and a knock
+never sends a thing off faster than it was walked into** (2026-12-26): a sprint
+overtakes a soft throw, and the log-shoving impulse fired it off at 800 m/s. `--throw-test` is the
 guard. **Phase 2, the SPEAR, is built**: LEFT CLICK is a quick throw at 75% of its
 hardest speed (middle click the thrust), it flies point first with no body
 (`Drops::fly_point`), sticks in, does damage by the speed it hits at, and is taken

@@ -13901,8 +13901,17 @@ int run_satyr_test() {
 // F, the sea. build/throw_test.txt, stills build/throw_arc.bmp,
 // throw_torch.bmp. Exit code = failures.
 int run_throw_test() {
-    std::remove("build/throw_test.txt");
-    FILE* f = std::fopen("build/throw_test.txt", "w");
+    // BIOMES_THROW_SWEEP="<runs> <speed m/s> <fps>": that sweep alone (section
+    // S), into a report of its own, so several can run side by side.
+    int sw_runs = 0;
+    float sw_speed = 0.0f, sw_fps = 60.0f;
+    std::string report = "build/throw_test.txt";
+    if (const char* e = std::getenv("BIOMES_THROW_SWEEP")) {
+        std::sscanf(e, "%d %f %f", &sw_runs, &sw_speed, &sw_fps);
+        report = "build/throw_sweep_" + std::to_string(int(sw_speed)) + "_" + std::to_string(int(sw_fps)) + ".txt";
+    }
+    std::remove(report.c_str());
+    FILE* f = std::fopen(report.c_str(), "w");
     if (!f) return 1;
     int fails = 0;
     char buf[512];
@@ -13918,6 +13927,7 @@ int run_throw_test() {
     };
 
     // ---- A. the row, and the aim ------------------------------------------
+    if (!sw_runs) {
     std::fprintf(f, "A. the table and the aim\n");
     {
         auto load = [&](const char* thrown, const char* held, std::string& err) {
@@ -13975,6 +13985,7 @@ int run_throw_test() {
         for (const char* b : bad) refused += moves(b, T, err) ? 0 : 1;
         check(refused == 6, "A3 a mistyped track, a short key, keys out of order, a stranger to be like, a hand 90 m off and no hand are refused");
         std::remove("build/throw_test_moves.json");
+    }
     }
 
     // ---- B. a torch at the spawn --------------------------------------------
@@ -14059,6 +14070,126 @@ int run_throw_test() {
         }
         return -1.0f;
     };
+
+    // ---- S. THE SWEEP: many throws on the run, each followed until it lies --
+    auto sweep = [&](int runs, float step, float speed, const char* what, int& lost, int& thrown_n, float& fastest) {
+        // Lost: under the ground when it is done, or never done at all.
+        static const bool say = std::getenv("BIOMES_THROW_SWEEP") != nullptr;
+        struct Fly { uint32_t id; float from[3]; float charge; float t = 0.0f; bool under = false, done = false; };
+        lost = thrown_n = 0;
+        fastest = 0.0f;
+        int sank = 0, gone = 0;
+        float deepest = 0.0f;
+        uint32_t rng = 7u;
+        auto roll = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.0f; };
+        for (int r = 0; r < runs; ++r) {
+            const float a = roll() * 6.2831853f, far_m = 40.0f + 300.0f * roll();
+            const float sx = home[0] + std::sin(a) * far_m, sz = home[2] + std::cos(a) * far_m;
+            const float sy = wg.height(sx, sz);
+            if (sy < 1.5f) continue;
+            D.clear();
+            load_world_for_test_at(sx, sz, sy);
+            // On the REAL surface: the overhang term can lift it over the height.
+            float top = sy + 40.0f;
+            while (top > sy - 5.0f && g_renderer.edited_density(sx, top, sz) <= 0.0f) top -= 0.25f;
+            g_physics.place_character(sx, top + 0.8f, sz);
+            float yaw = roll() * 6.2831853f;
+            std::vector<Fly> fl;
+            int next = 20;
+            const int frames = int(9.0f / step);
+            for (int i = 0; i < frames; ++i) {
+                const bool run = i < frames / 2;
+                g_camera.yaw = yaw;
+                step_window_physics(step, tsim, run ? std::sin(yaw) * speed : 0.0f, run ? std::cos(yaw) * speed : 0.0f, false, 0.0f);
+                update_character(step, tsim, 0.0f, 0.0f);
+                place_walk_camera(step);
+                publish_character();
+                g_felling.update(g_feet[0], g_feet[2], step);
+                drops_frame(step);
+                thrown_frame(step);
+                if (run && i == next && g_feet[1] > 0.5f) {
+                    next += int(0.35f / step);
+                    if (g_surv.inventory().count_of(torch) == 0) g_surv.give(torch, 1);
+                    equip_item("torch");
+                    g_camera.pitch = -0.7f + 1.1f * roll();
+                    g_camera.yaw = yaw + (roll() - 0.5f) * 1.5f;
+                    const float c = roll();
+                    const uint32_t id = throw_release(false, c, true);
+                    const engine::Drops::Drop* d = find(id);
+                    if (d) {
+                        Fly q; q.id = id; q.charge = c;
+                        for (int k = 0; k < 3; ++k) q.from[k] = d->pos[k];
+                        fl.push_back(q);
+                        ++thrown_n;
+                    }
+                    yaw += (roll() - 0.5f) * 0.8f;
+                }
+                for (Fly& q : fl) {
+                    const engine::Drops::Drop* d = find(q.id);
+                    if (!d) continue;
+                    q.t += step;
+                    if (d->flying && d->body) {
+                        float lin[3] = {0, 0, 0}, ang[3];
+                        g_physics.body_velocity(d->body, lin, ang);
+                        fastest = (std::max)(fastest, std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]));
+                    }
+                    const float in = g_renderer.edited_density(d->pos[0], d->pos[1], d->pos[2]);
+                    if (in > 0.3f && !q.under) {
+                        q.under = true;
+                        ++sank;
+                        if (say) {
+                            const float top[3] = {d->pos[0], d->pos[1] + 20.0f, d->pos[2]}, down[3] = {0.0f, -1.0f, 0.0f};
+                            int prop = 0;
+                            const float h = g_physics.probe_ray(top, down, 60.0f, prop);
+                            std::fprintf(f, "      SANK run %d strength %.2f: %.2f s on at (%.2f %.2f %.2f), %.2f in, thrown from (%.2f %.2f %.2f) "
+                                            "%.2f in, touched %d, a ray down finds %s %.2f m over it, %.1f m from the feet\n",
+                                         r, q.charge, q.t, d->pos[0], d->pos[1], d->pos[2], in, q.from[0], q.from[1], q.from[2],
+                                         g_renderer.edited_density(q.from[0], q.from[1], q.from[2]), int(!engine::Drops::untouched(*d)),
+                                         h < 0.0f ? "NOTHING" : prop ? "a prop" : "terrain", h < 0.0f ? 0.0f : 20.0f - h,
+                                         std::hypot(d->pos[0] - g_feet[0], d->pos[2] - g_feet[2]));
+                        }
+                    }
+                }
+                tsim += step;
+                frame();
+            }
+            for (int i = 0; i < int(10.0f / step) && D.flying() > 0; ++i) {
+                step_window_physics(step, tsim, 0.0f, 0.0f, false, 0.0f);
+                drops_frame(step);
+                thrown_frame(step);
+                tsim += step;
+                if (i % 4 == 0) frame();
+            }
+            for (const Fly& q : fl) {
+                const engine::Drops::Drop* d = find(q.id);
+                if (!d) { ++gone; ++lost; continue; }
+                const float in = g_renderer.edited_density(d->pos[0], d->pos[1], d->pos[2]);
+                const float deep = wg.height(d->pos[0], d->pos[2]) - d->pos[1];
+                if (in > 0.25f) {
+                    ++lost;
+                    deepest = (std::max)(deepest, deep);
+                    if (say) std::fprintf(f, "      LOST run %d strength %.2f: lies at (%.2f %.2f %.2f), %.2f m under the surface, sank %d, flying %d, lit %d\n",
+                                          r, q.charge, d->pos[0], d->pos[1], d->pos[2], deep, int(q.under), int(d->flying), int(d->lit));
+                }
+            }
+        }
+        std::fprintf(f, "      %s: %d thrown, %d went into the ground on the way, %d gone, %d lost under it (%.1f m at the deepest), "
+                        "%.1f m/s at the fastest\n",
+                     what, thrown_n, sank, gone, lost, deepest, fastest);
+        std::fflush(f);
+    };
+    if (sw_runs) {
+        int lost = 0, n = 0;
+        float top_ms = 0.0f;
+        std::snprintf(buf, sizeof buf, "at %.1f m/s, %.0f fps", sw_speed, sw_fps);
+        const std::string what = buf;
+        g_nav_ok = false;
+        g_renderer.set_vsync(false);
+        sweep(sw_runs, 1.0f / sw_fps, sw_speed, what.c_str(), lost, n, top_ms);
+        check(n > 0 && lost == 0 && top_ms < 45.0f, "S none is lost, or fired off faster than an arm and a hill could");
+        g_captured = was_captured;
+        return finish();
+    }
 
     // B1. It lands where the arc said, whichever way and however hard.
     uint32_t last = 0;
@@ -14808,6 +14939,21 @@ int run_throw_test() {
             check(brink < 3.0f && std::fabs(n) < 0.12f && by - g_feet[1] < 0.3f, buf);
         }
         g_swing.clear();
+    }
+    // S. On the run: a soft throw is overtaken at a sprint, and must not be
+    // knocked out of the world (physics_world.cpp's bump, 2026-12-26).
+    {
+        std::fprintf(f, "\nS. thrown at a sprint, each followed until it lies\n");
+        const bool nav = g_nav_ok, vs = g_renderer.vsync();
+        g_nav_ok = false;
+        g_renderer.set_vsync(false);
+        int lost = 0, n = 0;
+        float top_ms = 0.0f;
+        sweep(2, 1.0f / 60.0f, kSprintSpeed, "at a sprint", lost, n, top_ms);
+        std::snprintf(buf, sizeof buf, "S %d torches thrown at a sprint, %d lost, the fastest %.1f m/s", n, lost, top_ms);
+        check(n >= 12 && lost == 0 && top_ms < 45.0f, buf);
+        g_nav_ok = nav;
+        g_renderer.set_vsync(vs);
     }
     D.clear();
     g_captured = was_captured;
