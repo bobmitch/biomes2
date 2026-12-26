@@ -26,12 +26,12 @@
 // The player (engine/player/survival.h). Slots are 1..32, the hotbar 1..8:
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
 //                       dead, walking, day, hour, equipped (slot or 0),
-//                       worn = {head, chest, legs} (slots or 0), armor, stamina_scale,
+//                       worn = {head, chest, legs} (slots or 0), armor, stamina_scale, poise_max, poise (0..1), staggered,
 //                       breath, max_breath, capabilities = {"dive", ...},
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
 //   engine.inventory() -> { {id, name, count}, ... } 32 of them, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
-//                       regen, duration, wear_slot, armor, stamina_cost,
+//                       regen, duration, wear_slot, armor, stamina_cost, poise, wood_damage,
 //                       damage, reach} or nil
 //   engine.use_slot(i)            eat a food, equip or put away a tool, put
 //                                 on or take off a garment
@@ -174,6 +174,10 @@ struct PlayerView {
     // (Survival::stamina_scale, 1 in nothing at all).
     int worn[3] = {0, 0, 0};
     float armor = 0.0f, stamina_scale = 1.0f;
+    // POISE (docs/adr-033): what they can take, the share left of it, and
+    // whether it is broken this moment.
+    float poise_max = 0.0f, poise = 1.0f;
+    bool staggered = false;
     // What the equipped tool does: "", "axe", "torch", "dig", "hammer",
     // "weapon". The HUD needs it to know whether to offer the dig radius.
     std::string hand;
@@ -218,6 +222,9 @@ struct ItemView {
     // its stamina cost (a share); a tool or weapon: its damage and reach.
     std::string wear_slot;
     float armor = 0.0f, stamina_cost = 0.0f, damage = 0.0f, reach = 0.0f;
+    // Poise worn adds, or a blow takes; an axe's damage to wood (`damage` is
+    // to a creature), 0 for anything else.
+    float poise = 0.0f, wood_damage = 0.0f;
 };
 
 // One ingredient of a recipe, with what the player has of it, so the UI can

@@ -1306,7 +1306,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   much may be built. [Building]
 - **Clothes do not move on their own.** A skirt is skinned to the thighs and a
   hood to the head and shoulders; nothing swings or settles, and there is no cape.
-  Feet, hands and neck have no slot. Creatures and the hermit wear nothing. The
+  Feet, hands and neck have no slot (ADR-033 plans them, with weight and poise). Creatures and the hermit wear nothing. The
   first time a combination is put on is a hitch of ~120 ms, most of it the
   hair's surface. There are no levels of detail (30-45k triangles a tunic). There is
   no bow, no arrows and no feathers. Armour applies to creature blows
@@ -1666,7 +1666,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 - **The thrust has not been played since it was retuned** (0.30 s, a 1 m step).
 - **Committed swings (ADR-031) and the dodge (ADR-032) have not been played**, and
-  there is no block or stagger to go with them. Whether a 0.33 s safe window is
+  there is no block to go with them. Whether a 0.33 s safe window is
   generous or mean against windups of 0.6 to 1 s is a guess.
 - **`--build-test` fails 3, 25f and 31c** on 5df4465 as well as now: the hut's reverb,
   and two pictures that no longer hold still between captures. Not looked into.
@@ -1756,10 +1756,13 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   windup, reach and arc, its recovery, the player's axe, death both ways,
   `on_hurt`, the HUD's red wash. Not built, in rough order of what a fight
   wants next:
-  - **No stagger and no knockback**: a creature takes a hit without its
-    swing or its path being interrupted, so two creatures in reach are an
-    unbroken stream of blows. A hit that interrupts a windup is the one
-    change that would most change how a fight feels.
+  - **Poise and stagger (ADR-033): a first play called them a solid opening**,
+    to be revisited soon. Still to judge: whether
+    every satyr blow staggering an unarmoured player is a lesson or a misery
+    (items.json `player.poise.base` 21 would let the first be held), and
+    whether the axes' loss against creatures feels fair (a stone axe 53 ->
+    22). A creature's body does not travel when it staggers, its legs snap out
+    of a gallop into it, and nothing on its nameplate shows its poise.
   - **No blocking, dodging or parrying**, and no armour: the only defence
     is to be out of reach or behind it when the blow lands.
   - **One weapon** (the axe, 15 damage, 2.6 m, impact 0.47 s, recover

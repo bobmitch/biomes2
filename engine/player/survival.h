@@ -207,6 +207,7 @@ public:
     // equipped tool does; using one puts it on or takes it off.
     int worn(int part) const;
     float armor() const;           // every worn garment's, summed
+    float poise_max() const;       // the body's own and every worn garment's (docs/adr-033)
     float stamina_scale() const;   // 1 + every worn garment's stamina_cost, at least 0.25
     // A PHYSICAL BLOW (a creature, a falling tree) through the armour:
     // Valheim's curve -- under half the blow, armour comes straight off it;

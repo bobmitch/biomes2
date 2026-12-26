@@ -14,6 +14,12 @@ namespace {
 // A tool's `tool` block: what it does to a creature, and when (items.h).
 void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStats& out) {
     if (t.has("damage")) out.damage = float(t.number("damage"));
+    if (t.has("creature_damage")) {
+        out.creature_damage = float(t.number("creature_damage"));
+        if (out.creature_damage < 0.0f) throw std::runtime_error(who + ": tool creature_damage >= 0");
+    }
+    if (t.has("poise")) out.poise = float(t.number("poise"));
+    if (out.poise < 0.0f) throw std::runtime_error(who + ": tool poise >= 0");
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
     if (t.has("tier")) out.tier = int(t.number("tier"));
     if (t.has("arc_deg")) out.arc_deg = float(t.number("arc_deg"));
@@ -240,7 +246,7 @@ void parse_held(const jsonlite::Value& v, const std::string& id, HeldShape& h) {
 // An item's `throw` block (docs/adr-027), a closed set of keys as `held` is.
 void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t) {
     const std::string who = id + ": throw";
-    held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "stamina", "mass_kg",
+    held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "poise", "stamina", "mass_kg",
                        "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
                        "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s"});
     t.has = true;
@@ -255,6 +261,7 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     num("loft_deg", t.loft_deg);
     num("spin_rad_s", t.spin);
     num("damage", t.damage);
+    num("poise", t.poise);
     num("stamina", t.stamina);
     num("mass_kg", t.mass_kg);
     num("float_kg_m3", t.float_kg_m3);
@@ -360,6 +367,27 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (o.time_s < 0.1f || o.time_s > 3.0f || o.jog_m < 0.0f || o.sprint_m < 0.0f || o.stamina < 0.0f || o.again_s < 0.0f ||
                     o.safe_s[0] < 0.0f || o.safe_s[1] < o.safe_s[0] || o.safe_s[1] > o.time_s || o.clip_s[0] < 0.0f || o.clip_s[1] <= o.clip_s[0])
                     throw std::runtime_error("player.dodge: time_s 0.1 to 3, safe_s inside it and in order, clip_s in order, the rest >= 0");
+            }
+            if (p.has("poise")) {
+                const jsonlite::Value& d = p.at("poise");
+                held_keys(d, "player.poise", {"_note", "base", "back_s", "stagger_s", "immune_s", "dodge_cut_s", "step_m", "moves"});
+                PlayerTuning::PoiseTuning& o = t.poise;
+                auto dn = [&](const char* k, float& f) { if (d.has(k)) f = float(d.number(k)); };
+                dn("base", o.base);
+                dn("back_s", o.back_s);
+                dn("stagger_s", o.stagger_s);
+                dn("immune_s", o.immune_s);
+                dn("dodge_cut_s", o.dodge_cut_s);
+                dn("step_m", o.step_m);
+                if (d.has("moves")) {
+                    const jsonlite::Array& a = d.array("moves");
+                    if (a.size() != 2) throw std::runtime_error("player.poise: moves is [struck from ahead, from behind]");
+                    o.moves[0] = a[0].str;
+                    o.moves[1] = a[1].str;
+                }
+                if (o.base <= 0.0f || o.back_s <= 0.0f || o.stagger_s <= 0.0f || o.stagger_s > 5.0f || o.immune_s < 0.0f ||
+                    o.dodge_cut_s < 0.0f || o.dodge_cut_s > o.stagger_s || o.step_m < 0.0f || o.step_m > 3.0f)
+                    throw std::runtime_error("player.poise: base, back_s and stagger_s > 0, immune_s >= 0, dodge_cut_s within stagger_s, step_m 0 to 3");
             }
             num("push_newtons", t.push_newtons);
             num("heave_newtons", t.heave_newtons);
@@ -584,6 +612,8 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest or legs");
                 d.wear.armor = w.has("armor") ? float(w.number("armor")) : 0.0f;
                 d.wear.stamina_cost = w.has("stamina_cost") ? float(w.number("stamina_cost")) : 0.0f;
+                d.wear.poise = w.has("poise") ? float(w.number("poise")) : 0.0f;
+                if (d.wear.poise < 0.0f) throw std::runtime_error(d.id + ": wear.poise must not be negative");
                 if (d.wear.armor < 0.0f) throw std::runtime_error(d.id + ": wear.armor must not be negative");
                 if (d.wear.stamina_cost < -0.5f || d.wear.stamina_cost > 1.0f)
                     throw std::runtime_error(d.id + ": wear.stamina_cost is a share, -0.5 to 1");

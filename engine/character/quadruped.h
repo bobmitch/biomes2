@@ -78,6 +78,9 @@ public:
     float scale() const { return scale_; }
     // The butt of the head: a windup of `windup` seconds, then the strike.
     void trigger_action(float windup = 0.6f);
+    // STAGGERED (docs/adr-033), 0 as it begins to 1 as it ends; under 0 it is
+    // not. `fore`: struck from behind. The butt it was making is dropped.
+    void set_stagger(float u, bool fore) { stagger_ = u; stagger_fore_ = fore; if (u >= 0.0f) action_t_ = -1.0f; }
     // Rolls onto its side and stays there.
     void die();
     bool dead() const { return dead_t_ >= 0.0f; }
@@ -118,6 +121,8 @@ private:
     float action_t_ = -1.0f, action_windup_ = 0.6f;
     float dead_t_ = -1.0f;
     float bob_ = 0.0f;
+    float stagger_ = -1.0f;
+    bool  stagger_fore_ = false;
 };
 
 }  // namespace engine

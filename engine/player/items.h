@@ -34,6 +34,7 @@ enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearSlots = 3 };
 struct WearStats {
     int   slot = kWearChest;
     float armor = 0.0f;
+    float poise = 0.0f;         // added to the body's own (docs/adr-033)
     float stamina_cost = 0.0f;  // +0.06 is 6% more stamina for everything
     GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
 };
@@ -129,6 +130,12 @@ struct ToolStats {
     // lands, the swing goes where it was aimed and the body is the swing's --
     // no walking, turning, jumping or changing hands. Never past recover_s.
     float free_s = 0.08f;
+    // What a blow does to a CREATURE, when it is not `damage` (docs/adr-033 decision 7):
+    // an axe's `damage` is what felling an oak in four swings takes, which on a
+    // satyr was one blow. Under 0: `damage`. Wood, ore and pieces take `damage`.
+    float creature_damage = -1.0f;
+    float flesh() const { return creature_damage >= 0.0f ? creature_damage : damage; }
+    float poise = 0.0f;        // what a blow wears off a creature's poise (engine/poise.h)
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
@@ -182,6 +189,7 @@ struct ThrowStats {
     float loft_deg = 12.0f;      // raised above the view line, so a level look still carries
     float spin = 9.0f;           // end over end, rad/s
     float damage = 1.0f;         // to the first creature it meets in the air
+    float poise = 0.0f;          // worn off a creature it hits; goes by speed when the damage does
     float stamina = 5.0f;
     float mass_kg = 0.7f;
     float float_kg_m3 = 600.0f;  // under 1000 it floats
@@ -288,6 +296,15 @@ struct PlayerTuning {
         std::string clip = "Roll";
         float clip_s[2] = {0.0f, 1.1f};   // the part of it that is played
     } dodge;
+    // POISE (docs/adr-033): the body's own (what is worn adds to it), whole again
+    // back_s after the last blow. Broken, a stagger of stagger_s: a step of step_m
+    // away from the blow, a dodge allowed in its last dodge_cut_s, and no other
+    // for immune_s after. `moves` (moves.json) is how it looks, on every
+    // two-legged body: struck from ahead, from behind.
+    struct PoiseTuning {
+        float base = 10.0f, back_s = 5.0f, stagger_s = 0.5f, immune_s = 1.0f, dodge_cut_s = 0.2f, step_m = 0.5f;
+        std::string moves[2] = {"stagger", "stagger_fore"};
+    } poise;
     // Shoving a felled log out of the way. Walking into one pushes with
     // push_newtons, a nudge; keep at it and it builds to heave_newtons over
     // heave_ramp_s -- setting your shoulder to it -- which costs heave_cost

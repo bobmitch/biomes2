@@ -381,6 +381,19 @@ crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 (`dodge_safe`). What asks whether the body is the player's asks `body_locked`, a
 swing's or a dodge's. `--dodge-test` is the guard.
 
+**ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
+STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its six slots, weight and copper are only proposed.
+- **A tool's `damage` is to WOOD, ore and pieces; `creature_damage` (`ToolStats::flesh`),
+  where given, is to creatures** -- the stone axe 53 and 22. Ask `flesh()` for a fight.
+- **A blow wears POISE** (`engine/poise.h`, one rule for the player and every creature):
+  while any is left the blow only hurts; gone, a stagger. Whole again 5 s after the last
+  blow (creatures 6). The player: `wear_player`, `g_poise`, body 10 + what is worn, 0.5 s,
+  a swing not yet landed is lost, the last 0.2 s can be dodged out of, no other for 1 s.
+  A creature: `Combat::wear` through `wear_creature`; it loses even a committed blow and
+  `Locomotion::held` keeps its feet. A blow's `stamina` goes only with a stagger.
+- `body_locked` and `feet_held` are what to ask whether the body is the player's.
+- `--poise-test` is the guard; `--poise-stills <kind|player> [behind]` the pictures.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.
@@ -1080,6 +1093,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--move-sheet [id]` (ADR-030: a move's stills and numbers),
 `--commit-test` (ADR-031: a swing nobody can get out of),
 `--dodge-test` (ADR-032),
+`--poise-test` (ADR-033: poise and stagger on both sides),
 `--throw-test` (ADR-027: a torch thrown, landing where its arc said, its light, a blow, a save, the sea),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),

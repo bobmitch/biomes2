@@ -32,6 +32,8 @@
      "volume": 1.0, "pitch": [0.55, 0.7], "min_m": 4, "max_m": 90, "voices": 2},
     {"id": "log_land", "files": ["kenney/impact/impactWood_heavy_000.ogg", "kenney/impact/impactWood_heavy_001.ogg", "kenney/impact/impactWood_heavy_002.ogg", "kenney/impact/impactWood_heavy_003.ogg", "kenney/impact/impactWood_heavy_004.ogg"],
      "volume": 1.0, "pitch": [0.5, 0.68], "min_m": 4, "max_m": 90, "cooldown_s": 0.12, "voices": 3},
+    {"id": "player_stagger", "files": ["kenney/impact/impactPlank_medium_000.ogg", "kenney/impact/impactPlank_medium_001.ogg", "kenney/impact/impactPlank_medium_002.ogg", "kenney/impact/impactPlank_medium_003.ogg", "kenney/impact/impactPlank_medium_004.ogg"], "volume": 1.0, "pitch": [0.5, 0.58], "spatial": false, "voices": 2},
+    {"id": "creature_stagger", "files": ["kenney/impact/impactPlate_medium_000.ogg", "kenney/impact/impactPlate_medium_001.ogg", "kenney/impact/impactPlate_medium_002.ogg", "kenney/impact/impactPlate_medium_003.ogg", "kenney/impact/impactPlate_medium_004.ogg"], "volume": 0.8, "pitch": [0.5, 0.6], "min_m": 2, "max_m": 50, "voices": 3},
     {"id": "hit_creature", "files": ["kenney/impact/impactPunch_heavy_000.ogg", "kenney/impact/impactPunch_heavy_001.ogg", "kenney/impact/impactPunch_heavy_002.ogg", "kenney/impact/impactPunch_heavy_003.ogg", "kenney/impact/impactPunch_heavy_004.ogg"],
      "volume": 0.85, "pitch": [0.85, 1.05], "min_m": 2, "max_m": 50, "voices": 4},
     {"id": "throw", "files": ["kenney/rpg/cloth1.ogg", "kenney/rpg/cloth2.ogg", "kenney/rpg/cloth3.ogg", "kenney/rpg/cloth4.ogg"],

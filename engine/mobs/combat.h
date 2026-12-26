@@ -30,6 +30,7 @@
 #include "engine/character/quadruped.h"
 #include "engine/mobs/creature_table.h"
 #include "engine/mobs/creatures.h"
+#include "engine/poise.h"
 
 #include <cstdint>
 #include <functional>
@@ -62,6 +63,7 @@ public:
         int kind = -1;
         float damage = 0.0f;
         float stamina = 0.0f;
+        float poise = 0.0f;
         float from[3] = {0, 0, 0};
     };
     using HitFn = std::function<void(const Blow&)>;
@@ -87,6 +89,7 @@ public:
         uint32_t attacker = 0, victim = 0;
         int kind = -1;               // the attacker's
         float damage = 0.0f;
+        float poise = 0.0f;
         float from[3] = {0, 0, 0};   // the attacker's feet
     };
     std::vector<CreatureBlow> take_creature_blows();
@@ -102,6 +105,20 @@ public:
     bool swing_u(uint32_t id, float after_s, float& u) const;
     // Seconds until the blow lands, or 0.
     float windup_left(uint32_t id) const;
+
+    // POISE (docs/adr-033, engine/poise.h). A blow of `amount` going the way
+    // (dx, dz) on a live creature. Broken, it STAGGERS: the blow it was making
+    // is lost, committed or not, it begins no other, and the caller holds its
+    // feet and facing (Locomotion::held). True if this one broke it.
+    bool wear(const Mob& m, float amount, float dx, float dz);
+    bool staggered(uint32_t id) const { const Poise* p = poise(id); return p && p->staggered(); }
+    const Poise* poise(uint32_t id) const;      // null: never struck
+    // What it can take, whole: its kind's by its stars. 0 never staggers.
+    float poise_max(const Mob& m) const;
+    // Ids that staggered, and those a blow only made flinch, since the last
+    // call (the animator's cue).
+    std::vector<uint32_t> take_staggered();
+    std::vector<uint32_t> take_flinched();
 
     // A frame: windups and recoveries run on, blows that come due land.
     // Creatures that are no longer live are forgotten.
@@ -154,6 +171,9 @@ private:
 
     const CreatureTable* table_ = nullptr;
     std::unordered_map<uint32_t, Swing> swings_;
+    struct Held { Poise p; uint64_t serial = 0; };
+    std::unordered_map<uint32_t, Held> poise_;
+    std::vector<uint32_t> staggered_, flinched_;
     std::vector<uint32_t> started_;
     uint64_t landed_ = 0, missed_ = 0;
     BuildFn  build_;

@@ -60,7 +60,7 @@ bool Combat::committed(uint32_t id) const {
 
 bool Combat::swing_u(uint32_t id, float after_s, float& u) const {
     const Swing* s = find(id);
-    if (!s) return false;
+    if (!s || staggered(id)) return false;
     if (s->windup > 0.0f) { u = s->whole > 1e-4f ? -s->windup / s->whole : 0.0f; return true; }
     if (s->recover <= 0.0f || s->since >= after_s) return false;
     u = s->since / after_s;
@@ -76,7 +76,7 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     if (!table_ || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
     const CreatureKind::Attack& a = table_->kinds[size_t(m.kind)].attack;
     if (a.damage <= 0.0f) return false;
-    if (busy(m.id)) return false;
+    if (busy(m.id) || staggered(m.id)) return false;
     Swing& s = swings_[m.id];
     // A windup of zero would land in this same frame's update, which is
     // fine: the player simply has no telegraph.
@@ -91,8 +91,41 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     return true;
 }
 
+const Poise* Combat::poise(uint32_t id) const {
+    const auto it = poise_.find(id);
+    return it == poise_.end() ? nullptr : &it->second.p;
+}
+
+float Combat::poise_max(const Mob& m) const {
+    if (!table_ || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return 0.0f;
+    return table_->kinds[size_t(m.kind)].poise * table_->level(m.stars).poise;
+}
+
+bool Combat::wear(const Mob& m, float amount, float dx, float dz) {
+    const float max = poise_max(m);
+    if (max <= 0.0f || amount <= 0.0f) return false;
+    Held& h = poise_[m.id];
+    if (h.serial != m.serial) { h = Held(); h.serial = m.serial; }   // another creature had this id
+    if (!h.p.blow(amount, max, table_->kinds[size_t(m.kind)].stagger_s, table_->poise_immune_s)) {
+        if (!h.p.staggered()) flinched_.push_back(m.id);
+        return false;
+    }
+    const float l = std::sqrt(dx * dx + dz * dz);
+    if (l > 1e-4f) { dx /= l; dz /= l; }
+    h.p.struck(dx, dz, std::sin(m.yaw), std::cos(m.yaw));
+    const auto s = swings_.find(m.id);
+    if (s != swings_.end()) {
+        s->second.windup = 0.0f;
+        s->second.follow = 0.0f;
+        s->second.since = 1e6f;       // its move is over
+    }
+    staggered_.push_back(m.id);
+    return true;
+}
+
 void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, const HitFn& hit) {
     if (!table_) return;
+    for (auto& h : poise_) h.second.p.update(dt, table_->poise_back_s);
     for (const Mob& m : live) {
         const auto it = swings_.find(m.id);
         if (it == swings_.end()) continue;
@@ -106,6 +139,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
             const CreatureKind& K = table_->kinds[size_t(m.kind)];
             // A starred creature hits harder (ADR-017 decision 1).
             const float dmg = K.attack.damage * table_->level(m.stars).damage;
+            const float knock = K.attack.poise * table_->level(m.stars).poise;
             s.windup = 0.0f;
             s.recover = K.attack.recover_s;
             s.follow = kFollowThrough;
@@ -149,6 +183,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                     b.victim = s.target;
                     b.kind = m.kind;
                     b.damage = dmg;
+                    b.poise = knock;
                     for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
                     creature_blows_.push_back(b);
                 } else {
@@ -190,6 +225,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 b.kind = m.kind;
                 b.damage = dmg;
                 b.stamina = K.attack.stamina;
+                b.poise = knock;
                 for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
                 if (hit) hit(b);
             } else {
@@ -201,11 +237,13 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
         }
     }
     // Forget what is no longer live (killed, or frozen with its zone).
-    if (swings_.empty()) return;
+    if (swings_.empty() && poise_.empty()) return;
     std::unordered_map<uint32_t, bool> alive;
     for (const Mob& m : live) alive[m.id] = true;
     for (auto it = swings_.begin(); it != swings_.end();)
         it = alive.count(it->first) ? std::next(it) : swings_.erase(it);
+    for (auto it = poise_.begin(); it != poise_.end();)
+        it = alive.count(it->first) ? std::next(it) : poise_.erase(it);
 }
 
 bool Combat::hit(std::vector<Mob>& live, uint32_t id, float damage, bool& died) {
@@ -266,7 +304,22 @@ std::vector<uint32_t> Combat::take_started() {
     return out;
 }
 
+std::vector<uint32_t> Combat::take_staggered() {
+    std::vector<uint32_t> out;
+    out.swap(staggered_);
+    return out;
+}
+
+std::vector<uint32_t> Combat::take_flinched() {
+    std::vector<uint32_t> out;
+    out.swap(flinched_);
+    return out;
+}
+
 void Combat::clear() {
+    poise_.clear();
+    staggered_.clear();
+    flinched_.clear();
     swings_.clear();
     started_.clear();
     creature_blows_.clear();

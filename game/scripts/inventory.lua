@@ -135,11 +135,18 @@ local function info_rml(s)
 		if it.damage > 0 then
 			r[#r + 1] = string.format('<div class="stat">Damage <span>%g</span> &nbsp; reach <span>%.1f m</span></div>',
 				it.damage, it.reach)
+			if it.wood_damage > 0 and it.wood_damage ~= it.damage then
+				r[#r + 1] = string.format('<div class="stat">Against wood <span>%g</span></div>', it.wood_damage)
+			end
+			if it.poise > 0 then
+				r[#r + 1] = string.format('<div class="stat">Breaks poise by <span>%g</span></div>', it.poise)
+			end
 		end
 		r[#r + 1] = '<p>Right click (or its number on the hotbar) to equip.</p>'
 	elseif it.kind == "wear" then
 		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
 		r[#r + 1] = string.format('<div class="stat">Armour <span>+%g</span></div>', it.armor)
+		r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
 		local pct = math.floor(it.stamina_cost * 100 + 0.5)
 		r[#r + 1] = string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>',
 			pct >= 0 and "+" or "", pct)
@@ -184,6 +191,7 @@ function inventory.refresh()
 		if p then
 			local pct = math.floor((p.stamina_scale - 1) * 100 + 0.5)
 			rml = rml .. string.format('<div class="stat">Armour <span>%g</span></div>', p.armor) ..
+				string.format('<div class="stat">Poise <span>%g</span></div>', p.poise_max) ..
 				string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>', pct >= 0 and "+" or "", pct)
 		end
 	end

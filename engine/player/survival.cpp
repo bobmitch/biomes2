@@ -180,6 +180,13 @@ float Survival::armor() const {
     return a;
 }
 
+float Survival::poise_max() const {
+    float p = tuning().poise.base;
+    for (int i = 0; i < kWearSlots; ++i)
+        if (worn(i) >= 0) p += (*table_)[inv_.at(worn(i)).item].wear.poise;
+    return p;
+}
+
 float Survival::stamina_scale() const {
     float s = 1.0f;
     for (int p = 0; p < kWearSlots; ++p)
