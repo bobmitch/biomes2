@@ -1012,6 +1012,7 @@ public:
     // clock's (< 0: the wall clock), so a timed test is the same curve
     // however fast it renders.
     void set_post_dt_override(float s) { post_dt_override_ = s; }
+    float post_dt_override() const { return post_dt_override_; }
     // The PCSS taps' rotation (shadow.hlsli): -1 the shipping per-pixel,
     // per-frame turn (or BIOMES_PCSS), 1 FIXED -- what a test comparing two
     // stills wants, since a 16-frame still keeps some of the per-frame

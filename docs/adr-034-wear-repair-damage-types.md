@@ -210,7 +210,9 @@ a creature `gives_in` at on its own (the player's in `conditions.player`).
   legs, a sheep's along its back and flanks (`body_flames`, `Renderer::BodyFlame`). They
   climb as it takes, sink as it burns out, lean with the wind and trail a runner. A
   column of particles, the first version, was a white shape with nobody in it. The light
-  stands OVER the body: inside the chest it bleached the skin.
+  stands at the crown: inside the chest it bleached the skin, and well over the head its
+  halo in the mist hung free. **Smoke** leaves the tips of the flames, small, dark and
+  many (particles.json `body_smoke`, `body_smoke_frame`), and trails behind a runner.
 - **A torch wears** as any tool does: 60 points, 3 a blow on flesh, 4 on a tree or a wall,
   6 on a rock, thrown or swung; mended with wood.
 - Session state, as poise is: not saved, gone on death.

@@ -747,8 +747,28 @@ engine::SmokeField::Env smoke_env() {
     return env;
 }
 
+// SMOKE OFF A BODY ON FIRE: a small dark puff now and then from the tip of
+// each of its flames (body_flames put them there), so it leaves the whole body
+// and trails behind one that runs.
+std::vector<engine::Renderer::BodyFlame> g_body_flames;
+uint64_t g_body_puffs = 0;          // this session (the tests)
+void body_smoke_frame(float dt) {
+    static unsigned tick = 0;
+    ++tick;
+    const float kEach = 4.0f;       // a second, off each tongue
+    for (const engine::Renderer::BodyFlame& b : g_body_flames) {
+        unsigned h = (b.key * 2246822519u) ^ (tick * 2654435761u);
+        h ^= h >> 15; h *= 0x85EBCA6Bu; h ^= h >> 13;
+        if (float(h & 0xffffu) * (1.0f / 65536.0f) >= kEach * dt) continue;
+        const float at[3] = {b.at[0], b.at[1] + 0.8f * b.height, b.at[2]}, up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("body_smoke", at, up, 0.05f, (std::min)(2.5f, (std::max)(0.6f, b.height / 0.45f)), 1);
+        ++g_body_puffs;
+    }
+}
+
 void smoke_frame(float dt) {
     if (dt <= 0.0f || !g_smoke) return;
+    body_smoke_frame(dt);
     // Configured on the first tick, once the particle table is up. The
     // kind and colour WORDS come from Particles, which packs them the way
     // cs_spawn does, so a CPU-filled record cannot land in the wrong draw
@@ -778,7 +798,7 @@ void smoke_frame(float dt) {
     const float kMinLumens = 100.0f;   // a torch and up, as the flames
     int fires = 0;
     for (const engine::LocalLight& l : g_renderer.lights()) {
-        if (l.flicker <= 0.0f || l.lumens < kMinLumens) continue;
+        if (l.flicker <= 0.0f || l.lumens < kMinLumens || l.body) continue;   // a body's is its own, above
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
         if (dx * dx + dy * dy + dz * dz > reach2) continue;
@@ -6577,8 +6597,9 @@ void affliction_shows(Afflicted& s, const float feet[3], float r, float h, float
     s.flamed = true;
     const float mid[3] = {feet[0], feet[1] + 0.55f * h, feet[2]};
     if (s.a.on(engine::kBurning)) {
-        // Over it, not in it: from inside the chest it bleached the skin white.
-        const float at[3] = {feet[0], feet[1] + h + 0.45f, feet[2]};
+        // At its crown: from inside the chest it bleached the skin white, and
+        // over the head its halo in the mist was a ball hanging in the air.
+        const float at[3] = {feet[0], feet[1] + h + 0.12f, feet[2]};
         if (!s.light || !g_renderer.move_light(s.light, at)) {
             engine::LocalLight l = engine::make_torch();
             for (int k = 0; k < 3; ++k) l.pos[k] = at[k];
@@ -6587,6 +6608,7 @@ void affliction_shows(Afflicted& s, const float feet[3], float r, float h, float
             l.shadow = false;      // it moves with every step
             l.bounce = false;
             l.card = !g_renderer.flame_cards_on();
+            l.body = true;
             s.light = g_renderer.add_light(l);
             s.key = s.light;
         }
@@ -6606,7 +6628,7 @@ void affliction_shows(Afflicted& s, const float feet[3], float r, float h, float
 // down the arms and legs, so it is a body that burns and not a fire that has
 // swallowed one. After the bodies are posed. All sizes are shares of its height.
 void body_flames() {
-    static std::vector<engine::Renderer::BodyFlame> out;
+    std::vector<engine::Renderer::BodyFlame>& out = g_body_flames;
     out.clear();
     auto put = [&](const Afflicted& s, const float p[3], float around, float off, float w, float h) {
         engine::Renderer::BodyFlame b;
@@ -17875,7 +17897,19 @@ int run_combat_test() {
             const float b[engine::kConditions] = {0.0f, 1000.0f};
             g_renderer.set_time_of_day(sh.hour);
             afflict_creature(*C.find_live(id), b, 1.0f, true);
-            for (int i = 0; i < 40; ++i) { conditions_frame(dt3); publish_creatures(dt3, player); }
+            const uint64_t puffs = g_body_puffs;
+            const float dt0 = g_renderer.post_dt_override();
+            g_renderer.set_post_dt_override(dt3);
+            // Played, not posed: the smoke is flown by the frames it is drawn in.
+            for (int i = 0; i < 75; ++i) {
+                conditions_frame(dt3);
+                publish_creatures(dt3, player);
+                smoke_frame(dt3);
+                engine::ViewConstants w = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, w);
+                g_renderer.render(w);
+                tsim += dt3;
+            }
             const Mob* m = C.find_live(id);
             g_camera.x = m->pos[0] + 1.9f; g_camera.y = m->pos[1] + 1.7f; g_camera.z = m->pos[2] - 2.1f;
             g_camera.yaw = std::atan2(m->pos[0] - g_camera.x, m->pos[2] - g_camera.z);
@@ -17884,6 +17918,9 @@ int run_combat_test() {
             fill_view(g_camera, g_res_w, g_res_h, tsim, v);
             std::string err;
             g_renderer.capture(v, sh.path, err);
+            g_renderer.set_post_dt_override(dt0);
+            std::snprintf(buf, sizeof buf, "F10 the %s alight gives off %llu puffs of smoke in 1.25 s", sh.kind, (unsigned long long)(g_body_puffs - puffs));
+            check(g_body_puffs - puffs >= 25 && g_body_puffs - puffs <= 110, buf);
             std::fprintf(f, "      %s: the %s on fire\n", sh.path, sh.kind);
             C.clear();
             conditions_frame(dt3);

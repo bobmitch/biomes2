@@ -42,6 +42,7 @@ struct LocalLight {
     // Does it draw a flame of its own (build_flame_cards)? Off for the light on
     // a burning body, whose flames are its own (Renderer::set_body_flames).
     bool  card = true;
+    bool  body = false;               // that light: its smoke is the body's too
     uint32_t id = 0;                  // set by the renderer
 };
 

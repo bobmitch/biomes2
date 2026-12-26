@@ -414,8 +414,7 @@ STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; i
 - `--poise-test` is the guard; `--poise-stills <kind|player> [behind]` the pictures.
 
 **ADR-034 (`docs/adr-034-wear-repair-damage-types.md`, 2026-12-26) is WEAR AND REPAIR**,
-and SLASH, PIERCE AND BLUNT, both built and played, and FIRE, BLEEDING AND BURNING, built,
-not yet played; frost, lightning, chill and poison are its outline.
+SLASH, PIERCE AND BLUNT, and FIRE, BLEEDING AND BURNING, all built and played; frost, lightning, chill and poison are its outline.
 - **`engine/conditions.h` is what a body has after a blow**, one rule both ways: a blow `builds`
   a meter (tools, attacks), full at what the body `gives_in` at; numbers in items.json
   `conditions`. `conditions_frame` runs them. **A creature's death goes through

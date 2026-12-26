@@ -1318,8 +1318,8 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   crafting and the journal]
 - **Crafting is instant**: no progress bar, no partial work. [Recipes,
   crafting and the journal]
-- **Bleeding and burning (docs/adr-034, decision 12) are not yet played**, and every
-  number is a guess. There is no bandage, fire does not spread, and no creature keeps
+- **Bleeding and burning (docs/adr-034, decisions 12 and 13)**: played, the numbers still
+  first guesses. There is no bandage, fire does not spread, and no creature keeps
   away from a flame it is not wearing. A burning body's light has no shadow, and its
   skin does not char. In first person the player's own flames are not drawn.
 - Damage types: every number is still a first guess.
