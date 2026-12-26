@@ -101,6 +101,14 @@ float Combat::poise_max(const Mob& m) const {
     return table_->kinds[size_t(m.kind)].poise * table_->level(m.stars).poise;
 }
 
+void Combat::drop_swing(uint32_t id) {
+    const auto s = swings_.find(id);
+    if (s == swings_.end()) return;
+    s->second.windup = 0.0f;
+    s->second.follow = 0.0f;
+    s->second.since = 1e6f;       // its move is over
+}
+
 bool Combat::wear(const Mob& m, float amount, float dx, float dz) {
     const float max = poise_max(m);
     if (max <= 0.0f || amount <= 0.0f) return false;
@@ -113,12 +121,7 @@ bool Combat::wear(const Mob& m, float amount, float dx, float dz) {
     const float l = std::sqrt(dx * dx + dz * dz);
     if (l > 1e-4f) { dx /= l; dz /= l; }
     h.p.struck(dx, dz, std::sin(m.yaw), std::cos(m.yaw));
-    const auto s = swings_.find(m.id);
-    if (s != swings_.end()) {
-        s->second.windup = 0.0f;
-        s->second.follow = 0.0f;
-        s->second.since = 1e6f;       // its move is over
-    }
+    drop_swing(m.id);
     staggered_.push_back(m.id);
     return true;
 }

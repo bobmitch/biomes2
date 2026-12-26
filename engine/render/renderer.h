@@ -651,6 +651,10 @@ public:
     // particles (main.cpp's flame_frame asks). --no-flame-cards.
     void set_flame_cards(bool on) { flame_cards_on_ = on; }
     bool flame_cards_on() const { return flame_cards_on_; }
+    // A BODY ON FIRE (docs/adr-034): one tongue rooted at `at`, the foot of its
+    // card. `vel` is the body's, which it trails behind; `light` that body's.
+    struct BodyFlame { float at[3], vel[3], width, height; uint32_t key, light; };
+    void set_body_flames(const std::vector<BodyFlame>& f) { body_flames_ = f; }
     // The share of the wind that reaches a flame at `p`: 0 with built
     // pieces within 5 m along three or more of the four horizontal axes,
     // 0.5 along two, else 1.
@@ -1742,6 +1746,7 @@ private:
     bool     torch_on_ = false, light_shadows_on_ = true;
     bool     torch_anchored_ = false;
     bool     flame_cards_on_ = true;
+    std::vector<BodyFlame> body_flames_;
     // The carried torch's anchor last frame, for its flame's trail.
     float    torch_prev_[3] = {0, 0, 0};
     float    torch_prev_t_ = 0.0f;

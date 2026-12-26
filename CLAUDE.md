@@ -419,7 +419,10 @@ not yet played; frost, lightning, chill and poison are its outline.
 - **`engine/conditions.h` is what a body has after a blow**, one rule both ways: a blow `builds`
   a meter (tools, attacks), full at what the body `gives_in` at; numbers in items.json
   `conditions`. `conditions_frame` runs them. **A creature's death goes through
-  `creature_dies(id, killer)`**, whatever brought it. The torch swings. `--combat-test` F.
+  `creature_dies(id, killer)`**, whatever brought it. The torch swings, and wears. `--combat-test` F.
+- **Who minds being alight is the row's `on_fire`** (creatures.json: fight, panic, water; the
+  bosses fight): `creatures/on_fire.lua` runs it in place of its own script meanwhile. The
+  flames are flame cards rooted on the posed body (`body_flames`), never particles.
 - **`engine/damage.h` is the one rule, both ways**: a blow is SHARES of the types adding up to
   1 (`types`, a tool's or an attack's; blunt if not given), a body has what it `takes` of each
   (creatures.json; a garment's in items.json, by how much of the body it covers, before

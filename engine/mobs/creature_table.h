@@ -28,6 +28,9 @@ enum class Move { Ground, Amphibious, WaterSurface, WaterDeep, Air };
 // Its body for blows and eyes: small (r 0.3, h 0.8), human (r 0.4, h 1.8),
 // large (r 0.6, h 2.4), giant (r 0.7, h 5.1: the player's body x 3).
 enum class Size { Small, Human, Large, Giant };
+// What it does about being alight (docs/adr-034): goes on as it was, runs about,
+// or makes for water. scripts/creatures/on_fire.lua is the last two.
+enum class OnFire { Fight, Panic, Water };
 
 struct CreatureKind {
     std::string id, name;
@@ -98,6 +101,7 @@ struct CreatureKind {
     DamageTakes takes;
     // How much must be built before it bleeds, or catches fire; 0: never.
     float gives_in[kConditions] = {40.0f, 30.0f};
+    OnFire on_fire = OnFire::Fight;
     std::string script;                  // game/scripts/<script>
     // A PERSON, not prey (ADR-022 decision 8): `npc: true` in its row. No
     // blow of the player's, of a creature's or of a tree's touches it,

@@ -5246,6 +5246,7 @@ void guide_frame(float dt) {
 
 const float kCreatureMoveAfter = 0.75f;   // seconds from a blow landing to the end of its move
 
+void body_flames();
 void publish_creatures(float dt, const float from[3]) {
     engine::CharacterRenderer& cr = g_renderer.character();
     if (!g_creatures_ok || !cr.can_draw()) return;
@@ -5471,6 +5472,7 @@ void publish_creatures(float dt, const float from[3]) {
     cr.set_creature_pelts(pelts);
     held.resize(drawn, -1);
     cr.set_creature_held(held, sockets);
+    body_flames();
 }
 
 // The eagle's body (ADR-022 phase 3), once: from guide.json's numbers, handed
@@ -6509,6 +6511,10 @@ struct Afflicted {
     uint64_t serial = 0;        // whose it is: ids are handed out again
     uint32_t light = 0;         // the fire on them
     float drip = 0.0f;
+    float flame = 0.0f;         // how high the fire on them stands, 0..1
+    float was[3] = {0, 0, 0}, vel[3] = {0, 0, 0};
+    bool flamed = false;
+    uint32_t key = 0;           // the light's id, kept past it
 };
 std::unordered_map<uint32_t, Afflicted> g_afflicted;   // creatures, by id
 Afflicted g_player_afflicted;
@@ -6558,28 +6564,31 @@ void creature_dies(uint32_t id, int killer) {
 // The fire on a burning body, and the blood off a bleeding one. `r` and `h` its
 // size; flames and a light that goes with it (sparks and smoke come off that).
 void affliction_shows(Afflicted& s, const float feet[3], float r, float h, float dt) {
-    static unsigned tick = 0;
-    ++tick;
+    // The flames climb as it takes, sink as it burns out, and are gone a moment
+    // after it does (body_flames draws them).
+    const float want = s.a.on(engine::kBurning) ? (std::min)(1.0f, 0.45f + 0.4f * s.a.left[engine::kBurning]) : 0.0f;
+    const float step = 4.0f * dt;
+    s.flame = want > s.flame ? (std::min)(want, s.flame + step) : (std::max)(want, s.flame - step);
+    for (int k = 0; k < 3; ++k) {
+        const float v = s.flame > 0.0f && s.flamed ? (feet[k] - s.was[k]) / dt : 0.0f;
+        s.vel[k] += (((std::fabs(v) < 20.0f) ? v : 0.0f) - s.vel[k]) * (std::min)(1.0f, 10.0f * dt);
+        s.was[k] = feet[k];
+    }
+    s.flamed = true;
     const float mid[3] = {feet[0], feet[1] + 0.55f * h, feet[2]};
-    const float up[3] = {0.0f, 1.0f, 0.0f};
     if (s.a.on(engine::kBurning)) {
-        // Small tongues all the way up it: many or big, they add up to one
-        // white ball with nobody in it.
-        const float want = 38.0f * dt * (std::min)(2.5f, (std::max)(0.6f, h / 1.7f));
-        const uint64_t key = (uint64_t(s.serial) << 32) ^ tick;
-        int n = int(want);
-        if (swing_roll(key) < want - float(n)) ++n;
-        const float lick[3] = {feet[0], feet[1] + (0.15f + 0.65f * swing_roll(key ^ 0x9E3779B97F4A7C15ull)) * h, feet[2]};
-        if (n > 0) g_renderer.emit_particles("flame", lick, up, r, (std::min)(1.0f, 0.3f + 0.12f * h), n);
-        const float at[3] = {feet[0], feet[1] + 0.8f * h, feet[2]};
+        // Over it, not in it: from inside the chest it bleached the skin white.
+        const float at[3] = {feet[0], feet[1] + h + 0.45f, feet[2]};
         if (!s.light || !g_renderer.move_light(s.light, at)) {
             engine::LocalLight l = engine::make_torch();
             for (int k = 0; k < 3; ++k) l.pos[k] = at[k];
-            l.lumens = 250.0f;
+            l.lumens = 140.0f;
             l.range = 12.0f;
             l.shadow = false;      // it moves with every step
             l.bounce = false;
+            l.card = !g_renderer.flame_cards_on();
             s.light = g_renderer.add_light(l);
+            s.key = s.light;
         }
     } else if (s.light) {
         g_renderer.remove_light(s.light);
@@ -6590,6 +6599,83 @@ void affliction_shows(Afflicted& s, const float feet[3], float r, float h, float
         const float down[3] = {0.0f, -1.0f, 0.0f};
         g_renderer.emit_particles("blood", mid, down, 0.5f * r, 1.0f, 4);
     }
+}
+
+// THE FLAMES ON EVERYTHING ALIGHT, as flame cards (Renderer::BodyFlame) rooted
+// on the POSED body: tongues round the trunk, off the shoulders and the head,
+// down the arms and legs, so it is a body that burns and not a fire that has
+// swallowed one. After the bodies are posed. All sizes are shares of its height.
+void body_flames() {
+    static std::vector<engine::Renderer::BodyFlame> out;
+    out.clear();
+    auto put = [&](const Afflicted& s, const float p[3], float around, float off, float w, float h) {
+        engine::Renderer::BodyFlame b;
+        b.at[0] = p[0] + off * std::sin(around);
+        b.at[1] = p[1] - 0.2f * h;
+        b.at[2] = p[2] + off * std::cos(around);
+        const float dx = b.at[0] - g_camera.x, dy = b.at[1] - g_camera.y, dz = b.at[2] - g_camera.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < 0.5f || d2 > 60.0f * 60.0f) return;   // not in the eye's own face
+        for (int k = 0; k < 3; ++k) b.vel[k] = s.vel[k];
+        b.width = w * (0.6f + 0.4f * s.flame);
+        b.height = 1.25f * h * s.flame;
+        b.light = s.key;
+        b.key = s.key * 64u + uint32_t(out.size() % 64u) + 1u;
+        out.push_back(b);
+    };
+    auto on_man = [&](const Afflicted& s, const engine::CharacterAnimator& a, const engine::CharacterModel& model,
+                      const float feet[3], float yaw, float H) {
+        struct Root { const char* joint; const char* to; float t, around, off, w, h; };
+        static const Root kRoots[] = {
+            {"spine_01", nullptr, 0, 0.8f, 0.09f, 0.15f, 0.26f},  {"spine_01", nullptr, 0, 3.9f, 0.09f, 0.15f, 0.26f},
+            {"spine_03", nullptr, 0, 2.4f, 0.09f, 0.16f, 0.30f},  {"spine_03", nullptr, 0, 5.5f, 0.09f, 0.16f, 0.30f},
+            {"upperarm_l", nullptr, 0, 0, 0, 0.11f, 0.24f},       {"upperarm_r", nullptr, 0, 0, 0, 0.11f, 0.24f},
+            {"Head", nullptr, 0, 3.1f, 0.04f, 0.11f, 0.24f},
+            {"lowerarm_l", "hand_l", 0.4f, 0, 0, 0.08f, 0.17f},   {"lowerarm_r", "hand_r", 0.4f, 0, 0, 0.08f, 0.17f},
+            {"thigh_l", "calf_l", 0.45f, 0.5f, 0.04f, 0.11f, 0.22f}, {"thigh_r", "calf_r", 0.45f, 3.6f, 0.04f, 0.11f, 0.22f},
+            {"calf_l", "foot_l", 0.5f, 2.0f, 0.02f, 0.08f, 0.17f},   {"calf_r", "foot_r", 0.5f, 5.0f, 0.02f, 0.08f, 0.17f}};
+        for (const Root& r : kRoots) {
+            float p[3], q[3];
+            if (!a.joint_world(model.find(r.joint), feet, yaw, p)) continue;
+            if (r.to && a.joint_world(model.find(r.to), feet, yaw, q))
+                for (int k = 0; k < 3; ++k) p[k] += (q[k] - p[k]) * r.t;
+            put(s, p, yaw + r.around, r.off * H, r.w * H, r.h * H);
+        }
+    };
+    engine::CharacterRenderer& cr = g_renderer.character();
+    if (g_player_afflicted.flame > 0.0f && cr.ready())
+        on_man(g_player_afflicted, g_anim, cr.model(), g_feet, g_char_yaw, 1.7f);
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        const auto it = g_afflicted.find(m.id);
+        if (it == g_afflicted.end() || it->second.serial != m.serial || it->second.flame <= 0.0f) continue;
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        const float k = K.scale * g_creature_table.level(m.stars).scale;
+        if (K.quadruped()) {
+            const auto q = g_mob_quad.find(m.id);
+            engine::QuadHitCapsule c[3];
+            if (q == g_mob_quad.end()) continue;
+            const int n = q->second.hit_capsules(K.body, m.pos, m.yaw, c);
+            // Its back, both flanks, and the neck and head.
+            for (int i = 0; i < n; ++i) {
+                const int many = i == 0 ? 7 : 2;
+                for (int j = 0; j < many; ++j) {
+                    const float t = (float(j) + 0.5f) / float(many);
+                    float p[3];
+                    for (int x = 0; x < 3; ++x) p[x] = c[i].a[x] + (c[i].b[x] - c[i].a[x]) * t;
+                    const float side = j % 3 == 0 ? 0.0f : (j % 3 == 1 ? 1.0f : -1.0f);
+                    p[1] += side == 0.0f ? 0.7f * c[i].r : 0.1f * c[i].r;
+                    put(it->second, p, m.yaw + 1.5708f * side, side == 0.0f ? 0.0f : 0.9f * c[i].r,
+                        (std::max)(0.1f, 1.1f * c[i].r), (std::max)(0.2f, 2.1f * c[i].r));
+                }
+            }
+        } else {
+            const auto a = g_mob_anim.find(m.id);
+            const engine::CharacterModel* own = size_t(m.kind) < g_kind_quad.size() ? g_kind_quad[size_t(m.kind)].get() : nullptr;
+            if (a == g_mob_anim.end() || !cr.ready() || (K.satyr() && !own)) continue;
+            on_man(it->second, a->second, K.satyr() ? *own : cr.model(), m.pos, m.yaw, 1.7f * k);
+        }
+    }
+    g_renderer.set_body_flames(out);
 }
 
 // Rain on a body: how hard, 0 with anything over it.
@@ -6655,12 +6741,16 @@ void conditions_frame(float dt) {
         const auto it = g_afflicted.find(m.id);
         if (it == g_afflicted.end() || it->second.serial != m.serial) continue;
         Afflicted& s = it->second;
-        if (!s.a.any() && !s.light) continue;
+        if (!s.a.any() && !s.light && s.flame <= 0.0f) {
+            if (g_minds_ok) g_minds.set_alight(m, false);
+            continue;
+        }
         seen.push_back(m.id);
         float r = 0.4f, h = 1.8f;
         engine::mobs::body_capsule(K.size, r, h);
         if (m.pos[1] < sea - 0.25f) s.a.left[engine::kBurning] = s.a.meter[engine::kBurning] = 0.0f;
         const bool bled = s.a.on(engine::kBleeding), burned = s.a.on(engine::kBurning);
+        if (g_minds_ok) g_minds.set_alight(m, burned);
         const float rain = burned ? rain_on(m.pos, h) : 0.0f;
         const float max = engine::mobs::mob_max_health(g_creature_table, m);
         const float hurt = (m.gait == 2 ? T.bleed_run : 1.0f) * s.a.run(engine::kBleeding, dt, max, 1.0f, T) +
@@ -11774,6 +11864,7 @@ bool reload_creatures(std::string& note) {
     // state (the tick phase, whether on_wake has run) goes; the behaviour's
     // own state and mark live on the Mob and come through.
     std::string merr;
+    g_minds.set_sea(g_renderer.world().table().sea_level);
     g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
                               &g_combat, merr);
     if (g_minds_ok && g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -11912,6 +12003,7 @@ int reload_data(std::vector<std::string>& lines) {
             std::string merr;
             if (!g_creatures_ok) { ok = true; note = "no creature table"; }
             else {
+                g_minds.set_sea(g_renderer.world().table().sea_level);
                 g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco,
                                           g_nav_ok ? &g_nav : nullptr, &g_combat, merr);
                 if (g_minds_ok && g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -17682,6 +17774,11 @@ int run_combat_test() {
             std::snprintf(buf, sizeof buf, "F5 a torch swung at a satyr takes %.1f and builds %.1f of fire", 1000.0f - C.find_live(id)->health,
                           state(id) ? state(id)->meter[bu] : 0.0f);
             check(in_hand && C.find_live(id)->health < 1000.0f && state(id) && state(id)->meter[bu] > 0.0f, buf);
+            const int ti = g_items.find("torch");
+            const float worn = g_surv.inventory().at(g_surv.equipped()).wear * g_items[ti].durability;
+            const float cost = g_items[ti].contact_cost(g_items.wear, engine::player::kTouchFlesh);
+            std::snprintf(buf, sizeof buf, "F5 and it cost the torch %.1f of its %.0f points", worn, g_items[ti].durability);
+            check(cost > 0.0f && std::fabs(worn - cost) < 0.01f, buf);
             C.clear();
         }
         // F6. The player: standing still, running, burning, in wool, in a fire.
@@ -17735,28 +17832,63 @@ int run_combat_test() {
             check(beside == 0.0f && on > 0.2f && on < 1.0f, buf);
             g_structures.clear();
         }
-        // The still: a satyr alight at night.
-        {
+        // F9. Who minds being alight: each by its own row. All of them in the
+        // middle of a fight, and the ones that mind it leave it.
+        for (const char* kind : {"satyr", "amalthea", "goat", "cyclops", "satyr_lord", "cyclops_warden"}) {
+            const int k9 = g_creature_table.find(kind);
+            const bool minds = g_creature_table.kinds[size_t(k9)].on_fire != engine::mobs::OnFire::Fight;
+            g_surv.new_game(12.0f);
             clear_player_afflictions();
-            const uint32_t id = put("satyr", 1000.0f);
-            const float b[engine::kConditions] = {1000.0f, 1000.0f};
-            g_renderer.set_time_of_day(23.0f);
-            afflict_creature(*C.find_live(id), b, 1.0f, true);
-            for (int i = 0; i < 20; ++i) publish_creatures(dt3, player);
+            g_walk = true;
+            const uint32_t id = put(kind, 5000.0f);
+            run(0.5f, nullptr);
             const Mob* m = C.find_live(id);
-            g_camera.x = m->pos[0] + 2.4f; g_camera.y = m->pos[1] + 1.7f; g_camera.z = m->pos[2] - 2.6f;
+            const float from[3] = {m->pos[0], m->pos[1], m->pos[2]};
+            const float b[engine::kConditions] = {0.0f, 1000.0f};
+            afflict_creature(*m, b, 1.0f, true);
+            float went = 0.0f;
+            bool alight = false, swung = false;
+            run(2.5f, [&] {
+                const Mob* q = C.find_live(id);
+                if (!q) return true;
+                went = (std::max)(went, std::hypot(q->pos[0] - from[0], q->pos[2] - from[2]));
+                const engine::mobs::Minds::Mind* mi = g_minds.mind(id);
+                alight = alight || (mi && mi->alight);
+                swung = swung || g_combat.winding_up(id);
+                return false;
+            });
+            run(3.0f, nullptr);
+            const engine::mobs::Minds::Mind* mi = g_minds.mind(id);
+            const bool over = !(mi && mi->alight);
+            std::snprintf(buf, sizeof buf, "F9 the %s alight: %s, went %.1f m, %s; its own again after: %s", kind, alight ? "minds it" : "does not",
+                          went, swung ? "swung at the player" : "swung at nobody", over ? "yes" : "NO");
+            check(alight == minds && over && (minds ? went > 2.0f && !swung : std::string(kind) == "satyr_lord" || swung), buf);
+            C.clear();
+        }
+        // The stills: alight by night and at noon.
+        struct Shot { const char* kind; float hour; const char* path; };
+        for (const Shot& sh : {Shot{"satyr", 23.0f, "build/burning.bmp"}, Shot{"satyr", 12.0f, "build/burning_noon.bmp"},
+                               Shot{"amalthea", 23.0f, "build/burning_sheep.bmp"}}) {
+            clear_player_afflictions();
+            g_walk = false;
+            const uint32_t id = put(sh.kind, 5000.0f);
+            const float b[engine::kConditions] = {0.0f, 1000.0f};
+            g_renderer.set_time_of_day(sh.hour);
+            afflict_creature(*C.find_live(id), b, 1.0f, true);
+            for (int i = 0; i < 40; ++i) { conditions_frame(dt3); publish_creatures(dt3, player); }
+            const Mob* m = C.find_live(id);
+            g_camera.x = m->pos[0] + 1.9f; g_camera.y = m->pos[1] + 1.7f; g_camera.z = m->pos[2] - 2.1f;
             g_camera.yaw = std::atan2(m->pos[0] - g_camera.x, m->pos[2] - g_camera.z);
             g_camera.pitch = -0.18f;
             engine::ViewConstants v = {};
             fill_view(g_camera, g_res_w, g_res_h, tsim, v);
             std::string err;
-            for (int i = 0; i < 30; ++i) conditions_frame(dt3);
-            g_renderer.capture(v, "build/burning.bmp", err);
-            std::fprintf(f, "      build/burning.bmp: a satyr on fire\n");
+            g_renderer.capture(v, sh.path, err);
+            std::fprintf(f, "      %s: the %s on fire\n", sh.path, sh.kind);
             C.clear();
             conditions_frame(dt3);
-            g_renderer.set_time_of_day(12.0f);
         }
+        g_renderer.set_time_of_day(12.0f);
         g_renderer.set_rain(rain3);
         g_surv_run = run0;
         g_walk = walk0;
@@ -20516,6 +20648,30 @@ int run_move_test() {
             std::string err;
             g_renderer.capture(v, "build/move_swim.bmp", err);
             std::fprintf(f, "build/move_swim.bmp: the swimmer from 6 m\n");
+            // G2. ALIGHT on the beach (docs/adr-034): its row says water, and it
+            // makes for it and is out before it would have burned out.
+            C.clear();
+            const uint32_t hot = C.spawn_at(satyr, s0, 0.0f, now);
+            const engine::mobs::Minds::Player nobody;
+            const float rain0 = g_renderer.rain_override();
+            g_renderer.set_rain(0.0f);
+            for (int i = 0; i < 6; ++i) { run(1.0f / 60.0f - 1e-4f, hot, nullptr, false); g_minds.update(1.0f / 60.0f, nobody, nullptr); }
+            const float all[engine::kConditions] = {0.0f, 1000.0f};
+            afflict_creature(*C.find_live(hot), all, 1.0f, false);
+            float burned = 0.0f, left = 0.0f;
+            for (; burned < 6.0f && g_afflicted.count(hot); burned += 1.0f / 60.0f) {
+                left = g_afflicted[hot].a.left[engine::kBurning];
+                if (left <= 0.0f) break;
+                conditions_frame(1.0f / 60.0f);
+                g_minds.update(1.0f / 60.0f, nobody, nullptr);
+                run(1.0f / 60.0f - 1e-4f, hot, nullptr, false);
+                if (g_afflicted.count(hot) && g_afflicted[hot].a.left[engine::kBurning] <= 0.0f) break;
+            }
+            const Mob* h = C.find_live(hot);
+            std::snprintf(buf, sizeof buf, "G2 alight on the beach it makes for the sea: out after %.1f s with %.1f s still to burn, feet %.2f m under",
+                          burned, left, h ? sea - h->pos[1] : 0.0f);
+            check(h && left > 0.2f && h->pos[1] < sea - 0.2f, buf);
+            g_renderer.set_rain(rain0);
         }
         C.clear();
         run(0.1f, 0, nullptr, false);
@@ -29416,6 +29572,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
             if (g_creatures_ok) {
                 std::string merr;
+                g_minds.set_sea(g_renderer.world().table().sea_level);
                 g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
                                           &g_combat, merr);
                 if (g_surv_ok) g_minds.light() = g_items.stealth.light;

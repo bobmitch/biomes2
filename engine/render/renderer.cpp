@@ -3035,11 +3035,29 @@ std::vector<Particles::FlameCard> Renderer::build_flame_cards(const ViewConstant
     } else {
         torch_prev_ok_ = false;
     }
+    // Bodies on fire: many small tongues, dimmer than a torch's, or together
+    // they are one white shape with nobody in it. One lean a body.
+    {
+        uint32_t who = 0;
+        float lean[3] = {0, 0, 0};
+        for (const BodyFlame& b : body_flames_) {
+            if (b.light != who) {
+                LocalLight L;
+                L.id = who = b.light;
+                for (int k = 0; k < 3; ++k) L.pos[k] = b.at[k];
+                lean_of(L, b.vel, lean);
+                // Rooted all over a body, a long lean reads as spikes.
+                const float ll = std::hypot(lean[0], lean[2]);
+                if (ll > 0.55f) { lean[0] *= 0.55f / ll; lean[2] *= 0.55f / ll; }
+            }
+            card(b.at[0], b.at[1], b.at[2], b.width, b.height, lean, b.key, 3.2f, -0.45f);
+        }
+    }
     // The rest NEAREST FIRST, within kFlameCardReach: a camp of many fires
     // runs out of cards at the far ones, which are a few pixels anyway.
     std::vector<std::pair<float, const LocalLight*>> fires;
     for (const LocalLight& L : lights_) {
-        if (L.flicker <= 0.0f) continue;
+        if (L.flicker <= 0.0f || !L.card) continue;
         const float dx = L.pos[0] - view.cam_pos[0], dy = L.pos[1] - view.cam_pos[1],
                     dz = L.pos[2] - view.cam_pos[2];
         const float d2 = dx * dx + dy * dy + dz * dz;

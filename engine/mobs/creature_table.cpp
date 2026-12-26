@@ -269,6 +269,13 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 throw std::runtime_error(k.id + ": poise >= 0, stagger_s over 0 and at most 5");
             num("hide", k.hide);
             if (e.has("takes")) parse_damage_row(e.at("takes"), k.id + ": takes", k.takes.by);
+            if (e.has("on_fire")) {
+                const std::string f = e.string("on_fire");
+                if (f == "fight") k.on_fire = OnFire::Fight;
+                else if (f == "panic") k.on_fire = OnFire::Panic;
+                else if (f == "water") k.on_fire = OnFire::Water;
+                else throw std::runtime_error(k.id + ": on_fire is fight, panic or water, not '" + f + "'");
+            }
             if (e.has("gives_in")) parse_condition_row(e.at("gives_in"), k.id + ": gives_in", k.gives_in);
             if (k.hide < 0.0f) throw std::runtime_error(k.id + ": hide >= 0");
             num("scale", k.scale);

@@ -193,6 +193,29 @@ struct MindsApi {
         lua_pushstring(L, M->table_->kinds[size_t(o->kind)].id.c_str());
         return 4;
     }
+    static int on_fire(lua_State* L) {
+        const OnFire f = self(L)->table_->kinds[size_t(mob(L).kind)].on_fire;
+        lua_pushstring(L, f == OnFire::Water ? "water" : f == OnFire::Panic ? "panic" : "fight");
+        return 1;
+    }
+    // Rings outward, so the first found is about the nearest. Deep enough to
+    // put a fire out (0.25 m, conditions_frame) with a little over.
+    static int water(lua_State* L) {
+        const Mob& m = mob(L);
+        Minds* M = self(L);
+        const float r = float(luaL_optnumber(L, 2, 20.0));
+        if (M->nav_ && m.pos[1] < M->sea_ + r)
+            for (float d = 3.0f; d <= r; d += 3.0f)
+                for (int k = 0; k < 12; ++k) {
+                    const float a = (float(k) + 0.5f * float(int(d / 3.0f) & 1)) * 0.5235988f;
+                    const float p[3] = {m.pos[0] + std::sin(a) * d, M->sea_ - 0.6f, m.pos[2] + std::cos(a) * d};
+                    const float ext[3] = {1.5f, 0.5f, 1.5f};
+                    float q[3];
+                    if (M->nav_->nearest(p, ext, M->loco_->include_for(m.kind), q) && q[1] < M->sea_ - 0.35f) return push3(L, q);
+                }
+        lua_pushnil(L);
+        return 1;
+    }
     static int flee_from(lua_State* L) {
         Mob& m = mob(L);
         Minds* M = self(L);
@@ -346,7 +369,7 @@ bool Minds::init(const CreatureTable* t, Creatures* c, Locomotion* loco, nav::Na
         {"attack_creature", MindsApi::attack_creature}, {"creature", MindsApi::creature},
         {"flee_from", MindsApi::flee_from}, {"kin", MindsApi::kin}, {"alarm", MindsApi::alarm},
         {"fears_player", MindsApi::fears_player}, {"hunts_player", MindsApi::hunts_player},
-        {"set_anim", MindsApi::set_anim},
+        {"set_anim", MindsApi::set_anim}, {"on_fire", MindsApi::on_fire}, {"water", MindsApi::water},
         {nullptr, nullptr}};
     luaL_newmetatable(L_, kMeta);
     lua_newtable(L_);
@@ -357,10 +380,11 @@ bool Minds::init(const CreatureTable* t, Creatures* c, Locomotion* loco, nav::Na
 
     // Every kind's script: a table of hooks, kept in the registry by kind.
     lua_newtable(L_);
-    scripted_.assign(t->kinds.size(), false);
+    // One more past the last kind: what runs any of them that is alight.
+    scripted_.assign(t->kinds.size() + 1, false);
     bool ok = true;
-    for (size_t k = 0; k < t->kinds.size(); ++k) {
-        const std::string& sc = t->kinds[k].script;
+    for (size_t k = 0; k <= t->kinds.size(); ++k) {
+        const std::string sc = k < t->kinds.size() ? t->kinds[k].script : std::string("creatures/on_fire.lua");
         if (sc.empty()) continue;
         const std::string path = "game/scripts/" + sc;
         lua_pushcfunction(L_, traceback);
@@ -436,12 +460,28 @@ void Minds::call(int kind, const char* hook, Mob& m, int nev, const float* ev, c
         ++errors_;
         if (errors_ <= 50) {
             char head[96];
-            std::snprintf(head, sizeof head, "%s.%s #%u: ", table_->kinds[size_t(kind)].id.c_str(), hook, m.id);
+            std::snprintf(head, sizeof head, "%s.%s #%u: ", size_t(kind) < table_->kinds.size() ? table_->kinds[size_t(kind)].id.c_str() : "on_fire", hook, m.id);
             log(head + std::string(lua_tostring(L_, -1) ? lua_tostring(L_, -1) : "?"));
         }
         m.gait = 0;
     }
     lua_settop(L_, top);
+}
+
+void Minds::set_alight(Mob& m, bool on) {
+    if (!table_) return;
+    const int fire = int(table_->kinds.size());
+    if (table_->kinds[size_t(m.kind)].on_fire == OnFire::Fight || !scripted(fire)) return;
+    const auto it = minds_.find(m.id);
+    if (it == minds_.end() || it->second.serial != m.serial || it->second.alight == on) return;
+    it->second.alight = on;
+    if (on) {
+        if (combat_) combat_->drop_swing(m.id);
+        call(fire, "on_start", m, 0, nullptr, nullptr);
+    } else {
+        m.gait = 0;            // its own script says where to now
+        it->second.until = 0.0f;
+    }
 }
 
 void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker) {
@@ -492,6 +532,11 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
         d.since = 0.0f;
         ++d.ticks;
 
+        if (d.alight) {
+            d.noticed = clock_;     // nobody creeps up on it either
+            call(int(table_->kinds.size()), "on_think", m, -1, &tick, nullptr);
+            continue;
+        }
         const CreatureKind& K = table_->kinds[size_t(m.kind)];
         bool seeing = false, hearing = false;
         const uint32_t self_id = m.id;

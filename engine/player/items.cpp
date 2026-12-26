@@ -658,9 +658,9 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (p.has("station")) w.station = p.string("station");
             if (p.has("contacts")) {
                 const jsonlite::Value& c = p.at("contacts");
-                held_keys(c, "wear.contacts", {"axe", "weapon", "pick"});
+                held_keys(c, "wear.contacts", {"axe", "weapon", "pick", "torch"});
                 static const struct { const char* k; ToolUse use; } kUse[] = {
-                    {"axe", ToolUse::Axe}, {"weapon", ToolUse::Weapon}, {"pick", ToolUse::Pick}};
+                    {"axe", ToolUse::Axe}, {"weapon", ToolUse::Weapon}, {"pick", ToolUse::Pick}, {"torch", ToolUse::Torch}};
                 for (const auto& u : kUse) {
                     if (!c.has(u.k)) continue;
                     const jsonlite::Value& row = c.at(u.k);

@@ -1319,9 +1319,9 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **Crafting is instant**: no progress bar, no partial work. [Recipes,
   crafting and the journal]
 - **Bleeding and burning (docs/adr-034, decision 12) are not yet played**, and every
-  number is a guess. There is no bandage, fire does not spread, and no creature minds
-  being on fire: it fights on, and none makes for water. A burning body's light has no
-  shadow.
+  number is a guess. There is no bandage, fire does not spread, and no creature keeps
+  away from a flame it is not wearing. A burning body's light has no shadow, and its
+  skin does not char. In first person the player's own flames are not drawn.
 - Damage types: every number is still a first guess.
   Frost, lightning, chill and poison are an outline there and not built;
   nothing but the goat strikes with anything but blunt, so leather's slash is

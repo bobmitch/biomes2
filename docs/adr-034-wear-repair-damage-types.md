@@ -205,6 +205,14 @@ a creature `gives_in` at on its own (the player's in `conditions.player`).
   and progress as any other. People (`npc`) take neither.
 - Shown by two icons over the health (faint with a bar while building), the same on a
   creature's nameplate, flames and a light on what burns, drips off what bleeds.
+- **The flames are FLAME CARDS** (docs/adr-025), as a campfire's are, a dozen or so rooted
+  on the POSED body: round the trunk, off the shoulders, the head, the forearms and the
+  legs, a sheep's along its back and flanks (`body_flames`, `Renderer::BodyFlame`). They
+  climb as it takes, sink as it burns out, lean with the wind and trail a runner. A
+  column of particles, the first version, was a white shape with nobody in it. The light
+  stands OVER the body: inside the chest it bleached the skin.
+- **A torch wears** as any tool does: 60 points, 3 a blow on flesh, 4 on a tree or a wall,
+  6 on a rock, thrown or swung; mended with wood.
 - Session state, as poise is: not saved, gone on death.
 
 | blows to begin it | satyr | sheep | cyclops |
@@ -214,11 +222,29 @@ a creature `gives_in` at on its own (the player's in `conditions.player`).
 | torch, burning | 2 | 1 | 5 |
 
 Those are blows without a pause, before the drain. Left out: a bandage; fire that spreads,
-to grass, thatch or the next body; creatures that run for water or fear a flame.
+to grass, thatch or the next body; creatures that keep away from a flame.
+
+### 13. Who minds being alight
+
+A creature's row says (`on_fire`, creatures.json): **fight**, which is nothing at all, and
+what a row that is silent gets; **panic**, running about; **water**, making for the sea if
+any is within 24 m, which puts it out, else panic.
+
+| satyr | sheep | goat | cyclops | Satyr Lord | warden |
+| --- | --- | --- | --- | --- | --- |
+| water | water | panic | panic | fight | fight |
+
+- `scripts/creatures/on_fire.lua` runs it IN PLACE of its own script until the fire is out
+  (`Minds::set_alight`), so no creature's script knows about fire, and it then takes up
+  where it was -- usually still after whoever lit it.
+- The blow it was making is lost as it catches.
+- So fire is the way to break off a fight with a cyclops, at five blows of a torch, and
+  buys nothing but damage on a boss.
 
 ## Guards
 
-`--combat-test` F is decision 12 (`build/burning.bmp` its still, `--afflict` the HUD's).
+`--combat-test` F is decisions 12 and 13 (`build/burning*.bmp` its stills, `--afflict` the
+HUD's), and `--move-test` G2 a satyr that reaches the sea.
 
 `--craft-test` C (every rule, on a table of its own, and that everything in the shipping
 table can be mended), `--combat-test` 1b, 2 and 3 (leather worn by a satyr's blow, an axe
