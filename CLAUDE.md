@@ -389,7 +389,7 @@ crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 swing's or a dodge's. `--dodge-test` is the guard.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
-STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built 2026-12-26, not yet played; no hands slot).
+STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built and played 2026-12-26; no hands slot).
 - **WEIGHT PICKS A LOAD** (phase 3, 2026-12-26, played): what is WORN, never the bag
   or the hand, is light (to 6 kg), medium (to 14) or heavy (items.json `player.loads`):
   the speed of a jog and a sprint, stamina regen and the dodge. Ask `Survival::load`,

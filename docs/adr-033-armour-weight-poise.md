@@ -6,7 +6,7 @@ and stagger for both sides. **Phase 3, weight and loads, is built and played (20
 "feels good so far")**; what a tool in the hand takes off a run was added after that.
 **There is NO COPPER ARMOUR** (Mitch, 2026-12-26): the first heavy set is BRONZE, and waits
 for tin. The neck and its charms wait too.
-**Phase 4, the feet, is built (2026-12-26), not yet played; NOTHING IS WORN ON THE HANDS**
+**Phase 4, the feet, is built and played (2026-12-26, "feels good"); NOTHING IS WORN ON THE HANDS**
 (decision 1). What differs from the plan is under "As built". The rest is proposed. Every number here is a first guess to be
 played, and lives in data. The garments it dresses the player in (leather and wool:
 head, chest, legs) are built; the rules they play by are what this changes.

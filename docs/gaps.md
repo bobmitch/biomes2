@@ -1766,7 +1766,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
     22). A creature's body does not travel when it staggers, its legs snap out
     of a gallop into it, and nothing on its nameplate shows its poise.
   - **Weight and loads (ADR-033 phase 3) feel good on a first play.** What a tool in the
-    hand takes off a run is newer and unplayed, as is the perk that eases it at 25, and a pick can no longer jog round a satyr's blow. To judge:
+    hand takes off a run has been played too, and the perk that eases it at 25; a pick can no longer jog round a satyr's blow. To judge:
     whether medium
     (-3% speed, -10% stamina back) is felt at all, and heavy, which only the test `lead_vest`
     reaches.
