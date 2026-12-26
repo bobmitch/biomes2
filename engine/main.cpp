@@ -26720,7 +26720,71 @@ int run_map_test(HWND hwnd) {
                         key('1', false);
                         check(bag.at(0).item == axe && g_surv.equipped() == 0, "the axe in hand moves to slot 1 and stays in hand");
                         g_surv.use_slot(0);
-                        g_ui.centre_of("is1", x, y);
+
+                        // DRAGGING: press, move, let go, each a message of its own.
+                        const float mid_y = 0.5f * float(g_renderer.height());
+                        auto at = [&](const char* id) {
+                            std::array<float, 2> c = {0.0f, 0.0f};
+                            g_ui.centre_of(id, c[0], c[1]);
+                            return c;
+                        };
+                        auto drag = [&](std::array<float, 2> a, std::array<float, 2> b, WPARAM vk = 0) {
+                            auto send = [&](UINT m, const std::array<float, 2>& c) {
+                                g_ui.on_message(hwnd, m, 0, MAKELPARAM(WORD(int(c[0] * kx + 0.5f)), WORD(int(c[1] * ky + 0.5f))), false);
+                            };
+                            BYTE ks[256];
+                            GetKeyboardState(ks);
+                            const BYTE was = ks[vk];
+                            send(WM_MOUSEMOVE, a);
+                            send(WM_LBUTTONDOWN, a);   // and moved before a frame is drawn
+                            send(WM_MOUSEMOVE, {0.5f * (a[0] + b[0]), 0.5f * (a[1] + b[1])});
+                            tick();
+                            send(WM_MOUSEMOVE, b);
+                            if (vk) { ks[vk] = 0x80; SetKeyboardState(ks); }
+                            send(WM_LBUTTONUP, b);
+                            if (vk) { ks[vk] = was; SetKeyboardState(ks); }
+                            tick();
+                        };
+                        drag(at("is13"), at("is21"));
+                        check(bag.at(20).item == wood && bag.at(20).count == 7 && bag.at(12).empty(), "dragged to an empty slot, the wood is there");
+                        drag(at("is21"), at("is1"));
+                        check(bag.at(0).item == wood && bag.at(20).item == axe, "dragged onto the axe, they change places");
+                        drag(at("is1"), at("is10"), VK_SHIFT);
+                        check(bag.at(0).count == 3 && bag.at(9).count == 4 && bag.at(9).item == wood, "with Shift, half of it goes");
+                        drag(at("is1"), at("is10"));
+                        check(bag.at(9).count == 7 && bag.at(0).empty(), "and onto its own kind, it joins them");
+                        drag(at("is10"), {6.0f, mid_y});
+                        check(bag.at(9).count == 7 && is_open(), "let go beside the panel, it goes back and the bag stays open");
+                        g_ui.run("inventory.assign(3)");
+                        check(bag.at(9).count == 7, "... with nothing left in the hand");
+                        // A shaky click is a click: taken, and the next one places it.
+                        const std::array<float, 2> c10 = at("is10"), c13 = at("is13");
+                        drag(c10, {c10[0] + 3.0f, c10[1]});
+                        check(bag.at(9).count == 7, "a press that shakes by 3 pixels moves nothing");
+                        press(WM_LBUTTONDOWN, WM_LBUTTONUP, c13[0], c13[1]);
+                        check(bag.at(12).item == wood && bag.at(9).empty(), "... it took the stack, and the next click puts it down");
+                        // Clothes, on and off.
+                        const int tunic = g_items.find("wool_tunic"), cap = g_items.find("leather_cap"), other = g_items.find("leather_tunic");
+                        bag.add_at(8, tunic, 1);
+                        bag.add_at(9, other, 1);
+                        tick();
+                        drag(at("is9"), at("wp1"));
+                        check(g_surv.worn(engine::player::kWearChest) == tunic && bag.at(8).empty(), "a tunic dragged onto the body, by any of its slots, is worn");
+                        drag(at("wp2"), at("is10"));
+                        check(g_surv.worn(engine::player::kWearChest) == other && bag.at(9).item == tunic, "dragged onto another tunic, the two change places");
+                        drag(at("wp2"), at("is31"));
+                        check(g_surv.worn(engine::player::kWearChest) < 0 && bag.at(30).item == other, "dragged into the bag, it comes off into that slot");
+                        drag(at("is13"), at("wp1"));
+                        check(bag.at(12).item == wood && bag.at(12).count == 7, "wood is not worn");
+                        bag.add_at(8, cap, 1);
+                        g_surv.use_slot(8);
+                        tick();
+                        const std::array<float, 2> head = at("wp1");
+                        press(WM_LBUTTONDOWN, WM_LBUTTONUP, head[0], head[1]);
+                        check(cap >= 0 && g_surv.worn(engine::player::kWearHead) < 0 && g_surv.inventory().count_of(cap) == 1, "a plain click on a worn cap takes it off");
+                        const std::array<float, 2> c1 = at("is13");
+                        x = c1[0];
+                        y = c1[1];
                     }
                     press(WM_LBUTTONDOWN, WM_LBUTTONUP, x, y);
                     press(WM_LBUTTONDOWN, WM_LBUTTONUP, 6.0f, 0.5f * float(g_renderer.height()));

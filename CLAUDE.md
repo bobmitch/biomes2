@@ -1996,7 +1996,9 @@ and validate do not see them.
   click then read as one on nothing, took the mouse and shut the bag. A key the
   script consumed is SPENT until let go (`spent_key_`). Taking the mouse back turns
   nothing (`g_look_stale`). E closes a panel E opened; a press beside a panel closes
-  it. 1-8 with the bag open send what is under the mouse to that hotbar
+  it. A stack is clicked OR dragged (a press that moved a tenth of a slot), the worn
+  slots too; a slot is rebuilt only for its CONTENT, or the picture under a press is
+  gone and the button up reaches nothing. 1-8 with the bag open send what is under the mouse to that hotbar
   slot (`inventory.assign`), else use it. `--map-test` G drives them by window messages; a test finds an element with
   `Ui::centre_of(id)`.
 - **THE LOOK IS PAINTED GREEK POTTERY** (2026-12-26): black glaze, terracotta,

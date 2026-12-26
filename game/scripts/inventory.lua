@@ -3,7 +3,9 @@
 --
 -- A click on a slot takes its stack (the slot lights); a click on another
 -- slot puts it there -- onto a stack of the same item, or swapping. Shift +
--- click splits the taken stack in half into an empty slot. A right click
+-- click splits the taken stack in half into an empty slot. Or press, DRAG and
+-- let go over a slot, by the same rules (Shift too), the worn slots included;
+-- let go anywhere else, it goes back. What is taken follows the mouse. A right click
 -- uses a slot: eats a food, equips or puts away a tool, puts on a garment.
 -- 1-8 send what is under the mouse to that slot of the hotbar.
 -- What is worn has slots of its own under the bag, one a part. The rules are the
@@ -19,10 +21,19 @@ inventory = {}
 local doc
 local open = false
 local held = nil        -- the slot taken, 1..32
+local held_part = nil   -- a worn part being pressed or dragged, 1..4
+local press = nil       -- where the left button went down to take it; .drag once it has moved
+local kDragShare = 0.1  -- of a slot's width: a hand's shake on a click is no drag
+local at_x, at_y = 0, 0 -- the mouse, in pixels
+local ghost             -- what the picture at the mouse shows
 local hover = nil       -- the slot last under the mouse, whose item the panel describes
 local under = nil       -- the slot under it NOW, or nil
-local hover_part = nil  -- a worn slot under the mouse, 1..4
-local shown = {}        -- each slot's last content
+local hover_part = nil  -- a worn slot last under the mouse, 1..4
+local under_part = nil  -- the one under it NOW
+local shown = {}        -- each slot's last content, and its classes
+local PARTS = {"Head", "Chest", "Legs", "Feet"}
+
+local function let_go() held, held_part, press = nil, nil, nil end
 local last_info
 
 local function esc(s)
@@ -58,7 +69,7 @@ end
 -- A press beside the panel: what was taken goes back, else it closes.
 function inventory.outside(event)
 	if not widgets.on_body(event) then return end
-	if held then held = nil inventory.refresh() else inventory.close() end
+	if held then let_go() inventory.refresh() else inventory.close() end
 end
 
 -- Tab opens it with the HANDS: whatever station was being used is left, so
@@ -80,8 +91,8 @@ end
 function inventory.show()
 	if open or not doc then return end
 	open = true
-	held = nil
-	under = nil
+	let_go()
+	under, under_part = nil, nil
 	shown = {}
 	last_info = nil
 	engine.sound("ui_open")
@@ -94,7 +105,7 @@ end
 function inventory.close(recapture)
 	if not open then return end
 	open = false
-	held = nil
+	let_go()
 	engine.sound("ui_close")
 	engine.leave_station()
 	doc:Hide()
@@ -111,26 +122,110 @@ local function is_shift(event)
 	return s == true or s == 1 or s == "1"
 end
 
+local function mouse(event)
+	at_x = tonumber(event.parameters["mouse_x"]) or at_x
+	at_y = tonumber(event.parameters["mouse_y"]) or at_y
+end
+
+local function item_at(i)
+	local s = engine.inventory()[i]
+	return s and s.id ~= "" and engine.item(s.id) or nil
+end
+
+-- What is held, onto slot `i`: a click there or a drag let go over it.
+local function put_in(i, shift)
+	if held_part then
+		-- Off the body into that slot. On a garment for the same part, the two
+		-- change places; else what is there goes where the garment landed.
+		local it = item_at(i)
+		if it and it.wear_slot == PARTS[held_part]:lower() then engine.use_slot(i) return end
+		local before = engine.inventory()
+		engine.take_off(held_part)
+		for k, s in ipairs(engine.inventory()) do
+			if s.id ~= "" and before[k].id == "" then
+				if k ~= i then engine.move_slot(k, i) end
+				return
+			end
+		end
+	elseif held and held ~= i then
+		if shift then engine.split_slot(held, i) else engine.move_slot(held, i) end
+	end
+end
+
+-- Onto the body: any of the worn slots will do, a garment knows its own.
+local function put_on()
+	local it = held and item_at(held)
+	if it and it.kind == "wear" then engine.use_slot(held) else engine.sound("ui_error") end
+end
+
 function inventory.down(event, i)
 	local b = event and event.parameters and tonumber(event.parameters["button"]) or 0
+	mouse(event)
 	engine.sound("ui_click")
 	if b == 1 then
-		held = nil
+		let_go()
 		engine.use_slot(i)
-	elseif held == nil then
-		local s = engine.inventory()[i]
-		if s and s.id ~= "" then held = i end
-	elseif held == i then
-		held = nil
-	else
-		if is_shift(event) then
-			engine.split_slot(held, i)
-		else
-			engine.move_slot(held, i)
-		end
-		held = nil
+	elseif held then
+		put_in(i, is_shift(event))
+		let_go()
+	elseif b == 0 and item_at(i) then
+		held = i
+		press = {x = at_x, y = at_y}
 	end
 	inventory.refresh()
+end
+
+-- The mouse moving anywhere over the document.
+function inventory.mouse_move(event)
+	mouse(event)
+	if press and not press.drag then
+		local far = kDragShare * doc:GetElementById("is1").offset_width
+		local dx, dy = at_x - press.x, at_y - press.y
+		press.drag = dx * dx + dy * dy > far * far
+	end
+	inventory.draw_held()
+end
+
+-- The left button let go. Not dragged, it was a click: a stack stays taken,
+-- and a worn thing comes off.
+function inventory.up(event)
+	if not press or tonumber(event.parameters["button"]) ~= 0 then return end
+	mouse(event)
+	if press.drag then
+		if under then put_in(under, is_shift(event))
+		elseif under_part and held then put_on() end
+		engine.sound("ui_click")
+		let_go()
+	elseif held_part then
+		engine.take_off(held_part)
+		let_go()
+	end
+	press = nil
+	inventory.refresh()
+end
+
+-- The picture of what is held, at the mouse. A worn thing only once dragged:
+-- a click on it takes it off.
+function inventory.draw_held()
+	local g = doc:GetElementById("ghost")
+	local rml = ""
+	local s = held and engine.inventory()[held]
+	if s and s.id ~= "" then
+		rml = string.format('<img src="icon:%s"/>', s.id) ..
+			(s.count > 1 and string.format('<div class="count">%d</div>', s.count) or "")
+	elseif held_part and press and press.drag then
+		local id = engine.player().worn[held_part]
+		if id ~= "" then rml = string.format('<img src="icon:%s"/>', id) end
+	end
+	if rml ~= ghost then
+		ghost = rml
+		g.inner_rml = rml
+		g.style.display = rml ~= "" and "block" or "none"
+	end
+	if rml ~= "" then
+		g.style.left = string.format("%dpx", at_x)
+		g.style.top = string.format("%dpx", at_y)
+	end
 end
 
 -- Headgear hidden is still worn: only its look goes (engine.set_look).
@@ -146,10 +241,11 @@ end
 -- that hotbar slot, changing places with what is there. False with neither, or
 -- on that very slot: the key then uses it, as it does in play.
 function inventory.assign(n)
+	if held_part then return true end      -- a garment in mid air
 	local from = held or under
 	if not from or from == n then return false end
 	if not engine.move_slot(from, n) then return false end
-	held = nil
+	let_go()
 	engine.sound("ui_click")
 	inventory.refresh()
 	return true
@@ -163,7 +259,7 @@ end
 function inventory.hover(i)
 	hover = i
 	under = i
-	hover_part = nil
+	hover_part, under_part = nil, nil
 	craft.hover(nil)      -- the mouse left the craft list
 end
 
@@ -220,15 +316,14 @@ end
 
 -- What is worn: a slot a part, apart from the bag. A garment taken from the bag
 -- goes on with a click there; with nothing taken, a click takes off what is worn.
-local PARTS = {"Head", "Chest", "Legs", "Feet"}
 local last_worn
 local function worn_refresh(p)
 	if not p then return end
 	local r = {}
 	for k, name in ipairs(PARTS) do
 		local id = p.worn[k]
-		r[k] = string.format('<div class="part"><div class="box" onmousedown="inventory.worn_down(%d)" onmouseover="inventory.hover_worn(%d)">%s</div><div class="name">%s</div></div>',
-			k, k, id ~= "" and string.format('<img src="icon:%s"/>', id) .. hud.condition_rml(p.worn_condition[k], 42) or "", name)
+		r[k] = string.format('<div class="part"><div class="box" id="wp%d" onmousedown="inventory.worn_down(event, %d)" onmouseover="inventory.hover_worn(%d)" onmouseout="inventory.unhover_worn(event, %d)">%s</div><div class="name">%s</div></div>',
+			k, k, k, k, id ~= "" and string.format('<img src="icon:%s"/>', id) .. hud.condition_rml(p.worn_condition[k], 42) or "", name)
 	end
 	local rml = table.concat(r)
 	if rml == last_worn then return end
@@ -236,23 +331,32 @@ local function worn_refresh(p)
 	doc:GetElementById("wornrow").inner_rml = rml
 end
 
-function inventory.worn_down(k)
+function inventory.worn_down(event, k)
+	mouse(event)
 	engine.sound("ui_click")
 	if held then
-		local s = engine.inventory()[held]
-		local it = s and s.id ~= "" and engine.item(s.id)
-		if it and it.wear_slot == PARTS[k]:lower() then engine.use_slot(held) end
-		held = nil
+		put_on()
+		let_go()
+	elseif tonumber(event.parameters["button"]) == 0 then
+		if engine.player().worn[k] ~= "" then
+			held_part = k
+			press = {x = at_x, y = at_y}
+		end
 	else
+		let_go()
 		engine.take_off(k)
 	end
 	inventory.refresh()
 end
 
 function inventory.hover_worn(k)
-	hover = nil
-	hover_part = k
+	hover, under = nil, nil
+	hover_part, under_part = k, k
 	craft.hover(nil)
+end
+
+function inventory.unhover_worn(event, k)
+	if under_part == k and event.target_element.id == "wp" .. k then under_part = nil end
 end
 
 -- The weight worn against the lines where a heavier load begins, and the load.
@@ -276,6 +380,7 @@ function inventory.refresh()
 	local inv = engine.inventory()
 	local p = engine.player()
 	local eq = p and p.equipped or 0
+	if held and inv[held].id == "" then let_go() end   -- used up or crafted away
 	for i = 1, 32 do
 		local s = inv[i]
 		local inner = ""
@@ -285,11 +390,18 @@ function inventory.refresh()
 			if s.count > 1 then inner = inner .. string.format('<div class="count">%d</div>', s.count) end
 			inner = inner .. hud.condition_rml(s.condition, 42)
 		end
-		local key = inner .. (eq == i and "e" or "") .. (held == i and "h" or "")
-		if shown[i] ~= key then
-			shown[i] = key
-			local el = doc:GetElementById("is" .. i)
+		-- The content alone rebuilds it: rebuilt for a class, the picture under a
+		-- press was gone, and the button let go over nothing.
+		local el
+		if shown[i] ~= inner then
+			shown[i] = inner
+			el = doc:GetElementById("is" .. i)
 			el.inner_rml = inner
+		end
+		local cls = (eq == i and "e" or "") .. (held == i and "h" or "")
+		if shown["c" .. i] ~= cls then
+			shown["c" .. i] = cls
+			el = el or doc:GetElementById("is" .. i)
 			el:SetClass("equipped", eq == i)
 			el:SetClass("held", held == i)
 		end
@@ -297,6 +409,7 @@ function inventory.refresh()
 	if p and p.look then doc:GetElementById("headgear"):SetClass("on", p.look[1] ~= "-") end
 	worn_refresh(p)
 	load_refresh(p)
+	inventory.draw_held()
 	craft.refresh()
 	local k = inventory.at_station() and "E" or "Tab"
 	local ck = doc:GetElementById("closekey")

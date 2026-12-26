@@ -37,6 +37,12 @@
 		.islot:hover { border-color: #f6ecd880; }
 		.islot.equipped { border-color: #dca94f; background-color: #4a2c14c0; }
 		.islot.held { border-color: #6fb6c8; background-color: #16343cd0; }
+		.islot.held img { opacity: 0.35; }
+		/* What is taken, at the mouse (inventory.draw_held); the mouse sees through it. */
+		#ghost { position: absolute; display: none; width: 46dp; height: 46dp; margin: -23dp 0 0 -23dp; pointer-events: none; }
+		#ghost div, #ghost img { pointer-events: none; }
+		#ghost img { width: 46dp; height: 46dp; }
+		#ghost .count { position: absolute; right: -2dp; bottom: -5dp; font-size: 18dp; font-weight: bold; color: #f6ecd8; font-effect: outline(1dp #17100bc0); }
 		.islot img { position: absolute; left: 6dp; top: 6dp; width: 46dp; height: 46dp; }
 		.islot .key { position: absolute; left: 4dp; top: 1dp; font-size: 16dp; color: #f6ecd890; }
 		.islot .count {
@@ -124,7 +130,7 @@
 		#hint { margin-top: 8dp; font-size: 16dp; color: #f6ecd890; }
 	</style>
 </head>
-<body onmousedown="inventory.outside(event)">
+<body onmousedown="inventory.outside(event)" onmousemove="inventory.mouse_move(event)" onmouseup="inventory.up(event)">
 	<div id="panel" class="frame">
 		<div id="left">
 			<h1>Inventory</h1>
@@ -132,7 +138,7 @@
 			<div id="wornrow"></div>
 			<div id="headgear" onmousedown="inventory.toggle_headgear()"><div class="box"></div><div>Show headgear</div></div>
 			<div id="load"><div id="loadbar"></div><div id="loadtext"></div></div>
-			<div id="hint"><span class="cap">Click</span> move &nbsp;<span class="cap">Shift + click</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap">1 - 8</span> hotbar &nbsp;<span class="cap" id="closekey">Tab</span> close</div>
+			<div id="hint"><span class="cap">Click / drag</span> move &nbsp;<span class="cap">Shift</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap">1 - 8</span> hotbar &nbsp;<span class="cap" id="closekey">Tab</span> close</div>
 		</div>
 		<div id="craft">
 			<h1 id="crafttitle">Crafting</h1>
@@ -141,5 +147,6 @@
 		</div>
 		<div id="info"></div>
 	</div>
+	<div id="ghost"></div>
 </body>
 </rml>
