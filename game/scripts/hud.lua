@@ -169,6 +169,11 @@ local function update_vitals(p)
 	set_width("health-fill", p.max_health > 0 and p.health / p.max_health or 0)
 	set("health-text", string.format("%d / %d", math.floor(p.health + 0.5), math.floor(p.max_health + 0.5)))
 
+	-- Poise shows only while some is gone (docs/adr-033): what one more blow meets.
+	set_width("poise-fill", p.poise or 1)
+	set_opacity("poise", ((p.poise or 1) < 0.999 or p.staggered) and 1 or 0)
+	set_class("poise", "broken", p.staggered == true)
+
 	-- Stamina shows while it is in use or coming back, then fades away.
 	local full = p.stamina >= p.max_stamina - 0.5
 	local a = 1

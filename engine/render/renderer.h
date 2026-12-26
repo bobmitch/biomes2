@@ -800,6 +800,14 @@ public:
     // asked for again by whoever keeps them. A table that fails is refused.
     bool                   reload_hair(std::string& error);
     // Before init: a groom of hair.json for the player in place of the pack's own.
+    // The scan row leather clothes are shaded with (character.hlsl, class 15); -1 none.
+    int                    leather_row() const { return leather_row_; }
+    int                    wool_row() const { return wool_row_; }     // ... class 16
+    // What the player's hair lies on: their skin and these garments. A surface for
+    // wear_hair_surface, which takes -1 for the skin alone.
+    int                    hair_surface_over(const std::vector<const CharacterModel*>& worn, std::string& error);
+    void                   set_player_hat(const float* plane, const float* gap) { hair_.set_hat(CharacterRenderer::kPlayerHairId, plane, gap); }
+    void                   wear_hair_surface(int s) { hair_.wear(CharacterRenderer::kPlayerHairId, s); }
     void                   set_hair_style(const std::string& id) { hair_style_ = id; }
     // The bodies a creature reload is about to free: no groom is kept for them.
     void                   hair_forget_bodies();
@@ -1923,6 +1931,7 @@ private:
     std::vector<int> hair_skin_;           // by groom: the surface it lies on (HairSystem::add_surface)
     std::string      hair_note_;
     std::string      hair_style_;
+    int              leather_row_ = -1, wool_row_ = -1;
     std::string      player_hair() const;   // the id the player's pack wears, empty for none
     int              player_groom_ = -1;
     float            hair_t_ = -1.0f;

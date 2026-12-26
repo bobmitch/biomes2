@@ -146,6 +146,10 @@
 			color: #ffffff;
 		}
 		#health .fill { background-color: #c8343c; }
+		#poise { position: relative; height: 5dp; margin-top: 3dp; background-color: #10141ac0; border-radius: 2dp; opacity: 0; }
+		#poise-fill { position: absolute; left: 0; top: 0; bottom: 0; background-color: #e8dcb0; border-radius: 2dp; }
+		#poise.broken { background-color: #d86a30; }
+		#poise.broken #poise-fill { background-color: #d86a30; }
 		#stamina-box {
 			position: absolute;
 			left: 50%;
@@ -303,6 +307,7 @@
 	<div id="vitals">
 		<div id="foods"></div>
 		<div id="health" class="bar"><div id="health-fill" class="fill"></div><div id="health-text" class="text"></div></div>
+		<div id="poise"><div id="poise-fill"></div></div>
 	</div>
 	<div id="breath-box">
 		<div id="breath" class="bar"><div id="breath-fill" class="fill"></div><div id="breath-text" class="text"></div></div>

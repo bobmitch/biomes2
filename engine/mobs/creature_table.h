@@ -81,8 +81,12 @@ struct CreatureKind {
         // A move of moves.json its body makes of it (docs/adr-030), on the blow's
         // own clock; none: the library's one swing.
         std::string move;
+        float poise = 0.0f;        // what it wears off the poise of whom it strikes (docs/adr-033)
     };
     Attack attack;
+    // How much of that it takes itself before it staggers, and for how long
+    // (engine/poise.h). 0: it never does.
+    float poise = 0.0f, stagger_s = 1.0f;
     std::string script;                  // game/scripts/<script>
     // A PERSON, not prey (ADR-022 decision 8): `npc: true` in its row. No
     // blow of the player's, of a creature's or of a tree's touches it,
@@ -166,6 +170,7 @@ struct GoreTuning {
 struct StarLevel {
     float chance = 0.0f;
     float health = 1.0f, damage = 1.0f, drops = 1.0f, scale = 1.0f;
+    float poise = 1.0f;                  // its own and its blow's
 };
 
 struct SpawnRule {
@@ -215,6 +220,7 @@ public:
     bool hunts(int a, int b) const;
 
     std::vector<CreatureKind> kinds;
+    float poise_back_s = 6.0f, poise_immune_s = 1.5f;   // every kind's (the `poise` block)
     std::vector<StarLevel> stars;            // [0] is ONE star
     std::vector<SpawnRule> spawns;
     ZoneTuning zones;

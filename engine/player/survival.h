@@ -206,7 +206,17 @@ public:
     // chest, legs), -1 for none. Worn things stay in the bag, marked, as the
     // equipped tool does; using one puts it on or takes it off.
     int worn(int part) const;
+    // WHAT A PART SHOWS, apart from what it wears: "" the garment worn, "-"
+    // nothing (headgear hidden), or a garment's id worn over it for its look
+    // alone. Every number -- armour, poise -- is the worn one's. Kept through
+    // taking off, changing and dying: it is a choice about the character.
+    // set_look refuses an id that is not a garment for that part.
+    const std::string& look(int part) const;
+    bool set_look(int part, const std::string& look);
+    // The item to DRAW there, -1 for none. A part with nothing on shows nothing.
+    int shown(int part) const;
     float armor() const;           // every worn garment's, summed
+    float poise_max() const;       // the body's own and every worn garment's (docs/adr-033)
     float stamina_scale() const;   // 1 + every worn garment's stamina_cost, at least 0.25
     // A PHYSICAL BLOW (a creature, a falling tree) through the armour:
     // Valheim's curve -- under half the blow, armour comes straight off it;
@@ -379,6 +389,7 @@ private:
     float since_use_ = 100.0f;
     int   equipped_ = -1;
     int   worn_[kWearSlots] = {-1, -1, -1};
+    std::string look_[kWearSlots];
     // The equipped and worn slots that no longer hold what they did: an
     // emptied slot, or a different kind of thing in it.
     void fix_slots();

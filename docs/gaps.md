@@ -1304,9 +1304,13 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **A structure is never cleaned up**: cells far from the player drop
   their bodies but the pieces are kept for ever, and nothing limits how
   much may be built. [Building]
-- **Clothing is numbers, not a look.** Wool and leather clothes give armour
-  and cost stamina, and nothing is drawn on the character: the body is the
-  packed CC0 mesh with no attachment points for garments. There is
+- **No transmog screen, and headgear knows one way with hair** (tucked). Both are
+  planned in ADR-033 decision 10; the engine half of transmog is built.
+- **Clothes do not move on their own.** A skirt is skinned to the thighs and a
+  hood to the head and shoulders; nothing swings or settles, and there is no cape.
+  Feet, hands and neck have no slot (ADR-033 plans them, with weight and poise). Creatures and the hermit wear nothing. The
+  first time a combination is put on is a hitch of ~120 ms, most of it the
+  hair's surface. There are no levels of detail (30-45k triangles a tunic). There is
   no bow, no arrows and no feathers. Armour applies to creature blows
   only (a falling tree's per-frame blow is left alone on purpose). The
   tanning rack is drawn plainly, and a station's panel is the inventory's
@@ -1664,7 +1668,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 
 - **The thrust has not been played since it was retuned** (0.30 s, a 1 m step).
 - **Committed swings (ADR-031) and the dodge (ADR-032) have not been played**, and
-  there is no block or stagger to go with them. Whether a 0.33 s safe window is
+  there is no block to go with them. Whether a 0.33 s safe window is
   generous or mean against windups of 0.6 to 1 s is a guess.
 - **`--build-test` fails 3, 25f and 31c** on 5df4465 as well as now: the hut's reverb,
   and two pictures that no longer hold still between captures. Not looked into.
@@ -1754,10 +1758,13 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   windup, reach and arc, its recovery, the player's axe, death both ways,
   `on_hurt`, the HUD's red wash. Not built, in rough order of what a fight
   wants next:
-  - **No stagger and no knockback**: a creature takes a hit without its
-    swing or its path being interrupted, so two creatures in reach are an
-    unbroken stream of blows. A hit that interrupts a windup is the one
-    change that would most change how a fight feels.
+  - **Poise and stagger (ADR-033): a first play called them a solid opening**,
+    to be revisited soon. Still to judge: whether
+    every satyr blow staggering an unarmoured player is a lesson or a misery
+    (items.json `player.poise.base` 21 would let the first be held), and
+    whether the axes' loss against creatures feels fair (a stone axe 53 ->
+    22). A creature's body does not travel when it staggers, its legs snap out
+    of a gallop into it, and nothing on its nameplate shows its poise.
   - **No blocking, dodging or parrying**, and no armour: the only defence
     is to be out of reach or behind it when the blow lands.
   - **One weapon** (the axe, 15 damage, 2.6 m, impact 0.47 s, recover
@@ -3894,11 +3901,9 @@ world under the player with no screen.
   leaves out); only a head inside or behind a cloud would show it.
 - **No volume force between strands**, so nothing but the shape constraint keeps
   hair from thinning to a sheet under a strong steady wind.
-- **What the hair lies on is the skin alone, so far**: garments go in through
-  `hair::add_surface` and `HairSystem::wear`, tested with a made-up jerkin, and
-  nothing in the game wears anything yet. A HAT also has to flatten the hair under
-  it, which being kept out of a surface does not do; and a cape moved by cloth
-  physics is not skinned to joints, so its points would have to come from there.
+- **A cape moved by cloth physics** is not skinned to joints, so its points for the
+  hair to lie on would have to come from there. Under a cap only the DRAWN strands
+  are drawn in, not the guides, so the hair there does not press on anything.
 - **Fingers are thinner than a cell** (1.4 cm) of the body's field and pass through
   hair; palms, arms and shoulders do not. Nor is a held tool in it.
 - **A strand is kept out where it is, not carried round**: 0.1% of the drawn points

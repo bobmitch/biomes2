@@ -565,7 +565,20 @@ void QuadAnimator::update(const LocomotionInput& in, int hint) {
         }
         yaw_t = 0.0f;
     }
-    const float ease = clamp01(dt * (action_t_ >= 0.0f ? 12.0f : 2.5f));
+    // Staggered: the head flung up (or down, struck from behind), the barrel
+    // rocked away from the blow and over to one side, the legs braced out.
+    if (stagger_ >= 0.0f) {
+        const float k = smooth(0.0f, 0.16f, stagger_) * (1.0f - smooth(0.45f, 1.0f, stagger_));
+        const float way = stagger_fore_ ? -1.0f : 1.0f;
+        neck_t = -0.75f * way * k;
+        head_t = -0.45f * way * k;
+        yaw_t = 0.5f * k * std::sin(stagger_ * 9.0f);
+        root_off_[2] = -0.30f * way * Lg * k;
+        root_off_[1] = -0.10f * Lg * k;
+        root_roll_ = 0.22f * k * std::sin(1.2f + stagger_ * 7.0f);
+        for (int l = 0; l < 4; ++l) pose_leg(l, ((l < 2 ? -0.42f : 0.10f) * way - 0.05f) * k, 0.30f * k);
+    }
+    const float ease = clamp01(dt * (stagger_ >= 0.0f ? 16.0f : action_t_ >= 0.0f ? 12.0f : 2.5f));
     neck_now_ += (neck_t - neck_now_) * ease;
     head_now_ += (head_t - head_now_) * ease;
     qaxis(0, 1, 0, yaw_t, a);

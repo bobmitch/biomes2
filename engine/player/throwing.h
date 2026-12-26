@@ -94,6 +94,11 @@ inline float throw_damage(const ThrowStats& t, float speed) {
     return t.damage * (k > 1.5f ? 1.5f : k);
 }
 
+// ... and what it wears off that creature's poise, the same way.
+inline float throw_poise(const ThrowStats& t, float speed) {
+    return t.damage > 0.0f ? t.poise * throw_damage(t, speed) / t.damage : 0.0f;
+}
+
 // Where the point of a thing flying point first is: `reach` ahead of its
 // middle, along its path.
 inline void throw_tip(const float pos[3], const float vel[3], float reach, float out[3]) {

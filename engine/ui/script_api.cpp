@@ -207,6 +207,9 @@ int l_player(lua_State* L) {
     set_str(L, "hand", p.hand);
     set_num(L, "armor", p.armor);
     set_num(L, "stamina_scale", p.stamina_scale);
+    set_num(L, "poise_max", p.poise_max);
+    set_num(L, "poise", p.poise);
+    set_bool(L, "staggered", p.staggered);
     set_num(L, "breath", p.breath);
     set_num(L, "max_breath", p.max_breath);
     lua_newtable(L);
@@ -221,6 +224,12 @@ int l_player(lua_State* L) {
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
     lua_setfield(L, -2, "worn");
+    lua_newtable(L);
+    for (int k = 0; k < 3; ++k) {
+        lua_pushstring(L, p.look[k].c_str());
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "look");
     set_bool(L, "crouching", p.crouching);
     set_num(L, "noise_db", p.noise_db);
     set_num(L, "visibility", p.visibility);
@@ -284,7 +293,17 @@ int l_item(lua_State* L) {
     set_num(L, "armor", v.armor);
     set_num(L, "stamina_cost", v.stamina_cost);
     set_num(L, "damage", v.damage);
+    set_num(L, "poise", v.poise);
+    set_num(L, "wood_damage", v.wood_damage);
     set_num(L, "reach", v.reach);
+    return 1;
+}
+
+int l_set_look(lua_State* L) {
+    Host* h = host_of(L);
+    const int part = int(luaL_checkinteger(L, 1));
+    const std::string look = luaL_checkstring(L, 2);
+    lua_pushboolean(L, h && h->set_look && h->set_look(part - 1, look));
     return 1;
 }
 
@@ -865,6 +884,7 @@ void open_engine_module(lua_State* L, Host* host) {
         {"player", l_player},
         {"inventory", l_inventory},
         {"item", l_item},
+        {"set_look", l_set_look},
         {"use_slot", l_use_slot},
         {"move_slot", l_move_slot},
         {"split_slot", l_split_slot},

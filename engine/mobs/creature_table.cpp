@@ -154,6 +154,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
     kinds.clear();
     spawns.clear();
     stars.clear();
+    poise_back_s = 6.0f;
+    poise_immune_s = 1.5f;
     zones = ZoneTuning();
     gore = GoreTuning();
     try {
@@ -215,6 +217,12 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (zones.size_m < 8.0f || zones.active_m <= 0.0f || zones.release_m < zones.active_m)
                 throw std::runtime_error("zones: size_m >= 8, active_m > 0, release_m >= active_m");
         }
+        if (root.has("poise")) {
+            const jsonlite::Value& z = root.at("poise");
+            if (z.has("back_s")) poise_back_s = float(z.number("back_s"));
+            if (z.has("immune_s")) poise_immune_s = float(z.number("immune_s"));
+            if (poise_back_s <= 0.0f || poise_immune_s < 0.0f) throw std::runtime_error("poise: back_s > 0, immune_s >= 0");
+        }
         if (root.has("stars")) {
             for (const jsonlite::Value& e : root.array("stars")) {
                 StarLevel L;
@@ -224,6 +232,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 num("damage", L.damage);
                 num("drops", L.drops);
                 num("scale", L.scale);
+                num("poise", L.poise);
+                if (L.poise <= 0.0f) throw std::runtime_error("stars: poise > 0");
                 if (L.chance < 0.0f || L.chance > 1.0f || L.health <= 0.0f || L.damage < 0.0f ||
                     L.drops < 0.0f || L.scale <= 0.1f || L.scale > 4.0f)
                     throw std::runtime_error("stars: chance 0..1, health > 0, damage and drops >= 0, scale in (0.1, 4]");
@@ -253,6 +263,10 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (e.has("move")) k.move = parse_move(e.string("move"));
             if (e.has("size")) k.size = parse_size(e.string("size"));
             num("health", k.health);
+            num("poise", k.poise);
+            num("stagger_s", k.stagger_s);
+            if (k.poise < 0.0f || k.stagger_s <= 0.0f || k.stagger_s > 5.0f)
+                throw std::runtime_error(k.id + ": poise >= 0, stagger_s over 0 and at most 5");
             num("scale", k.scale);
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
             num("tempo", k.tempo);
@@ -272,6 +286,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 const jsonlite::Value& a = e.at("attack");
                 auto anum = [&](const char* key, float& v) { if (a.has(key)) v = float(a.number(key)); };
                 anum("damage", k.attack.damage);
+                anum("poise", k.attack.poise);
+                if (k.attack.poise < 0.0f) throw std::runtime_error(k.id + ": attack poise >= 0");
                 anum("reach_m", k.attack.reach_m);
                 anum("windup_s", k.attack.windup_s);
                 anum("recover_s", k.attack.recover_s);

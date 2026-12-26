@@ -31,7 +31,8 @@ CastOut vs_hair_cast(uint vid : SV_VertexID, uint s : SV_InstanceID) {
     d = l > 1e-7f ? d / l : float2(1.0f, 0.0f);
     // The matrix's own scale: clip units a metre across the view.
     const float k = length(float3(view_proj[0][0], view_proj[1][0], view_proj[2][0]));
-    const float h = max(0.5f * c_width * (q.x ? b4.w : a4.w) * k, c_min_px * c.w);
+    // No width at both ends is hair under a hat, which casts nothing.
+    const float h = a4.w + b4.w <= 0.0f ? 0.0f : max(0.5f * c_width * (q.x ? b4.w : a4.w) * k, c_min_px * c.w);
     o.clip = c + float4(float2(-d.y, d.x) * ((q.y ? 1.0f : -1.0f) * h), 0.0f, 0.0f);
     return o;
 }

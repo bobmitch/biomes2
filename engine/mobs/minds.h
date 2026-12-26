@@ -24,6 +24,7 @@
 //                         creatures it FEARS or HUNTS that it can see
 //                         (ADR-017): ev.id, ev.kind (its id string), ev.x/y/z,
 //                         ev.dist, ev.fear and ev.hunt (1 or 0)
+//   on_stagger(c)         a blow broke its poise (docs/adr-033)
 //   on_alarm(c, ev)       one of its own kind raised the alarm (c:alarm):
 //                         ev.x/y/z the threat, ev.dist to it, ev.from (the id)
 //   on_think(c, dt)       every tick, after the events
@@ -100,6 +101,9 @@ public:
     // (a creature that learns it is being hit a second later is a creature
     // you can kill from behind without it ever turning round).
     void hurt(Mob& m, float damage, const float from[3], uint32_t attacker = 0);
+    // A blow has broken its poise (docs/adr-033): on_stagger(c), at once. The
+    // stagger itself is the engine's; a script need not answer.
+    void staggered(Mob& m) { call(m.kind, "on_stagger", m, 0, nullptr, nullptr); }
     // Forget every creature's runtime (a load: each wakes again).
     void clear() { minds_.clear(); }
 

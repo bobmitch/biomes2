@@ -449,6 +449,28 @@ float3 rest_point(uint2 r, out float width) {
     return h_box.xyz + float3(r.x & 0xFFFFu, r.x >> 16, r.y & 0xFFFFu) * (h_box.w / 65535.0f);
 }
 
+// Under a hat a strand has no width, so nothing draws, shades or casts it; where a
+// cap lets it out it lies close to the head, and stands off it again further down.
+bool under_hat(inout float3 p) {
+    const bool plane = any(h_hat.xyz != 0.0f);
+    if (!plane && h_gap.w <= 0.0f) return false;
+    const float3 q = to_bind(p);
+    if (h_gap.w > 0.0f) {
+        const float2 e = float2(q.x / h_gap.z, (q.y - h_gap.x) / h_gap.w);
+        return q.z < h_gap.y || dot(e, e) > 1.0f;
+    }
+    const float below = h_hat.w - dot(q, h_hat.xyz);
+    // By ovals round the head's own axis: the skull's field ends short of where long
+    // hair stands.
+    const float2 c = float2(q.x, q.z + 0.012f), e = c / float2(0.080f, 0.100f);
+    const float r = length(e), most = 1.06f + 5.0f * max(below, 0.0f);   // hidden ones too, or the last seen is drawn out to them
+    if (r > most) {
+        const float2 in_ = c * (most / r - 1.0f);
+        p += (h_inv0.xyz * in_.x + h_inv2.xyz * in_.y) * (h_phys.w * h_phys.w);
+    }
+    return below < 0.0f || (q.y > h_gap.z && abs(q.z - h_gap.x) < h_gap.y && abs(q.x) > 0.045f);
+}
+
 [numthreads(64, 1, 1)]
 void cs_strands(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
     const uint x = (grp.y * 16384u + grp.x) * 64u + gi, P = h_n.y;
@@ -458,7 +480,9 @@ void cs_strands(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi 
     float width;
     const float3 r = rest_point(s_rest[x], width);
     if (i == 0u) {
-        u_pos[x] = float4(bone_point(skin_of(info.zw, 1.0f), r), width);
+        float3 root = bone_point(skin_of(info.zw, 1.0f), r);
+        if (under_hat(root)) width = 0.0f;
+        u_pos[x] = float4(root, width);
         return;
     }
     const uint3 g = uint3(info.x & 0xFFFFu, info.x >> 16, info.y & 0xFFFFu);
@@ -495,6 +519,7 @@ void cs_strands(uint3 id : SV_DispatchThreadID, uint3 grp : SV_GroupID, uint gi 
     // It stands off its guides by up to centimetres, and they alone were kept out.
     // Each by its own hair's breadth, or a lock laid on a shoulder is a decal on it.
     collide(p, h_phys.w * smoothstep(0.0f, 0.25f, t) * (0.0008f + 0.0035f * hair_rand(s * 2654435761u)));
+    if (under_hat(p)) width = 0.0f;   // apart: it moves p
     u_pos[x] = float4(p, width);
 }
 

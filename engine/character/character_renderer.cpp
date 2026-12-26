@@ -376,6 +376,19 @@ int CharacterRenderer::add_model(const CharacterModel& m, std::string& error) {
     return int(meshes_.size()) - 1;
 }
 
+int CharacterRenderer::dressed_body(const std::vector<uint8_t>& hide, std::string& error) {
+    if (!ready_ || hide.size() != model_.indices.size() / 3) { error = "no body to dress"; return -1; }
+    CharacterModel m;
+    m.joints = model_.joints;
+    m.vertices = model_.vertices;
+    m.height = model_.height;
+    for (size_t t = 0; t < hide.size(); ++t) {
+        if (t * 3 == meshes_[0].bald) m.bald = uint32_t(m.indices.size());
+        if (!hide[t]) m.indices.insert(m.indices.end(), model_.indices.begin() + std::ptrdiff_t(t * 3), model_.indices.begin() + std::ptrdiff_t(t * 3 + 3));
+    }
+    return add_model(m, error);
+}
+
 void CharacterRenderer::set_held(int model, const float* socket) {
     const bool ok = visible_ && socket && model > 0 && size_t(model) < meshes_.size() &&
                     meshes_[size_t(model)].indices > 0 && model_.joints.size() <= kHeldBone;
@@ -671,7 +684,7 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
     const UINT64 stride = UINT64(kBlockRecords) * 48;
     int bound = -1;
     for (UINT b = drawn_[frame] ? 0u : 1u; b < bodies_[frame]; ++b) {
-        const int mi = body_model_[frame][b];
+        const int mi = b == 0 && dressed_ > 0 ? dressed_ : body_model_[frame][b];
         if (mi < 0 || size_t(mi) >= meshes_.size() || meshes_[size_t(mi)].indices == 0) continue;
         const Mesh& me = meshes_[size_t(mi)];
         if (mi != bound) {
@@ -681,6 +694,15 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
         }
         cmd->SetGraphicsRootShaderResourceView(1, base + stride * b);
         cmd->DrawIndexedInstanced(strand_rgb_[b] ? me.bald : me.indices, 1, 0, 0, 0);
+        for (size_t k = 0; b == 0 && k < worn_.size(); ++k) {
+            const int wi = worn_[k];
+            if (wi <= 0 || size_t(wi) >= meshes_.size() || meshes_[size_t(wi)].joints != me.joints) continue;
+            const Mesh& w = meshes_[size_t(wi)];
+            cmd->IASetVertexBuffers(0, 1, &w.vbv);
+            cmd->IASetIndexBuffer(&w.ibv);
+            bound = wi;
+            cmd->DrawIndexedInstanced(w.indices, 1, 0, 0, 0);
+        }
         // What the hand holds, with the same block bound (ADR-025).
         const int hm = b == 0 ? held_draw_[frame] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
         if (hm >= 0 && size_t(hm) < meshes_.size()) {

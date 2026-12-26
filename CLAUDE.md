@@ -189,6 +189,28 @@ pipes and satchel as tubes, numbers in the row's `body`. The Satyr Lord wears it
   (`Combat::swing_u`), so the club comes down as the windup ends. `--creature satyr
   3 0 0 1 0 3.5` stands one at the blow (pose 3 to 4 is the move, 3.5 landing).
 
+**CLOTHES ARE CUT FROM THE BODY THEY ARE WORN ON** (2026-12-25, played;
+`engine/character/garment.{h,cpp}`, a wear item's `garment` block). All six pieces
+are drawn: wool hood, tunic and leggings, leather cap, tunic and trousers.
+- The cloth is a surface let out from a BLURRED distance field of the body (from the
+  skin itself it is body paint), cut to its edges, those rolled and whip-stitched,
+  skinned as the skin under it, a skirt as the thighs. Four `cut`s, two `cloth`s
+  (character.hlsl classes 15 leather, 16 wool, over the Leather030 and Fabric001
+  scans in the bind pose). Heights are the MALE body's and are mapped by joint onto
+  another's, so one row fits both packs.
+- **WHAT IS UNDER IS LEFT OUT** (`covers`): skin by any garment, trousers by the
+  tunic, the tunic by the hood, so nothing pokes through. An OUTFIT is made per
+  combination the first time it is worn (`outfit_of`, main.cpp; ~120 ms for a set).
+- **A HAT TELLS THE HAIR** (`HairHat`, hair_sim.hlsl `under_hat`): a strand under it
+  has no width, and by a cap's rim it is drawn in to the head. Never call a function
+  that moves a point inside the constructor that reads it.
+- **WHAT A PART SHOWS IS NOT WHAT IT WEARS** (`Survival::look`, `shown`; ADR-033
+  decision 10): drawing asks `shown`, every number asks `worn`. "Show headgear" in the
+  inventory is its first use, transmog the next; `--hide-headgear` for a still.
+- `--wear a,b,c` puts them on through the bag; `--pose-sheet --pose-only
+  wear_all,wear_head,wear_nape,wear_legs,wear_sprint,wear_crouch` are stills;
+  `BIOMES_GARMENT_OBJ=<path>` writes a mesh. 4K cost: within noise.
+
 **ADR-023 (`docs/adr-023-raft.md`, 2026-12-19) is the RAFT**, the first thing
 that crosses water: built in water near a workbench (50 wood, 12 leather, 6
 wool), boarded with E, sailed with the weather's wind at four sail levels on
@@ -361,6 +383,19 @@ played: the crouch key at a jog or a sprint rolls the way the player is going
 crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 (`dodge_safe`). What asks whether the body is the player's asks `body_locked`, a
 swing's or a dodge's. `--dodge-test` is the guard.
+
+**ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
+STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its six slots, weight and copper are only proposed.
+- **A tool's `damage` is to WOOD, ore and pieces; `creature_damage` (`ToolStats::flesh`),
+  where given, is to creatures** -- the stone axe 53 and 22. Ask `flesh()` for a fight.
+- **A blow wears POISE** (`engine/poise.h`, one rule for the player and every creature):
+  while any is left the blow only hurts; gone, a stagger. Whole again 5 s after the last
+  blow (creatures 6). The player: `wear_player`, `g_poise`, body 10 + what is worn, 0.5 s,
+  a swing not yet landed is lost, the last 0.2 s can be dodged out of, no other for 1 s.
+  A creature: `Combat::wear` through `wear_creature`; it loses even a committed blow and
+  `Locomotion::held` keeps its feet. A blow's `stamina` goes only with a stagger.
+- `body_locked` and `feet_held` are what to ask whether the body is the player's.
+- `--poise-test` is the guard; `--poise-stills <kind|player> [behind]` the pictures.
 
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
@@ -1061,6 +1096,7 @@ pass -- and `build/profile.bmp` with the panel over the frame, and closes;
 `--move-sheet [id]` (ADR-030: a move's stills and numbers),
 `--commit-test` (ADR-031: a swing nobody can get out of),
 `--dodge-test` (ADR-032),
+`--poise-test` (ADR-033: poise and stagger on both sides),
 `--throw-test` (ADR-027: a torch thrown, landing where its arc said, its light, a blow, a save, the sea),
 `--dive-test` (ADR-015 phase 7: the tin bed nearest the spawn dived to with and without the Gift, through the real physics; see Mining),
 `--raft-test` (ADR-023: the raft from its row to a strait near the spawn crossed by an autopilot on the tiller and the ladder; see The raft),
