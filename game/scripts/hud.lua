@@ -176,6 +176,17 @@ local function update_vitals(p)
 	end
 	set("foods", table.concat(rows))
 
+	-- Bleeding and burning (docs/adr-034): faint with a bar filling while one is
+	-- building, then lit with the bar as the time it has left.
+	rows = {}
+	for _, c in ipairs(p.conditions or {}) do
+		local on = c.left > 0
+		rows[#rows + 1] = string.format(
+			'<div class="cnd%s"><img src="icon:ui.%s"/><div class="time" style="width: %ddp;"></div></div>',
+			on and " on " .. c.id or "", c.id, math.floor(30 * (on and c.left or c.meter) + 0.5))
+	end
+	set("conds", table.concat(rows))
+
 	-- A blow just landed: the screen reddens and fades (engine side: g_hurt).
 	set_opacity("hurt", 0.35 * (p.hurt or 0))
 
@@ -251,8 +262,10 @@ local function update_plates()
 				'<div class="pbar"><div class="pfill" style="width: %.0f%%;"></div></div>', frac * 100)
 			out[#out + 1] = string.format(
 				'<div class="plate" style="left: %.1f%%; top: %.1f%%;">' ..
-				'<div class="pname">%s</div>%s%s</div>',
+				'<div class="pname">%s</div>%s%s%s</div>',
 				c.sx * 100, c.sy * 100, esc(c.name),
+				(c.bleeding or c.burning) and ('<div class="pstars">' .. (c.bleeding and '<img src="icon:ui.bleed"/>' or '') ..
+					(c.burning and '<img src="icon:ui.burn"/>' or '') .. '</div>') or "",
 				stars ~= "" and ('<div class="pstars">' .. stars .. '</div>') or "",
 				bar)
 		end

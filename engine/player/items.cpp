@@ -21,6 +21,7 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (t.has("poise")) out.poise = float(t.number("poise"));
     if (out.poise < 0.0f) throw std::runtime_error(who + ": tool poise >= 0");
     if (t.has("types")) parse_damage_mix(t.at("types"), who + ": tool types", out.types);
+    if (t.has("builds")) parse_condition_row(t.at("builds"), who + ": tool builds", out.builds);
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
     if (t.has("tier")) out.tier = int(t.number("tier"));
     if (t.has("arc_deg")) out.arc_deg = float(t.number("arc_deg"));
@@ -614,6 +615,36 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("carcass_kg_m3", b.carcass_kg_m3);
             if (b.water_kg_m3 < 100.0f || b.linear_drag < 0.0f || b.angular_drag < 0.0f || b.carcass_kg_m3 < 10.0f)
                 throw std::runtime_error("buoyancy: water_kg_m3 >= 100, drags >= 0, carcass_kg_m3 >= 10");
+        }
+        if (root.has("conditions")) {
+            const jsonlite::Value& p = root.at("conditions");
+            ConditionTuning& c = conditions;
+            held_keys(p, "conditions", {"bleed", "burn", "drain_s", "player", "hearth_s", "hearth_m"});
+            auto num = [](const jsonlite::Value& o, const char* k, float& v) { if (o.has(k)) v = float(o.number(k)); };
+            num(p, "drain_s", c.drain_s);
+            num(p, "hearth_s", c.hearth_s);
+            num(p, "hearth_m", c.hearth_m);
+            if (p.has("player")) parse_condition_row(p.at("player"), "conditions.player", c.player);
+            for (int k = 0; k < kConditions; ++k) {
+                if (!p.has(condition_name(k))) continue;
+                const jsonlite::Value& o = p.at(condition_name(k));
+                const std::string who = std::string("conditions.") + condition_name(k);
+                if (k == kBleeding) held_keys(o, who, {"time_s", "damage_s", "health_s", "run", "still"});
+                else held_keys(o, who, {"time_s", "damage_s", "health_s", "rain", "roll_s", "garment_s"});
+                num(o, "time_s", c.row[k].time_s);
+                num(o, "damage_s", c.row[k].damage_s);
+                num(o, "health_s", c.row[k].health_s);
+                num(o, "run", c.bleed_run);
+                num(o, "still", c.bleed_still);
+                num(o, "rain", c.burn_rain);
+                num(o, "roll_s", c.burn_roll_s);
+                num(o, "garment_s", c.burn_garment_s);
+                if (c.row[k].time_s <= 0.0f || c.row[k].damage_s < 0.0f || c.row[k].health_s < 0.0f)
+                    throw std::runtime_error(who + ": time_s > 0, damage_s and health_s >= 0");
+            }
+            if (c.drain_s < 0.0f || c.bleed_run < 0.0f || c.bleed_still < 1.0f || c.burn_rain < 1.0f || c.burn_roll_s < 0.0f ||
+                c.burn_garment_s < 0.0f || c.hearth_s < 0.0f || c.hearth_m < 0.0f)
+                throw std::runtime_error("conditions: none under 0, and still and rain at least 1");
         }
         if (root.has("wear")) {
             const jsonlite::Value& p = root.at("wear");

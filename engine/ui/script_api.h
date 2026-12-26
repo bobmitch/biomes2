@@ -29,12 +29,13 @@
 //                       worn = {head, chest, legs, feet} (item ids or ""), armor, poise_max, poise (0..1), staggered,
 //                       worn_condition = {1..0, ...}, weight (kg worn), load (its name), load_lines = {kg, ...} (where the next load begins),
 //                       breath, max_breath, capabilities = {"dive", ...},
+//                       conditions = { {id = "bleed" or "burn", left (0..1 of its time), meter (0..1)}, ... },
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
 //   engine.inventory() -> { {id, name, count, condition (1 as made, 0 broken),
 //                            strength (of its damage, so worn)}, ... } 32, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
 //                       regen, duration, wear_slot, armor, weight, noise, hand_speed, poise, wood_damage,
-//                       damage, types (in words), takes (a garment's, in words), reach, wears, mends (a material's name), mends_at (a station's id)} or nil
+//                       damage, types and builds (in words), takes (a garment's, in words), reach, wears, mends (a material's name), mends_at (a station's id)} or nil
 //   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs, 4 feet) shows:
 //                                 "" what is worn, "-" nothing, or a garment's
 //                                 id. Its numbers stay the worn one's.
@@ -195,6 +196,10 @@ struct PlayerView {
     // "weapon". The HUD needs it to know whether to offer the dig radius.
     std::string hand;
     std::vector<FoodView> foods;
+    // What they have, or are on the way to (engine/conditions.h): `left` a share
+    // of its time, 0 while it is only building, `meter` how near that is.
+    struct ConditionView { std::string id; float left = 0.0f, meter = 0.0f; };
+    std::vector<ConditionView> conditions;
     // The player as creatures hear and see them (engine/player/stealth.h).
     bool crouching = false;
     float noise_db = -100.0f;   // source level, dB at 1 m; -100 silent
@@ -236,6 +241,7 @@ struct ItemView {
     // A garment: where it is worn ("head", "chest", "legs"), its armour,
     // its weight (kg) and the dB it adds to a step; a tool's share of a run with it in the hand; a tool or weapon: its damage and reach.
     std::string wear_slot;
+    std::string builds;                    // in words: "bleeding 22"
     std::string types, takes;              // in words: how it hurts, what a garment turns or lets by
     bool wears = false;                    // it has a durability
     std::string mends, mends_at;           // the material's name, the station's id
@@ -365,6 +371,7 @@ struct CreatureView {
     int stars = 0;
     bool npc = false;        // a person (ADR-022): a name, no health bar
     float health = 0.0f, max_health = 1.0f, dist = 0.0f, hurt_s = -1.0f;
+    bool bleeding = false, burning = false;
     float sx = 0.0f, sy = 0.0f;
 };
 

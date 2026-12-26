@@ -13,6 +13,7 @@
 #define ENGINE_PLAYER_ITEMS_H
 
 #include "engine/character/garment_shape.h"
+#include "engine/conditions.h"
 #include "engine/damage.h"
 #include "engine/player/stealth.h"
 
@@ -50,9 +51,9 @@ const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
 // decision 5) and fights; it fells no tree.
 enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon, Pick };
 
-// Can this tool be swung at a creature? The axe, a pick and a weapon can; a
-// torch, a jackhammer and a hammer cannot.
-inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon || u == ToolUse::Pick; }
+// Can this tool be swung at a creature? The axe, a pick, a weapon and a torch
+// can; a jackhammer and a hammer cannot.
+inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon || u == ToolUse::Pick || u == ToolUse::Torch; }
 
 // WEAR (docs/adr-034). What a swing met, as far as the tool is concerned: the
 // names items.json's `wear.contacts` uses. `_hard` is what it could not bite.
@@ -170,6 +171,7 @@ struct ToolStats {
     float flesh() const { return creature_damage >= 0.0f ? creature_damage : damage; }
     float poise = 0.0f;        // what a blow wears off a creature's poise (engine/poise.h)
     DamageMix types;           // `types`: how a blow hurts, swung or thrown (engine/damage.h)
+    float builds[kConditions] = {0, 0};   // what a blow builds of each condition (engine/conditions.h)
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
@@ -507,6 +509,7 @@ public:
     StealthTuning stealth;          // the `stealth` block: the player as heard and seen
     LogTuning logs;                 // the `logs` block: felled trees, and the wood in them
     DropTuning drops;               // the `drops` block: items lying on the ground
+    ConditionTuning conditions;     // the `conditions` block: bleeding and burning, everybody's
     WearTuning wear;                // the `wear` block: what wears a thing out, and mending it
     BuoyancyTuning buoyancy;        // the `buoyancy` block: what floats
     float day_length_s = 1800.0f;   // real seconds of play for 24 game hours

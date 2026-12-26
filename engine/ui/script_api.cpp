@@ -268,6 +268,15 @@ int l_player(lua_State* L) {
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     lua_setfield(L, -2, "foods");
+    lua_newtable(L);
+    for (size_t i = 0; i < p.conditions.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "id", p.conditions[i].id);
+        set_num(L, "left", p.conditions[i].left);
+        set_num(L, "meter", p.conditions[i].meter);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "conditions");
     return 1;
 }
 
@@ -306,6 +315,7 @@ int l_item(lua_State* L) {
     set_num(L, "duration", v.duration);
     set_str(L, "wear_slot", v.wear_slot);
     set_str(L, "types", v.types);
+    set_str(L, "builds", v.builds);
     set_str(L, "takes", v.takes);
     set_bool(L, "wears", v.wears);
     set_str(L, "mends", v.mends);
@@ -684,6 +694,8 @@ int l_creatures(lua_State* L) {
         lua_pushnumber(L, v[i].dist);              lua_setfield(L, -2, "dist");
         lua_pushnumber(L, v[i].hurt_s);            lua_setfield(L, -2, "hurt_s");
         lua_pushboolean(L, v[i].npc);              lua_setfield(L, -2, "npc");
+        set_bool(L, "bleeding", v[i].bleeding);
+        set_bool(L, "burning", v[i].burning);
         lua_pushnumber(L, v[i].sx);                lua_setfield(L, -2, "sx");
         lua_pushnumber(L, v[i].sy);                lua_setfield(L, -2, "sy");
         lua_rawseti(L, -2, lua_Integer(i + 1));

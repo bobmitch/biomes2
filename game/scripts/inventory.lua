@@ -150,6 +150,7 @@ local function info_rml(s)
 			r[#r + 1] = string.format('<div class="stat">Damage <span>%.3g</span> &nbsp; reach <span>%.1f m</span></div>',
 				it.damage * k, it.reach)
 			r[#r + 1] = string.format('<div class="stat">Type <span>%s</span></div>', esc(it.types))
+			if it.builds ~= "" then r[#r + 1] = string.format('<div class="stat">Builds <span>%s</span></div>', esc(it.builds)) end
 			if it.wood_damage > 0 and it.wood_damage ~= it.damage then
 				r[#r + 1] = string.format('<div class="stat">Against wood <span>%.3g</span></div>', it.wood_damage * k)
 			end

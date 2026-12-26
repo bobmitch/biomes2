@@ -9,6 +9,7 @@
 #ifndef ENGINE_MOBS_CREATURE_TABLE_H
 #define ENGINE_MOBS_CREATURE_TABLE_H
 
+#include "engine/conditions.h"
 #include "engine/damage.h"
 #include "engine/character/quad_body.h"
 #include "engine/character/satyr_body.h"
@@ -71,6 +72,7 @@ struct CreatureKind {
     struct Attack {
         float damage = 0.0f;       // health off the player
         DamageMix types;           // ... and how it hurts
+        float builds[kConditions] = {0, 0};   // of each condition (engine/conditions.h)
         float reach_m = 2.0f;      // its chest to theirs, when the blow LANDS
         float windup_s = 0.5f;     // the telegraph: step out of reach and it misses
         float recover_s = 1.5f;    // after a swing, before the next
@@ -94,6 +96,8 @@ struct CreatureKind {
     float hide = 1.0f;
     // What gets through to it of each type of damage (engine/damage.h).
     DamageTakes takes;
+    // How much must be built before it bleeds, or catches fire; 0: never.
+    float gives_in[kConditions] = {40.0f, 30.0f};
     std::string script;                  // game/scripts/<script>
     // A PERSON, not prey (ADR-022 decision 8): `npc: true` in its row. No
     // blow of the player's, of a creature's or of a tree's touches it,

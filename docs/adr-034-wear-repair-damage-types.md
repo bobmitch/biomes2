@@ -138,7 +138,7 @@ and no attacker. Rain, wetness and shelter are already known at every point.
 ### Order, if it is taken up
 
 1. ~~Slash, pierce, blunt, with `resists`~~ (built: decision 11, as `takes`).
-2. Bleeding and burning: the meter, the HUD's icons, water putting a fire out.
+2. ~~Bleeding and burning~~ (built: decision 12).
 3. Chilled, with warmth. 4. Poison with the marshes, lightning with the storm.
 
 ### 11. As built: slash, pierce and blunt
@@ -184,7 +184,41 @@ and no attacker. Rain, wetness and shelter are already known at every point.
   garment changes.
 - Poise takes no notice of types. A falling tree does not go through them.
 
+### 12. As built: bleeding and burning
+
+`engine/conditions.h`, one rule for the player and every creature; the numbers are
+items.json's `conditions`, what a blow `builds` on the tool's or the attack's row, and what
+a creature `gives_in` at on its own (the player's in `conditions.player`).
+
+- **A blow builds a meter**, times how well its types suit what it struck, so a knife opens
+  a satyr quicker than a cyclops. It drains by 2 a second. Full, it is the condition; full
+  again, that starts over and never doubles.
+- **Bleeding**: 8 s of 1 health a second and 0.5% of the whole. Twice as much at a run; for
+  the player it stops three times as fast standing still. Armour does not come into it.
+- **Burning**: 4 s of 2.5 and 1%, by what is taken of **fire, now a fourth damage type**
+  (sheep 1.5, wool 1.4, leather 0.8). It wears everything worn. Water puts it out at once,
+  full rain in a third of the time, a dodge takes 2 s off.
+- **The torch is a weapon**: a left click swings it, 4 damage, six parts in ten fire. Two
+  blows light a satyr, one a sheep. Thrown, it builds fire only while it burns.
+- **Standing in a lit campfire** sets anyone alight in about half a second.
+- A death by either is the killer's: the player's if the player's blow began it, with loot
+  and progress as any other. People (`npc`) take neither.
+- Shown by two icons over the health (faint with a bar while building), the same on a
+  creature's nameplate, flames and a light on what burns, drips off what bleeds.
+- Session state, as poise is: not saved, gone on death.
+
+| blows to begin it | satyr | sheep | cyclops |
+| --- | --- | --- | --- |
+| knife, bleeding | 2 | | 5 |
+| stone axe, bleeding | 4 | | |
+| torch, burning | 2 | 1 | 5 |
+
+Those are blows without a pause, before the drain. Left out: a bandage; fire that spreads,
+to grass, thatch or the next body; creatures that run for water or fear a flame.
+
 ## Guards
+
+`--combat-test` F is decision 12 (`build/burning.bmp` its still, `--afflict` the HUD's).
 
 `--craft-test` C (every rule, on a table of its own, and that everything in the shipping
 table can be mended), `--combat-test` 1b, 2 and 3 (leather worn by a satyr's blow, an axe
