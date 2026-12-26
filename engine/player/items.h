@@ -13,6 +13,7 @@
 #define ENGINE_PLAYER_ITEMS_H
 
 #include "engine/character/garment_shape.h"
+#include "engine/damage.h"
 #include "engine/player/stealth.h"
 
 #include <string>
@@ -36,6 +37,7 @@ struct WearStats {
     float poise = 0.0f;         // added to the body's own (docs/adr-033)
     float weight_kg = 0.0f;
     float noise_db = 0.0f;      // added to every gait on foot
+    DamageTakes takes;          // what gets through it of each type, before armour (Survival::takes)
     GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
 };
 const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
@@ -167,6 +169,7 @@ struct ToolStats {
     float creature_damage = -1.0f;
     float flesh() const { return creature_damage >= 0.0f ? creature_damage : damage; }
     float poise = 0.0f;        // what a blow wears off a creature's poise (engine/poise.h)
+    DamageMix types;           // `types`: how a blow hurts, swung or thrown (engine/damage.h)
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
@@ -300,6 +303,10 @@ struct ItemDef {
     // How much it takes before it breaks (WearTuning's points); 0: it never
     // wears. Tools and garments only.
     float durability = 0.0f;
+    // What a contact costs THIS one, over its use's row (`contacts`, points);
+    // under 0, the row's. A spear's point on a trunk or a rock.
+    float contact[kContacts] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    float contact_cost(const WearTuning& w, int c) const { return contact[c] >= 0.0f ? contact[c] : w.contact[int(use)][c]; }
     // What mends it, when that is not worked out from its recipe
     // (Survival::repair_rule): `repair` {item, units, station}, each optional.
     std::string repair_item, repair_station;

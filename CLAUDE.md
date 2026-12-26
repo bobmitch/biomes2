@@ -414,7 +414,14 @@ STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; i
 - `--poise-test` is the guard; `--poise-stills <kind|player> [behind]` the pictures.
 
 **ADR-034 (`docs/adr-034-wear-repair-damage-types.md`, 2026-12-26) is WEAR AND REPAIR**,
-built, not yet played; its DAMAGE TYPES are an outline, not built.
+built and played, and SLASH, PIERCE AND BLUNT, built, not yet played; fire, frost and
+conditions (bleeding, burning) are its outline.
+- **`engine/damage.h` is the one rule, both ways**: a blow is SHARES of the types adding up to
+  1 (`types`, a tool's or an attack's; blunt if not given), a body has what it `takes` of each
+  (creatures.json; a garment's in items.json, by how much of the body it covers, before
+  armour). Anything that hurts passes its `types` to `Survival::hit`, or multiplies by
+  `damage_through`; `strike_creature` does it for every blow of the player's.
+- An item's own `contacts` stand over its use's: a spear loses 30 of 120 on a tree, 40 on a rock.
 - An item's `durability` is points; how worn it is, `Slot::wear`, a SHARE (0 as made, 1
   broken) that goes with it: bag, body, a throw (`Drop::wear`), a grave
   (`player::Carried`), a save. Anything that moves an item hands its wear on.

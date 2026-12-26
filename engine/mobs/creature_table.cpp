@@ -268,6 +268,7 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (k.poise < 0.0f || k.stagger_s <= 0.0f || k.stagger_s > 5.0f)
                 throw std::runtime_error(k.id + ": poise >= 0, stagger_s over 0 and at most 5");
             num("hide", k.hide);
+            if (e.has("takes")) parse_damage_row(e.at("takes"), k.id + ": takes", k.takes.by);
             if (k.hide < 0.0f) throw std::runtime_error(k.id + ": hide >= 0");
             num("scale", k.scale);
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
@@ -289,6 +290,7 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 auto anum = [&](const char* key, float& v) { if (a.has(key)) v = float(a.number(key)); };
                 anum("damage", k.attack.damage);
                 anum("poise", k.attack.poise);
+                if (a.has("types")) parse_damage_mix(a.at("types"), k.id + ": attack types", k.attack.types);
                 if (k.attack.poise < 0.0f) throw std::runtime_error(k.id + ": attack poise >= 0");
                 anum("reach_m", k.attack.reach_m);
                 anum("windup_s", k.attack.windup_s);

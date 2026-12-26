@@ -1,8 +1,9 @@
 # ADR-034: wear, repair and damage types
 
-2026-12-26. **Wear, breaking and repair (decisions 1 to 5) are built, not yet played.
-Damage types (decisions 6 to 10) are an OUTLINE: nothing of them is built.** Every
-number is a first guess and lives in data.
+2026-12-26. **Wear, breaking and repair (decisions 1 to 5) are built and played ("works
+great"). Slash, pierce and blunt, with what each creature and garment takes of them
+(decision 11), are built, not yet played.** Fire, frost, lightning and every condition
+(decisions 6 to 10) are still an OUTLINE. Every number is a first guess and lives in data.
 
 ## Wear and repair (built)
 
@@ -20,10 +21,16 @@ wherever the thing goes: the bag, the body, a throw, a grave, a save.
 | | tree | too hard a tree | bush | flesh | ore, can't bite | something built |
 | --- | --- | --- | --- | --- | --- | --- |
 | axe | 1 | 4 | 0.5 | **10** | 15 | 4 |
-| weapon | | | 0.5 | 1 | 4 | 2 |
+| weapon | | 3 (any tree) | 0.5 | 1 | 6 (any rock) | 2 |
+| **spear** | | **30** | 0.5 | 1 | **40** | **30** |
+| knife | | 10 | 0.5 | 1 | 20 | 10 |
 | pick | | | 0.5 | 6 | 4 (1 if it bites) | 4 |
 
   A pick's dig in the ground is 0.5, a thrown spear landing 1.
+- **A spear's point is ruined by a tree, a rock or a wall**, thrust or thrown: four hits on
+  trees finish it. An item's own `contacts` stand over its use's row. In a melee only what
+  the CROSSHAIR is on counts, and a rock only if the swing met nothing else, so fighting
+  among trees costs nothing by itself. One blow that takes 15% or more is said.
 - **Armour on a creature** is its `hide` (creatures.json), a multiplier on flesh: 1.5 for
   the cyclops and the Satyr Lord, 2 for the warden. Nothing in the game wears real armour
   yet; when something does, this is its number.
@@ -130,13 +137,57 @@ and no attacker. Rain, wetness and shelter are already known at every point.
 
 ### Order, if it is taken up
 
-1. Slash, pierce, blunt, with `resists`. Changes which weapon to bring, and needs no new art.
+1. ~~Slash, pierce, blunt, with `resists`~~ (built: decision 11, as `takes`).
 2. Bleeding and burning: the meter, the HUD's icons, water putting a fire out.
 3. Chilled, with warmth. 4. Poison with the marshes, lightning with the storm.
+
+### 11. As built: slash, pierce and blunt
+
+`engine/damage.h`, one rule both ways.
+
+- **A blow is SHARES of the types, adding up to 1**, not a damage for each as decision 6
+  has it: skill, wear, stars and crits multiply one number, and an axe has two (wood and
+  flesh). A tool's and an attack's `types`; blunt when a row says nothing.
+- **A body has what it `takes` of each**, 1 for all of it. Named so because a "resistance
+  of 1.2" that hurts MORE reads backwards.
+- `hide` stays its own number: how hard a thing is on the blade is not how little it feels.
+
+| | slash | pierce | blunt | |
+| --- | --- | --- | --- | --- |
+| satyr | 1 | 1.15 | 0.85 | |
+| Satyr Lord | 0.8 | 1.1 | 0.9 | |
+| sheep | 1.1 | 1.2 | 0.7 | a fleece is padding |
+| goat | 1 | 1.2 | 0.6 | made for butting |
+| cyclops | 0.6 | 1.2 | 0.9 | thick hide |
+| warden | 0.5 | 1.15 | 0.8 | thicker |
+| wool | 1 | 1.1 | 0.85 | |
+| leather | 0.8 | 0.95 | 1 | |
+
+| weapon | types | satyr | goat | cyclops | warden |
+| --- | --- | --- | --- | --- | --- |
+| wooden axe | slash and blunt, even | 3 blows | 5 | 17 | 38 |
+| stone axe | slash 70, blunt 30 | 2 | 4 | 15 | 34 |
+| club | blunt | 3 | 6 | 14 | 31 |
+| spear | pierce | 2 | 3 | 8 | 16 |
+| knife | slash and pierce, even | 4 | 6 | 25 | 54 |
+
+- **The spear is the answer to the giants**, and pays for it by breaking on what they stand
+  among. The club is the answer to poise. An axe on a cyclops is a poor idea twice over.
+- **A garment counts by how much of the body it covers** (chest 40%, ...), the same for
+  every blow wherever it lands: a set of wool lets 85% of a blunt blow through, a wool
+  tunic alone 94%. This comes BEFORE armour. Broken, it does nothing.
+- Every creature's blow is blunt but the goat's, 30% pierce for its horns. So wool now
+  takes a satyr's 8 to 4.3 where it was 5.5, and leather's slash waits for something with
+  a blade.
+- **The player is told once a session** for each kind: "hardly feels that" at 75% or
+  under, "bites deep" at 115% or over. The inventory shows a weapon's types and what a
+  garment changes.
+- Poise takes no notice of types. A falling tree does not go through them.
 
 ## Guards
 
 `--craft-test` C (every rule, on a table of its own, and that everything in the shipping
 table can be mended), `--combat-test` 1b, 2 and 3 (leather worn by a satyr's blow, an axe
-by a satyr, an axe that breaks), `--throw-test` G7b. `--worn-out <0..1>` wears everything
+by a satyr, an axe that breaks), `--throw-test` G7b and G8 (a spear into the ground, and into a post). `--combat-test` 3 also
+thrusts a spear at a tree and prints every weapon against every kind. `--worn-out <0..1>` wears everything
 in the bag and `--at-station workbench` stands at one, for a still of the tab.

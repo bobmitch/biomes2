@@ -267,7 +267,11 @@ public:
     // over, the blow is dmg^2 / (4 armour), so armour never makes one
     // vanish. Takes the health and returns what was taken. The garment on the
     // part it lands on (WearTuning::body) wears by the blow's whole damage.
-    float hit(float dmg);
+    // `types` first meets what they are wearing (takes), then the armour.
+    float hit(float dmg, const DamageMix& types = DamageMix());
+    // What gets through the clothes of each type: every garment's by how much of
+    // the body it covers (WearTuning::body), a bare part all of it.
+    DamageTakes takes() const;
     static float armor_reduce(float dmg, float armor);
     ToolUse hand() const;
 

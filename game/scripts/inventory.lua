@@ -149,6 +149,7 @@ local function info_rml(s)
 			local k = s.strength or 1
 			r[#r + 1] = string.format('<div class="stat">Damage <span>%.3g</span> &nbsp; reach <span>%.1f m</span></div>',
 				it.damage * k, it.reach)
+			r[#r + 1] = string.format('<div class="stat">Type <span>%s</span></div>', esc(it.types))
 			if it.wood_damage > 0 and it.wood_damage ~= it.damage then
 				r[#r + 1] = string.format('<div class="stat">Against wood <span>%.3g</span></div>', it.wood_damage * k)
 			end
@@ -163,6 +164,7 @@ local function info_rml(s)
 		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
 		r[#r + 1] = string.format('<div class="stat">Armour <span>+%.3g</span></div>', it.armor)
 		r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
+		if it.takes ~= "" then r[#r + 1] = string.format('<div class="stat">Damage taken <span>%s</span></div>', esc(it.takes)) end
 		r[#r + 1] = string.format('<div class="stat">Weight <span>%.1f kg</span></div>', it.weight)
 		if it.noise > 0 then r[#r + 1] = string.format('<div class="stat">Noise <span>+%g dB</span></div>', it.noise) end
 		r[#r + 1] = '<p>Right click to put it on. Worn, a click takes it off.</p>'

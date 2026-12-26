@@ -34,7 +34,7 @@
 //                            strength (of its damage, so worn)}, ... } 32, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
 //                       regen, duration, wear_slot, armor, weight, noise, hand_speed, poise, wood_damage,
-//                       damage, reach, wears, mends (a material's name), mends_at (a station's id)} or nil
+//                       damage, types (in words), takes (a garment's, in words), reach, wears, mends (a material's name), mends_at (a station's id)} or nil
 //   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs, 4 feet) shows:
 //                                 "" what is worn, "-" nothing, or a garment's
 //                                 id. Its numbers stay the worn one's.
@@ -236,6 +236,7 @@ struct ItemView {
     // A garment: where it is worn ("head", "chest", "legs"), its armour,
     // its weight (kg) and the dB it adds to a step; a tool's share of a run with it in the hand; a tool or weapon: its damage and reach.
     std::string wear_slot;
+    std::string types, takes;              // in words: how it hurts, what a garment turns or lets by
     bool wears = false;                    // it has a durability
     std::string mends, mends_at;           // the material's name, the station's id
     float armor = 0.0f, weight = 0.0f, noise = 0.0f, hand_speed = 1.0f, damage = 0.0f, reach = 0.0f;

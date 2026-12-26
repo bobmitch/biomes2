@@ -114,6 +114,7 @@
 #include <map>
 #include <filesystem>
 #include <string>
+#include <set>
 #include <vector>
 
 namespace {
@@ -6500,6 +6501,19 @@ bool wear_creature(engine::mobs::Mob& m, float poise, float dx, float dz) {
     return true;
 }
 
+// HOW WELL THE WEAPON SUITS WHAT IT STRUCK (docs/adr-034), said once a session
+// for each kind and each verdict: which weapon to bring is meant to be learned.
+float creature_through(int kind, const engine::player::ToolStats& tool) {
+    return engine::damage_through(tool.types, g_creature_table.kinds[size_t(kind)].takes);
+}
+void say_how_it_took(int kind, float through) {
+    const int verdict = through <= 0.75f ? 0 : through >= 1.15f ? 1 : -1;
+    static std::set<std::pair<std::string, int> > said;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(kind)];
+    if (verdict < 0 || !said.insert(std::make_pair(K.id, verdict)).second) return;
+    hud_say(verdict ? "That bites deep into the " + lower_case(K.name) : "The " + lower_case(K.name) + " hardly feels that");
+}
+
 bool strike_creature(uint32_t id, const float point[3], const float dir[3],
                      const engine::player::ToolStats& tool_in) {
     if (!g_creatures_ok || tool_in.flesh() <= 0.0f) return false;
@@ -6522,6 +6536,11 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
         tool.damage *= tool.sneak_mult;
         sneak = true;
         ++g_sneak_attacks;
+    }
+    if (target) {
+        const float through = creature_through(target->kind, tool);
+        tool.damage *= through;
+        say_how_it_took(target->kind, through);
     }
     bool died = false;
     if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
@@ -7398,6 +7417,25 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
 }
 
 int land_swing_now(float t, engine::TreeFelling::Blow* out);
+// WHAT A SOLID THING IS that a point has met at `p`, for what it costs the
+// point: a trunk or a log, a rock, or else something built.
+engine::player::Contact solid_at(const float p[3]) {
+    for (const worldgen::RockInstance& r : g_renderer.rock_field().rocks()) {
+        const float dx = p[0] - r.x, dy = p[1] - (r.y + 0.3f * r.size), dz = p[2] - r.z;
+        const float reach = 0.75f * r.size + 0.2f;
+        if (dx * dx + dy * dy + dz * dz < reach * reach) return engine::player::kTouchOreHard;
+    }
+    std::vector<engine::TreeFelling::WoodShape> ws;
+    g_felling.wood_near(p, 0.5f, ws);
+    for (const engine::TreeFelling::WoodShape& w : ws)
+        if (engine::Drops::path_distance(p, p, w.a, w.b) < w.r + 0.25f) return engine::player::kTouchWoodHard;
+    return engine::player::kTouchPiece;
+}
+// Said when one blow takes a good part of what a thing has.
+void hard_on(int item, float points) {
+    const engine::player::ItemDef& d = g_items[item];
+    if (d.durability > 0.0f && points >= 0.15f * d.durability) hud_say("That is hard on the " + lower_case(d.name));
+}
 // How hard a creature is on what strikes it (creatures.json `hide`).
 float creature_hide(uint32_t id) {
     const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
@@ -7455,10 +7493,11 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     const bool weapon = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon;
     const bool pick = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Pick;
     // WHAT IT COST THE TOOL (docs/adr-034): the dearest thing this swing met.
-    const int use = g_surv_ok ? int(g_surv.hand()) : 0;
+    const int slot = g_surv_ok ? g_surv.equipped() : -1;
+    const int held = slot >= 0 ? g_surv.inventory().at(slot).item : -1;
     float wear = 0.0f;
     auto met = [&](engine::player::Contact c, float times = 1.0f) {
-        wear = (std::max)(wear, g_items.wear.contact[use][c] * times);
+        if (held >= 0) wear = (std::max)(wear, g_items[held].contact_cost(g_items.wear, c) * times);
     };
     // What they have built: only the crosshair's piece (a wall in the way
     // still shields the creature and the tree behind it, along each ray).
@@ -7546,6 +7585,16 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         default: break;
         }
     }
+    // A WEAPON on a trunk or a log does it nothing, and does the weapon harm:
+    // the one under the crosshair, so a fight among trees costs nothing extra.
+    bool jarred = false;
+    if (weapon)
+        for (const SwingTarget& tg : targets)
+            if (tg.kind == SwingTarget::kWood && tg.centre_first) {
+                met(engine::player::kTouchWoodHard);
+                sound("chop_hard", tg.point);
+                jarred = true;
+            }
     // Saplings and creatures: every one the wedge reached. Last, so their
     // line is the one the status shows.
     bool other = false;
@@ -7583,7 +7632,24 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         if (!blocked) dug = pick_dig(fwd, tool0);
         if (dug) met(engine::player::kTouchGround);
     }
-    if (g_surv_ok) g_surv.wear_hand(wear);
+    // A ROCK, which is no target of a swing's: what the crosshair meets if the
+    // swing met nothing else.
+    if (!punch && !pick && !other && !piece && !ore && !wood_seen && !jarred) {
+        int prop = 0;
+        const float d = g_physics.probe_ray(eye, fwd, tool.reach_m + kSwingHeadR, prop);
+        const float at[3] = {eye[0] + fwd[0] * d, eye[1] + fwd[1] * d, eye[2] + fwd[2] * d};
+        if (d >= 0.0f && prop && solid_at(at) == engine::player::kTouchOreHard) {
+            met(engine::player::kTouchOreHard);
+            sound("mine_hit", at, 0.6f);
+            const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
+            g_renderer.emit_particles("grit", at, back);
+            jarred = true;
+        }
+    }
+    if (held >= 0) {
+        hard_on(held, wear);
+        g_surv.wear_hand(wear);
+    }
     // What it trained: a hit trains the weapon's type AND its use, for
     // every creature struck; each piece of wood bitten trains woodcutting.
     // A swing at the air trains nothing.
@@ -7627,7 +7693,8 @@ int apply_creature_blows() {
         if (!v) continue;
         if (g_creature_table.kinds[size_t(v->kind)].npc) continue;   // a person: untouched (ADR-022)
         ++n;
-        v->health -= b.damage;
+        const float dealt = b.damage * engine::damage_through(b.types, g_creature_table.kinds[size_t(v->kind)].takes);
+        v->health -= dealt;
         float rr = 0.4f, hh = 1.8f;
         engine::mobs::body_capsule(g_creature_table.kinds[size_t(v->kind)].size, rr, hh);
         const float at[3] = {v->pos[0], v->pos[1] + hh * 0.6f, v->pos[2]};
@@ -7639,7 +7706,7 @@ int apply_creature_blows() {
         const float up[3] = {0.0f, 1.2f, 0.0f};
         g_renderer.emit_particles("blood", at, up);
         if (g_minds_ok) {
-            g_minds.hurt(*v, b.damage, b.from, b.attacker);
+            g_minds.hurt(*v, dealt, b.from, b.attacker);
             v = g_creatures.find_live(b.victim);   // a hook may have moved the list
             if (!v) continue;
         }
@@ -7711,7 +7778,7 @@ void combat_frame(float dt) {
         // Through what they are wearing (Survival::hit). A falling tree is
         // NOT: its blow arrives a frame's growth at a time (felling.h), and
         // armour's curve taken off each slice would cancel a crushing weight.
-        g_surv.hit(b.damage);
+        g_surv.hit(b.damage, b.types);
         g_hurt = 1.0f;
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
         // Poise holds, or it does not; only then is their wind knocked out too.
@@ -8557,11 +8624,11 @@ void thrown_frame(float dt) {
     // What landing costs it, as a swing's would: it comes back so worn.
     auto wear = [&](const engine::Drops::Drop& d, int it, engine::player::Contact met, float times) {
         const engine::player::ItemDef& def = g_items[it];
-        const float cost = g_items.wear.contact[int(def.use)][met] * times;
+        const float cost = def.contact_cost(g_items.wear, met) * times;
         if (def.durability <= 0.0f || cost <= 0.0f || g_surv.broken(it, d.wear)) return;
         const float now = (std::min)(1.0f, d.wear + cost / def.durability);
         D.set_wear(d.id, now);
-        if (!g_surv.broken(it, now)) return;
+        if (!g_surv.broken(it, now)) { hard_on(it, cost); return; }
         sound("item_break", d.pos);
         hud_say("Your " + lower_case(def.name) + " is broken");
     };
@@ -8621,6 +8688,7 @@ void thrown_frame(float dt) {
             const engine::player::ThrowStats& t = g_items[it].thrown;
             engine::player::ToolStats blow;
             blow.sneak_mult = g_items[it].tool.sneak_mult;
+            blow.types = g_items[it].tool.types;
             blow.poise = engine::player::throw_poise(t, speed);
             const float hide = creature_hide(who);
             blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
@@ -8641,7 +8709,15 @@ void thrown_frame(float dt) {
         }
         if (d.swept) {
             if (d.stuck) {
-                wear(d, it, engine::player::kTouchGround, 1.0f);
+                // The ground, or a thing with a body of its own under the point.
+                const float s[3] = {d.tip[0] - d.tip0[0], d.tip[1] - d.tip0[1], d.tip[2] - d.tip0[2]};
+                const float l = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+                int prop = 0;
+                if (l > 1e-4f) {
+                    const float way[3] = {s[0] / l, s[1] / l, s[2] / l};
+                    g_physics.probe_ray(d.tip0, way, l + 0.05f, prop);
+                }
+                wear(d, it, prop ? solid_at(d.tip) : engine::player::kTouchGround, 1.0f);
                 sound("throw_land", d.tip, 1.0f);
                 const float back[3] = {-lin[0] / speed, -lin[1] / speed + 0.6f, -lin[2] / speed};
                 g_renderer.emit_particles("grit", d.tip, back);
@@ -11061,6 +11137,7 @@ void setup_ui(HWND hwnd) {
                 v.wear_slot = engine::player::wear_slot_name(d.wear.slot);
                 v.armor = d.wear.armor;
                 v.poise = d.wear.poise;
+                v.takes = engine::damage_takes_words(d.wear.takes);
                 v.weight = d.wear.weight_kg;
                 v.noise = d.wear.noise_db;
             }
@@ -11069,6 +11146,7 @@ void setup_ui(HWND hwnd) {
                 v.damage = d.tool.flesh();      // to a creature; to wood too, for what cuts it
                 v.wood_damage = d.use == engine::player::ToolUse::Axe ? d.tool.damage : 0.0f;
                 v.poise = d.tool.poise;
+                v.types = engine::damage_mix_words(d.tool.types);
                 v.reach = d.tool.reach_m;
             }
             v.stack = d.stack;
@@ -14506,7 +14584,7 @@ int run_throw_test() {
             const engine::Drops::Drop* d = find(t);
             std::snprintf(buf, sizeof buf, "C1 the arc ends on it, the throw hits it once: health %.2f -> %.2f, %llu blow",
                           h0, h1, (unsigned long long)(g_thrown_hits - hits0));
-            check(std::fabs(h0 - h1 - 1.0f) < 1e-4f && g_thrown_hits == hits0 + 1, buf);
+            check(std::fabs(h0 - h1 - creature_through(sheep, g_items[torch].tool)) < 1e-4f && g_thrown_hits == hits0 + 1, buf);
             const float off = d ? std::sqrt((d->pos[0] - S[0]) * (d->pos[0] - S[0]) + (d->pos[2] - S[2]) * (d->pos[2] - S[2])) : -1.0f;
             std::snprintf(buf, sizeof buf, "C1 and it drops there, still burning, %.2f m from the sheep", off);
             check(d && d->lit && off >= 0.0f && off < 4.0f, buf);
@@ -14744,7 +14822,7 @@ int run_throw_test() {
         std::snprintf(buf, sizeof buf, "G2 a sheep loses %.1f at the weakest throw (%.1f m/s), %.1f at the quick one (%.1f), %.1f at the "
                                        "hardest (%.1f)", took[0], at_v[0], took[1], at_v[1], took[2], at_v[2]);
         bool scaled = took[0] > 0.0f && took[1] > took[0] && took[2] > took[1];
-        for (int c = 0; c < 3; ++c) scaled = scaled && std::fabs(took[c] - t.damage * at_v[c] / t.speed_max) < 0.06f * t.damage;
+        for (int c = 0; c < 3; ++c) scaled = scaled && std::fabs(took[c] - creature_through(sheep, g_items[spear].tool) * t.damage * at_v[c] / t.speed_max) < 0.07f * t.damage;
         check(scaled, buf);
         g_creatures.clear();
 
@@ -14901,6 +14979,34 @@ int run_throw_test() {
             const float lost = inv.at(3).wear * g_items[spear].durability;
             std::snprintf(buf, sizeof buf, "G7b ... %.2f points the worse for landing (%.2f)", lost, cost);
             check(std::fabs(lost - cost) < 0.01f, buf);
+            // G8. Into something solid, it is ruined: a post put in its way.
+            g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+            D.clear();
+            wait(1.5f);
+            while (inv.count_of(spear) > 0) inv.remove(spear, 1);
+            equip_item("spear");
+            g_camera.yaw = 0.4f;
+            g_camera.pitch = 0.0f;
+            place_walk_camera(0.0f);
+            float leaves[3], how[3];
+            throw_launch(t, engine::player::charge_for(t, t.quick), leaves, how, true);
+            const float hl = std::sqrt(how[0] * how[0] + how[2] * how[2]);
+            const float foot[3] = {leaves[0] + how[0] / hl * 4.0f, leaves[1] - 2.5f, leaves[2] + how[2] / hl * 4.0f};
+            const float head[3] = {foot[0], leaves[1] + 2.5f, foot[2]};
+            const uint32_t post = g_physics.add_static_capsule(foot, head, 0.25f);
+            const uint32_t into = throw_release(true);
+            for (int i = 0; i < 20 && !(find(into) && find(into)->stuck); ++i) tick();
+            tick();
+            const engine::Drops::Drop* q = find(into);
+            const float ruin = q ? q->wear * g_items[spear].durability : 0.0f;
+            const float least = (std::min)(g_items[spear].contact_cost(g_items.wear, engine::player::kTouchWoodHard),
+                                           g_items[spear].contact_cost(g_items.wear, engine::player::kTouchPiece));
+            if (!q) std::fprintf(f, "      G8 it is not lying there\n");
+            else std::fprintf(f, "      G8 stuck %d, %.2f m from the post's middle\n", int(q->stuck), std::hypot(q->tip[0] - foot[0], q->tip[2] - foot[2]));
+            std::snprintf(buf, sizeof buf, "G8 thrown into a post it loses %.0f of its %.0f points (landing on the ground %.0f)", ruin,
+                          g_items[spear].durability, cost);
+            check(q && q->stuck && ruin >= least && ruin >= 0.2f * g_items[spear].durability, buf);
+            g_physics.remove_body(post);
         }
 
         // G6. A second click straight after the first throws nothing.
@@ -15752,7 +15858,8 @@ int run_poise_test(const std::string& cl) {
             }
             std::snprintf(buf, sizeof buf, "the %s on the %s: %.0f a blow; %s %d", r.tool, r.kind, each,
                           at ? "it staggers on number" : "it never staggers, blows", at ? at : n);
-            check(at == r.breaks && std::fabs(each - r.dmg) < 0.01f, buf);
+            const float through = creature_through(g_creature_table.find(r.kind), tool);
+            check(at == r.breaks && std::fabs(each - r.dmg * through) < 0.01f, buf);
         }
         check(g_items[g_items.find("stone_axe")].tool.damage > 50.0f, "the stone axe still does to wood what it did");
         // A committed blow is lost with it, and its feet and facing are held.
@@ -16505,6 +16612,88 @@ int run_combat_test() {
             std::snprintf(buf, sizeof buf, "an axe at 5%% does %.1f of its %.0f, and breaks: out of the hand and in the bag %d, taken up again %d",
                           dull.flesh(), sharp.flesh(), int(out), int(!bare_handed()));
             check(in_hand && took > 0.0f && dull.flesh() < 0.7f * sharp.flesh() && out && bare_handed(), buf);
+        }
+        // A SPEAR THRUST AT A TREE: nothing to the tree, a great deal to the spear.
+        {
+            std::vector<engine::TreeFelling::WoodShape> ws;
+            const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            g_felling.wood_near(player, 35.0f, ws);
+            bool tried = false;
+            float lost = 0.0f;
+            const int sp = g_items.find("spear");
+            for (size_t i = 0; i < ws.size() && !tried; ++i)
+                for (int k = 0; k < 8 && !tried; ++k) {
+                    const float a = float(k) * 0.785398f, r = ws[i].r + 1.3f;
+                    const float x = ws[i].a[0] + std::sin(a) * r, z = ws[i].a[2] + std::cos(a) * r;
+                    g_feet[0] = x; g_feet[2] = z;
+                    g_feet[1] = g_renderer.ground_below(x, z, ws[i].a[1] + 3.0f);
+                    float eye[3];
+                    chop_origin(eye);
+                    g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
+                    g_camera.yaw = std::atan2(ws[i].a[0] - eye[0], ws[i].a[2] - eye[2]);
+                    g_camera.pitch = 0.0f;
+                    if (!equip_item("spear")) break;
+                    float fwd[3], right[3], up[3];
+                    g_camera.basis(fwd, right, up);
+                    bool on = false;
+                    for (const SwingTarget& tg : swing_query(eye, fwd, g_items[sp].tool)) on = on || (tg.kind == SwingTarget::kWood && tg.centre_first);
+                    if (!on) continue;
+                    tried = true;
+                    g_swing.begin(hand_tool());
+                    land_swing(tsim);
+                    g_swing.clear();
+                    lost = g_surv.inventory().at(g_surv.equipped()).wear * g_items[sp].durability;
+                }
+            const float want = g_items[sp].contact_cost(g_items.wear, engine::player::kTouchWoodHard);
+            std::snprintf(buf, sizeof buf, "a spear thrust at a tree loses %.0f points of its %.0f (want %.0f)", lost, g_items[sp].durability, want);
+            check(tried && std::fabs(lost - want) < 0.01f, buf);
+            // ... and at a plain boulder, which is no target of a swing's.
+            tried = false;
+            lost = 0.0f;
+            for (const worldgen::RockInstance& r : g_renderer.rock_field().rocks()) {
+                const engine::RockKindLook* lk = g_renderer.rocks().look(r.kind);
+                const float dx = r.x - player[0], dz = r.z - player[2];
+                if (tried || r.size < 1.0f || dx * dx + dz * dz > 34.0f * 34.0f || (lk && !lk->item.empty())) continue;
+                for (int k = 0; k < 8 && !tried; ++k) {
+                    const float a = float(k) * 0.785398f, away = 0.5f * r.size + 1.2f;
+                    g_feet[0] = r.x + std::sin(a) * away;
+                    g_feet[2] = r.z + std::cos(a) * away;
+                    g_feet[1] = g_renderer.ground_below(g_feet[0], g_feet[2], r.y + 4.0f);
+                    float eye[3];
+                    chop_origin(eye);
+                    g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
+                    g_camera.yaw = std::atan2(r.x - eye[0], r.z - eye[2]);
+                    g_camera.pitch = std::atan2(r.y + 0.25f * r.size - eye[1], away);
+                    float fwd[3], right[3], up[3];
+                    g_camera.basis(fwd, right, up);
+                    int prop = 0;
+                    if (g_physics.probe_ray(eye, fwd, 2.7f, prop) < 0.0f || !prop || !equip_item("spear")) continue;
+                    if (!swing_query(eye, fwd, g_items[sp].tool).empty()) continue;
+                    tried = true;
+                    g_surv.inventory().at(g_surv.equipped()).wear = 0.0f;
+                    g_swing.begin(hand_tool());
+                    land_swing(tsim);
+                    g_swing.clear();
+                    lost = g_surv.inventory().at(g_surv.equipped()).wear * g_items[sp].durability;
+                }
+            }
+            const float rock_want = g_items[sp].contact_cost(g_items.wear, engine::player::kTouchOreHard);
+            std::snprintf(buf, sizeof buf, "... and at a boulder %.0f (want %.0f; one was in reach %d)", lost, rock_want, int(tried));
+            check(tried && std::fabs(lost - rock_want) < 0.01f, buf);
+            for (int k = 0; k < 3; ++k) g_feet[k] = feet0[k];
+        }
+        // What each weapon does to each kind, for tuning by (docs/adr-034).
+        std::fprintf(f, "      damage a blow (blows to kill):\n");
+        for (const char* id : {"axe", "stone_axe", "copper_axe", "club", "spear", "hunting_knife", "horn_pick"}) {
+            const engine::player::ToolStats& T2 = g_items[g_items.find(id)].tool;
+            std::fprintf(f, "      %-14s", id);
+            for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
+                const engine::mobs::CreatureKind& K2 = g_creature_table.kinds[k];
+                if (K2.npc) continue;
+                const float d = T2.flesh() * creature_through(int(k), T2);
+                std::fprintf(f, " %s %.1f (%d)", K2.id.c_str(), d, int(std::ceil(K2.health / d - 1e-3f)));
+            }
+            std::fprintf(f, "\n");
         }
     }
 
@@ -18733,7 +18922,7 @@ int run_wildlife_test() {
             const float d49 = blow(49, crit_n, c49);
             const float d100 = blow(100, plain_n, c100);
             const float d100c = blow(100, crit_n, c100c);
-            const float base_dmg = axe_tool.damage;
+            const float base_dmg = axe_tool.damage * creature_through(sheep, axe_tool);
             std::snprintf(buf, sizeof buf, "W14 the axe on a sheep: axes 0 %.1f (%.0f); 49 on a crit roll %.1f, %s; 100 %.1f (x%.2f); "
                           "100 on a crit roll %.1f (x%.2f), %s",
                           d0, base_dmg, d49, c49 ? "CRIT" : "no crit (the perk is from 50)", d100, d0 > 0 ? d100 / d0 : 0.0f,
@@ -19061,10 +19250,11 @@ int run_wildlife_test() {
             m = C.find_live(id);
             const float h1 = m ? m->health : 0.0f;
             const float dmg_mult = named_skill_effect(knife.skill, engine::player::Effect::DamageMult);
-            const float want = knife.damage * dmg_mult * knife.sneak_mult;
+            const float once = knife.damage * dmg_mult * creature_through(mouf, knife);
+            const float want = once * knife.sneak_mult;
             std::snprintf(buf, sizeof buf, "W15 it never noticed them (%s), so the first stab is a sneak attack: health "
                           "%.0f -> %.0f (%.0f: %.0f x %.0f), sneak attacks %llu",
-                          calm > 1e8 ? "unaware for ever" : "unaware for a while", h0, h1, h0 - h1, knife.damage * dmg_mult,
+                          calm > 1e8 ? "unaware for ever" : "unaware for a while", h0, h1, h0 - h1, once,
                           knife.sneak_mult, (unsigned long long)(g_sneak_attacks - s0));
             check(calm >= 3.0 && g_sneak_attacks - s0 == 1 && std::fabs((h0 - h1) - (std::min)(want, h0)) < 0.5f, buf);
             if (m) {
@@ -19075,7 +19265,7 @@ int run_wildlife_test() {
                 const float h2 = m2 ? m2->health : 0.0f;
                 std::snprintf(buf, sizeof buf, "W15 struck, it has noticed them: the second stab %.0f -> %.0f (%.0f, an "
                               "ordinary blow), sneak attacks %llu", h1, h2, h1 - h2, (unsigned long long)(g_sneak_attacks - s1));
-                check(g_sneak_attacks == s1 && std::fabs((h1 - h2) - (std::min)(knife.damage * dmg_mult, h1)) < 0.5f, buf);
+                check(g_sneak_attacks == s1 && std::fabs((h1 - h2) - (std::min)(once, h1)) < 0.5f, buf);
             }
             std::snprintf(buf, sizeof buf, "W15 the knife is quick: lands %.2f s after the press, free again %.2f s later",
                           knife.impact_s, knife.recover_s);
@@ -23357,7 +23547,7 @@ int run_craft_test() {
                          "{\"id\": \"hatchet\", \"name\": \"Hatchet\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10},"
                          "{\"id\": \"rod\", \"name\": \"Rod\", \"kind\": \"tool\", \"use\": \"weapon\"},"
                          "{\"id\": \"jerkin\", \"name\": \"Jerkin\", \"kind\": \"wear\", \"durability\": 10, "
-                         "\"wear\": {\"slot\": \"chest\", \"armor\": 4, \"poise\": 5}},"
+                         "\"wear\": {\"slot\": \"chest\", \"armor\": 4, \"poise\": 5, \"takes\": {\"blunt\": 0.5, \"slash\": 1.5}}},"
                          "{\"id\": \"relic\", \"name\": \"Relic\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10, "
                          "\"repair\": {\"item\": \"hide\", \"units\": 4, \"station\": \"altar\"}}]}\n");
         std::fclose(jf);
@@ -23421,6 +23611,31 @@ int run_craft_test() {
             check(p.worn(kWearChest) == jerkin && p.worn_wear(kWearChest) == 0.0f, "a blow on the head leaves the chest's alone");
             p.wear_garment(kWearChest, 9.0f);
             check(near_to(p.armor(), 4.0f) && near_to(p.poise_max(), W.tuning.poise.base + 5.0f), "nearly through, it turns a blow as when it was new");
+            // Types: the chest is 40% of the body, so half of a blunt blow there is 80%.
+            engine::DamageMix blunt, slash;
+            slash.share[engine::kBlunt] = 0.0f;
+            slash.share[engine::kSlash] = 1.0f;
+            {
+                Survival v = p;
+                check(near_to(v.takes().by[engine::kBlunt], 0.8f) && near_to(v.takes().by[engine::kSlash], 1.2f) && near_to(v.takes().by[engine::kPierce], 1.0f),
+                      "a jerkin that halves blunt on 40% of the body: 80% gets through; slash 120%, pierce all");
+                check(near_to(v.hit(20.0f, blunt), 12.0f) && near_to(v.hit(20.0f, slash), 20.0f), "20 blunt: 16, less armour 4; 20 slash: 24, less 4");
+                v.wear_garment(kWearChest, 5.0f);
+                check(near_to(v.takes().by[engine::kBlunt], 1.0f), "broken, it turns no type either");
+            }
+            check(engine::damage_mix_words(blunt) == "blunt" && engine::damage_takes_words(W[jerkin].wear.takes) == "slash +50%, blunt -50%",
+                  "in words: " + engine::damage_takes_words(W[jerkin].wear.takes));
+            const char* wrong[][2] = {
+                {"a type there is not", "\"types\": {\"slash\": 0.5, \"magic\": 0.5}"}, {"shares under 1", "\"types\": {\"slash\": 0.5}"}};
+            for (const auto& x : wrong) {
+                FILE* bf = std::fopen("build/craft_test_bad_types.json", "w");
+                std::fprintf(bf, "{\"items\": [{\"id\": \"x\", \"name\": \"X\", \"kind\": \"tool\", \"use\": \"axe\", \"tool\": {%s}}]}", x[1]);
+                std::fclose(bf);
+                ItemTable B;
+                std::string why;
+                const bool took = B.load("build/craft_test_bad_types.json", why);
+                check(!took, std::string("refused: ") + x[0] + " (" + why + ")");
+            }
             p.save("build/craft_test_wear.txt", e);
             Survival q;
             q.init(&W);

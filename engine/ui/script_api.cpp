@@ -305,6 +305,8 @@ int l_item(lua_State* L) {
     set_num(L, "regen", v.regen);
     set_num(L, "duration", v.duration);
     set_str(L, "wear_slot", v.wear_slot);
+    set_str(L, "types", v.types);
+    set_str(L, "takes", v.takes);
     set_bool(L, "wears", v.wears);
     set_str(L, "mends", v.mends);
     set_str(L, "mends_at", v.mends_at);

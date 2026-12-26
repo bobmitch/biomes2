@@ -183,6 +183,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                     b.victim = s.target;
                     b.kind = m.kind;
                     b.damage = dmg;
+                    b.types = K.attack.types;
                     b.poise = knock;
                     for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
                     creature_blows_.push_back(b);
@@ -224,6 +225,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 b.id = m.id;
                 b.kind = m.kind;
                 b.damage = dmg;
+                b.types = K.attack.types;
                 b.stamina = K.attack.stamina;
                 b.poise = knock;
                 for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];

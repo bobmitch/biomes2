@@ -62,6 +62,7 @@ public:
         uint32_t id = 0;
         int kind = -1;
         float damage = 0.0f;
+        DamageMix types;
         float stamina = 0.0f;
         float poise = 0.0f;
         float from[3] = {0, 0, 0};
@@ -89,6 +90,7 @@ public:
         uint32_t attacker = 0, victim = 0;
         int kind = -1;               // the attacker's
         float damage = 0.0f;
+        DamageMix types;
         float poise = 0.0f;
         float from[3] = {0, 0, 0};   // the attacker's feet
     };

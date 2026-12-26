@@ -9,6 +9,7 @@
 #ifndef ENGINE_MOBS_CREATURE_TABLE_H
 #define ENGINE_MOBS_CREATURE_TABLE_H
 
+#include "engine/damage.h"
 #include "engine/character/quad_body.h"
 #include "engine/character/satyr_body.h"
 
@@ -69,6 +70,7 @@ struct CreatureKind {
     // stare. The script decides WHEN (c:attack()); these are the arithmetic.
     struct Attack {
         float damage = 0.0f;       // health off the player
+        DamageMix types;           // ... and how it hurts
         float reach_m = 2.0f;      // its chest to theirs, when the blow LANDS
         float windup_s = 0.5f;     // the telegraph: step out of reach and it misses
         float recover_s = 1.5f;    // after a swing, before the next
@@ -90,6 +92,8 @@ struct CreatureKind {
     // How hard its hide, or what it wears, is on whatever strikes it: a blow
     // wears the tool by this times what flesh does (items.json `wear`).
     float hide = 1.0f;
+    // What gets through to it of each type of damage (engine/damage.h).
+    DamageTakes takes;
     std::string script;                  // game/scripts/<script>
     // A PERSON, not prey (ADR-022 decision 8): `npc: true` in its row. No
     // blow of the player's, of a creature's or of a tree's touches it,

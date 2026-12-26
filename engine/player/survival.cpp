@@ -255,8 +255,18 @@ float Survival::armor_reduce(float dmg, float armor) {
     return dmg * dmg / (4.0f * armor);
 }
 
-float Survival::hit(float dmg) {
-    const float taken = armor_reduce(dmg, armor());
+DamageTakes Survival::takes() const {
+    DamageTakes t;
+    for (int p = 0; p < kWearSlots; ++p) {
+        if (worn(p) < 0 || broken(worn(p), worn_wear_[p])) continue;
+        const DamageTakes& g = (*table_)[worn(p)].wear.takes;
+        for (int i = 0; i < kDamageTypes; ++i) t.by[i] += table_->wear.body[p] * (g.by[i] - 1.0f);
+    }
+    return t;
+}
+
+float Survival::hit(float dmg, const DamageMix& types) {
+    const float taken = armor_reduce(dmg * damage_through(types, takes()), armor());
     damage(taken);
     if (dmg > 0.0f) {
         // Where it lands, from a count of the blows, so a test can reproduce it.

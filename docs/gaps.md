@@ -1318,8 +1318,11 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   crafting and the journal]
 - **Crafting is instant**: no progress bar, no partial work. [Recipes,
   crafting and the journal]
-- **Wear (docs/adr-034) is not yet played**, and every number is a guess.
-  Damage types and conditions are an outline there and not built. Mending a
+- **Damage types (docs/adr-034) are not yet played**, and every number is a guess.
+  Fire, frost, lightning and conditions are an outline there and not built;
+  nothing but the goat strikes with anything but blunt, so leather's slash is
+  never used. A spear that GRAZES a trunk or a rock and skids off loses
+  nothing. Mending a
   thing that costs two of its material costs as much as a new one. A worn
   tool looks as it did when new, in the hand and in its icon. Nothing says
   on the HUD that a garment is going but the message at 20%.
@@ -1778,7 +1781,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   - **No blocking, dodging or parrying**, and no armour: the only defence
     is to be out of reach or behind it when the blow lands.
   - **One weapon** (the axe, 15 damage, 2.6 m, impact 0.47 s, recover
-    0.33), no other damage types. A tool's
+    0.33). A tool's
     `tool` block is the hook, and it already carries the swing's timing and
     clip, so a second weapon is data: nothing has been tuned against the
     axe's numbers, and no clip but `Sword_Attack` has been tried.
