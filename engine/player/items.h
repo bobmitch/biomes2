@@ -27,18 +27,18 @@ enum class ItemKind { Resource, Food, Tool, Wear };
 
 // CLOTHING (items.json kind "wear"): worn on one part of the body, one
 // garment a part. `armor` takes the edge off a physical blow (Survival::hit,
-// Valheim's curve); `stamina_cost` is the WEIGHT of it, a share added to
-// every stamina cost while it is worn -- so heavy leather buys armour with
-// stamina and light wool keeps the stamina and gives less armour.
-enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearSlots = 3 };
+// Valheim's curve); `weight_kg`, summed over what is worn, picks the LOAD
+// (PlayerTuning::Load): how fast they run, get their wind back and dodge.
+enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearFeet = 3, kWearSlots = 4 };   // a save's numbers: only ever added to
 struct WearStats {
     int   slot = kWearChest;
     float armor = 0.0f;
     float poise = 0.0f;         // added to the body's own (docs/adr-033)
-    float stamina_cost = 0.0f;  // +0.06 is 6% more stamina for everything
+    float weight_kg = 0.0f;
+    float noise_db = 0.0f;      // added to every gait on foot
     GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
 };
-const char* wear_slot_name(int slot);   // "head", "chest", "legs"
+const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
 // What a tool does in the hands. Digging is one of these rather than a
 // mouse button (ADR-009 decision 13): what the hands do is the equipped
 // tool's business, and digging was the one verb bolted to the mouse.
@@ -218,6 +218,10 @@ struct ThrowStats {
     float draw_s = 0.2f, release_s = 0.08f;
 };
 
+// WHAT HOLDING A TOOL COSTS A RUN (items.json `hands`; player.hands_speed):
+// nothing for the few that are `light`, more with one hand taken, most with two.
+enum Hands { kHandsLight = 0, kHandsOne = 1, kHandsTwo = 2 };
+
 struct ItemDef {
     std::string id;            // stable: saves and the forage table name items by it
     std::string name;
@@ -234,6 +238,7 @@ struct ItemDef {
     int stack = 1;
     ItemKind kind = ItemKind::Resource;
     ToolUse use = ToolUse::None;
+    int hands = kHandsOne;     // a tool's; one unless its row says otherwise
     FoodStats food;
     ToolStats tool;
     WearStats wear;
@@ -296,6 +301,21 @@ struct PlayerTuning {
         std::string clip = "Roll";
         float clip_s[2] = {0.0f, 1.1f};   // the part of it that is played
     } dodge;
+    // THE LOADS (docs/adr-033 decision 3), lightest first: the weight WORN, never
+    // what is in the bag or the hand, is in the first whose to_kg it is not over.
+    // `speed` is a share of the jog and the sprint, `regen` of the stamina that
+    // comes back; `dodge` is the block above with what the row changes. The last
+    // has no limit, and there is always one.
+    struct Load {
+        std::string name;
+        float to_kg = 1e9f, speed = 1.0f, regen = 1.0f;
+        Dodge dodge;
+    };
+    std::vector<Load> loads = std::vector<Load>(1);
+    const Load& load_for(float kg) const;
+    // A jog's and a sprint's share with a tool in the hand, by Hands. Apart from
+    // the load on purpose: a hotbar key never changes the dodge.
+    float hands_speed[3] = {1.0f, 0.9f, 0.8f};
     // POISE (docs/adr-033): the body's own (what is worn adds to it), whole again
     // back_s after the last blow. Broken, a stagger of stagger_s: a step of step_m
     // away from the blow, a dodge allowed in its last dodge_cut_s, and no other

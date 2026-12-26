@@ -120,6 +120,30 @@ void held_keys(const jsonlite::Value& v, const std::string& who, std::initialize
     }
 }
 
+// A `dodge` block over what `o` already says (player.dodge, and a load's own).
+void parse_dodge(const jsonlite::Value& d, const std::string& who, PlayerTuning::Dodge& o) {
+    held_keys(d, who, {"jog_m", "sprint_m", "time_s", "safe_s", "stamina", "again_s", "clip", "clip_s"});
+    auto dn = [&](const char* k, float& f) { if (d.has(k)) f = float(d.number(k)); };
+    auto pair = [&](const char* k, float* f) {
+        if (!d.has(k)) return;
+        const jsonlite::Array& a = d.array(k);
+        if (a.size() != 2) throw std::runtime_error(who + ": " + k + " is [from, to]");
+        f[0] = float(a[0].num);
+        f[1] = float(a[1].num);
+    };
+    dn("jog_m", o.jog_m);
+    dn("sprint_m", o.sprint_m);
+    dn("time_s", o.time_s);
+    dn("stamina", o.stamina);
+    dn("again_s", o.again_s);
+    pair("safe_s", o.safe_s);
+    pair("clip_s", o.clip_s);
+    if (d.has("clip")) o.clip = d.string("clip");
+    if (o.time_s < 0.1f || o.time_s > 3.0f || o.jog_m < 0.0f || o.sprint_m < 0.0f || o.stamina < 0.0f || o.again_s < 0.0f ||
+        o.safe_s[0] < 0.0f || o.safe_s[1] < o.safe_s[0] || o.safe_s[1] > o.time_s || o.clip_s[0] < 0.0f || o.clip_s[1] <= o.clip_s[0])
+        throw std::runtime_error(who + ": time_s 0.1 to 3, safe_s inside it and in order, clip_s in order, the rest >= 0");
+}
+
 void parse_held_part(const jsonlite::Value& v, const std::string& who, HeldPart& out) {
     if (v.has("material")) {
         const std::string m = v.string("material");
@@ -144,13 +168,16 @@ void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape
     else if (cut == "trousers") g.cut = GarmentCut::Trousers;
     else if (cut == "cap") g.cut = GarmentCut::Cap;
     else if (cut == "hood") g.cut = GarmentCut::Hood;
-    else throw std::runtime_error(who + ": cut is tunic, trousers, cap or hood");
+    else if (cut == "boots") g.cut = GarmentCut::Boots;
+    else if (cut == "wraps") g.cut = GarmentCut::Wraps;
+    else throw std::runtime_error(who + ": cut is tunic, trousers, cap, hood, boots or wraps");
     if (cloth != "leather" && cloth != "wool") throw std::runtime_error(who + ": cloth is leather or wool");
     g.wool = cloth == "wool";
     const bool tunic = g.cut == GarmentCut::Tunic, legs = g.cut == GarmentCut::Trousers;
     held_keys(v, who, {"cut", "cloth", "bind_m", "hem_m", "sleeve_m", "ease_m", "smooth_m", "flare_m", "slit_m", "neck_m", "open_m", "fold_m", "thick_m",
-                       "belt_y", "belt_h", "colour", "cord", "belt"});
+                       "belt_y", "belt_h", "sole_m", "colour", "cord", "belt"});
     g.has = true;
+    const bool foot = g.cut == GarmentCut::Boots || g.cut == GarmentCut::Wraps;
     auto num = [&](const char* k, float& f, float lo, float hi) {
         if (!v.has(k)) return;
         f = float(v.number(k));
@@ -159,9 +186,10 @@ void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape
     };
     if (!tunic) g.belt_y = 0.0f;
     num("bind_m", g.bind_m, 0.0f, 0.48f);
-    num("hem_m", g.hem_m, tunic ? 0.66f : (legs ? 0.10f : 1.38f), tunic ? 0.92f : (legs ? 0.50f : 1.78f));
+    num("hem_m", g.hem_m, tunic ? 0.66f : (legs ? 0.10f : (foot ? 0.12f : 1.38f)), tunic ? 0.92f : (legs ? 0.50f : (foot ? 0.40f : 1.78f)));
+    num("sole_m", g.sole_m, 0.0f, 0.03f);
     num("sleeve_m", g.sleeve_m, 0.26f, 0.45f);
-    num("ease_m", g.ease_m, 0.004f, 0.04f);
+    num("ease_m", g.ease_m, 0.003f, 0.04f);
     num("smooth_m", g.smooth_m, 0.0f, 0.05f);
     num("flare_m", g.flare_m, 0.0f, 0.12f);
     num("slit_m", g.slit_m, 0.0f, 0.2f);
@@ -317,6 +345,7 @@ const char* wear_slot_name(int slot) {
         case kWearHead: return "head";
         case kWearChest: return "chest";
         case kWearLegs: return "legs";
+        case kWearFeet: return "feet";
         default: return "";
     }
 }
@@ -345,28 +374,38 @@ bool ItemTable::load(const char* path, std::string& error) {
             num("swing_buffer_s", t.swing_buffer_s);
             num("dig_cost", t.dig_cost);
             if (p.has("dodge")) {
-                const jsonlite::Value& d = p.at("dodge");
-                held_keys(d, "player.dodge", {"jog_m", "sprint_m", "time_s", "safe_s", "stamina", "again_s", "clip", "clip_s"});
-                PlayerTuning::Dodge& o = t.dodge;
-                auto dn = [&](const char* k, float& f) { if (d.has(k)) f = float(d.number(k)); };
-                auto pair = [&](const char* k, float* f) {
-                    if (!d.has(k)) return;
-                    const jsonlite::Array& a = d.array(k);
-                    if (a.size() != 2) throw std::runtime_error(std::string("player.dodge: ") + k + " is [from, to]");
-                    f[0] = float(a[0].num);
-                    f[1] = float(a[1].num);
-                };
-                dn("jog_m", o.jog_m);
-                dn("sprint_m", o.sprint_m);
-                dn("time_s", o.time_s);
-                dn("stamina", o.stamina);
-                dn("again_s", o.again_s);
-                pair("safe_s", o.safe_s);
-                pair("clip_s", o.clip_s);
-                if (d.has("clip")) o.clip = d.string("clip");
-                if (o.time_s < 0.1f || o.time_s > 3.0f || o.jog_m < 0.0f || o.sprint_m < 0.0f || o.stamina < 0.0f || o.again_s < 0.0f ||
-                    o.safe_s[0] < 0.0f || o.safe_s[1] < o.safe_s[0] || o.safe_s[1] > o.time_s || o.clip_s[0] < 0.0f || o.clip_s[1] <= o.clip_s[0])
-                    throw std::runtime_error("player.dodge: time_s 0.1 to 3, safe_s inside it and in order, clip_s in order, the rest >= 0");
+                parse_dodge(p.at("dodge"), "player.dodge", t.dodge);
+            }
+            t.loads.assign(1, PlayerTuning::Load());
+            t.loads[0].dodge = t.dodge;
+            if (p.has("loads")) {
+                const jsonlite::Array& a = p.array("loads");
+                if (a.size() < 1) throw std::runtime_error("player.loads: at least one");
+                t.loads.clear();
+                for (size_t i = 0; i < a.size(); ++i) {
+                    PlayerTuning::Load l;
+                    l.name = a[i].string("name");
+                    const std::string who = "player.loads " + l.name;
+                    held_keys(a[i], who, {"name", "to_kg", "speed", "regen", "dodge"});
+                    const bool last = i + 1 == a.size();
+                    if (a[i].has("to_kg") == last) throw std::runtime_error(who + ": every load but the last has a to_kg");
+                    if (!last) l.to_kg = float(a[i].number("to_kg"));
+                    if (a[i].has("speed")) l.speed = float(a[i].number("speed"));
+                    if (a[i].has("regen")) l.regen = float(a[i].number("regen"));
+                    l.dodge = t.dodge;
+                    if (a[i].has("dodge")) parse_dodge(a[i].at("dodge"), who + " dodge", l.dodge);
+                    if (l.to_kg <= (i ? t.loads.back().to_kg : 0.0f) || l.speed < 0.3f || l.speed > 1.5f || l.regen < 0.0f)
+                        throw std::runtime_error(who + ": to_kg rising from over 0, speed 0.3 to 1.5, regen >= 0");
+                    t.loads.push_back(l);
+                }
+            }
+            if (p.has("hands_speed")) {
+                const jsonlite::Value& h = p.at("hands_speed");
+                held_keys(h, "player.hands_speed", {"one", "two"});
+                if (h.has("one")) t.hands_speed[kHandsOne] = float(h.number("one"));
+                if (h.has("two")) t.hands_speed[kHandsTwo] = float(h.number("two"));
+                for (float v : t.hands_speed)
+                    if (v < 0.3f || v > 1.0f) throw std::runtime_error("player.hands_speed: shares of a run, 0.3 to 1");
             }
             if (p.has("poise")) {
                 const jsonlite::Value& d = p.at("poise");
@@ -609,14 +648,17 @@ bool ItemTable::load(const char* path, std::string& error) {
                 const std::string sl = w.string("slot");
                 d.wear.slot = -1;
                 for (int k = 0; k < kWearSlots; ++k) if (sl == wear_slot_name(k)) d.wear.slot = k;
-                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest or legs");
+                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest, legs or feet");
                 d.wear.armor = w.has("armor") ? float(w.number("armor")) : 0.0f;
-                d.wear.stamina_cost = w.has("stamina_cost") ? float(w.number("stamina_cost")) : 0.0f;
+                // Weight took its place (docs/adr-033): refused, not ignored.
+                if (w.has("stamina_cost")) throw std::runtime_error(d.id + ": wear.stamina_cost is gone, give it a weight_kg");
+                d.wear.weight_kg = w.has("weight_kg") ? float(w.number("weight_kg")) : 0.0f;
+                d.wear.noise_db = w.has("noise_db") ? float(w.number("noise_db")) : 0.0f;
                 d.wear.poise = w.has("poise") ? float(w.number("poise")) : 0.0f;
                 if (d.wear.poise < 0.0f) throw std::runtime_error(d.id + ": wear.poise must not be negative");
                 if (d.wear.armor < 0.0f) throw std::runtime_error(d.id + ": wear.armor must not be negative");
-                if (d.wear.stamina_cost < -0.5f || d.wear.stamina_cost > 1.0f)
-                    throw std::runtime_error(d.id + ": wear.stamina_cost is a share, -0.5 to 1");
+                if (d.wear.weight_kg < 0.0f) throw std::runtime_error(d.id + ": wear.weight_kg must not be negative");
+                if (d.wear.noise_db < 0.0f || d.wear.noise_db > 20.0f) throw std::runtime_error(d.id + ": wear.noise_db is 0 to 20");
                 if (w.has("garment")) parse_garment(w.at("garment"), d.id, d.wear.look);
                 d.stack = 1;
             }
@@ -639,7 +681,14 @@ bool ItemTable::load(const char* path, std::string& error) {
                 else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer, weapon or pick");
                 d.stack = 1;
                 if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
-            }
+                if (e.has("hands")) {
+                    const std::string h = e.string("hands");
+                    if (h == "light") d.hands = kHandsLight;
+                    else if (h == "one") d.hands = kHandsOne;
+                    else if (h == "two") d.hands = kHandsTwo;
+                    else throw std::runtime_error(d.id + ": hands is light, one or two");
+                }
+            } else if (e.has("hands")) throw std::runtime_error(d.id + ": only a tool has hands");
             if (e.has("held")) parse_held(e.at("held"), d.id, d.held);
             if (e.has("throw")) {
                 // It flies and lies as its own held mesh, so it must have one,
@@ -712,6 +761,12 @@ bool ItemTable::load(const char* path, std::string& error) {
         return false;
     }
     return true;
+}
+
+const PlayerTuning::Load& PlayerTuning::load_for(float kg) const {
+    // A gram's slack: the lines are meant to be met exactly by sums of pieces.
+    for (const Load& l : loads) if (kg <= l.to_kg + 1e-3f) return l;
+    return loads.back();
 }
 
 int ItemTable::find(const std::string& id) const {

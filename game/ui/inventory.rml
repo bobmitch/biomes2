@@ -102,10 +102,21 @@
 		#info p { font-size: 15dp; color: #d0d6de; margin-bottom: 8dp; }
 		#info .stat { font-size: 15dp; color: #ffffff; }
 		#info .stat span { color: #ffd070; }
+		#wornrow { display: flex; flex-direction: row; margin-top: 8dp; }
+		#wornrow .part { width: 62dp; margin-right: 6dp; }
+		#wornrow .box { box-sizing: border-box; position: relative; width: 62dp; height: 52dp; background-color: #ffffff08; border: 1dp #ffffff22; border-radius: 5dp; }
+		#wornrow .box:hover { border-color: #ffffff80; }
+		#wornrow .box img { position: absolute; left: 9dp; top: 4dp; width: 42dp; height: 42dp; }
+		#wornrow .name { font-size: 12dp; color: #ffffff80; text-align: center; }
 		#headgear { display: flex; flex-direction: row; align-items: center; margin-top: 8dp; font-size: 15dp; color: #d0d6de; }
 		#headgear:hover { color: #ffffff; }
 		#headgear .box { width: 14dp; height: 14dp; margin-right: 8dp; border: 2dp #ffffff60; border-radius: 3dp; }
 		#headgear.on .box { background-color: #f0c860; border-color: #f0c860; }
+		#load { display: flex; flex-direction: row; align-items: center; margin-top: 8dp; font-size: 15dp; color: #d0d6de; }
+		#loadbar { position: relative; width: 200dp; height: 8dp; margin-right: 10dp; background-color: #ffffff18; border-radius: 3dp; }
+		#loadbar .fill { position: absolute; left: 0; top: 0; height: 8dp; background-color: #f0c860; border-radius: 3dp; }
+		#loadbar .line { position: absolute; top: -3dp; width: 2dp; height: 14dp; background-color: #ffffffb0; }
+		#loadtext span { color: #ffd070; }
 		#hint { margin-top: 8dp; font-size: 13dp; color: #ffffff90; }
 	</style>
 </head>
@@ -114,7 +125,9 @@
 		<div id="left">
 			<h1>Inventory</h1>
 			<div id="grid"></div>
+			<div id="wornrow"></div>
 			<div id="headgear" onmousedown="inventory.toggle_headgear()"><div class="box"></div><div>Show headgear</div></div>
+			<div id="load"><div id="loadbar"></div><div id="loadtext"></div></div>
 			<div id="hint">Click: take / place &nbsp; Shift + click: split &nbsp; Right click: eat / equip &nbsp; Tab: close &nbsp; J: journal</div>
 		</div>
 		<div id="craft">

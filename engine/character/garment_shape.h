@@ -6,14 +6,16 @@
 
 namespace engine {
 
-enum class GarmentCut { Tunic, Trousers, Cap, Hood };
+// Boots have a sole, wraps none. NOTHING FOR THE HANDS, on purpose: they hold things.
+enum class GarmentCut { Tunic, Trousers, Cap, Hood, Boots, Wraps };
 
 struct GarmentShape {
     bool  has = false;
     GarmentCut cut = GarmentCut::Tunic;
     bool  wool = false;         // else leather
     float bind_m = 0.0f;        // trousers: cords crossed round the calf to this height, 0 none
-    float hem_m = 0.74f;        // height of the hem; a cap's, over the brow
+    float hem_m = 0.74f;        // height of the hem; a cap's, over the brow; a boot's, its top
+    float sole_m = 0.0f;        // boots: what they stand on, under the foot
     float sleeve_m = 0.35f;     // how far out along the arm it ends
     float ease_m = 0.012f;      // how far it stands off the smoothed body
     float smooth_m = 0.022f;    // how much of the body's modelling it hides

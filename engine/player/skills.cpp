@@ -10,7 +10,7 @@ namespace player {
 
 namespace {
 const char* const kEffects[int(Effect::kCount)] = {
-    "stamina_mult", "damage_mult", "noise_db", "visibility_mult", "radius_m", "crit_chance", "crit_mult",
+    "stamina_mult", "damage_mult", "noise_db", "visibility_mult", "radius_m", "crit_chance", "crit_mult", "carry_mult",
 };
 const char* const kActions[int(Action::kCount)] = {"sprint", "jump", "sneak", "swim", "chop", "pickup", "mine"};
 
@@ -28,7 +28,7 @@ const char* action_name(Action a) { return int(a) >= 0 && int(a) < int(Action::k
 
 float effect_neutral(Effect e) {
     switch (e) {
-    case Effect::StaminaMult: case Effect::DamageMult: case Effect::VisibilityMult: case Effect::CritMult: return 1.0f;
+    case Effect::StaminaMult: case Effect::DamageMult: case Effect::VisibilityMult: case Effect::CritMult: case Effect::CarryMult: return 1.0f;
     default: return 0.0f;
     }
 }

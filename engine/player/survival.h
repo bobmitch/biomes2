@@ -84,8 +84,8 @@ public:
     // (ADR-015 decision 10). new_game is this plus setting the clock.
     void new_character();
     // Everything carried, for a grave: every stack in the bag (equipped
-    // included, as Valheim takes it), as (item id, count), and the bag left
-    // empty with nothing in hand.
+    // included, as Valheim takes it) and everything worn, as (item id, count),
+    // all of it left empty with nothing in hand.
     std::vector<std::pair<std::string, int> > strip_inventory();
 
     // A frame of play: `dt` seconds (0 while paused). Advances the clock,
@@ -202,10 +202,12 @@ public:
     const Journal& journal() const { return journal_; }
 
     int equipped() const { return equipped_; }   // a slot, -1 for empty hands
-    // CLOTHING: the inventory slot worn on each part of the body (head,
-    // chest, legs), -1 for none. Worn things stay in the bag, marked, as the
-    // equipped tool does; using one puts it on or takes it off.
+    // CLOTHING: the ITEM worn on each part of the body (head, chest, legs,
+    // feet), -1 for none. These are SLOTS OF THEIR OWN: a thing put on leaves
+    // the bag, and what it replaces takes its place there (use_slot).
     int worn(int part) const;
+    // Off, into the bag's first empty slot; a full bag refuses. A message, or "".
+    std::string take_off(int part);
     // WHAT A PART SHOWS, apart from what it wears: "" the garment worn, "-"
     // nothing (headgear hidden), or a garment's id worn over it for its look
     // alone. Every number -- armour, poise -- is the worn one's. Kept through
@@ -217,7 +219,13 @@ public:
     int shown(int part) const;
     float armor() const;           // every worn garment's, summed
     float poise_max() const;       // the body's own and every worn garment's (docs/adr-033)
-    float stamina_scale() const;   // 1 + every worn garment's stamina_cost, at least 0.25
+    float worn_kg() const;         // every worn garment's weight, and nothing else's
+    float worn_noise() const;      // ... and the dB they add to a gait
+    // A run's share with a tool in the hand -- the one that is, or `item` -- its
+    // slowdown eased by the tool's use skill (Effect::CarryMult).
+    float hand_speed() const;
+    float hand_speed(int item) const;
+    const PlayerTuning::Load& load() const { return tuning().load_for(worn_kg()); }
     // A PHYSICAL BLOW (a creature, a falling tree) through the armour:
     // Valheim's curve -- under half the blow, armour comes straight off it;
     // over, the blow is dmg^2 / (4 armour), so armour never makes one
@@ -388,10 +396,10 @@ private:
     float regen_timer_ = 0.0f;
     float since_use_ = 100.0f;
     int   equipped_ = -1;
-    int   worn_[kWearSlots] = {-1, -1, -1};
+    int   worn_[kWearSlots] = {-1, -1, -1, -1};   // items, not slots
     std::string look_[kWearSlots];
-    // The equipped and worn slots that no longer hold what they did: an
-    // emptied slot, or a different kind of thing in it.
+    // An equipped slot that no longer holds a tool, or a part wearing what the
+    // table no longer has for it.
     void fix_slots();
     bool  dead_ = false;
     bool  airborne_ = false;

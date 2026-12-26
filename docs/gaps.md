@@ -1308,9 +1308,9 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   planned in ADR-033 decision 10; the engine half of transmog is built.
 - **Clothes do not move on their own.** A skirt is skinned to the thighs and a
   hood to the head and shoulders; nothing swings or settles, and there is no cape.
-  Feet, hands and neck have no slot (ADR-033 plans them, with weight and poise). Creatures and the hermit wear nothing. The
+  The neck has no slot (ADR-033 phase 6). A foot wrap's windings are soft, and boots make the footsteps bare feet do. Creatures and the hermit wear nothing. The
   first time a combination is put on is a hitch of ~120 ms, most of it the
-  hair's surface. There are no levels of detail (30-45k triangles a tunic). There is
+  hair's surface. There are no levels of detail (30-45k triangles a tunic, 21-36k a pair of boots or wraps). There is
   no bow, no arrows and no feathers. Armour applies to creature blows
   only (a falling tree's per-frame blow is left alone on purpose). The
   tanning rack is drawn plainly, and a station's panel is the inventory's
@@ -1765,6 +1765,11 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
     whether the axes' loss against creatures feels fair (a stone axe 53 ->
     22). A creature's body does not travel when it staggers, its legs snap out
     of a gallop into it, and nothing on its nameplate shows its poise.
+  - **Weight and loads (ADR-033 phase 3) feel good on a first play.** What a tool in the
+    hand takes off a run has been played too, and the perk that eases it at 25; a pick can no longer jog round a satyr's blow. To judge:
+    whether medium
+    (-3% speed, -10% stamina back) is felt at all, and heavy, which only the test `lead_vest`
+    reaches.
   - **No blocking, dodging or parrying**, and no armour: the only defence
     is to be out of reach or behind it when the blow lands.
   - **One weapon** (the axe, 15 damage, 2.6 m, impact 0.47 s, recover

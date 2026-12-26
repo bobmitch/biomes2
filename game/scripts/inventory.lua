@@ -4,7 +4,8 @@
 -- A click on a slot takes its stack (the slot lights); a click on another
 -- slot puts it there -- onto a stack of the same item, or swapping. Shift +
 -- click splits the taken stack in half into an empty slot. A right click
--- uses a slot: eats a food, equips or puts away a tool. The rules are the
+-- uses a slot: eats a food, equips or puts away a tool, puts on a garment.
+-- What is worn has slots of its own under the bag, one a part. The rules are the
 -- engine's (engine/player/survival.h); this only says which slots.
 --
 -- Global, because the document's inline handlers run in the global
@@ -16,6 +17,7 @@ local doc
 local open = false
 local held = nil        -- the slot taken, 1..32
 local hover = nil
+local hover_part = nil  -- a worn slot under the mouse, 1..4
 local shown = {}        -- each slot's last content
 local last_info
 
@@ -125,6 +127,7 @@ end
 
 function inventory.hover(i)
 	hover = i
+	hover_part = nil
 	craft.hover(nil)      -- the mouse left the craft list
 end
 
@@ -151,18 +154,72 @@ local function info_rml(s)
 				r[#r + 1] = string.format('<div class="stat">Breaks poise by <span>%g</span></div>', it.poise)
 			end
 		end
+		local slow = (1 - it.hand_speed) * 100
+		if slow > 0.05 then r[#r + 1] = string.format('<div class="stat">Run speed in hand <span>-%.3g%%</span></div>', slow) end
 		r[#r + 1] = '<p>Right click (or its number on the hotbar) to equip.</p>'
 	elseif it.kind == "wear" then
 		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
-		r[#r + 1] = string.format('<div class="stat">Armour <span>+%g</span></div>', it.armor)
+		r[#r + 1] = string.format('<div class="stat">Armour <span>+%.3g</span></div>', it.armor)
 		r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
-		local pct = math.floor(it.stamina_cost * 100 + 0.5)
-		r[#r + 1] = string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>',
-			pct >= 0 and "+" or "", pct)
-		r[#r + 1] = '<p>Right click to put it on, or take it off.</p>'
+		r[#r + 1] = string.format('<div class="stat">Weight <span>%.1f kg</span></div>', it.weight)
+		if it.noise > 0 then r[#r + 1] = string.format('<div class="stat">Noise <span>+%g dB</span></div>', it.noise) end
+		r[#r + 1] = '<p>Right click to put it on. Worn, a click takes it off.</p>'
 	end
 	if it.stack > 1 then r[#r + 1] = string.format('<div class="stat">Stack <span>%d / %d</span></div>', s.count, it.stack) end
 	return table.concat(r)
+end
+
+-- What is worn: a slot a part, apart from the bag. A garment taken from the bag
+-- goes on with a click there; with nothing taken, a click takes off what is worn.
+local PARTS = {"Head", "Chest", "Legs", "Feet"}
+local last_worn
+local function worn_refresh(p)
+	if not p then return end
+	local r = {}
+	for k, name in ipairs(PARTS) do
+		local id = p.worn[k]
+		r[k] = string.format('<div class="part"><div class="box" onmousedown="inventory.worn_down(%d)" onmouseover="inventory.hover_worn(%d)">%s</div><div class="name">%s</div></div>',
+			k, k, id ~= "" and string.format('<img src="icon:%s"/>', id) or "", name)
+	end
+	local rml = table.concat(r)
+	if rml == last_worn then return end
+	last_worn = rml
+	doc:GetElementById("wornrow").inner_rml = rml
+end
+
+function inventory.worn_down(k)
+	engine.sound("ui_click")
+	if held then
+		local s = engine.inventory()[held]
+		local it = s and s.id ~= "" and engine.item(s.id)
+		if it and it.wear_slot == PARTS[k]:lower() then engine.use_slot(held) end
+		held = nil
+	else
+		engine.take_off(k)
+	end
+	inventory.refresh()
+end
+
+function inventory.hover_worn(k)
+	hover = nil
+	hover_part = k
+	craft.hover(nil)
+end
+
+-- The weight worn against the lines where a heavier load begins, and the load.
+local last_load
+local function load_refresh(p)
+	if not p or #p.load_lines == 0 then return end
+	local key = p.load .. p.weight .. ":" .. table.concat(p.load_lines, ",")   -- F12 moves the lines
+	if key == last_load then return end
+	last_load = key
+	local full = math.max(p.load_lines[#p.load_lines] * 1.5, p.weight)
+	local r = {string.format('<div class="fill" style="width: %.1f%%;"></div>', 100 * p.weight / full)}
+	for _, kg in ipairs(p.load_lines) do
+		r[#r + 1] = string.format('<div class="line" style="left: %.1f%%;"></div>', 100 * kg / full)
+	end
+	doc:GetElementById("loadbar").inner_rml = table.concat(r)
+	doc:GetElementById("loadtext").inner_rml = string.format("%.1f kg worn: <span>%s load</span>", p.weight, esc(p.load))
 end
 
 function inventory.refresh()
@@ -170,8 +227,6 @@ function inventory.refresh()
 	local inv = engine.inventory()
 	local p = engine.player()
 	local eq = p and p.equipped or 0
-	local worn = {}
-	if p and p.worn then for _, s in ipairs(p.worn) do if s > 0 then worn[s] = true end end end
 	for i = 1, 32 do
 		local s = inv[i]
 		local inner = ""
@@ -180,29 +235,29 @@ function inventory.refresh()
 			inner = inner .. string.format('<img src="icon:%s"/>', s.id)
 			if s.count > 1 then inner = inner .. string.format('<div class="count">%d</div>', s.count) end
 		end
-		local key = inner .. (eq == i and "e" or "") .. (worn[i] and "w" or "") .. (held == i and "h" or "")
+		local key = inner .. (eq == i and "e" or "") .. (held == i and "h" or "")
 		if shown[i] ~= key then
 			shown[i] = key
 			local el = doc:GetElementById("is" .. i)
 			el.inner_rml = inner
-			-- Worn clothing is marked the way the tool in hand is.
-			el:SetClass("equipped", eq == i or worn[i] == true)
+			el:SetClass("equipped", eq == i)
 			el:SetClass("held", held == i)
 		end
 	end
 	if p and p.look then doc:GetElementById("headgear"):SetClass("on", p.look[1] ~= "-") end
+	worn_refresh(p)
+	load_refresh(p)
 	craft.refresh()
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()
-	if not rml then rml = info_rml(inv[held or hover or 0]) end
+	local on = hover_part and not held and p and p.worn[hover_part]
+	if not rml then rml = info_rml(on and on ~= "" and {id = on, count = 1} or inv[held or hover or 0]) end
 	if rml == "" then
 		-- With nothing under the mouse: what they are wearing adds up to.
 		rml = '<p>Nothing here.</p>'
 		if p then
-			local pct = math.floor((p.stamina_scale - 1) * 100 + 0.5)
-			rml = rml .. string.format('<div class="stat">Armour <span>%g</span></div>', p.armor) ..
-				string.format('<div class="stat">Poise <span>%g</span></div>', p.poise_max) ..
-				string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>', pct >= 0 and "+" or "", pct)
+			rml = rml .. string.format('<div class="stat">Armour <span>%.4g</span></div>', p.armor) ..
+				string.format('<div class="stat">Poise <span>%g</span></div>', p.poise_max)
 		end
 	end
 	if rml ~= last_info then

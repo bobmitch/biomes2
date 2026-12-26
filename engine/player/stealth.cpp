@@ -70,6 +70,7 @@ void Stealth::update(float dt, const StealthInput& in) {
     gait_ = footing ? gait_level(in.speed, in.crouching, in.swimming, in.wading) : perception::kSilent;
     // A trained sneak is quieter and harder to see, crouched only.
     if (in.crouching && !in.swimming && gait_ > perception::kSilent) gait_ += in.sneak_db;
+    if (!in.swimming && gait_ > perception::kSilent) gait_ += in.wear_db;
     level_ = gait_ > spike_ ? gait_ : spike_;
     vis_ = gait_visibility(in.speed, in.crouching, in.swimming);
     if (in.crouching && !in.swimming) vis_ *= in.sneak_vis;
