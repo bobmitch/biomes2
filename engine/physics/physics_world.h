@@ -31,6 +31,7 @@
 #include <vector>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace engine {
 
@@ -602,6 +603,7 @@ private:
     void note_water(const WaterEvent& e);
     Buoyancy buoy_;
     std::unordered_map<uint32_t, float> float_density_;     // prop handle -> kg/m^3
+    std::unordered_set<uint32_t> thrown_;                   // what add_compound made: the player passes through it
     std::unordered_map<uint32_t, float> ragdoll_density_;   // ragdoll handle -> kg/m^3
     std::unordered_map<uint32_t, float> wet_;               // body key -> the surface over it last step
     std::unordered_map<uint32_t, float> asleep_surf_;       // a sleeping body's water when it slept

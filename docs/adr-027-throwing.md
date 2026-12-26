@@ -81,6 +81,25 @@ the only other things on it, and neither can be thrown.
   mind the flame. A torch as a lure, or as a thing beasts keep away from, is the
   most promising idea here and belongs to the perception layer (ADR-007).
 
+## Thrown on the run (2026-12-26)
+
+Played: torches "disappeared", mostly when thrown on the move. They had not gone
+into the ground: **the player ran into them**. A soft throw is slower than a
+sprint, and the knock that lets a player shove logs gave whatever they walked into
+70 kg times their speed -- on 0.7 kg, 800 m/s, a kilometre off in two seconds. So
+(`PhysicsWorld::update`, `step_body`):
+
+- **A knock never sends a thing off faster than it was walked into**, however
+  light. Loot in the air had the same fault. Logs, heavier than the player, are
+  knocked as before.
+- **What is thrown passes through the player** (`thrown_`), so the arc flown is
+  the arc shown on the run too. `BIOMES_THROWN_SOLID=1` is the A/B.
+
+Section S of the guard throws at a sprint and follows each torch until it lies;
+`BIOMES_THROW_SWEEP="<runs> <m/s> <fps>"` runs that alone for longer, to
+`build/throw_sweep_<m/s>_<fps>.txt`. Before: 16 of 109 lost. After: 0 of 388,
+standing and sprinting, at 30, 60 and 144 fps.
+
 ## The guard
 
 `--throw-test` (`build/throw_test.txt`, exit code = failures; stills
