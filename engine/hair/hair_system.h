@@ -57,7 +57,7 @@ public:
         // view ever meets it.
         int   detail = 1;
         float self_shadow = 1.0f, ambient = 1.0f;
-        float sheen = 1.5f;              // the sky's light through the fibre: what shapes hair with no sun on it
+        float sheen = 1.0f;              // the sky's light through the fibre: what shapes hair with no sun on it
         float wind = 1.0f;
         float water = 1.0f;              // how lively the water is round it: its slow eddies
         int   debug = 0;                 // 1 strands by colour, 2 coverage

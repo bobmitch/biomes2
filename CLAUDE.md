@@ -8588,7 +8588,7 @@ work in). No editor for now; a preset library for the player comes later.
   the cascades are read from where the ray leaves the hair. Hair casts into the
   first two cascades and the lights' faces.
 - **WITH NO SUN ON IT the sky goes through the fibre too** (2026-12-26, "Sheen from the
-  sky" in the Hair group, `--hair-sheen <k>`, 1.5, 0 the A/B): the ambient alone is the
+  sky" in the Hair group, `--hair-sheen <k>`, 1, 0 the A/B): the ambient alone is the
   same whichever way a strand lies, and hair under cloud was a cut-out. A share of the
   light that ARRIVES (a cave stays dark), from overhead, the brighter horizon and the
   side the hair faces. Not a hero light from the sun: after sunset the key is the MOON,

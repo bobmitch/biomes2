@@ -175,4 +175,4 @@ Several heads close up at once have not been timed.
   read all round the head, a cave stays dark, and nothing jumps when the moon takes
   over. It shipped (`Settings::sheen`). Straight overhead it left the lengths dark;
   leaning to the side the hair faces brought them in, along a ray already marched.
-  The strength, 1.5 on top of the ambient, is by eye and is more than physics gives.
+  The strength, 1 on top of the ambient (1.5 was tried first), is by eye.
