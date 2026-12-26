@@ -26795,6 +26795,28 @@ int run_map_test(HWND hwnd) {
                     g_surv.set_at_station("workbench");
                     g_ui.run("inventory.open_station()");
                     tick();
+                    // WHAT IS LISTED: the learned recipes of the place in use alone.
+                    {
+                        auto lists = [&](const char* recipe) {
+                            return g_ui.run(std::string("local s for _, d in ipairs(rmlui.contexts['main'].documents) do "
+                                                        "local e = d:GetElementById('craftlist') if e then s = e.inner_rml end end "
+                                                        "assert(s and s:find('craft%.hover%([^%a]*") + recipe + "[^%a_]'))");
+                        };
+                        for (const char* id : {"wood", "stone", "skin"}) g_surv.give(g_items.find(id), 1);
+                        tick();
+                        check(lists("stone_axe") && !lists("leather") && !lists("hammer"),
+                              "the workbench lists the stone axe, not the rack's leather nor what the hands make");
+                        check(!lists("horn_pick") && g_recipes.find("horn_pick") >= 0 && !g_surv.known(g_recipes.find("horn_pick")),
+                              "nor a pick whose horns were never held");
+                        g_surv.set_at_station("tanning_rack");
+                        tick();
+                        check(lists("leather") && !lists("stone_axe"), "the tanning rack lists leather and no axe");
+                        g_surv.set_at_station("");
+                        tick();
+                        check(lists("hammer") && !lists("stone_axe") && !lists("leather"), "by hand, only what the hands make");
+                        g_surv.set_at_station("workbench");
+                        tick();
+                    }
                     check(key('E', false) && !is_open() && g_captured && g_surv.at_station().empty(),
                           "at a station, E closes it and gives the mouse back");
                     check(key('E', true), "... and held, E does not go on to use the station again");

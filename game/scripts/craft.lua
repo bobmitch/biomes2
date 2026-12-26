@@ -5,7 +5,8 @@
 -- every material in its cost has been held at least once, so an empty list
 -- is not a bug, it is someone who has picked nothing up yet. Each recipe
 -- arrives with what it needs, what the player has of it, and why it cannot
--- be made right now, so nothing here has to reason about the inventory.
+-- be made right now, so nothing here has to reason about the inventory. Of
+-- those it shows only what is made where the player is (made_at).
 --
 -- A click on a row makes the thing. A row that cannot be made says why on
 -- itself rather than refusing silently.
@@ -142,22 +143,27 @@ function craft.info_rml()
 	return nil
 end
 
--- What is made HERE first: at a station, its own recipes, then what the
--- hands make; with the hands (Tab), theirs, then what is made at a station,
--- each saying which -- so a player knows where to take the stone and wood.
-local function ordered(list, here)
-	local a, b = {}, {}
+-- What is made HERE and nowhere else: a station's own recipes while it is in
+-- use, the hands' own with none. Also the names of the stations the rest are
+-- made at, for the hands' list to say where to go.
+local function made_at(list, here)
+	local mine, seen, others = {}, {}, {}
 	for _, r in ipairs(list) do
-		if r.station == here then a[#a + 1] = r else b[#b + 1] = r end
+		if r.station == here then mine[#mine + 1] = r
+		elseif r.station ~= "" and not seen[r.station] then
+			seen[r.station] = true
+			local n = r.station:gsub("_", " ")
+			others[#others + 1] = (n:find("^[aeiou]") and "an " or "a ") .. n
+		end
 	end
-	for _, r in ipairs(b) do a[#a + 1] = r end
-	return a
+	return mine, others
 end
 
 function craft.refresh()
 	if not doc then return end
 	local station_name, station_id = engine.station()
-	local list = ordered(engine.recipes(), station_id or "")
+	local here = station_id or ""
+	local list, others = made_at(engine.recipes(), here)
 	local title = doc:GetElementById("crafttitle")
 	if title then
 		local t = (station_name and station_name ~= "") and ("At the " .. string.lower(station_name)) or "Crafting by hand"
@@ -171,15 +177,12 @@ function craft.refresh()
 	if showing == "repair" then show_list(repair_rows(mending)) return end
 	local rows = {}
 	if #list == 0 then
-		rows[#rows + 1] = '<div class="none">Nothing yet. Pick things up: a recipe is learned ' ..
-			'once you have held everything it needs.</div>'
+		rows[#rows + 1] = string.format('<div class="none">Nothing %s yet. Pick things up: a recipe is learned ' ..
+			'once you have held everything it needs.</div>', here ~= "" and "to make here" or "to make")
 	end
 	local last_cat = nil
 	for _, r in ipairs(list) do
 		local cat = r.category
-		if r.station ~= "" and r.station ~= station_id then
-			cat = cat .. ", at a " .. (r.station:gsub("_", " "))
-		end
 		if cat ~= last_cat then
 			last_cat = cat
 			rows[#rows + 1] = string.format('<div class="cat">%s</div>', esc(cat))
@@ -201,6 +204,11 @@ function craft.refresh()
 			'<img src="icon:%s"/><div class="body"><div class="nm">%s%s</div>' ..
 			'<div class="cost">%s</div>%s</div></div>',
 			cls, r.id, r.id, icon, esc(r.name), count, cost_rml(r), note)
+	end
+	if here == "" and #others > 0 then
+		local last = table.remove(others)
+		local where = #others > 0 and table.concat(others, ", ") .. " and " .. last or last
+		rows[#rows + 1] = string.format('<div class="none">You also know things made at %s.</div>', esc(where))
 	end
 	show_list(table.concat(rows))
 end
