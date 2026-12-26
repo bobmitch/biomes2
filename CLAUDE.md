@@ -4967,8 +4967,8 @@ nearest the crosshair and the way to pick another is to point at it.
   workbench: use it with E" -- so the stone axe and the torch are made AT
   the bench. Tab opens it with the hands (`engine.leave_station()`), and the
   column lists the learned recipes made in THAT place alone (craft.lua's
-  `made_at`): a station's own while it is in use, by hand the hands' own and one
-  line naming the stations the rest are made at. Walking more than
+  `made_at`): a station's own while it is in use, by hand the hands' own.
+  Nothing says where the rest are made: this is a game of discovery. Walking more than
   `kStationLeaveM` (4 m) off it, or it coming down, leaves it
   (`station_frame`) and closes the panel. A BUILD recipe is unchanged: the
   hammer only needs the station in reach. `Survival::craft_why` names the

@@ -144,26 +144,21 @@ function craft.info_rml()
 end
 
 -- What is made HERE and nowhere else: a station's own recipes while it is in
--- use, the hands' own with none. Also the names of the stations the rest are
--- made at, for the hands' list to say where to go.
+-- use, the hands' own with none. Nothing says where the rest are made: that is
+-- the player's to find out.
 local function made_at(list, here)
-	local mine, seen, others = {}, {}, {}
+	local mine = {}
 	for _, r in ipairs(list) do
-		if r.station == here then mine[#mine + 1] = r
-		elseif r.station ~= "" and not seen[r.station] then
-			seen[r.station] = true
-			local n = r.station:gsub("_", " ")
-			others[#others + 1] = (n:find("^[aeiou]") and "an " or "a ") .. n
-		end
+		if r.station == here then mine[#mine + 1] = r end
 	end
-	return mine, others
+	return mine
 end
 
 function craft.refresh()
 	if not doc then return end
 	local station_name, station_id = engine.station()
 	local here = station_id or ""
-	local list, others = made_at(engine.recipes(), here)
+	local list = made_at(engine.recipes(), here)
 	local title = doc:GetElementById("crafttitle")
 	if title then
 		local t = (station_name and station_name ~= "") and ("At the " .. string.lower(station_name)) or "Crafting by hand"
@@ -204,11 +199,6 @@ function craft.refresh()
 			'<img src="icon:%s"/><div class="body"><div class="nm">%s%s</div>' ..
 			'<div class="cost">%s</div>%s</div></div>',
 			cls, r.id, r.id, icon, esc(r.name), count, cost_rml(r), note)
-	end
-	if here == "" and #others > 0 then
-		local last = table.remove(others)
-		local where = #others > 0 and table.concat(others, ", ") .. " and " .. last or last
-		rows[#rows + 1] = string.format('<div class="none">You also know things made at %s.</div>', esc(where))
 	end
 	show_list(table.concat(rows))
 end
