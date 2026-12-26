@@ -44,7 +44,9 @@
 // within radius, itself left out; nil with none), alarm(radius, x, y, z)
 // -> how many of its kind within radius were told (on_alarm), and
 // fears_player / hunts_player (its row's words), and set_anim("idle" |
-// "graze" | "alert") -- what its body shows (ADR-017 decision 5). One Lua state
+// "graze" | "alert") -- what its body shows (ADR-017 decision 5), and on_fire()
+// (its row's word) and water(radius) -> x, y, z (the nearest to wade or swim in,
+// or nil), which are on_fire.lua's. One Lua state
 // for every creature; its errors go to build/creature_log.txt and leave
 // the creature standing.
 // ---------------------------------------------------------------------------
@@ -104,6 +106,11 @@ public:
     // A blow has broken its poise (docs/adr-033): on_stagger(c), at once. The
     // stagger itself is the engine's; a script need not answer.
     void staggered(Mob& m) { call(m.kind, "on_stagger", m, 0, nullptr, nullptr); }
+    // Alight, or out (docs/adr-034), told every frame it may have changed. One
+    // whose row minds it (OnFire) is run by creatures/on_fire.lua meanwhile, in
+    // place of its own script, and loses the blow it was making.
+    void set_alight(Mob& m, bool on);
+    void set_sea(float y) { sea_ = y; }     // what c:water looks for
     // Forget every creature's runtime (a load: each wakes again).
     void clear() { minds_.clear(); }
 
@@ -117,6 +124,7 @@ public:
         uint32_t ticks = 0;
         uint32_t rolls = 0;         // c:random()'s counter
         uint32_t creatures_seen = 0;  // on_see_creature calls, for the tests
+        bool  alight = false;        // on_fire.lua has it
         double noticed = -1e9;       // clock_ when it last saw, heard or was struck by the player
         uint64_t serial = 0;         // whose (Mob::serial): another creature under the same id starts afresh
     };
@@ -132,6 +140,7 @@ private:
               const char* ikey = nullptr, long long ival = 0, const char* skey = nullptr, const char* sval = nullptr);
     void log(const std::string& s);
 
+    float sea_ = 0.0f;
     const CreatureTable* table_ = nullptr;
     Creatures* creatures_ = nullptr;
     Locomotion* loco_ = nullptr;

@@ -762,14 +762,14 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     return d.id;
 }
 
-uint32_t Drops::add_grave(const std::string& owner, const std::vector<std::pair<std::string, int> >& contents,
+uint32_t Drops::add_grave(const std::string& owner, const std::vector<player::Carried>& contents,
                           const float pos[3], double game_s) {
     Drop d;
     d.id = next_id_++;
     d.shape = Shape::Grave;
     d.owner = owner;
     d.contents = contents;
-    for (const auto& c : contents) d.count += c.second;
+    for (const auto& c : contents) d.count += c.count;
     d.spawn_s = game_s;
     d.own_tint = true;
     d.tint[0] = srgb_to_linear(0.46f);
@@ -786,20 +786,20 @@ uint32_t Drops::add_grave(const std::string& owner, const std::vector<std::pair<
     return d.id;
 }
 
-std::vector<std::pair<std::string, int> > Drops::grave_contents(uint32_t id) const {
+std::vector<player::Carried> Drops::grave_contents(uint32_t id) const {
     for (const Drop& d : d_)
         if (d.id == id && d.shape == Shape::Grave) return d.contents;
-    return std::vector<std::pair<std::string, int> >();
+    return std::vector<player::Carried>();
 }
 
-void Drops::set_grave_contents(uint32_t id, const std::vector<std::pair<std::string, int> >& contents) {
+void Drops::set_grave_contents(uint32_t id, const std::vector<player::Carried>& contents) {
     for (size_t i = 0; i < d_.size(); ++i) {
         Drop& d = d_[i];
         if (d.id != id || d.shape != Shape::Grave) continue;
         d.contents.clear();
         d.count = 0;
         for (const auto& c : contents)
-            if (c.second > 0) { d.contents.push_back(c); d.count += c.second; }
+            if (c.count > 0) { d.contents.push_back(c); d.count += c.count; }
         if (d.contents.empty()) {
             if (d.body && physics_) physics_->remove_body(d.body);
             d_[i] = d_.back();
@@ -1313,6 +1313,7 @@ void Drops::pulls(float dt, const float target[3], std::vector<Arrival>& out) {
         a.count = d.count;
         a.by = d.by;
         a.held = d.shape == Shape::Held;
+        a.wear = d.wear;
         out.push_back(a);
     }
 }
@@ -1651,8 +1652,9 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }
     // 002: a shape byte; 003: a flags byte (1: still flying, ADR-018);
-    // 004: a grave's owner and contents after its flags.
-    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '4'};
+    // 004: a grave's owner and contents after its flags; 005: how worn a held
+    // thing is, and each thing in a grave.
+    const char magic[8] = {'D', 'R', 'O', 'P', 'S', '0', '0', '5'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     uint32_t n = 0;
@@ -1673,6 +1675,7 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         // On its way into the bag, it is not in it: it loads falling.
         const uint8_t flags = uint8_t((d.flying || d.pulled ? 1u : 0u) | (d.lit ? 2u : 0u) | (d.stuck ? 4u : 0u));   // 2: a thrown torch, burning; 4: a spear, stuck in
         std::fwrite(&flags, 1, 1, f);
+        std::fwrite(&d.wear, 4, 1, f);
         if (d.shape == Shape::Grave) {
             const uint32_t olen = uint32_t(d.owner.size());
             std::fwrite(&olen, 4, 1, f);
@@ -1680,11 +1683,12 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
             const uint32_t nc = uint32_t(d.contents.size());
             std::fwrite(&nc, 4, 1, f);
             for (const auto& c : d.contents) {
-                const uint32_t il = uint32_t(c.first.size());
+                const uint32_t il = uint32_t(c.item.size());
                 std::fwrite(&il, 4, 1, f);
-                std::fwrite(c.first.data(), 1, il, f);
-                const int32_t cc = c.second;
+                std::fwrite(c.item.data(), 1, il, f);
+                const int32_t cc = c.count;
                 std::fwrite(&cc, 4, 1, f);
+                std::fwrite(&c.wear, 4, 1, f);
             }
         }
     }
@@ -1703,7 +1707,8 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
     uint32_t n = 0;
     if (std::fread(magic, 1, 8, f) != 8 ||
         (std::memcmp(magic, "DROPS001", 8) != 0 && std::memcmp(magic, "DROPS002", 8) != 0 &&
-         std::memcmp(magic, "DROPS003", 8) != 0 && std::memcmp(magic, "DROPS004", 8) != 0)) {
+         std::memcmp(magic, "DROPS003", 8) != 0 && std::memcmp(magic, "DROPS004", 8) != 0 &&
+         std::memcmp(magic, "DROPS005", 8) != 0)) {
         std::fclose(f);
         error = std::string(path) + " is not a drops save";
         return false;
@@ -1739,6 +1744,7 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
                               shape == uint8_t(Shape::Lump) || shape == uint8_t(Shape::Held) ? Shape(shape) : Shape::Bundle;
         }
         if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
+        if (magic[7] >= '5' && std::fread(&d.wear, 4, 1, f) != 1) break;
         if (d.shape == Shape::Grave) {
             if (magic[7] < '4') continue;   // cannot be: graves began with 004
             uint32_t olen = 0, nc = 0;
@@ -1754,7 +1760,9 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
                 std::string iid(il, '\0');
                 if (il && std::fread(&iid[0], 1, il, f) != il) { bad = true; break; }
                 if (std::fread(&cc, 4, 1, f) != 1) { bad = true; break; }
-                d.contents.push_back(std::make_pair(iid, int(cc)));
+                float cw = 0.0f;
+                if (magic[7] >= '5' && std::fread(&cw, 4, 1, f) != 1) { bad = true; break; }
+                d.contents.push_back({iid, int(cc), cw});
             }
             if (bad) break;
             d.own_tint = true;

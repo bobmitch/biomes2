@@ -145,10 +145,14 @@ local function info_rml(s)
 		r[#r + 1] = '<p>Right click to eat.</p>'
 	elseif it.kind == "tool" then
 		if it.damage > 0 then
-			r[#r + 1] = string.format('<div class="stat">Damage <span>%g</span> &nbsp; reach <span>%.1f m</span></div>',
-				it.damage, it.reach)
+			-- What it does as worn as it is.
+			local k = s.strength or 1
+			r[#r + 1] = string.format('<div class="stat">Damage <span>%.3g</span> &nbsp; reach <span>%.1f m</span></div>',
+				it.damage * k, it.reach)
+			r[#r + 1] = string.format('<div class="stat">Type <span>%s</span></div>', esc(it.types))
+			if it.builds ~= "" then r[#r + 1] = string.format('<div class="stat">Builds <span>%s</span></div>', esc(it.builds)) end
 			if it.wood_damage > 0 and it.wood_damage ~= it.damage then
-				r[#r + 1] = string.format('<div class="stat">Against wood <span>%g</span></div>', it.wood_damage)
+				r[#r + 1] = string.format('<div class="stat">Against wood <span>%.3g</span></div>', it.wood_damage * k)
 			end
 			if it.poise > 0 then
 				r[#r + 1] = string.format('<div class="stat">Breaks poise by <span>%g</span></div>', it.poise)
@@ -161,9 +165,18 @@ local function info_rml(s)
 		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
 		r[#r + 1] = string.format('<div class="stat">Armour <span>+%.3g</span></div>', it.armor)
 		r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
+		if it.takes ~= "" then r[#r + 1] = string.format('<div class="stat">Damage taken <span>%s</span></div>', esc(it.takes)) end
 		r[#r + 1] = string.format('<div class="stat">Weight <span>%.1f kg</span></div>', it.weight)
 		if it.noise > 0 then r[#r + 1] = string.format('<div class="stat">Noise <span>+%g dB</span></div>', it.noise) end
 		r[#r + 1] = '<p>Right click to put it on. Worn, a click takes it off.</p>'
+	end
+	if it.wears then
+		local c = s.condition or 1
+		r[#r + 1] = c <= 0 and '<div class="stat">Condition <span>broken</span></div>'
+			or string.format('<div class="stat">Condition <span>%d%%</span></div>', math.max(1, math.floor(100 * c + 0.5)))
+		if c < 1 and it.mends ~= "" then
+			r[#r + 1] = string.format('<p>Mended with %s at a %s.</p>', esc(it.mends:lower()), esc((it.mends_at:gsub("_", " "))))
+		end
 	end
 	if it.stack > 1 then r[#r + 1] = string.format('<div class="stat">Stack <span>%d / %d</span></div>', s.count, it.stack) end
 	return table.concat(r)
@@ -179,7 +192,7 @@ local function worn_refresh(p)
 	for k, name in ipairs(PARTS) do
 		local id = p.worn[k]
 		r[k] = string.format('<div class="part"><div class="box" onmousedown="inventory.worn_down(%d)" onmouseover="inventory.hover_worn(%d)">%s</div><div class="name">%s</div></div>',
-			k, k, id ~= "" and string.format('<img src="icon:%s"/>', id) or "", name)
+			k, k, id ~= "" and string.format('<img src="icon:%s"/>', id) .. hud.condition_rml(p.worn_condition[k], 42) or "", name)
 	end
 	local rml = table.concat(r)
 	if rml == last_worn then return end
@@ -234,6 +247,7 @@ function inventory.refresh()
 		if s and s.id ~= "" then
 			inner = inner .. string.format('<img src="icon:%s"/>', s.id)
 			if s.count > 1 then inner = inner .. string.format('<div class="count">%d</div>', s.count) end
+			inner = inner .. hud.condition_rml(s.condition, 42)
 		end
 		local key = inner .. (eq == i and "e" or "") .. (held == i and "h" or "")
 		if shown[i] ~= key then
@@ -251,7 +265,7 @@ function inventory.refresh()
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()
 	local on = hover_part and not held and p and p.worn[hover_part]
-	if not rml then rml = info_rml(on and on ~= "" and {id = on, count = 1} or inv[held or hover or 0]) end
+	if not rml then rml = info_rml(on and on ~= "" and {id = on, count = 1, condition = p.worn_condition[hover_part]} or inv[held or hover or 0]) end
 	if rml == "" then
 		-- With nothing under the mouse: what they are wearing adds up to.
 		rml = '<p>Nothing here.</p>'

@@ -267,6 +267,17 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             num("stagger_s", k.stagger_s);
             if (k.poise < 0.0f || k.stagger_s <= 0.0f || k.stagger_s > 5.0f)
                 throw std::runtime_error(k.id + ": poise >= 0, stagger_s over 0 and at most 5");
+            num("hide", k.hide);
+            if (e.has("takes")) parse_damage_row(e.at("takes"), k.id + ": takes", k.takes.by);
+            if (e.has("on_fire")) {
+                const std::string f = e.string("on_fire");
+                if (f == "fight") k.on_fire = OnFire::Fight;
+                else if (f == "panic") k.on_fire = OnFire::Panic;
+                else if (f == "water") k.on_fire = OnFire::Water;
+                else throw std::runtime_error(k.id + ": on_fire is fight, panic or water, not '" + f + "'");
+            }
+            if (e.has("gives_in")) parse_condition_row(e.at("gives_in"), k.id + ": gives_in", k.gives_in);
+            if (k.hide < 0.0f) throw std::runtime_error(k.id + ": hide >= 0");
             num("scale", k.scale);
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
             num("tempo", k.tempo);
@@ -287,6 +298,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 auto anum = [&](const char* key, float& v) { if (a.has(key)) v = float(a.number(key)); };
                 anum("damage", k.attack.damage);
                 anum("poise", k.attack.poise);
+                if (a.has("types")) parse_damage_mix(a.at("types"), k.id + ": attack types", k.attack.types);
+                if (a.has("builds")) parse_condition_row(a.at("builds"), k.id + ": attack builds", k.attack.builds);
                 if (k.attack.poise < 0.0f) throw std::runtime_error(k.id + ": attack poise >= 0");
                 anum("reach_m", k.attack.reach_m);
                 anum("windup_s", k.attack.windup_s);

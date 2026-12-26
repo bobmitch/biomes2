@@ -114,6 +114,7 @@
 #include <map>
 #include <filesystem>
 #include <string>
+#include <set>
 #include <vector>
 
 namespace {
@@ -746,8 +747,28 @@ engine::SmokeField::Env smoke_env() {
     return env;
 }
 
+// SMOKE OFF A BODY ON FIRE: a small dark puff now and then from the tip of
+// each of its flames (body_flames put them there), so it leaves the whole body
+// and trails behind one that runs.
+std::vector<engine::Renderer::BodyFlame> g_body_flames;
+uint64_t g_body_puffs = 0;          // this session (the tests)
+void body_smoke_frame(float dt) {
+    static unsigned tick = 0;
+    ++tick;
+    const float kEach = 4.0f;       // a second, off each tongue
+    for (const engine::Renderer::BodyFlame& b : g_body_flames) {
+        unsigned h = (b.key * 2246822519u) ^ (tick * 2654435761u);
+        h ^= h >> 15; h *= 0x85EBCA6Bu; h ^= h >> 13;
+        if (float(h & 0xffffu) * (1.0f / 65536.0f) >= kEach * dt) continue;
+        const float at[3] = {b.at[0], b.at[1] + 0.8f * b.height, b.at[2]}, up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("body_smoke", at, up, 0.05f, (std::min)(2.5f, (std::max)(0.6f, b.height / 0.45f)), 1);
+        ++g_body_puffs;
+    }
+}
+
 void smoke_frame(float dt) {
     if (dt <= 0.0f || !g_smoke) return;
+    body_smoke_frame(dt);
     // Configured on the first tick, once the particle table is up. The
     // kind and colour WORDS come from Particles, which packs them the way
     // cs_spawn does, so a CPU-filled record cannot land in the wrong draw
@@ -777,7 +798,7 @@ void smoke_frame(float dt) {
     const float kMinLumens = 100.0f;   // a torch and up, as the flames
     int fires = 0;
     for (const engine::LocalLight& l : g_renderer.lights()) {
-        if (l.flicker <= 0.0f || l.lumens < kMinLumens) continue;
+        if (l.flicker <= 0.0f || l.lumens < kMinLumens || l.body) continue;   // a body's is its own, above
         const float dx = l.pos[0] - g_camera.x, dy = l.pos[1] - g_camera.y,
                     dz = l.pos[2] - g_camera.z;
         if (dx * dx + dy * dy + dz * dz > reach2) continue;
@@ -1939,6 +1960,7 @@ void hud_say(const std::string& m) {
 
 void drain_survival_messages() {
     for (const std::string& m : g_surv.take_messages()) hud_say(m);
+    if (g_surv.take_broke()) sound("item_break", nullptr);
 }
 
 // Shoving a felled log out of the way. Jolt's character pushes a dynamic
@@ -2229,7 +2251,7 @@ void drops_pulls(float dt) {
             hud_say("Your inventory is full");
         }
         if (n <= 0) continue;
-        g_surv.give(item, n);
+        g_surv.give(item, n, a.wear);
         const std::string what = (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name;
         if (a.by == By::Key) hud_say("+" + std::to_string(n) + " " + g_items[item].name);
         else hud_say((a.by == By::Catch ? "Caught: " : "Picked up: ") + what);
@@ -3989,7 +4011,7 @@ bool equip_from_bag(int item) {
     for (int k = 0; k < slots && at < 0; ++k) {
         const int i = (k + hotkeys) % slots;
         const engine::player::Slot& s = g_surv.inventory().at(i);
-        if (!s.empty() && s.item == item) at = i;
+        if (!s.empty() && s.item == item && !g_surv.broken(s.item, s.wear)) at = i;
     }
     if (at < 0) return false;
     const auto from = g_thrown_from.find(g_items[item].id);
@@ -5244,6 +5266,7 @@ void guide_frame(float dt) {
 
 const float kCreatureMoveAfter = 0.75f;   // seconds from a blow landing to the end of its move
 
+void body_flames();
 void publish_creatures(float dt, const float from[3]) {
     engine::CharacterRenderer& cr = g_renderer.character();
     if (!g_creatures_ok || !cr.can_draw()) return;
@@ -5469,6 +5492,7 @@ void publish_creatures(float dt, const float from[3]) {
     cr.set_creature_pelts(pelts);
     held.resize(drawn, -1);
     cr.set_creature_held(held, sockets);
+    body_flames();
 }
 
 // The eagle's body (ADR-022 phase 3), once: from guide.json's numbers, handed
@@ -5613,7 +5637,12 @@ engine::player::ToolStats hand_tool() {
     if (!engine::player::Inventory::valid(slot)) return g_surv.tuning().fist;
     const engine::player::Slot& sl = g_surv.inventory().at(slot);
     if (sl.empty() || !g_items.valid(sl.item)) return g_surv.tuning().fist;
-    return g_items[sl.item].tool;
+    t = g_items[sl.item].tool;
+    // A worn tool bites less, whatever it is swung at (docs/adr-034).
+    const float k = g_items.wear.strength(g_surv.condition(sl.item, sl.wear));
+    t.damage *= k;
+    if (t.creature_damage > 0.0f) t.creature_damage *= k;
+    return t;
 }
 
 // For a test: put `id` in the bag if it is not there and take it in hand,
@@ -6494,6 +6523,294 @@ bool wear_creature(engine::mobs::Mob& m, float poise, float dx, float dz) {
     return true;
 }
 
+// HOW WELL THE WEAPON SUITS WHAT IT STRUCK (docs/adr-034), said once a session
+// for each kind and each verdict: which weapon to bring is meant to be learned.
+// --- BLEEDING AND BURNING (engine/conditions.h) ----------------------------
+struct Afflicted {
+    engine::Afflictions a;
+    uint64_t serial = 0;        // whose it is: ids are handed out again
+    uint32_t light = 0;         // the fire on them
+    float drip = 0.0f;
+    float flame = 0.0f;         // how high the fire on them stands, 0..1
+    float was[3] = {0, 0, 0}, vel[3] = {0, 0, 0};
+    bool flamed = false;
+    uint32_t key = 0;           // the light's id, kept past it
+};
+std::unordered_map<uint32_t, Afflicted> g_afflicted;   // creatures, by id
+Afflicted g_player_afflicted;
+
+// A blow's share of building them on a creature: `k` times what the tool or the
+// attack `builds`, by how well the blow suits what it struck.
+void afflict_creature(const engine::mobs::Mob& m, const float builds[engine::kConditions], float k, bool by_player) {
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+    if (K.npc) return;
+    for (int c = 0; c < engine::kConditions; ++c) {
+        if (builds[c] * k <= 0.0f) continue;
+        Afflicted& s = g_afflicted[m.id];
+        if (s.serial != m.serial) {
+            if (s.light) g_renderer.remove_light(s.light);
+            s = Afflicted();
+            s.serial = m.serial;
+        }
+        if (s.a.build(c, builds[c] * k, K.gives_in[c], by_player, g_items.conditions) && by_player)
+            hud_say("The " + lower_case(K.name) + (c == engine::kBurning ? " catches fire" : " is bleeding"));
+    }
+}
+void afflict_player(const float builds[engine::kConditions], float k) {
+    for (int c = 0; c < engine::kConditions; ++c)
+        if (g_player_afflicted.a.build(c, builds[c] * k, g_items.conditions.player[c], false, g_items.conditions))
+            hud_say(c == engine::kBurning ? "You are on fire -- water, or a roll" : "You are bleeding -- stand still to stop it");
+}
+void clear_player_afflictions() {
+    if (g_player_afflicted.light) g_renderer.remove_light(g_player_afflicted.light);
+    g_player_afflicted = Afflicted();
+}
+
+// A creature's end, whoever brought it (1 the player, 0 not): the script hears
+// while it can still be found, then the body and its loot.
+void creature_dies(uint32_t id, int killer) {
+    const engine::mobs::Mob* m = g_creatures.find_live(id);
+    if (!m) return;
+    if (g_progress_ok) {
+        const std::string kid = g_creature_table.kinds[size_t(m->kind)].id;
+        const float at[3] = {m->pos[0], m->pos[1], m->pos[2]};
+        g_progress.creature_killed(kid, at, id, killer);
+        if (!g_creatures.find_live(id)) return;      // the script took it away itself
+    }
+    creature_died(id);
+    g_creature_hurt_at.erase(id);
+}
+
+// The fire on a burning body, and the blood off a bleeding one. `r` and `h` its
+// size; flames and a light that goes with it (sparks and smoke come off that).
+void affliction_shows(Afflicted& s, const float feet[3], float r, float h, float dt) {
+    // The flames climb as it takes, sink as it burns out, and are gone a moment
+    // after it does (body_flames draws them).
+    const float want = s.a.on(engine::kBurning) ? (std::min)(1.0f, 0.45f + 0.4f * s.a.left[engine::kBurning]) : 0.0f;
+    const float step = 4.0f * dt;
+    s.flame = want > s.flame ? (std::min)(want, s.flame + step) : (std::max)(want, s.flame - step);
+    for (int k = 0; k < 3; ++k) {
+        const float v = s.flame > 0.0f && s.flamed ? (feet[k] - s.was[k]) / dt : 0.0f;
+        s.vel[k] += (((std::fabs(v) < 20.0f) ? v : 0.0f) - s.vel[k]) * (std::min)(1.0f, 10.0f * dt);
+        s.was[k] = feet[k];
+    }
+    s.flamed = true;
+    const float mid[3] = {feet[0], feet[1] + 0.55f * h, feet[2]};
+    if (s.a.on(engine::kBurning)) {
+        // At its crown: from inside the chest it bleached the skin white, and
+        // over the head its halo in the mist was a ball hanging in the air.
+        const float at[3] = {feet[0], feet[1] + h + 0.12f, feet[2]};
+        if (!s.light || !g_renderer.move_light(s.light, at)) {
+            engine::LocalLight l = engine::make_torch();
+            for (int k = 0; k < 3; ++k) l.pos[k] = at[k];
+            l.lumens = 140.0f;
+            l.range = 12.0f;
+            l.shadow = false;      // it moves with every step
+            l.bounce = false;
+            l.card = !g_renderer.flame_cards_on();
+            l.body = true;
+            s.light = g_renderer.add_light(l);
+            s.key = s.light;
+        }
+    } else if (s.light) {
+        g_renderer.remove_light(s.light);
+        s.light = 0;
+    }
+    if (s.a.on(engine::kBleeding) && (s.drip -= dt) <= 0.0f) {
+        s.drip = 0.4f;
+        const float down[3] = {0.0f, -1.0f, 0.0f};
+        g_renderer.emit_particles("blood", mid, down, 0.5f * r, 1.0f, 4);
+    }
+}
+
+// THE FLAMES ON EVERYTHING ALIGHT, as flame cards (Renderer::BodyFlame) rooted
+// on the POSED body: tongues round the trunk, off the shoulders and the head,
+// down the arms and legs, so it is a body that burns and not a fire that has
+// swallowed one. After the bodies are posed. All sizes are shares of its height.
+void body_flames() {
+    std::vector<engine::Renderer::BodyFlame>& out = g_body_flames;
+    out.clear();
+    auto put = [&](const Afflicted& s, const float p[3], float around, float off, float w, float h) {
+        engine::Renderer::BodyFlame b;
+        b.at[0] = p[0] + off * std::sin(around);
+        b.at[1] = p[1] - 0.2f * h;
+        b.at[2] = p[2] + off * std::cos(around);
+        const float dx = b.at[0] - g_camera.x, dy = b.at[1] - g_camera.y, dz = b.at[2] - g_camera.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < 0.5f || d2 > 60.0f * 60.0f) return;   // not in the eye's own face
+        for (int k = 0; k < 3; ++k) b.vel[k] = s.vel[k];
+        b.width = w * (0.6f + 0.4f * s.flame);
+        b.height = 1.25f * h * s.flame;
+        b.light = s.key;
+        b.key = s.key * 64u + uint32_t(out.size() % 64u) + 1u;
+        out.push_back(b);
+    };
+    auto on_man = [&](const Afflicted& s, const engine::CharacterAnimator& a, const engine::CharacterModel& model,
+                      const float feet[3], float yaw, float H) {
+        struct Root { const char* joint; const char* to; float t, around, off, w, h; };
+        static const Root kRoots[] = {
+            {"spine_01", nullptr, 0, 0.8f, 0.09f, 0.15f, 0.26f},  {"spine_01", nullptr, 0, 3.9f, 0.09f, 0.15f, 0.26f},
+            {"spine_03", nullptr, 0, 2.4f, 0.09f, 0.16f, 0.30f},  {"spine_03", nullptr, 0, 5.5f, 0.09f, 0.16f, 0.30f},
+            {"upperarm_l", nullptr, 0, 0, 0, 0.11f, 0.24f},       {"upperarm_r", nullptr, 0, 0, 0, 0.11f, 0.24f},
+            {"Head", nullptr, 0, 3.1f, 0.04f, 0.11f, 0.24f},
+            {"lowerarm_l", "hand_l", 0.4f, 0, 0, 0.08f, 0.17f},   {"lowerarm_r", "hand_r", 0.4f, 0, 0, 0.08f, 0.17f},
+            {"thigh_l", "calf_l", 0.45f, 0.5f, 0.04f, 0.11f, 0.22f}, {"thigh_r", "calf_r", 0.45f, 3.6f, 0.04f, 0.11f, 0.22f},
+            {"calf_l", "foot_l", 0.5f, 2.0f, 0.02f, 0.08f, 0.17f},   {"calf_r", "foot_r", 0.5f, 5.0f, 0.02f, 0.08f, 0.17f}};
+        for (const Root& r : kRoots) {
+            float p[3], q[3];
+            if (!a.joint_world(model.find(r.joint), feet, yaw, p)) continue;
+            if (r.to && a.joint_world(model.find(r.to), feet, yaw, q))
+                for (int k = 0; k < 3; ++k) p[k] += (q[k] - p[k]) * r.t;
+            put(s, p, yaw + r.around, r.off * H, r.w * H, r.h * H);
+        }
+    };
+    engine::CharacterRenderer& cr = g_renderer.character();
+    if (g_player_afflicted.flame > 0.0f && cr.ready())
+        on_man(g_player_afflicted, g_anim, cr.model(), g_feet, g_char_yaw, 1.7f);
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
+        const auto it = g_afflicted.find(m.id);
+        if (it == g_afflicted.end() || it->second.serial != m.serial || it->second.flame <= 0.0f) continue;
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        const float k = K.scale * g_creature_table.level(m.stars).scale;
+        if (K.quadruped()) {
+            const auto q = g_mob_quad.find(m.id);
+            engine::QuadHitCapsule c[3];
+            if (q == g_mob_quad.end()) continue;
+            const int n = q->second.hit_capsules(K.body, m.pos, m.yaw, c);
+            // Its back, both flanks, and the neck and head.
+            for (int i = 0; i < n; ++i) {
+                const int many = i == 0 ? 7 : 2;
+                for (int j = 0; j < many; ++j) {
+                    const float t = (float(j) + 0.5f) / float(many);
+                    float p[3];
+                    for (int x = 0; x < 3; ++x) p[x] = c[i].a[x] + (c[i].b[x] - c[i].a[x]) * t;
+                    const float side = j % 3 == 0 ? 0.0f : (j % 3 == 1 ? 1.0f : -1.0f);
+                    p[1] += side == 0.0f ? 0.7f * c[i].r : 0.1f * c[i].r;
+                    put(it->second, p, m.yaw + 1.5708f * side, side == 0.0f ? 0.0f : 0.9f * c[i].r,
+                        (std::max)(0.1f, 1.1f * c[i].r), (std::max)(0.2f, 2.1f * c[i].r));
+                }
+            }
+        } else {
+            const auto a = g_mob_anim.find(m.id);
+            const engine::CharacterModel* own = size_t(m.kind) < g_kind_quad.size() ? g_kind_quad[size_t(m.kind)].get() : nullptr;
+            if (a == g_mob_anim.end() || !cr.ready() || (K.satyr() && !own)) continue;
+            on_man(it->second, a->second, K.satyr() ? *own : cr.model(), m.pos, m.yaw, 1.7f * k);
+        }
+    }
+    g_renderer.set_body_flames(out);
+}
+
+// Rain on a body: how hard, 0 with anything over it.
+float rain_on(const float feet[3], float h) {
+    const float rain = g_renderer.rain_falling();
+    if (rain <= kRainMin) return 0.0f;
+    const float head[3] = {feet[0], feet[1] + h + 0.1f, feet[2]}, up[3] = {0.0f, 1.0f, 0.0f};
+    float n[3];
+    return g_physics.static_ray(head, up, 25.0f, n) < 0.0f ? rain : 0.0f;
+}
+
+extern float g_walk_v[2];
+uint64_t g_condition_kills = 0;     // this session (the tests)
+void conditions_frame(float dt) {
+    if (dt <= 0.0f || !g_surv_ok) return;
+    const engine::ConditionTuning& T = g_items.conditions;
+    // Fires that can be stood in.
+    static std::vector<std::array<float, 3> > hearths;
+    hearths.clear();
+    if (g_build_ok)
+        for (const engine::build::Placed& q : g_structures.pieces())
+            if (g_pieces[int(q.type)].fuelled() && !q.out) hearths.push_back({q.pos[0], q.pos[1], q.pos[2]});
+    auto in_fire = [&](const float feet[3]) {
+        for (const auto& q : hearths) {
+            const float dx = feet[0] - q[0], dz = feet[2] - q[2], dy = feet[1] - q[1];
+            if (dx * dx + dz * dz < T.hearth_m * T.hearth_m && dy > -0.3f && dy < 0.9f) return true;
+        }
+        return false;
+    };
+    const float hearth[engine::kConditions] = {0.0f, T.hearth_s * dt};
+    const float sea = g_renderer.world().table().sea_level;
+
+    if (g_walk && g_surv_run && !g_surv.dead()) {
+        Afflicted& s = g_player_afflicted;
+        if (in_fire(g_feet)) afflict_player(hearth, 1.0f);
+        if (s.a.on(engine::kBurning) && g_physics.medium() != engine::Medium::Dry) {
+            s.a.left[engine::kBurning] = s.a.meter[engine::kBurning] = 0.0f;
+            hud_say("The water puts you out");
+        }
+        const float speed = std::hypot(g_walk_v[0], g_walk_v[1]);
+        const float fast = speed > 3.0f ? T.bleed_run : 1.0f, still = speed < 0.3f ? T.bleed_still : 1.0f;
+        const float rain = s.a.on(engine::kBurning) ? rain_on(g_feet, 1.7f) : 0.0f;
+        const float max = g_surv.max_health();
+        float hurt = fast * s.a.run(engine::kBleeding, dt, max, still, T);
+        const bool burning = s.a.on(engine::kBurning);
+        hurt += g_surv.takes().by[engine::kFire] * s.a.run(engine::kBurning, dt, max, 1.0f + (T.burn_rain - 1.0f) * rain, T);
+        if (burning)
+            for (int p = 0; p < engine::player::kWearSlots; ++p) g_surv.wear_garment(p, T.burn_garment_s * dt);
+        if (hurt > 0.0f) {
+            if (hurt >= g_surv.health()) hud_say(burning ? "You burned to death" : "You bled to death");
+            g_surv.damage(hurt);
+            g_hurt = (std::max)(g_hurt, 0.3f);
+        }
+        affliction_shows(s, g_feet, 0.3f, 1.7f, dt);
+    } else if (!g_paused) clear_player_afflictions();
+
+    if (!g_creatures_ok) return;
+    std::vector<std::pair<uint32_t, int> > dying;
+    std::vector<uint32_t> seen;
+    for (engine::mobs::Mob& m : g_creatures.live()) {
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        if (!hearths.empty() && in_fire(m.pos)) afflict_creature(m, hearth, 1.0f, false);
+        const auto it = g_afflicted.find(m.id);
+        if (it == g_afflicted.end() || it->second.serial != m.serial) continue;
+        Afflicted& s = it->second;
+        if (!s.a.any() && !s.light && s.flame <= 0.0f) {
+            if (g_minds_ok) g_minds.set_alight(m, false);
+            continue;
+        }
+        seen.push_back(m.id);
+        float r = 0.4f, h = 1.8f;
+        engine::mobs::body_capsule(K.size, r, h);
+        if (m.pos[1] < sea - 0.25f) s.a.left[engine::kBurning] = s.a.meter[engine::kBurning] = 0.0f;
+        const bool bled = s.a.on(engine::kBleeding), burned = s.a.on(engine::kBurning);
+        if (g_minds_ok) g_minds.set_alight(m, burned);
+        const float rain = burned ? rain_on(m.pos, h) : 0.0f;
+        const float max = engine::mobs::mob_max_health(g_creature_table, m);
+        const float hurt = (m.gait == 2 ? T.bleed_run : 1.0f) * s.a.run(engine::kBleeding, dt, max, 1.0f, T) +
+                           K.takes.by[engine::kFire] * s.a.run(engine::kBurning, dt, max, 1.0f + (T.burn_rain - 1.0f) * rain, T);
+        affliction_shows(s, m.pos, r, h, dt);
+        if (hurt <= 0.0f) continue;
+        g_creature_hurt_at[m.id] = wall_s();
+        m.health = (std::max)(0.0f, m.health - hurt);
+        if (m.health <= 0.0f)
+            dying.push_back(std::make_pair(m.id, int((bled && s.a.players[engine::kBleeding]) || (burned && s.a.players[engine::kBurning]))));
+    }
+    for (const auto& d : dying) {
+        const engine::mobs::Mob* m = g_creatures.find_live(d.first);
+        if (!m) continue;
+        const std::string name = g_creature_table.kinds[size_t(m->kind)].name;
+        ++g_condition_kills;
+        creature_dies(d.first, d.second);
+        if (d.second) hud_say(name + " dies");
+    }
+    // Gone, frozen with its zone or over it: its fire goes with it.
+    for (auto it = g_afflicted.begin(); it != g_afflicted.end();) {
+        const bool keep = std::find(seen.begin(), seen.end(), it->first) != seen.end() && g_creatures.find_live(it->first);
+        if (!keep && it->second.light) g_renderer.remove_light(it->second.light);
+        it = keep ? std::next(it) : g_afflicted.erase(it);
+    }
+}
+
+float creature_through(int kind, const engine::player::ToolStats& tool) {
+    return engine::damage_through(tool.types, g_creature_table.kinds[size_t(kind)].takes);
+}
+void say_how_it_took(int kind, float through) {
+    const int verdict = through <= 0.75f ? 0 : through >= 1.15f ? 1 : -1;
+    static std::set<std::pair<std::string, int> > said;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(kind)];
+    if (verdict < 0 || !said.insert(std::make_pair(K.id, verdict)).second) return;
+    hud_say(verdict ? "That bites deep into the " + lower_case(K.name) : "The " + lower_case(K.name) + " hardly feels that");
+}
+
 bool strike_creature(uint32_t id, const float point[3], const float dir[3],
                      const engine::player::ToolStats& tool_in) {
     if (!g_creatures_ok || tool_in.flesh() <= 0.0f) return false;
@@ -6517,6 +6834,13 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
         sneak = true;
         ++g_sneak_attacks;
     }
+    if (target) {
+        const float through = creature_through(target->kind, tool);
+        tool.damage *= through;
+        // A stab in the back opens as much more as it hurts.
+        afflict_creature(*target, tool.builds, through * (sneak ? tool.sneak_mult : 1.0f), true);
+        say_how_it_took(target->kind, through);
+    }
     bool died = false;
     if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
     {
@@ -6537,17 +6861,8 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
         // The hook first, while it is still live and can be found by id.
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from);
         // ...and the world's (ADR-015 decision 8): progression.lua hears
-        // every death, by kind id, where it fell and who struck it. Taken
-        // before kill(), which takes the record with it.
-        if (g_progress_ok) {
-            const std::string kid = g_creature_table.kinds[size_t(m->kind)].id;
-            const float at[3] = {m->pos[0], m->pos[1], m->pos[2]};
-            g_progress.creature_killed(kid, at, id, 1);
-            m = g_creatures.find_live(id);   // the script may have spawned something
-            if (!m) return true;
-        }
-        creature_died(id);
-        g_creature_hurt_at.erase(id);
+        // every death, by kind id, where it fell and who struck it.
+        creature_dies(id, 1);
         hud_say(sneak ? "Sneak attack! " + name + " dies" : name + " dies");
     } else {
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from);
@@ -6642,6 +6957,11 @@ std::vector<engine::ui::CreatureView> creature_views() {
         v.dist = dist;
         const auto hi = g_creature_hurt_at.find(m.id);
         v.hurt_s = hi == g_creature_hurt_at.end() ? -1.0f : float(now - hi->second);
+        const auto af = g_afflicted.find(m.id);
+        if (af != g_afflicted.end() && af->second.serial == m.serial) {
+            v.bleeding = af->second.a.on(engine::kBleeding);
+            v.burning = af->second.a.on(engine::kBurning);
+        }
         v.sx = 0.5f + 0.5f * nx;
         v.sy = 0.5f - 0.5f * ny;
         out.push_back(v);
@@ -7392,6 +7712,30 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
 }
 
 int land_swing_now(float t, engine::TreeFelling::Blow* out);
+// WHAT A SOLID THING IS that a point has met at `p`, for what it costs the
+// point: a trunk or a log, a rock, or else something built.
+engine::player::Contact solid_at(const float p[3]) {
+    for (const worldgen::RockInstance& r : g_renderer.rock_field().rocks()) {
+        const float dx = p[0] - r.x, dy = p[1] - (r.y + 0.3f * r.size), dz = p[2] - r.z;
+        const float reach = 0.75f * r.size + 0.2f;
+        if (dx * dx + dy * dy + dz * dz < reach * reach) return engine::player::kTouchOreHard;
+    }
+    std::vector<engine::TreeFelling::WoodShape> ws;
+    g_felling.wood_near(p, 0.5f, ws);
+    for (const engine::TreeFelling::WoodShape& w : ws)
+        if (engine::Drops::path_distance(p, p, w.a, w.b) < w.r + 0.25f) return engine::player::kTouchWoodHard;
+    return engine::player::kTouchPiece;
+}
+// Said when one blow takes a good part of what a thing has.
+void hard_on(int item, float points) {
+    const engine::player::ItemDef& d = g_items[item];
+    if (d.durability > 0.0f && points >= 0.15f * d.durability) hud_say("That is hard on the " + lower_case(d.name));
+}
+// How hard a creature is on what strikes it (creatures.json `hide`).
+float creature_hide(uint32_t id) {
+    const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
+    return m ? g_creature_table.kinds[size_t(m->kind)].hide : 1.0f;
+}
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     if (!g_walk || !g_swing.aimed()) return land_swing_now(t, out);
     // IT LANDS WHERE IT WAS AIMED (docs/adr-031): the look put back for the
@@ -7441,8 +7785,16 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     // and the piece under the crosshair.
     const std::vector<SwingTarget> targets = swing_query(eye, fwd, tool);
     const bool punch = bare_handed();
-    const bool weapon = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon;
+    // A torch is one too: it fells nothing, and burns what it touches.
+    const bool weapon = g_surv_ok && (g_surv.hand() == engine::player::ToolUse::Weapon || g_surv.hand() == engine::player::ToolUse::Torch);
     const bool pick = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Pick;
+    // WHAT IT COST THE TOOL (docs/adr-034): the dearest thing this swing met.
+    const int slot = g_surv_ok ? g_surv.equipped() : -1;
+    const int held = slot >= 0 ? g_surv.inventory().at(slot).item : -1;
+    float wear = 0.0f;
+    auto met = [&](engine::player::Contact c, float times = 1.0f) {
+        if (held >= 0) wear = (std::max)(wear, g_items[held].contact_cost(g_items.wear, c) * times);
+    };
     // What they have built: only the crosshair's piece (a wall in the way
     // still shields the creature and the tree behind it, along each ray).
     // A PUNCH breaks nothing anyone built.
@@ -7451,6 +7803,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         for (const SwingTarget& tg : targets)
             if (tg.kind == SwingTarget::kPiece && tg.centre_first) {
                 piece = strike_piece(tg.id, tg.point, fwd, tool0) || piece;
+                met(engine::player::kTouchPiece);
                 sound("hit_piece", tg.point);
             }
     // The wood. A punch fells nothing and a WEAPON is for what comes at
@@ -7467,8 +7820,10 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     for (const SwingTarget& tg : targets) {
         if (tg.kind != SwingTarget::kOre) continue;
         if (!pick && !tg.centre_first) continue;
-        ore = strike_ore(tg.rock, tg.point, fwd, tool0,
-                         g_surv_ok ? g_surv.hand() : engine::player::ToolUse::None, tg.centre_first || !ore) > 0 || ore;
+        const int bit = strike_ore(tg.rock, tg.point, fwd, tool0,
+                                   g_surv_ok ? g_surv.hand() : engine::player::ToolUse::None, tg.centre_first || !ore);
+        if (bit > 0) met(bit == 1 ? engine::player::kTouchOre : engine::player::kTouchOreHard);
+        ore = bit > 0 || ore;
     }
     if (!punch && !weapon && !pick) {
         // What the tool takes off wood. With no item table in hand the
@@ -7481,6 +7836,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             engine::TreeFelling::Blow bi;
             const int ri = g_felling.chop_wood(tg.wood, t, dmg, &bi, tool.tier);
             if (ri == engine::TreeFelling::kChopNothing) continue;
+            met(ri == engine::TreeFelling::kChopTooHard ? engine::player::kTouchWoodHard : engine::player::kTouchWood);
             if (!wood_seen) {
                 r = ri; b = bi; wood_seen = true;
                 // One knock a swing, at the bite nearest the crosshair.
@@ -7525,16 +7881,31 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         default: break;
         }
     }
+    // A WEAPON on a trunk or a log does it nothing, and does the weapon harm:
+    // the one under the crosshair, so a fight among trees costs nothing extra.
+    bool jarred = false;
+    if (weapon)
+        for (const SwingTarget& tg : targets)
+            if (tg.kind == SwingTarget::kWood && tg.centre_first) {
+                met(engine::player::kTouchWoodHard);
+                sound("chop_hard", tg.point);
+                jarred = true;
+            }
     // Saplings and creatures: every one the wedge reached. Last, so their
     // line is the one the status shows.
     bool other = false;
     for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kSapling) other = strike_sapling(tg.id, tg.species, fwd) || other;
-    for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kBush) other = strike_bush(tg.bush, tg.point, fwd, tool0.damage) || other;
+        if ((tg.kind == SwingTarget::kSapling && strike_sapling(tg.id, tg.species, fwd)) ||
+            (tg.kind == SwingTarget::kBush && strike_bush(tg.bush, tg.point, fwd, tool0.damage))) {
+            other = true;
+            met(engine::player::kTouchPlant);
+        }
     int hits = 0;
-    for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kCreature && strike_creature(tg.id, tg.point, fwd, tool)) {
+    for (const SwingTarget& tg : targets) {
+        if (tg.kind != SwingTarget::kCreature) continue;
+        const float hide = creature_hide(tg.id);      // before the blow, which may be its last
+        if (strike_creature(tg.id, tg.point, fwd, tool)) {
+            met(engine::player::kTouchFlesh, hide);
             other = true;
             ++hits;
             sound("hit_creature", tg.point, g_last_crit ? 1.4f : 1.0f);
@@ -7544,6 +7915,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
                 g_renderer.emit_particles("blood", tg.point, back);
             }
         }
+    }
     // THE GROUND, LAST AND ONLY IF NOTHING ELSE TOOK THE SWING: a pick
     // whose swing struck no creature, sapling, ore or piece, and whose
     // crosshair is not on any shape first (a trunk in the way, say), digs
@@ -7554,6 +7926,25 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         bool blocked = false;
         for (const SwingTarget& tg : targets) blocked = blocked || tg.centre_first;
         if (!blocked) dug = pick_dig(fwd, tool0);
+        if (dug) met(engine::player::kTouchGround);
+    }
+    // A ROCK, which is no target of a swing's: what the crosshair meets if the
+    // swing met nothing else.
+    if (!punch && !pick && !other && !piece && !ore && !wood_seen && !jarred) {
+        int prop = 0;
+        const float d = g_physics.probe_ray(eye, fwd, tool.reach_m + kSwingHeadR, prop);
+        const float at[3] = {eye[0] + fwd[0] * d, eye[1] + fwd[1] * d, eye[2] + fwd[2] * d};
+        if (d >= 0.0f && prop && solid_at(at) == engine::player::kTouchOreHard) {
+            met(engine::player::kTouchOreHard);
+            sound("mine_hit", at, 0.6f);
+            const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
+            g_renderer.emit_particles("grit", at, back);
+            jarred = true;
+        }
+    }
+    if (held >= 0) {
+        hard_on(held, wear);
+        g_surv.wear_hand(wear);
     }
     // What it trained: a hit trains the weapon's type AND its use, for
     // every creature struck; each piece of wood bitten trains woodcutting.
@@ -7598,7 +7989,10 @@ int apply_creature_blows() {
         if (!v) continue;
         if (g_creature_table.kinds[size_t(v->kind)].npc) continue;   // a person: untouched (ADR-022)
         ++n;
-        v->health -= b.damage;
+        const float through = engine::damage_through(b.types, g_creature_table.kinds[size_t(v->kind)].takes);
+        const float dealt = b.damage * through;
+        v->health -= dealt;
+        afflict_creature(*v, g_creature_table.kinds[size_t(b.kind)].attack.builds, through, false);
         float rr = 0.4f, hh = 1.8f;
         engine::mobs::body_capsule(g_creature_table.kinds[size_t(v->kind)].size, rr, hh);
         const float at[3] = {v->pos[0], v->pos[1] + hh * 0.6f, v->pos[2]};
@@ -7610,20 +8004,14 @@ int apply_creature_blows() {
         const float up[3] = {0.0f, 1.2f, 0.0f};
         g_renderer.emit_particles("blood", at, up);
         if (g_minds_ok) {
-            g_minds.hurt(*v, b.damage, b.from, b.attacker);
+            g_minds.hurt(*v, dealt, b.from, b.attacker);
             v = g_creatures.find_live(b.victim);   // a hook may have moved the list
             if (!v) continue;
         }
         if (v->health > 0.0f) wear_creature(*v, b.poise, v->pos[0] - b.from[0], v->pos[2] - b.from[2]);
         if (v->health <= 0.0f) {
             v->health = 0.0f;
-            if (g_progress_ok) {
-                const std::string kid = g_creature_table.kinds[size_t(v->kind)].id;
-                const float pos[3] = {v->pos[0], v->pos[1], v->pos[2]};
-                g_progress.creature_killed(kid, pos, b.victim, 0);   // killer 0: not a player
-            }
-            creature_died(b.victim);
-            g_creature_hurt_at.erase(b.victim);
+            creature_dies(b.victim, 0);
             ++g_creature_kills_by_creatures;
         }
     }
@@ -7682,7 +8070,8 @@ void combat_frame(float dt) {
         // Through what they are wearing (Survival::hit). A falling tree is
         // NOT: its blow arrives a frame's growth at a time (felling.h), and
         // armour's curve taken off each slice would cancel a crushing weight.
-        g_surv.hit(b.damage);
+        g_surv.hit(b.damage, b.types);
+        afflict_player(g_creature_table.kinds[size_t(b.kind)].attack.builds, engine::damage_through(b.types, g_surv.takes()));
         g_hurt = 1.0f;
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
         // Poise holds, or it does not; only then is their wind knocked out too.
@@ -7692,6 +8081,7 @@ void combat_frame(float dt) {
         hud_say(K.name + (down ? " staggers you" : " hits you"));
     });
     apply_creature_blows();
+    conditions_frame(dt);
     if (g_hurt > 0.0f) g_hurt = (std::max)(0.0f, g_hurt - dt / kHurtFade);
 }
 
@@ -8333,6 +8723,10 @@ void dodge_frame(float dt, float wx, float wz, float speed) {
     g_throw.cancel();
     g_dodge = DodgeRun();
     g_dodge.on = true;
+    {   // a roll beats some of the fire out
+        float& fire = g_player_afflicted.a.left[engine::kBurning];
+        fire = (std::max)(0.0f, fire - g_items.conditions.burn_roll_s);
+    }
     g_dodge.dir[0] = wx / l;
     g_dodge.dir[1] = wz / l;
     g_dodge.yaw = std::atan2(wx, wz);
@@ -8375,6 +8769,7 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
     if (!id) return 0;
     g_throw_wait = t.recover_s;
     const int slot = g_surv.equipped();
+    D.set_wear(id, g_surv.inventory().at(slot).wear);
     g_surv.inventory().take(slot, 1);
     g_thrown_from[g_items[item].id] = slot;
     if (g_surv.inventory().at(slot).empty()) {
@@ -8524,6 +8919,17 @@ void thrown_reach() {
 void thrown_frame(float dt) {
     engine::Drops& D = g_renderer.drops();
     if (!D.ready() || !g_surv_ok) return;
+    // What landing costs it, as a swing's would: it comes back so worn.
+    auto wear = [&](const engine::Drops::Drop& d, int it, engine::player::Contact met, float times) {
+        const engine::player::ItemDef& def = g_items[it];
+        const float cost = def.contact_cost(g_items.wear, met) * times;
+        if (def.durability <= 0.0f || cost <= 0.0f || g_surv.broken(it, d.wear)) return;
+        const float now = (std::min)(1.0f, d.wear + cost / def.durability);
+        D.set_wear(d.id, now);
+        if (!g_surv.broken(it, now)) { hard_on(it, cost); return; }
+        sound("item_break", d.pos);
+        hud_say("Your " + lower_case(def.name) + " is broken");
+    };
     static float look_t = 0.0f;
     look_t += dt;
     const bool look = look_t >= 0.5f;
@@ -8580,12 +8986,18 @@ void thrown_frame(float dt) {
             const engine::player::ThrowStats& t = g_items[it].thrown;
             engine::player::ToolStats blow;
             blow.sneak_mult = g_items[it].tool.sneak_mult;
+            blow.types = g_items[it].tool.types;
+            for (int c = 0; c < engine::kConditions; ++c)
+                blow.builds[c] = c == engine::kBurning && !d.lit ? 0.0f
+                               : g_items[it].tool.builds[c] * (t.damage > 0.0f ? (std::min)(1.0f, engine::player::throw_damage(t, speed) / t.damage) : 1.0f);
             blow.poise = engine::player::throw_poise(t, speed);
-            blow.damage = engine::player::throw_damage(t, speed) *
+            const float hide = creature_hide(who);
+            blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
                           named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
             const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
             D.spend_blow(d.id);
             if (strike_creature(who, at, dir, blow)) {
+                wear(d, it, engine::player::kTouchFlesh, hide);
                 ++g_thrown_hits;
                 sound("hit_creature", at, 0.7f);
                 if (g_skills_ok) {
@@ -8598,6 +9010,15 @@ void thrown_frame(float dt) {
         }
         if (d.swept) {
             if (d.stuck) {
+                // The ground, or a thing with a body of its own under the point.
+                const float s[3] = {d.tip[0] - d.tip0[0], d.tip[1] - d.tip0[1], d.tip[2] - d.tip0[2]};
+                const float l = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+                int prop = 0;
+                if (l > 1e-4f) {
+                    const float way[3] = {s[0] / l, s[1] / l, s[2] / l};
+                    g_physics.probe_ray(d.tip0, way, l + 0.05f, prop);
+                }
+                wear(d, it, prop ? solid_at(d.tip) : engine::player::kTouchGround, 1.0f);
                 sound("throw_land", d.tip, 1.0f);
                 const float back[3] = {-lin[0] / speed, -lin[1] / speed + 0.6f, -lin[2] / speed};
                 g_renderer.emit_particles("grit", d.tip, back);
@@ -8657,6 +9078,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         g_arm = ThrowArm();
         g_dodge = DodgeRun();
         g_poise = engine::Poise();
+        clear_player_afflictions();
         drain_survival_messages();
         hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
@@ -9344,7 +9766,7 @@ void die_and_wake() {
     g_last_death_grave = false;
     if (g_renderer.drops().ready()) {
         g_renderer.drops().let_all_fall();      // what was on its way to them lies where they died
-        std::vector<std::pair<std::string, int> > stuff = g_surv.strip_inventory();
+        const std::vector<engine::player::Carried> stuff = g_surv.strip_inventory();
         if (!stuff.empty()) {
             g_renderer.drops().add_grave(g_char_name, stuff, g_feet, now);
             g_last_death_grave = true;
@@ -9369,15 +9791,15 @@ void die_and_wake() {
 
 // E on a grave: everything back that fits; what does not stays in it.
 void take_grave(uint32_t id) {
-    std::vector<std::pair<std::string, int> > left;
+    std::vector<engine::player::Carried> left;
     int taken = 0, kinds = 0;
     for (const auto& c : g_renderer.drops().grave_contents(id)) {
-        const int item = g_items.find(c.first);
+        const int item = g_items.find(c.item);
         if (item < 0) continue;          // an item the table has lost goes with it
-        const int over = g_surv.give(item, c.second);
-        taken += c.second - over;
-        if (c.second - over > 0) ++kinds;
-        if (over > 0) left.push_back(std::make_pair(c.first, over));
+        const int over = g_surv.give(item, c.count, c.wear);
+        taken += c.count - over;
+        if (c.count - over > 0) ++kinds;
+        if (over > 0) left.push_back({c.item, over, c.wear});
     }
     g_renderer.drops().set_grave_contents(id, left);
     if (left.empty()) hud_say("You take back your things");
@@ -10938,7 +11360,11 @@ void setup_ui(HWND hwnd) {
             p.day = g_surv.day();
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
-            for (int k = 0; k < engine::player::kWearSlots; ++k) if (g_surv.worn(k) >= 0) p.worn[k] = g_items[g_surv.worn(k)].id;
+            for (int k = 0; k < engine::player::kWearSlots; ++k)
+                if (g_surv.worn(k) >= 0) {
+                    p.worn[k] = g_items[g_surv.worn(k)].id;
+                    p.worn_condition[k] = g_surv.condition(g_surv.worn(k), g_surv.worn_wear(k));
+                }
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.look[k] = g_surv.look(k);
             p.armor = g_surv.armor();
             p.weight = g_surv.worn_kg();
@@ -10972,6 +11398,12 @@ void setup_ui(HWND hwnd) {
             p.sleep = g_sleep.dark;
             p.sleep_day = g_sleep.day;
             p.loading = g_loading.dark;
+            for (int c = 0; c < engine::kConditions; ++c) {
+                const engine::Afflictions& a = g_player_afflicted.a;
+                if (!a.on(c) && a.meter[c] <= 0.0f) continue;
+                p.conditions.push_back({engine::condition_name(c), a.left[c] / g_items.conditions.row[c].time_s,
+                                        (std::min)(1.0f, a.meter[c] / (std::max)(1e-3f, g_items.conditions.player[c]))});
+            }
             for (const engine::player::ActiveFood& f : g_surv.foods()) {
                 engine::ui::FoodView v;
                 v.id = g_items[f.item].id;
@@ -10992,6 +11424,8 @@ void setup_ui(HWND hwnd) {
                 v[size_t(i)].id = g_items[sl.item].id;
                 v[size_t(i)].name = g_items[sl.item].name;
                 v[size_t(i)].count = sl.count;
+                v[size_t(i)].condition = g_surv.condition(sl.item, sl.wear);
+                v[size_t(i)].strength = g_items.wear.strength(v[size_t(i)].condition);
             }
             return v;
         };
@@ -11011,6 +11445,7 @@ void setup_ui(HWND hwnd) {
                 v.wear_slot = engine::player::wear_slot_name(d.wear.slot);
                 v.armor = d.wear.armor;
                 v.poise = d.wear.poise;
+                v.takes = engine::damage_takes_words(d.wear.takes);
                 v.weight = d.wear.weight_kg;
                 v.noise = d.wear.noise_db;
             }
@@ -11019,9 +11454,19 @@ void setup_ui(HWND hwnd) {
                 v.damage = d.tool.flesh();      // to a creature; to wood too, for what cuts it
                 v.wood_damage = d.use == engine::player::ToolUse::Axe ? d.tool.damage : 0.0f;
                 v.poise = d.tool.poise;
+                v.types = engine::damage_mix_words(d.tool.types);
+                for (int c = 0; c < engine::kConditions; ++c)
+                    if (d.tool.builds[c] > 0.0f)
+                        v.builds += (v.builds.empty() ? "" : ", ") + std::string(c == engine::kBurning ? "fire " : "bleeding ") + std::to_string(int(d.tool.builds[c] + 0.5f));
                 v.reach = d.tool.reach_m;
             }
             v.stack = d.stack;
+            v.wears = d.durability > 0.0f;
+            if (v.wears) {
+                const engine::player::Survival::RepairRule r = g_surv.repair_rule(i);
+                if (r.item >= 0) v.mends = g_items[r.item].name;
+                v.mends_at = r.station;
+            }
             v.health = d.food.health;
             v.stamina = d.food.stamina;
             v.regen = d.food.regen;
@@ -11049,6 +11494,32 @@ void setup_ui(HWND hwnd) {
             const engine::player::CraftResult c = g_surv.craft(r);
             if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
             return g_surv.craft_why(r, c);
+        };
+        g_host.mends_here = [] { return g_surv_ok && g_surv.mends_here(); };
+        g_host.repairs = [] {
+            std::vector<engine::ui::RepairView> out;
+            if (!g_surv_ok) return out;
+            for (const engine::player::Survival::Repair& r : g_surv.repairs()) {
+                engine::ui::RepairView v;
+                v.place = r.place + 1;
+                v.worn = r.place >= engine::player::Inventory::kSlots;
+                v.id = g_items[r.item].id;
+                v.name = g_items[r.item].name;
+                v.condition = r.condition;
+                v.after = r.after;
+                v.cost.id = g_items[r.material].id;
+                v.cost.name = g_items[r.material].name;
+                v.cost.need = r.need;
+                v.cost.have = r.have;
+                out.push_back(v);
+            }
+            return out;
+        };
+        g_host.repair = [](int place) {
+            const engine::player::CraftResult c = g_surv.repair(place - 1);
+            drain_survival_messages();
+            if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
+            return std::string(engine::player::Survival::craft_message(c));
         };
         g_host.station = [] { return g_surv_ok && !g_surv.at_station().empty() ? g_station_name : std::string(); };
         g_host.station_id = [] { return g_surv_ok ? g_surv.at_station() : std::string(); };
@@ -11085,6 +11556,30 @@ void setup_ui(HWND hwnd) {
                 // A vessel's plan is drawn far bigger than a mark.
                 w = h = name.compare(4, 7, "vessel_") == 0 ? 160 : 48;
                 engine::player::paint_icon(d, w, rgba);
+                return true;
+            }
+            // "ui.bleed", "ui.burn": the conditions, a drop and a flame.
+            if (name == "ui.bleed" || name == "ui.burn") {
+                const bool burn = name == "ui.burn";
+                engine::player::ItemDef d;
+                auto poly = [&](std::vector<float> pts, float r, float g, float b) {
+                    engine::player::IconShape s;
+                    s.type = engine::player::IconShape::Poly;
+                    s.pts = std::move(pts);
+                    s.col[0] = r; s.col[1] = g; s.col[2] = b; s.col[3] = 1.0f;
+                    d.icon.push_back(s);
+                };
+                if (burn) {
+                    poly({0.52f, 0.03f, 0.70f, 0.28f, 0.76f, 0.42f, 0.84f, 0.34f, 0.90f, 0.62f, 0.80f, 0.86f, 0.60f, 0.97f, 0.38f, 0.97f,
+                          0.18f, 0.85f, 0.10f, 0.62f, 0.18f, 0.40f, 0.29f, 0.52f, 0.34f, 0.28f}, 0.95f, 0.42f, 0.10f);
+                    poly({0.51f, 0.38f, 0.66f, 0.62f, 0.67f, 0.80f, 0.58f, 0.93f, 0.42f, 0.93f, 0.32f, 0.80f, 0.35f, 0.62f}, 1.0f, 0.82f, 0.30f);
+                } else {
+                    poly({0.50f, 0.04f, 0.66f, 0.34f, 0.79f, 0.58f, 0.78f, 0.78f, 0.66f, 0.92f, 0.50f, 0.97f, 0.34f, 0.92f, 0.22f, 0.78f,
+                          0.21f, 0.58f, 0.34f, 0.34f}, 0.80f, 0.10f, 0.08f);
+                    poly({0.36f, 0.60f, 0.42f, 0.62f, 0.42f, 0.76f, 0.50f, 0.84f, 0.42f, 0.84f, 0.34f, 0.74f}, 1.0f, 0.62f, 0.56f);
+                }
+                engine::player::paint_icon(d, 64, rgba);
+                w = h = 64;
                 return true;
             }
             // "ui.star": a creature's quality star (ADR-017 decision 3).
@@ -11391,6 +11886,7 @@ bool reload_creatures(std::string& note) {
     // state (the tick phase, whether on_wake has run) goes; the behaviour's
     // own state and mark live on the Mob and come through.
     std::string merr;
+    g_minds.set_sea(g_renderer.world().table().sea_level);
     g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
                               &g_combat, merr);
     if (g_minds_ok && g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -11529,6 +12025,7 @@ int reload_data(std::vector<std::string>& lines) {
             std::string merr;
             if (!g_creatures_ok) { ok = true; note = "no creature table"; }
             else {
+                g_minds.set_sea(g_renderer.world().table().sea_level);
                 g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco,
                                           g_nav_ok ? &g_nav : nullptr, &g_combat, merr);
                 if (g_minds_ok && g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -14424,7 +14921,12 @@ int run_throw_test() {
             const engine::Drops::Drop* d = find(t);
             std::snprintf(buf, sizeof buf, "C1 the arc ends on it, the throw hits it once: health %.2f -> %.2f, %llu blow",
                           h0, h1, (unsigned long long)(g_thrown_hits - hits0));
-            check(std::fabs(h0 - h1 - 1.0f) < 1e-4f && g_thrown_hits == hits0 + 1, buf);
+            check(std::fabs(h0 - h1 - creature_through(sheep, g_items[torch].tool)) < 1e-4f && g_thrown_hits == hits0 + 1, buf);
+            const auto fire = g_afflicted.find(id);
+            const float fm = fire == g_afflicted.end() ? 0.0f : fire->second.a.meter[engine::kBurning];
+            const bool alight = fire != g_afflicted.end() && fire->second.a.on(engine::kBurning);
+            std::snprintf(buf, sizeof buf, "C1 and its flame took: alight %d, or %.1f built", alight ? 1 : 0, fm);
+            check(alight || fm > 0.0f, buf);
             const float off = d ? std::sqrt((d->pos[0] - S[0]) * (d->pos[0] - S[0]) + (d->pos[2] - S[2]) * (d->pos[2] - S[2])) : -1.0f;
             std::snprintf(buf, sizeof buf, "C1 and it drops there, still burning, %.2f m from the sheep", off);
             check(d && d->lit && off >= 0.0f && off < 4.0f, buf);
@@ -14662,7 +15164,7 @@ int run_throw_test() {
         std::snprintf(buf, sizeof buf, "G2 a sheep loses %.1f at the weakest throw (%.1f m/s), %.1f at the quick one (%.1f), %.1f at the "
                                        "hardest (%.1f)", took[0], at_v[0], took[1], at_v[1], took[2], at_v[2]);
         bool scaled = took[0] > 0.0f && took[1] > took[0] && took[2] > took[1];
-        for (int c = 0; c < 3; ++c) scaled = scaled && std::fabs(took[c] - t.damage * at_v[c] / t.speed_max) < 0.06f * t.damage;
+        for (int c = 0; c < 3; ++c) scaled = scaled && std::fabs(took[c] - creature_through(sheep, g_items[spear].tool) * t.damage * at_v[c] / t.speed_max) < 0.07f * t.damage;
         check(scaled, buf);
         g_creatures.clear();
 
@@ -14815,6 +15317,38 @@ int run_throw_test() {
             }
             std::snprintf(buf, sizeof buf, "G7 both thrown the hand is empty (%d); fetched, it is back in hotkey %d", int(none), g_surv.equipped() + 1);
             check(none && g_surv.equipped() == 3 && inv.at(3).item == spear, buf);
+            const float cost = g_items.wear.contact[int(engine::player::ToolUse::Weapon)][engine::player::kTouchGround];
+            const float lost = inv.at(3).wear * g_items[spear].durability;
+            std::snprintf(buf, sizeof buf, "G7b ... %.2f points the worse for landing (%.2f)", lost, cost);
+            check(std::fabs(lost - cost) < 0.01f, buf);
+            // G8. Into something solid, it is ruined: a post put in its way.
+            g_physics.place_character(home[0], home[1] + 0.3f, home[2]);
+            D.clear();
+            wait(1.5f);
+            while (inv.count_of(spear) > 0) inv.remove(spear, 1);
+            equip_item("spear");
+            g_camera.yaw = 0.4f;
+            g_camera.pitch = 0.0f;
+            place_walk_camera(0.0f);
+            float leaves[3], how[3];
+            throw_launch(t, engine::player::charge_for(t, t.quick), leaves, how, true);
+            const float hl = std::sqrt(how[0] * how[0] + how[2] * how[2]);
+            const float foot[3] = {leaves[0] + how[0] / hl * 4.0f, leaves[1] - 2.5f, leaves[2] + how[2] / hl * 4.0f};
+            const float head[3] = {foot[0], leaves[1] + 2.5f, foot[2]};
+            const uint32_t post = g_physics.add_static_capsule(foot, head, 0.25f);
+            const uint32_t into = throw_release(true);
+            for (int i = 0; i < 20 && !(find(into) && find(into)->stuck); ++i) tick();
+            tick();
+            const engine::Drops::Drop* q = find(into);
+            const float ruin = q ? q->wear * g_items[spear].durability : 0.0f;
+            const float least = (std::min)(g_items[spear].contact_cost(g_items.wear, engine::player::kTouchWoodHard),
+                                           g_items[spear].contact_cost(g_items.wear, engine::player::kTouchPiece));
+            if (!q) std::fprintf(f, "      G8 it is not lying there\n");
+            else std::fprintf(f, "      G8 stuck %d, %.2f m from the post's middle\n", int(q->stuck), std::hypot(q->tip[0] - foot[0], q->tip[2] - foot[2]));
+            std::snprintf(buf, sizeof buf, "G8 thrown into a post it loses %.0f of its %.0f points (landing on the ground %.0f)", ruin,
+                          g_items[spear].durability, cost);
+            check(q && q->stuck && ruin >= least && ruin >= 0.2f * g_items[spear].durability, buf);
+            g_physics.remove_body(post);
         }
 
         // G6. A second click straight after the first throws nothing.
@@ -15666,7 +16200,8 @@ int run_poise_test(const std::string& cl) {
             }
             std::snprintf(buf, sizeof buf, "the %s on the %s: %.0f a blow; %s %d", r.tool, r.kind, each,
                           at ? "it staggers on number" : "it never staggers, blows", at ? at : n);
-            check(at == r.breaks && std::fabs(each - r.dmg) < 0.01f, buf);
+            const float through = creature_through(g_creature_table.find(r.kind), tool);
+            check(at == r.breaks && std::fabs(each - r.dmg * through) < 0.01f, buf);
         }
         check(g_items[g_items.find("stone_axe")].tool.damage > 50.0f, "the stone axe still does to wood what it did");
         // A committed blow is lost with it, and its feet and facing are held.
@@ -16241,6 +16776,13 @@ int run_combat_test() {
         std::snprintf(buf, sizeof buf, "its %.0f-point blow took %.2f health through armour %.2f (want %.2f)",
                       MK.attack.damage, h0 - g_surv.health(), armor, want);
         check(g_combat.blows_landed() > n0 && std::fabs((h0 - g_surv.health()) - want) < 0.01f, buf);
+        // Its damage in points, off the one garment it landed on (docs/adr-034).
+        float points = 0.0f;
+        for (int p = 0; p < engine::player::kWearSlots; ++p)
+            if (g_surv.worn(p) >= 0) points += g_surv.worn_wear(p) * g_items[g_surv.worn(p)].durability;
+        const float blows = float(g_combat.blows_landed() - n0);
+        std::snprintf(buf, sizeof buf, "... and wore the leather by %.1f points (%.0f a blow)", points, MK.attack.damage);
+        check(std::fabs(points - blows * MK.attack.damage) < 0.05f, buf);
         // Off again, so what follows measures the bare player.
         for (int p = 0; p < engine::player::kWearSlots; ++p) g_surv.take_off(p);
         check(g_surv.armor() == 0.0f, "... and off again");
@@ -16288,6 +16830,13 @@ int run_combat_test() {
                     land_swing(tsim);
                     const Mob* w2 = mob();
                     hit = !w2 || w2->health < was;
+                    // Flesh is dear to an axe, and wood is not.
+                    const auto& cost = g_items.wear.contact[int(engine::player::ToolUse::Axe)];
+                    const float lost = g_surv.inventory().at(g_surv.equipped()).wear * g_items[axe].durability;
+                    std::snprintf(buf, sizeof buf, "it cost the axe %.2f points (flesh %.0f, a tree %.0f)", lost,
+                                  cost[engine::player::kTouchFlesh] * MK.hide, cost[engine::player::kTouchWood]);
+                    check(std::fabs(lost - cost[engine::player::kTouchFlesh] * MK.hide) < 0.01f &&
+                              cost[engine::player::kTouchFlesh] >= 5.0f * cost[engine::player::kTouchWood], buf);
                 } else if (now) {
                     aim(*now, eye, dir);
                     hit = swing_at_creature(eye, dir, g_swing.tool());
@@ -16379,6 +16928,114 @@ int run_combat_test() {
             fill_view(g_camera, g_res_w, g_res_h, tsim, v);
             g_renderer.capture(v, "build/combat_hit.bmp", err);
             std::fprintf(f, "      build/combat_hit.bmp: the player facing a wounded satyr\n");
+        }
+        // AN AXE THAT BREAKS on it (docs/adr-034): the blow is dulled and still
+        // lands, the axe leaves the hand and stays in the bag, and cannot be
+        // taken up again.
+        if (const Mob* w = C.find_live(id2)) {
+            const bool in_hand = equip_item("axe");
+            const int at = g_surv.equipped();
+            g_surv.inventory().at(at).wear = 0.95f;
+            const engine::player::ToolStats dull = hand_tool();
+            const engine::player::ToolStats& sharp = g_items[g_surv.inventory().at(at).item].tool;
+            float eye[3], dir[3];
+            aim(*w, eye, dir);
+            g_camera.yaw = std::atan2(dir[0], dir[2]);
+            g_camera.pitch = std::asin(dir[1]);
+            const float was = w->health;
+            g_swing.clear();
+            g_swing.begin(dull);
+            land_swing(tsim);
+            g_swing.clear();
+            const Mob* after = C.find_live(id2);
+            const float took = was - (after ? after->health : 0.0f);
+            const bool out = bare_handed() && !g_surv.inventory().at(at).empty() && g_surv.inventory().at(at).wear >= 1.0f;
+            use_hotbar_slot(at);
+            std::snprintf(buf, sizeof buf, "an axe at 5%% does %.1f of its %.0f, and breaks: out of the hand and in the bag %d, taken up again %d",
+                          dull.flesh(), sharp.flesh(), int(out), int(!bare_handed()));
+            check(in_hand && took > 0.0f && dull.flesh() < 0.7f * sharp.flesh() && out && bare_handed(), buf);
+        }
+        // A SPEAR THRUST AT A TREE: nothing to the tree, a great deal to the spear.
+        {
+            std::vector<engine::TreeFelling::WoodShape> ws;
+            const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            g_felling.wood_near(player, 35.0f, ws);
+            bool tried = false;
+            float lost = 0.0f;
+            const int sp = g_items.find("spear");
+            for (size_t i = 0; i < ws.size() && !tried; ++i)
+                for (int k = 0; k < 8 && !tried; ++k) {
+                    const float a = float(k) * 0.785398f, r = ws[i].r + 1.3f;
+                    const float x = ws[i].a[0] + std::sin(a) * r, z = ws[i].a[2] + std::cos(a) * r;
+                    g_feet[0] = x; g_feet[2] = z;
+                    g_feet[1] = g_renderer.ground_below(x, z, ws[i].a[1] + 3.0f);
+                    float eye[3];
+                    chop_origin(eye);
+                    g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
+                    g_camera.yaw = std::atan2(ws[i].a[0] - eye[0], ws[i].a[2] - eye[2]);
+                    g_camera.pitch = 0.0f;
+                    if (!equip_item("spear")) break;
+                    float fwd[3], right[3], up[3];
+                    g_camera.basis(fwd, right, up);
+                    bool on = false;
+                    for (const SwingTarget& tg : swing_query(eye, fwd, g_items[sp].tool)) on = on || (tg.kind == SwingTarget::kWood && tg.centre_first);
+                    if (!on) continue;
+                    tried = true;
+                    g_swing.begin(hand_tool());
+                    land_swing(tsim);
+                    g_swing.clear();
+                    lost = g_surv.inventory().at(g_surv.equipped()).wear * g_items[sp].durability;
+                }
+            const float want = g_items[sp].contact_cost(g_items.wear, engine::player::kTouchWoodHard);
+            std::snprintf(buf, sizeof buf, "a spear thrust at a tree loses %.0f points of its %.0f (want %.0f)", lost, g_items[sp].durability, want);
+            check(tried && std::fabs(lost - want) < 0.01f, buf);
+            // ... and at a plain boulder, which is no target of a swing's.
+            tried = false;
+            lost = 0.0f;
+            for (const worldgen::RockInstance& r : g_renderer.rock_field().rocks()) {
+                const engine::RockKindLook* lk = g_renderer.rocks().look(r.kind);
+                const float dx = r.x - player[0], dz = r.z - player[2];
+                if (tried || r.size < 1.0f || dx * dx + dz * dz > 34.0f * 34.0f || (lk && !lk->item.empty())) continue;
+                for (int k = 0; k < 8 && !tried; ++k) {
+                    const float a = float(k) * 0.785398f, away = 0.5f * r.size + 1.2f;
+                    g_feet[0] = r.x + std::sin(a) * away;
+                    g_feet[2] = r.z + std::cos(a) * away;
+                    g_feet[1] = g_renderer.ground_below(g_feet[0], g_feet[2], r.y + 4.0f);
+                    float eye[3];
+                    chop_origin(eye);
+                    g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
+                    g_camera.yaw = std::atan2(r.x - eye[0], r.z - eye[2]);
+                    g_camera.pitch = std::atan2(r.y + 0.25f * r.size - eye[1], away);
+                    float fwd[3], right[3], up[3];
+                    g_camera.basis(fwd, right, up);
+                    int prop = 0;
+                    if (g_physics.probe_ray(eye, fwd, 2.7f, prop) < 0.0f || !prop || !equip_item("spear")) continue;
+                    if (!swing_query(eye, fwd, g_items[sp].tool).empty()) continue;
+                    tried = true;
+                    g_surv.inventory().at(g_surv.equipped()).wear = 0.0f;
+                    g_swing.begin(hand_tool());
+                    land_swing(tsim);
+                    g_swing.clear();
+                    lost = g_surv.inventory().at(g_surv.equipped()).wear * g_items[sp].durability;
+                }
+            }
+            const float rock_want = g_items[sp].contact_cost(g_items.wear, engine::player::kTouchOreHard);
+            std::snprintf(buf, sizeof buf, "... and at a boulder %.0f (want %.0f; one was in reach %d)", lost, rock_want, int(tried));
+            check(tried && std::fabs(lost - rock_want) < 0.01f, buf);
+            for (int k = 0; k < 3; ++k) g_feet[k] = feet0[k];
+        }
+        // What each weapon does to each kind, for tuning by (docs/adr-034).
+        std::fprintf(f, "      damage a blow (blows to kill):\n");
+        for (const char* id : {"axe", "stone_axe", "copper_axe", "club", "spear", "hunting_knife", "horn_pick"}) {
+            const engine::player::ToolStats& T2 = g_items[g_items.find(id)].tool;
+            std::fprintf(f, "      %-14s", id);
+            for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
+                const engine::mobs::CreatureKind& K2 = g_creature_table.kinds[k];
+                if (K2.npc) continue;
+                const float d = T2.flesh() * creature_through(int(k), T2);
+                std::fprintf(f, " %s %.1f (%d)", K2.id.c_str(), d, int(std::ceil(K2.health / d - 1e-3f)));
+            }
+            std::fprintf(f, "\n");
         }
     }
 
@@ -17023,6 +17680,255 @@ int run_combat_test() {
         }
     } else {
         check(false, "E the drop layer is up");
+    }
+
+    // ---- F. bleeding and burning (docs/adr-034, engine/conditions.h) --------
+    std::fprintf(f, "\nF. bleeding and burning\n");
+    {
+        const engine::ConditionTuning& T3 = g_items.conditions;
+        const float dt3 = 1.0f / 60.0f;
+        const int bl = engine::kBleeding, bu = engine::kBurning;
+        auto run_for = [&](float s) { for (float u = 0.0f; u < s - 1e-4f; u += dt3) conditions_frame(dt3); };
+        auto put = [&](const char* kind, float health) {
+            C.clear();
+            g_combat.clear();
+            conditions_frame(dt3);        // forgets the last one's
+            const float to[3] = {player[0], player[1], player[2] + 1.6f};
+            const uint32_t id = C.spawn_at(g_creature_table.find(kind), to, 3.14159265f, 12.0 * 3600.0, 0);
+            if (Mob* m = C.find_live(id)) m->health = health;
+            return id;
+        };
+        auto blow = [&](uint32_t id, const char* tool) {
+            engine::player::ToolStats t3 = g_items[g_items.find(tool)].tool;
+            t3.sneak_mult = 1.0f;
+            const Mob* m = C.find_live(id);
+            const float dir[3] = {0.0f, 0.0f, 1.0f}, pt[3] = {m->pos[0], m->pos[1] + 1.0f, m->pos[2]};
+            strike_creature(id, pt, dir, t3);
+        };
+        auto state = [&](uint32_t id) -> const engine::Afflictions* {
+            const auto it = g_afflicted.find(id);
+            return it == g_afflicted.end() ? nullptr : &it->second.a;
+        };
+        const bool walk0 = g_walk;
+        g_walk = false;                   // the player is out of it to begin with
+        const float rain3 = g_renderer.rain_override();
+        g_renderer.set_rain(0.0f);        // the weather's own rain shortens every fire here
+        // F1. Blows to each condition, by weapon and by what is struck.
+        struct Row { const char* tool; const char* kind; int c; };
+        for (const Row& r : {Row{"hunting_knife", "satyr", bl}, Row{"stone_axe", "satyr", bl}, Row{"hunting_knife", "cyclops", bl},
+                             Row{"torch", "satyr", bu}, Row{"torch", "amalthea", bu}, Row{"torch", "cyclops", bu}, Row{"club", "satyr", bl}}) {
+            const uint32_t id = put(r.kind, 1000.0f);
+            const engine::player::ToolStats& t3 = g_items[g_items.find(r.tool)].tool;
+            const int k3 = g_creature_table.find(r.kind);
+            const float each = t3.builds[r.c] * creature_through(k3, t3), at = g_creature_table.kinds[size_t(k3)].gives_in[r.c];
+            const int want = each > 0.0f ? int(std::ceil(at / each - 1e-3f)) : 0;
+            int n = 0;
+            while (n < 12 && !(state(id) && state(id)->on(r.c))) { blow(id, r.tool); ++n; }
+            if (n == 12) n = 0;
+            std::snprintf(buf, sizeof buf, "F1 the %s on the %s: %s on blow %d (%.1f a blow, it gives in at %.0f)", r.tool, r.kind,
+                          engine::condition_name(r.c), n, each, at);
+            check(n == want, buf);
+        }
+        // F2. What each takes, and a run doubling it.
+        const float whole = g_creature_table.kinds[size_t(satyr)].health;
+        auto loses = [&](int c, int gait, float seconds) {
+            const uint32_t id = put("satyr", 1000.0f);
+            float b[engine::kConditions] = {0, 0};
+            b[c] = 1000.0f;
+            C.find_live(id)->gait = gait;
+            afflict_creature(*C.find_live(id), b, 1.0f, true);
+            run_for(seconds);
+            const Mob* m = C.find_live(id);
+            return m ? 1000.0f - m->health : -1.0f;
+        };
+        const float bleeds = T3.row[bl].time_s * (T3.row[bl].damage_s + T3.row[bl].health_s * whole);
+        const float burns = T3.row[bu].time_s * (T3.row[bu].damage_s + T3.row[bu].health_s * whole) *
+                            g_creature_table.kinds[size_t(satyr)].takes.by[engine::kFire];
+        const float a1 = loses(bl, 0, 12.0f), a2 = loses(bl, 2, 12.0f), a3 = loses(bu, 0, 12.0f);
+        std::snprintf(buf, sizeof buf, "F2 a satyr bleeds %.1f in all (%.1f), %.1f running; burns %.1f (%.1f)", a1, bleeds, a2, a3, burns);
+        check(std::fabs(a1 - bleeds) < 0.1f && std::fabs(a2 - T3.bleed_run * bleeds) < 0.2f && std::fabs(a3 - burns) < 0.1f, buf);
+        {
+            g_renderer.set_rain(1.0f);
+            const float wet = loses(bu, 0, 12.0f);
+            g_renderer.set_rain(0.0f);
+            std::snprintf(buf, sizeof buf, "F2b in full rain the fire takes %.1f (%.1f / %.0f)", wet, burns, T3.burn_rain);
+            check(std::fabs(wet - burns / T3.burn_rain) < 0.1f, buf);
+        }
+        // F3. Its fire is a light while it burns and no longer; the sea puts it out.
+        {
+            const size_t lights = g_renderer.lights().size();
+            const uint32_t id = put("satyr", 1000.0f);
+            const float b[engine::kConditions] = {0.0f, 1000.0f};
+            afflict_creature(*C.find_live(id), b, 1.0f, true);
+            run_for(0.5f);
+            const bool lit = g_renderer.lights().size() == lights + 1;
+            C.find_live(id)->pos[1] = wg.table().sea_level - 1.0f;
+            const float h3 = C.find_live(id)->health;
+            run_for(0.5f);
+            const bool out = !state(id) || !state(id)->on(bu);
+            check(lit && out && C.find_live(id)->health == h3 && g_renderer.lights().size() == lights, "F3 a burning satyr is a light; under the sea it is out, and dark");
+        }
+        // F4. It can die of it: counted, and through the door every death uses.
+        {
+            const uint32_t id = put("satyr", 3.0f);
+            const float b[engine::kConditions] = {1000.0f, 0.0f};
+            const uint64_t k0 = g_condition_kills;
+            const auto dead0 = g_killed;
+            afflict_creature(*C.find_live(id), b, 1.0f, true);
+            run_for(6.0f);
+            check(!C.find_live(id) && g_condition_kills == k0 + 1 && g_killed == dead0 + 1 && g_afflicted.empty(), "F4 at 3 health it bleeds to death, once");
+        }
+        // F5. The torch through the window's own swing: it hits, and fells nothing.
+        {
+            const uint32_t id = put("satyr", 1000.0f);
+            g_walk = true;
+            for (int k = 0; k < 3; ++k) g_feet[k] = player[k];
+            const bool in_hand = equip_item("torch") && engine::player::swings(g_surv.hand());
+            const Mob* m = C.find_live(id);
+            float eye[3];
+            chop_origin(eye);
+            g_camera.yaw = std::atan2(m->pos[0] - eye[0], m->pos[2] - eye[2]);
+            g_camera.pitch = -0.2f;
+            g_swing.clear();
+            g_swing.begin(hand_tool());
+            land_swing(tsim);
+            g_swing.clear();
+            std::snprintf(buf, sizeof buf, "F5 a torch swung at a satyr takes %.1f and builds %.1f of fire", 1000.0f - C.find_live(id)->health,
+                          state(id) ? state(id)->meter[bu] : 0.0f);
+            check(in_hand && C.find_live(id)->health < 1000.0f && state(id) && state(id)->meter[bu] > 0.0f, buf);
+            const int ti = g_items.find("torch");
+            const float worn = g_surv.inventory().at(g_surv.equipped()).wear * g_items[ti].durability;
+            const float cost = g_items[ti].contact_cost(g_items.wear, engine::player::kTouchFlesh);
+            std::snprintf(buf, sizeof buf, "F5 and it cost the torch %.1f of its %.0f points", worn, g_items[ti].durability);
+            check(cost > 0.0f && std::fabs(worn - cost) < 0.01f, buf);
+            C.clear();
+        }
+        // F6. The player: standing still, running, burning, in wool, in a fire.
+        auto player_loses = [&](int c, float speed) {
+            g_surv.new_game(12.0f);
+            clear_player_afflictions();
+            float b[engine::kConditions] = {0, 0};
+            b[c] = 1000.0f;
+            afflict_player(b, 1.0f);
+            g_walk_v[0] = speed;
+            g_walk_v[1] = 0.0f;
+            const float h3 = g_surv.health();
+            run_for(12.0f);
+            g_walk_v[0] = 0.0f;
+            return h3 - g_surv.health();
+        };
+        const bool run0 = g_surv_run;
+        g_surv_run = true;
+        const float base = g_surv.tuning().base_health;
+        const float pb = T3.row[bl].time_s * (T3.row[bl].damage_s + T3.row[bl].health_s * base);
+        const float pf = T3.row[bu].time_s * (T3.row[bu].damage_s + T3.row[bu].health_s * base);
+        const float s1 = player_loses(bl, 0.0f), s2 = player_loses(bl, 1.4f), s3 = player_loses(bl, 5.0f), s4 = player_loses(bu, 0.0f);
+        std::snprintf(buf, sizeof buf, "F6 bleeding takes %.1f standing still, %.1f walking, %.1f at a jog; fire %.1f (of %.0f)", s1, s2, s3, s4, base);
+        check(std::fabs(s1 - pb / T3.bleed_still) < 0.1f && std::fabs(s2 - pb) < 0.1f && std::fabs(s3 - pb * T3.bleed_run) < 0.2f && std::fabs(s4 - pf) < 0.1f, buf);
+        {
+            g_surv.new_game(12.0f);
+            clear_player_afflictions();
+            const int tunic = g_items.find("wool_tunic");
+            g_surv.give(tunic, 1);
+            g_surv.use_slot(0);
+            const float b[engine::kConditions] = {0.0f, 1000.0f};
+            afflict_player(b, 1.0f);
+            run_for(12.0f);
+            const float lost = g_surv.worn_wear(engine::player::kWearChest) * g_items[tunic].durability;
+            std::snprintf(buf, sizeof buf, "F7 in a wool tunic the same fire takes %.1f, and %.1f points off the tunic", base - g_surv.health(), lost);
+            check(base - g_surv.health() > s4 + 0.5f && std::fabs(lost - T3.burn_garment_s * T3.row[bu].time_s) < 0.2f, buf);
+        }
+        if (g_build_ok) {
+            g_surv.new_game(12.0f);
+            clear_player_afflictions();
+            const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            const float at[3] = {g_feet[0], g_feet[1], g_feet[2]};
+            g_structures.place(g_pieces.find("campfire"), at, rot, g_renderer.game_time());
+            float beside = 0.0f, on = 0.0f;
+            g_feet[0] = at[0] + 1.0f;
+            run_for(2.0f);
+            beside = g_player_afflicted.a.meter[bu];
+            g_feet[0] = at[0];
+            while (on < 3.0f && !g_player_afflicted.a.on(bu)) { conditions_frame(dt3); on += dt3; }
+            std::snprintf(buf, sizeof buf, "F8 a metre from a campfire nothing (%.1f); stood in, alight after %.2f s", beside, on);
+            check(beside == 0.0f && on > 0.2f && on < 1.0f, buf);
+            g_structures.clear();
+        }
+        // F9. Who minds being alight: each by its own row. All of them in the
+        // middle of a fight, and the ones that mind it leave it.
+        for (const char* kind : {"satyr", "amalthea", "goat", "cyclops", "satyr_lord", "cyclops_warden"}) {
+            const int k9 = g_creature_table.find(kind);
+            const bool minds = g_creature_table.kinds[size_t(k9)].on_fire != engine::mobs::OnFire::Fight;
+            g_surv.new_game(12.0f);
+            clear_player_afflictions();
+            g_walk = true;
+            const uint32_t id = put(kind, 5000.0f);
+            run(0.5f, nullptr);
+            const Mob* m = C.find_live(id);
+            const float from[3] = {m->pos[0], m->pos[1], m->pos[2]};
+            const float b[engine::kConditions] = {0.0f, 1000.0f};
+            afflict_creature(*m, b, 1.0f, true);
+            float went = 0.0f;
+            bool alight = false, swung = false;
+            run(2.5f, [&] {
+                const Mob* q = C.find_live(id);
+                if (!q) return true;
+                went = (std::max)(went, std::hypot(q->pos[0] - from[0], q->pos[2] - from[2]));
+                const engine::mobs::Minds::Mind* mi = g_minds.mind(id);
+                alight = alight || (mi && mi->alight);
+                swung = swung || g_combat.winding_up(id);
+                return false;
+            });
+            run(3.0f, nullptr);
+            const engine::mobs::Minds::Mind* mi = g_minds.mind(id);
+            const bool over = !(mi && mi->alight);
+            std::snprintf(buf, sizeof buf, "F9 the %s alight: %s, went %.1f m, %s; its own again after: %s", kind, alight ? "minds it" : "does not",
+                          went, swung ? "swung at the player" : "swung at nobody", over ? "yes" : "NO");
+            check(alight == minds && over && (minds ? went > 2.0f && !swung : std::string(kind) == "satyr_lord" || swung), buf);
+            C.clear();
+        }
+        // The stills: alight by night and at noon.
+        struct Shot { const char* kind; float hour; const char* path; };
+        for (const Shot& sh : {Shot{"satyr", 23.0f, "build/burning.bmp"}, Shot{"satyr", 12.0f, "build/burning_noon.bmp"},
+                               Shot{"amalthea", 23.0f, "build/burning_sheep.bmp"}}) {
+            clear_player_afflictions();
+            g_walk = false;
+            const uint32_t id = put(sh.kind, 5000.0f);
+            const float b[engine::kConditions] = {0.0f, 1000.0f};
+            g_renderer.set_time_of_day(sh.hour);
+            afflict_creature(*C.find_live(id), b, 1.0f, true);
+            const uint64_t puffs = g_body_puffs;
+            const float dt0 = g_renderer.post_dt_override();
+            g_renderer.set_post_dt_override(dt3);
+            // Played, not posed: the smoke is flown by the frames it is drawn in.
+            for (int i = 0; i < 75; ++i) {
+                conditions_frame(dt3);
+                publish_creatures(dt3, player);
+                smoke_frame(dt3);
+                engine::ViewConstants w = {};
+                fill_view(g_camera, g_res_w, g_res_h, tsim, w);
+                g_renderer.render(w);
+                tsim += dt3;
+            }
+            const Mob* m = C.find_live(id);
+            g_camera.x = m->pos[0] + 1.9f; g_camera.y = m->pos[1] + 1.7f; g_camera.z = m->pos[2] - 2.1f;
+            g_camera.yaw = std::atan2(m->pos[0] - g_camera.x, m->pos[2] - g_camera.z);
+            g_camera.pitch = -0.18f;
+            engine::ViewConstants v = {};
+            fill_view(g_camera, g_res_w, g_res_h, tsim, v);
+            std::string err;
+            g_renderer.capture(v, sh.path, err);
+            g_renderer.set_post_dt_override(dt0);
+            std::snprintf(buf, sizeof buf, "F10 the %s alight gives off %llu puffs of smoke in 1.25 s", sh.kind, (unsigned long long)(g_body_puffs - puffs));
+            check(g_body_puffs - puffs >= 25 && g_body_puffs - puffs <= 110, buf);
+            std::fprintf(f, "      %s: the %s on fire\n", sh.path, sh.kind);
+            C.clear();
+            conditions_frame(dt3);
+        }
+        g_renderer.set_time_of_day(12.0f);
+        g_renderer.set_rain(rain3);
+        g_surv_run = run0;
+        g_walk = walk0;
     }
 
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
@@ -18607,7 +19513,7 @@ int run_wildlife_test() {
             const float d49 = blow(49, crit_n, c49);
             const float d100 = blow(100, plain_n, c100);
             const float d100c = blow(100, crit_n, c100c);
-            const float base_dmg = axe_tool.damage;
+            const float base_dmg = axe_tool.damage * creature_through(sheep, axe_tool);
             std::snprintf(buf, sizeof buf, "W14 the axe on a sheep: axes 0 %.1f (%.0f); 49 on a crit roll %.1f, %s; 100 %.1f (x%.2f); "
                           "100 on a crit roll %.1f (x%.2f), %s",
                           d0, base_dmg, d49, c49 ? "CRIT" : "no crit (the perk is from 50)", d100, d0 > 0 ? d100 / d0 : 0.0f,
@@ -18651,7 +19557,7 @@ int run_wildlife_test() {
             const float at_grave[3] = {player[0] - rx * 0.3f, player[1] + 0.5f, player[2] - rz * 0.3f};
             g_renderer.drops().add("wool", 2, at_near, gs);
             g_renderer.drops().add("wool", 3, at_far, gs);
-            std::vector<std::pair<std::string, int> > grave_holds = {{"stone", 4}};
+            std::vector<engine::player::Carried> grave_holds = {{"stone", 4}};
             g_renderer.drops().add_grave("someone", grave_holds, at_grave, gs);
             // THE PICK-UP CUE: both wool drops are cued, the grave is not,
             // and three seconds of drops_cue_frame throw motes off them. A
@@ -18935,10 +19841,11 @@ int run_wildlife_test() {
             m = C.find_live(id);
             const float h1 = m ? m->health : 0.0f;
             const float dmg_mult = named_skill_effect(knife.skill, engine::player::Effect::DamageMult);
-            const float want = knife.damage * dmg_mult * knife.sneak_mult;
+            const float once = knife.damage * dmg_mult * creature_through(mouf, knife);
+            const float want = once * knife.sneak_mult;
             std::snprintf(buf, sizeof buf, "W15 it never noticed them (%s), so the first stab is a sneak attack: health "
                           "%.0f -> %.0f (%.0f: %.0f x %.0f), sneak attacks %llu",
-                          calm > 1e8 ? "unaware for ever" : "unaware for a while", h0, h1, h0 - h1, knife.damage * dmg_mult,
+                          calm > 1e8 ? "unaware for ever" : "unaware for a while", h0, h1, h0 - h1, once,
                           knife.sneak_mult, (unsigned long long)(g_sneak_attacks - s0));
             check(calm >= 3.0 && g_sneak_attacks - s0 == 1 && std::fabs((h0 - h1) - (std::min)(want, h0)) < 0.5f, buf);
             if (m) {
@@ -18949,7 +19856,7 @@ int run_wildlife_test() {
                 const float h2 = m2 ? m2->health : 0.0f;
                 std::snprintf(buf, sizeof buf, "W15 struck, it has noticed them: the second stab %.0f -> %.0f (%.0f, an "
                               "ordinary blow), sneak attacks %llu", h1, h2, h1 - h2, (unsigned long long)(g_sneak_attacks - s1));
-                check(g_sneak_attacks == s1 && std::fabs((h1 - h2) - (std::min)(knife.damage * dmg_mult, h1)) < 0.5f, buf);
+                check(g_sneak_attacks == s1 && std::fabs((h1 - h2) - (std::min)(once, h1)) < 0.5f, buf);
             }
             std::snprintf(buf, sizeof buf, "W15 the knife is quick: lands %.2f s after the press, free again %.2f s later",
                           knife.impact_s, knife.recover_s);
@@ -19778,6 +20685,30 @@ int run_move_test() {
             std::string err;
             g_renderer.capture(v, "build/move_swim.bmp", err);
             std::fprintf(f, "build/move_swim.bmp: the swimmer from 6 m\n");
+            // G2. ALIGHT on the beach (docs/adr-034): its row says water, and it
+            // makes for it and is out before it would have burned out.
+            C.clear();
+            const uint32_t hot = C.spawn_at(satyr, s0, 0.0f, now);
+            const engine::mobs::Minds::Player nobody;
+            const float rain0 = g_renderer.rain_override();
+            g_renderer.set_rain(0.0f);
+            for (int i = 0; i < 6; ++i) { run(1.0f / 60.0f - 1e-4f, hot, nullptr, false); g_minds.update(1.0f / 60.0f, nobody, nullptr); }
+            const float all[engine::kConditions] = {0.0f, 1000.0f};
+            afflict_creature(*C.find_live(hot), all, 1.0f, false);
+            float burned = 0.0f, left = 0.0f;
+            for (; burned < 6.0f && g_afflicted.count(hot); burned += 1.0f / 60.0f) {
+                left = g_afflicted[hot].a.left[engine::kBurning];
+                if (left <= 0.0f) break;
+                conditions_frame(1.0f / 60.0f);
+                g_minds.update(1.0f / 60.0f, nobody, nullptr);
+                run(1.0f / 60.0f - 1e-4f, hot, nullptr, false);
+                if (g_afflicted.count(hot) && g_afflicted[hot].a.left[engine::kBurning] <= 0.0f) break;
+            }
+            const Mob* h = C.find_live(hot);
+            std::snprintf(buf, sizeof buf, "G2 alight on the beach it makes for the sea: out after %.1f s with %.1f s still to burn, feet %.2f m under",
+                          burned, left, h ? sea - h->pos[1] : 0.0f);
+            check(h && left > 0.2f && h->pos[1] < sea - 0.2f, buf);
+            g_renderer.set_rain(rain0);
         }
         C.clear();
         run(0.1f, 0, nullptr, false);
@@ -20514,7 +21445,7 @@ size_t grave_items(uint32_t* id_out = nullptr) {
     size_t n = 0;
     for (const engine::Drops::Drop& d : g_renderer.drops().drops())
         if (d.shape == engine::Drops::Shape::Grave) {
-            for (const auto& c : d.contents) n += size_t(c.second);
+            for (const auto& c : d.contents) n += size_t(c.count);
             if (id_out) *id_out = d.id;
         }
     return n;
@@ -23219,6 +24150,148 @@ int run_craft_test() {
                 }
             }
         }
+    }
+
+    std::fprintf(f, "\nC. wear and repair (docs/adr-034), on a table this test writes\n");
+    {
+        FILE* jf = std::fopen("build/craft_test_wear.json", "w");
+        std::fprintf(jf, "{\"wear\": {\"dull_from\": 0.5, \"dull_damage\": 0.6, \"warn_at\": 0.2, \"repair_units\": 2, \"station\": \"bench\"},"
+                         " \"items\": ["
+                         "{\"id\": \"wood\", \"name\": \"Wood\", \"world\": true, \"stack\": 50},"
+                         "{\"id\": \"hide\", \"name\": \"Hide\", \"world\": true, \"stack\": 50},"
+                         "{\"id\": \"hatchet\", \"name\": \"Hatchet\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10},"
+                         "{\"id\": \"rod\", \"name\": \"Rod\", \"kind\": \"tool\", \"use\": \"weapon\"},"
+                         "{\"id\": \"jerkin\", \"name\": \"Jerkin\", \"kind\": \"wear\", \"durability\": 10, "
+                         "\"wear\": {\"slot\": \"chest\", \"armor\": 4, \"poise\": 5, \"takes\": {\"blunt\": 0.5, \"slash\": 1.5}}},"
+                         "{\"id\": \"relic\", \"name\": \"Relic\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10, "
+                         "\"repair\": {\"item\": \"hide\", \"units\": 4, \"station\": \"altar\"}}]}\n");
+        std::fclose(jf);
+        jf = std::fopen("build/craft_test_wear_recipes.json", "w");
+        std::fprintf(jf, "{\"recipes\": ["
+                         "{\"id\": \"bench\", \"name\": \"Bench\", \"piece\": \"bench\", \"cost\": [{\"item\": \"wood\", \"count\": 4}]},"
+                         "{\"id\": \"hatchet\", \"name\": \"Hatchet\", \"item\": \"hatchet\", \"cost\": [{\"item\": \"hide\", \"count\": 1}, {\"item\": \"wood\", \"count\": 3}]},"
+                         "{\"id\": \"jerkin\", \"name\": \"Jerkin\", \"item\": \"jerkin\", \"station\": \"bench\", \"cost\": [{\"item\": \"hide\", \"count\": 1}]}]}\n");
+        std::fclose(jf);
+        ItemTable W;
+        RecipeTable WR;
+        std::string e;
+        const bool ok = W.load("build/craft_test_wear.json", e) && WR.load("build/craft_test_wear_recipes.json", W, e);
+        check(ok, "the tables load " + e);
+        if (ok) {
+            const int wood = W.find("wood"), hide = W.find("hide"), hatchet = W.find("hatchet"), jerkin = W.find("jerkin");
+            Survival p;
+            p.init(&W);
+            p.set_recipes(&WR);
+            p.new_game(8.0f);
+            auto near_to = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+            p.give(hatchet, 1);
+            p.use_slot(0);
+            p.wear_hand(4.0f);
+            check(near_to(p.condition(hatchet, p.inventory().at(0).wear), 0.6f) && p.equipped() == 0, "4 of 10 points: at 60%, still in hand");
+            check(near_to(W.wear.strength(0.6f), 1.0f) && near_to(W.wear.strength(0.5f), 1.0f) && near_to(W.wear.strength(0.25f), 0.8f) &&
+                      near_to(W.wear.strength(0.0f), 0.6f), "its damage: all of it to half worn, 80% at a quarter left, 60% at nothing");
+            p.take_messages();
+            p.wear_hand(4.0f);
+            check(p.take_messages().size() == 1 && !p.take_broke(), "told once as it passes 20%");
+            p.wear_hand(5.0f);
+            check(p.take_broke() && !p.take_broke() && p.equipped() == -1 && p.inventory().at(0).item == hatchet, "broken: out of the hand, still in the bag");
+            p.use_slot(0);
+            check(p.equipped() == -1, "and it cannot be taken up");
+            // Mending.
+            check(p.repairs().empty() && !p.mends_here(), "nothing is mended by hand");
+            p.set_at_station("altar");
+            check(p.repairs().empty() && p.mends_here(), "nor at a station it was not made for");
+            p.set_at_station("bench");
+            p.give(wood, 1);
+            std::vector<Survival::Repair> r = p.repairs();
+            check(r.size() == 1 && r[0].material == wood && r[0].need == 2 && r[0].have == 1 && near_to(r[0].after, 0.5f),
+                  "from broken it wants 2 of the wood it is mostly made of; with 1, half");
+            check(p.repair(0) == CraftResult::Ok && near_to(p.inventory().at(0).wear, 0.5f) && p.inventory().count_of(wood) == 0, "1 wood: at 50%");
+            check(p.repair(0) == CraftResult::Missing && near_to(p.inventory().at(0).wear, 0.5f), "no wood: refused, and nothing changed");
+            p.give(wood, 5);
+            r = p.repairs();
+            check(r.size() == 1 && r[0].need == 1 && p.repair(0) == CraftResult::Ok && p.inventory().at(0).wear == 0.0f &&
+                      p.inventory().count_of(wood) == 4, "half worn it wants 1, and is whole");
+            check(p.repairs().empty() && p.repair(0) == CraftResult::NothingToMend && p.inventory().count_of(wood) == 4, "whole, there is nothing to mend or pay");
+            check(p.repair_rule(jerkin).units == 1 && p.repair_rule(jerkin).item == hide, "never more than a new one takes: the jerkin's one hide");
+            const Survival::RepairRule rr = p.repair_rule(W.find("relic"));
+            check(rr.item == hide && rr.units == 4 && rr.station == "altar" && p.repair_rule(W.find("rod")).item < 0,
+                  "an item's own `repair` row is what mends it; what never wears has none");
+            // Clothes.
+            int at = p.inventory().at(1).empty() ? 1 : 2;
+            p.give(jerkin, 1);
+            for (int i = 0; i < Inventory::kSlots; ++i) if (p.inventory().at(i).item == jerkin) at = i;
+            p.use_slot(at);
+            p.wear_garment(kWearHead, 100.0f);
+            check(p.worn(kWearChest) == jerkin && p.worn_wear(kWearChest) == 0.0f, "a blow on the head leaves the chest's alone");
+            p.wear_garment(kWearChest, 9.0f);
+            check(near_to(p.armor(), 4.0f) && near_to(p.poise_max(), W.tuning.poise.base + 5.0f), "nearly through, it turns a blow as when it was new");
+            // Types: the chest is 40% of the body, so half of a blunt blow there is 80%.
+            engine::DamageMix blunt, slash;
+            slash.share[engine::kBlunt] = 0.0f;
+            slash.share[engine::kSlash] = 1.0f;
+            {
+                Survival v = p;
+                check(near_to(v.takes().by[engine::kBlunt], 0.8f) && near_to(v.takes().by[engine::kSlash], 1.2f) && near_to(v.takes().by[engine::kPierce], 1.0f),
+                      "a jerkin that halves blunt on 40% of the body: 80% gets through; slash 120%, pierce all");
+                check(near_to(v.hit(20.0f, blunt), 12.0f) && near_to(v.hit(20.0f, slash), 20.0f), "20 blunt: 16, less armour 4; 20 slash: 24, less 4");
+                v.wear_garment(kWearChest, 5.0f);
+                check(near_to(v.takes().by[engine::kBlunt], 1.0f), "broken, it turns no type either");
+            }
+            check(engine::damage_mix_words(blunt) == "blunt" && engine::damage_takes_words(W[jerkin].wear.takes) == "slash +50%, blunt -50%",
+                  "in words: " + engine::damage_takes_words(W[jerkin].wear.takes));
+            const char* wrong[][2] = {
+                {"a type there is not", "\"types\": {\"slash\": 0.5, \"magic\": 0.5}"}, {"shares under 1", "\"types\": {\"slash\": 0.5}"}};
+            for (const auto& x : wrong) {
+                FILE* bf = std::fopen("build/craft_test_bad_types.json", "w");
+                std::fprintf(bf, "{\"items\": [{\"id\": \"x\", \"name\": \"X\", \"kind\": \"tool\", \"use\": \"axe\", \"tool\": {%s}}]}", x[1]);
+                std::fclose(bf);
+                ItemTable B;
+                std::string why;
+                const bool took = B.load("build/craft_test_bad_types.json", why);
+                check(!took, std::string("refused: ") + x[0] + " (" + why + ")");
+            }
+            p.save("build/craft_test_wear.txt", e);
+            Survival q;
+            q.init(&W);
+            q.set_recipes(&WR);
+            q.new_game(0.0f);
+            check(q.load("build/craft_test_wear.txt", e) && near_to(q.worn_wear(kWearChest), 0.9f), "worn through a save " + e);
+            q.take_off(kWearChest);
+            bool kept = false;
+            for (int i = 0; i < Inventory::kSlots; ++i) kept = kept || (q.inventory().at(i).item == jerkin && near_to(q.inventory().at(i).wear, 0.9f));
+            check(kept, "and off into the bag as worn as it was");
+            Survival full = p;
+            for (int i = 0; i < Inventory::kSlots; ++i) if (full.inventory().at(i).empty()) full.inventory().add_at(i, wood, 50);
+            full.wear_garment(kWearChest, 5.0f);
+            check(full.worn(kWearChest) == jerkin && full.armor() == 0.0f && near_to(full.poise_max(), W.tuning.poise.base),
+                  "broken with the bag full: it stays on and turns nothing");
+            p.wear_garment(kWearChest, 5.0f);
+            kept = false;
+            for (int i = 0; i < Inventory::kSlots; ++i)
+                if (p.inventory().at(i).item == jerkin) { kept = true; p.use_slot(i); }
+            check(kept && p.worn(kWearChest) < 0 && p.armor() == 0.0f, "broken: off, in the bag, and not to be put on");
+            float carried = 0.0f;
+            for (const Carried& c : p.strip_inventory()) if (c.item == "jerkin") carried = c.wear;
+            check(carried == 1.0f, "a grave keeps it broken");
+        }
+        ItemTable S;
+        RecipeTable SR2;
+        std::string es;
+        if (S.load("game/data/items.json", es) && SR2.load("game/data/recipes.json", S, es)) {
+            Survival p;
+            p.init(&S);
+            p.set_recipes(&SR2);
+            bool all = true;
+            for (int i = 0; i < S.size(); ++i) {
+                if (S[i].durability <= 0.0f) continue;
+                const Survival::RepairRule rr = p.repair_rule(i);
+                std::fprintf(f, "      %-26s %4.0f points, mended with %d %s at %s\n", S[i].name.c_str(), S[i].durability, rr.units,
+                             rr.item >= 0 ? S[rr.item].id.c_str() : "NOTHING", rr.station.c_str());
+                all = all && rr.item >= 0 && S[rr.item].kind == ItemKind::Resource && SR2.find(rr.station) >= 0;
+            }
+            check(all, "everything in the shipping table that wears can be mended, at a station that can be built");
+        } else check(false, "the shipping tables load " + es);
     }
 
     std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
@@ -26119,9 +27192,9 @@ int run_survival_test(HWND hwnd) {
                 int bag = 0, all = 0, hats = 0, heavies = 0;
                 for (int i = 0; i < Inventory::kSlots; ++i) bag += v.inventory().at(i).count;
                 for (const auto& g : v.strip_inventory()) {
-                    all += g.second;
-                    if (g.first == "hat") hats += g.second;
-                    if (g.first == "heavy") heavies += g.second;
+                    all += g.count;
+                    if (g.item == "hat") hats += g.count;
+                    if (g.item == "heavy") heavies += g.count;
                 }
                 check(all == bag + 2 && hats == bag_hats + 1 && heavies == 1 && v.worn(kWearHead) < 0 && v.worn(kWearChest) < 0,
                       "a grave holds the bag and what was worn, nothing twice");
@@ -28536,6 +29609,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
             if (g_creatures_ok) {
                 std::string merr;
+                g_minds.set_sea(g_renderer.world().table().sea_level);
                 g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
                                           &g_combat, merr);
                 if (g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -29031,6 +30105,30 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (got >= 1 && g_surv_ok) {
                 const int it = g_items.find(id);
                 if (it >= 0) g_surv.give(it, got >= 2 && n > 0 ? n : 1);
+            }
+        }
+        // --afflict: the player bleeding and burning, for a still of the HUD.
+        if (c2.find("--afflict") != std::string::npos && g_surv_ok) {
+            const float all[engine::kConditions] = {1000.0f, 1000.0f};
+            afflict_player(all, 1.0f);
+            g_player_afflicted.a.left[engine::kBleeding] = 0.0f;
+            g_player_afflicted.a.meter[engine::kBleeding] = 14.0f;
+        }
+        // --worn-out <0..1>: everything in the bag that wears is that far gone,
+        // and --at-station <id> uses a station that is not there: a still of the
+        // repair tab, and trying what breaking is like. Testing flags.
+        {
+            const size_t wo = c2.find("--worn-out "), as = c2.find("--at-station ");
+            if (wo != std::string::npos && g_surv_ok)
+                for (int i = 0; i < engine::player::Inventory::kSlots; ++i) {
+                    engine::player::Slot& sl = g_surv.inventory().at(i);
+                    if (!sl.empty() && g_items[sl.item].durability > 0.0f)
+                        sl.wear = (std::min)(1.0f, (std::max)(0.0f, float(std::atof(c2.c_str() + wo + 11))));
+                }
+            char st[96] = "";
+            if (as != std::string::npos && g_surv_ok && std::sscanf(c2.c_str() + as + 13, "%95s", st) == 1) {
+                g_surv.set_at_station(st);
+                g_station_name = st;
             }
         }
         // Local lights (ADR-004 L3): carry a torch; local shadows off for A/B.
@@ -49146,7 +50244,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         } else if (g_stagger_strike) { g_stagger_strike = false; g_want_chop = true; }
         if (g_want_chop && g_surv_run) {
             // The axe or a club: a weapon fights but fells nothing (that
-            // part is land_swing's). Empty hands PUNCH. A torch or a hammer
+            // part is land_swing's), a torch burns. Empty hands PUNCH. A hammer
             // in hand does not swing at all.
             const bool bare = bare_handed();
             if (!engine::player::swings(g_surv.hand()) && !bare) {

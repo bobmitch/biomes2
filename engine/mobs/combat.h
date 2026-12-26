@@ -62,6 +62,7 @@ public:
         uint32_t id = 0;
         int kind = -1;
         float damage = 0.0f;
+        DamageMix types;
         float stamina = 0.0f;
         float poise = 0.0f;
         float from[3] = {0, 0, 0};
@@ -89,6 +90,7 @@ public:
         uint32_t attacker = 0, victim = 0;
         int kind = -1;               // the attacker's
         float damage = 0.0f;
+        DamageMix types;
         float poise = 0.0f;
         float from[3] = {0, 0, 0};   // the attacker's feet
     };
@@ -111,6 +113,8 @@ public:
     // is lost, committed or not, it begins no other, and the caller holds its
     // feet and facing (Locomotion::held). True if this one broke it.
     bool wear(const Mob& m, float amount, float dx, float dz);
+    // The blow it is making comes to nothing.
+    void drop_swing(uint32_t id);
     bool staggered(uint32_t id) const { const Poise* p = poise(id); return p && p->staggered(); }
     const Poise* poise(uint32_t id) const;      // null: never struck
     // What it can take, whole: its kind's by its stars. 0 never staggers.

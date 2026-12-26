@@ -152,10 +152,11 @@ public:
         // E -- and in nothing else: it never merges, never despawns, is
         // never thrown, caught or shoved. `item` is empty and `count` the
         // number of things in it.
-        std::vector<std::pair<std::string, int> > contents;
+        std::vector<player::Carried> contents;
         std::string owner;            // the character's name
         // A HELD thing's: burning (a torch), and whether its blow is spent.
         bool  lit = false;
+        float wear = 0.0f;            // Slot::wear, kept through the air
         bool  struck = false;
         float fly_v[3] = {0, 0, 0};   // its velocity last frame, untouched in the air
         // POINT FIRST (a spear): on its own path with no body, its point's
@@ -228,6 +229,8 @@ public:
     // THROWS it from the hand. 0 if there is no physics or no such body.
     uint32_t throw_held(const std::string& item, const float pos[3], const float rot[4], const float vel[3],
                         const float spin[3], bool lit, double game_s);
+    // How worn a thrown thing is: as it left the hand, and as it lands.
+    void set_wear(uint32_t id, float w) { for (Drop& d : d_) if (d.id == id) d.wear = w; }
     void douse(uint32_t id) { for (Drop& d : d_) if (d.id == id) d.lit = false; }
     // It has struck something that is not a body in the physics world (a
     // creature): its blow is spent and it falls away from it.
@@ -262,13 +265,13 @@ public:
     const PebbleEnds& pebble_ends() const { return pebble_ends_; }
     void set_max_gibs(int n) { max_gibs_ = n > 0 ? n : 1; }
     // A grave at `pos` (set down on the ground under it) holding `contents`.
-    uint32_t add_grave(const std::string& owner, const std::vector<std::pair<std::string, int> >& contents,
+    uint32_t add_grave(const std::string& owner, const std::vector<player::Carried>& contents,
                        const float pos[3], double game_s);
     // What a grave holds (empty if `id` is not one). take_grave empties it
     // and removes it; put_back returns what did not fit into the bag, and
     // the grave stays while it holds anything.
-    std::vector<std::pair<std::string, int> > grave_contents(uint32_t id) const;
-    void set_grave_contents(uint32_t id, const std::vector<std::pair<std::string, int> >& contents);
+    std::vector<player::Carried> grave_contents(uint32_t id) const;
+    void set_grave_contents(uint32_t id, const std::vector<player::Carried>& contents);
     size_t graves() const;
     size_t gibs() const;
     // A BLAST (ADR-018): every drop lying within `radius` of `c` -- which
@@ -311,7 +314,7 @@ public:
     // the player is NOW, by its share of a fixed time, so it starts gently,
     // speeds up, and arrives however fast they run.
     uint32_t pull(uint32_t id, int want, const float target[3], PullBy by);
-    struct Arrival { uint32_t id = 0; std::string item; int count = 0; PullBy by = PullBy::Reach; bool held = false; };
+    struct Arrival { uint32_t id = 0; std::string item; int count = 0; PullBy by = PullBy::Reach; bool held = false; float wear = 0.0f; };
     // Moves every one towards `target`; those that got there are in `out`,
     // still in the list: the caller takes them, or lets them fall. One left
     // over kPullLost behind (the player was moved, not running) falls where

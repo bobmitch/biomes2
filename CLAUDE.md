@@ -413,6 +413,35 @@ STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; i
 - `body_locked` and `feet_held` are what to ask whether the body is the player's.
 - `--poise-test` is the guard; `--poise-stills <kind|player> [behind]` the pictures.
 
+**ADR-034 (`docs/adr-034-wear-repair-damage-types.md`, 2026-12-26) is WEAR AND REPAIR**,
+SLASH, PIERCE AND BLUNT, and FIRE, BLEEDING AND BURNING, all built and played; frost, lightning, chill and poison are its outline.
+- **`engine/conditions.h` is what a body has after a blow**, one rule both ways: a blow `builds`
+  a meter (tools, attacks), full at what the body `gives_in` at; numbers in items.json
+  `conditions`. `conditions_frame` runs them. **A creature's death goes through
+  `creature_dies(id, killer)`**, whatever brought it. The torch swings, and wears. `--combat-test` F.
+- **Who minds being alight is the row's `on_fire`** (creatures.json: fight, panic, water; the
+  bosses fight): `creatures/on_fire.lua` runs it in place of its own script meanwhile. The
+  flames are flame cards rooted on the posed body (`body_flames`), never particles.
+- **`engine/damage.h` is the one rule, both ways**: a blow is SHARES of the types adding up to
+  1 (`types`, a tool's or an attack's; blunt if not given), a body has what it `takes` of each
+  (creatures.json; a garment's in items.json, by how much of the body it covers, before
+  armour). Anything that hurts passes its `types` to `Survival::hit`, or multiplies by
+  `damage_through`; `strike_creature` does it for every blow of the player's.
+- An item's own `contacts` stand over its use's: a spear loses 30 of 120 on a tree, 40 on a rock.
+- An item's `durability` is points; how worn it is, `Slot::wear`, a SHARE (0 as made, 1
+  broken) that goes with it: bag, body, a throw (`Drop::wear`), a grave
+  (`player::Carried`), a save. Anything that moves an item hands its wear on.
+- **A swing costs by the DEAREST thing it met** (`met` in `land_swing_now`; items.json
+  `wear.contacts` by tool use): a tree is 1 to an axe, flesh 10 times the creature's
+  `hide`. A creature's blow takes its damage in points off ONE garment (`Survival::hit`).
+- **Broken is never destroyed**: out of the hand or off the body into the bag, and refused
+  until mended. A garment is whole until then; a tool under half does less (`hand_tool`).
+- **Repair is the workbench's second tab** (craft.lua, `Survival::repairs`): two of the
+  ingredient its recipe takes most of, one from half, never more than a new one costs; an
+  item's own `repair` overrides. A new thing with a `durability` needs a recipe or that.
+- `--craft-test` C, `--combat-test` 1b to 3, `--throw-test` G7b. `--worn-out <0..1>` wears
+  what `--give` gave, `--at-station workbench` opens the tab in a still.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.

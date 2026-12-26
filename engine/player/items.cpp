@@ -20,6 +20,8 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     }
     if (t.has("poise")) out.poise = float(t.number("poise"));
     if (out.poise < 0.0f) throw std::runtime_error(who + ": tool poise >= 0");
+    if (t.has("types")) parse_damage_mix(t.at("types"), who + ": tool types", out.types);
+    if (t.has("builds")) parse_condition_row(t.at("builds"), who + ": tool builds", out.builds);
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
     if (t.has("tier")) out.tier = int(t.number("tier"));
     if (t.has("arc_deg")) out.arc_deg = float(t.number("arc_deg"));
@@ -111,6 +113,18 @@ IconShape parse_shape(const jsonlite::Value& v) {
 
 // ADR-025: an item's `held` block. A closed set of keys at every level -- a
 // typo would otherwise draw a tool the wrong size and nobody would be told.
+// What a swing's contacts cost, by Contact; only those named are set.
+void parse_contacts(const jsonlite::Value& row, const std::string& who, float out[kContacts]) {
+    static const char* kMet[kContacts] = {"wood", "wood_hard", "plant", "flesh", "ore", "ore_hard", "piece", "ground"};
+    for (const auto& kv : row.obj) {
+        int c = 0;
+        while (c < kContacts && kv.first != kMet[c]) ++c;
+        if (c == kContacts) throw std::runtime_error(who + ": unknown contact '" + kv.first + "'");
+        out[c] = float(row.number(kv.first));
+        if (out[c] < 0.0f) throw std::runtime_error(who + "." + kv.first + " >= 0");
+    }
+}
+
 void held_keys(const jsonlite::Value& v, const std::string& who, std::initializer_list<const char*> ok) {
     for (const auto& kv : v.obj) {
         if (!kv.first.empty() && kv.first[0] == '_') continue;
@@ -602,6 +616,68 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (b.water_kg_m3 < 100.0f || b.linear_drag < 0.0f || b.angular_drag < 0.0f || b.carcass_kg_m3 < 10.0f)
                 throw std::runtime_error("buoyancy: water_kg_m3 >= 100, drags >= 0, carcass_kg_m3 >= 10");
         }
+        if (root.has("conditions")) {
+            const jsonlite::Value& p = root.at("conditions");
+            ConditionTuning& c = conditions;
+            held_keys(p, "conditions", {"bleed", "burn", "drain_s", "player", "hearth_s", "hearth_m"});
+            auto num = [](const jsonlite::Value& o, const char* k, float& v) { if (o.has(k)) v = float(o.number(k)); };
+            num(p, "drain_s", c.drain_s);
+            num(p, "hearth_s", c.hearth_s);
+            num(p, "hearth_m", c.hearth_m);
+            if (p.has("player")) parse_condition_row(p.at("player"), "conditions.player", c.player);
+            for (int k = 0; k < kConditions; ++k) {
+                if (!p.has(condition_name(k))) continue;
+                const jsonlite::Value& o = p.at(condition_name(k));
+                const std::string who = std::string("conditions.") + condition_name(k);
+                if (k == kBleeding) held_keys(o, who, {"time_s", "damage_s", "health_s", "run", "still"});
+                else held_keys(o, who, {"time_s", "damage_s", "health_s", "rain", "roll_s", "garment_s"});
+                num(o, "time_s", c.row[k].time_s);
+                num(o, "damage_s", c.row[k].damage_s);
+                num(o, "health_s", c.row[k].health_s);
+                num(o, "run", c.bleed_run);
+                num(o, "still", c.bleed_still);
+                num(o, "rain", c.burn_rain);
+                num(o, "roll_s", c.burn_roll_s);
+                num(o, "garment_s", c.burn_garment_s);
+                if (c.row[k].time_s <= 0.0f || c.row[k].damage_s < 0.0f || c.row[k].health_s < 0.0f)
+                    throw std::runtime_error(who + ": time_s > 0, damage_s and health_s >= 0");
+            }
+            if (c.drain_s < 0.0f || c.bleed_run < 0.0f || c.bleed_still < 1.0f || c.burn_rain < 1.0f || c.burn_roll_s < 0.0f ||
+                c.burn_garment_s < 0.0f || c.hearth_s < 0.0f || c.hearth_m < 0.0f)
+                throw std::runtime_error("conditions: none under 0, and still and rain at least 1");
+        }
+        if (root.has("wear")) {
+            const jsonlite::Value& p = root.at("wear");
+            WearTuning& w = wear;
+            held_keys(p, "wear", {"_note", "contacts", "dull_from", "dull_damage", "warn_at", "body", "repair_units", "station"});
+            auto num = [&](const char* k, float& v) { if (p.has(k)) v = float(p.number(k)); };
+            num("dull_from", w.dull_from);
+            num("dull_damage", w.dull_damage);
+            num("warn_at", w.warn_at);
+            if (p.has("repair_units")) w.repair_units = int(p.number("repair_units"));
+            if (p.has("station")) w.station = p.string("station");
+            if (p.has("contacts")) {
+                const jsonlite::Value& c = p.at("contacts");
+                held_keys(c, "wear.contacts", {"axe", "weapon", "pick", "torch"});
+                static const struct { const char* k; ToolUse use; } kUse[] = {
+                    {"axe", ToolUse::Axe}, {"weapon", ToolUse::Weapon}, {"pick", ToolUse::Pick}, {"torch", ToolUse::Torch}};
+                for (const auto& u : kUse) {
+                    if (!c.has(u.k)) continue;
+                    const jsonlite::Value& row = c.at(u.k);
+                    parse_contacts(row, std::string("wear.contacts.") + u.k, w.contact[int(u.use)]);
+                }
+            }
+            if (p.has("body")) {
+                const jsonlite::Value& b = p.at("body");
+                held_keys(b, "wear.body", {"head", "chest", "legs", "feet"});
+                float sum = 0.0f;
+                for (int k = 0; k < kWearSlots; ++k) sum += w.body[k] = b.has(wear_slot_name(k)) ? float(b.number(wear_slot_name(k))) : 0.0f;
+                if (std::fabs(sum - 1.0f) > 1e-3f) throw std::runtime_error("wear.body: the shares add up to 1");
+            }
+            if (w.dull_from <= 0.0f || w.dull_from > 1.0f || w.dull_damage < 0.0f || w.dull_damage > 1.0f ||
+                w.warn_at < 0.0f || w.warn_at >= 1.0f || w.repair_units < 1)
+                throw std::runtime_error("wear: dull_from over 0 to 1, dull_damage 0 to 1, warn_at 0 to under 1, repair_units >= 1");
+        }
         if (root.has("clock")) {
             const jsonlite::Value& c = root.at("clock");
             if (c.has("day_length_min")) day_length_s = float(c.number("day_length_min")) * 60.0f;
@@ -655,6 +731,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 d.wear.weight_kg = w.has("weight_kg") ? float(w.number("weight_kg")) : 0.0f;
                 d.wear.noise_db = w.has("noise_db") ? float(w.number("noise_db")) : 0.0f;
                 d.wear.poise = w.has("poise") ? float(w.number("poise")) : 0.0f;
+                if (w.has("takes")) parse_damage_row(w.at("takes"), d.id + ": wear.takes", d.wear.takes.by);
                 if (d.wear.poise < 0.0f) throw std::runtime_error(d.id + ": wear.poise must not be negative");
                 if (d.wear.armor < 0.0f) throw std::runtime_error(d.id + ": wear.armor must not be negative");
                 if (d.wear.weight_kg < 0.0f) throw std::runtime_error(d.id + ": wear.weight_kg must not be negative");
@@ -689,6 +766,25 @@ bool ItemTable::load(const char* path, std::string& error) {
                     else throw std::runtime_error(d.id + ": hands is light, one or two");
                 }
             } else if (e.has("hands")) throw std::runtime_error(d.id + ": only a tool has hands");
+            if (e.has("durability")) {
+                d.durability = float(e.number("durability"));
+                if ((d.kind != ItemKind::Tool && d.kind != ItemKind::Wear) || d.durability <= 0.0f)
+                    throw std::runtime_error(d.id + ": durability is a tool's or a garment's, and over 0");
+            }
+            if (e.has("contacts")) {
+                if (d.kind != ItemKind::Tool || d.durability <= 0.0f)
+                    throw std::runtime_error(d.id + ": contacts are for a tool with a durability");
+                parse_contacts(e.at("contacts"), d.id + ": contacts", d.contact);
+            }
+            if (e.has("repair")) {
+                const jsonlite::Value& r = e.at("repair");
+                held_keys(r, d.id + ": repair", {"item", "units", "station"});
+                if (r.has("item")) d.repair_item = r.string("item");
+                if (r.has("station")) d.repair_station = r.string("station");
+                if (r.has("units")) d.repair_units = int(r.number("units"));
+                if (d.durability <= 0.0f || d.repair_units < 0)
+                    throw std::runtime_error(d.id + ": repair needs a durability, and units over 0");
+            }
             if (e.has("held")) parse_held(e.at("held"), d.id, d.held);
             if (e.has("throw")) {
                 // It flies and lies as its own held mesh, so it must have one,
@@ -745,6 +841,9 @@ bool ItemTable::load(const char* path, std::string& error) {
         for (const ItemDef& d : items_)
             if (!d.tool.dig_item.empty() && find(d.tool.dig_item) < 0)
                 throw std::runtime_error(d.id + ": dig.yield names unknown item " + d.tool.dig_item);
+        for (const ItemDef& d : items_)
+            if (!d.repair_item.empty() && find(d.repair_item) < 0)
+                throw std::runtime_error(d.id + ": repair names unknown item " + d.repair_item);
         if (root.has("start")) {
             const jsonlite::Array& st = root.array("start");
             for (size_t i = 0; i < st.size(); ++i) {

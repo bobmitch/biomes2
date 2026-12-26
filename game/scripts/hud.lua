@@ -135,6 +135,18 @@ local function update_toasts()
 	end
 end
 
+-- A worn thing's bar along the foot of its slot, green to red, nothing on one
+-- as made; broken, the whole slot is marked. The hotbar's, the bag's and the
+-- worn slots' (docs/adr-034).
+function hud.condition_rml(c, width)
+	if c >= 0.9995 then return "" end
+	if c <= 0 then return '<div class="broke"></div>' end
+	local r = math.floor(math.min(1, 2 * (1 - c)) * 200 + 40)
+	local g = math.floor(math.min(1, 2 * c) * 170 + 40)
+	return string.format('<div class="cond"><div style="width: %ddp; background-color: rgb(%d, %d, 50);"></div></div>',
+		math.max(2, math.floor(width * c + 0.5)), r, g)
+end
+
 local function update_hotbar(p)
 	local inv = engine.inventory()
 	local rows = {}
@@ -145,6 +157,7 @@ local function update_hotbar(p)
 		if s and s.id ~= "" then
 			inner = inner .. string.format('<img src="icon:%s"/>', s.id)
 			if s.count > 1 then inner = inner .. string.format('<div class="count">%d</div>', s.count) end
+			inner = inner .. hud.condition_rml(s.condition, 42)
 		end
 		rows[#rows + 1] = string.format('<div class="%s">%s</div>', cls, inner)
 	end
@@ -162,6 +175,17 @@ local function update_vitals(p)
 			f.can_eat and " hungry" or "", f.id, hud.duration(f.time_left), math.floor(40 * f.share + 0.5))
 	end
 	set("foods", table.concat(rows))
+
+	-- Bleeding and burning (docs/adr-034): faint with a bar filling while one is
+	-- building, then lit with the bar as the time it has left.
+	rows = {}
+	for _, c in ipairs(p.conditions or {}) do
+		local on = c.left > 0
+		rows[#rows + 1] = string.format(
+			'<div class="cnd%s"><img src="icon:ui.%s"/><div class="time" style="width: %ddp;"></div></div>',
+			on and " on " .. c.id or "", c.id, math.floor(30 * (on and c.left or c.meter) + 0.5))
+	end
+	set("conds", table.concat(rows))
 
 	-- A blow just landed: the screen reddens and fades (engine side: g_hurt).
 	set_opacity("hurt", 0.35 * (p.hurt or 0))
@@ -238,8 +262,10 @@ local function update_plates()
 				'<div class="pbar"><div class="pfill" style="width: %.0f%%;"></div></div>', frac * 100)
 			out[#out + 1] = string.format(
 				'<div class="plate" style="left: %.1f%%; top: %.1f%%;">' ..
-				'<div class="pname">%s</div>%s%s</div>',
+				'<div class="pname">%s</div>%s%s%s</div>',
 				c.sx * 100, c.sy * 100, esc(c.name),
+				(c.bleeding or c.burning) and ('<div class="pstars">' .. (c.bleeding and '<img src="icon:ui.bleed"/>' or '') ..
+					(c.burning and '<img src="icon:ui.burn"/>' or '') .. '</div>') or "",
 				stars ~= "" and ('<div class="pstars">' .. stars .. '</div>') or "",
 				bar)
 		end

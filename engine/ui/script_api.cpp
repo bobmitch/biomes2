@@ -233,6 +233,12 @@ int l_player(lua_State* L) {
     lua_setfield(L, -2, "worn");
     lua_newtable(L);
     for (int k = 0; k < 4; ++k) {
+        lua_pushnumber(L, p.worn_condition[k]);
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "worn_condition");
+    lua_newtable(L);
+    for (int k = 0; k < 4; ++k) {
         lua_pushstring(L, p.look[k].c_str());
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
@@ -262,6 +268,15 @@ int l_player(lua_State* L) {
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     lua_setfield(L, -2, "foods");
+    lua_newtable(L);
+    for (size_t i = 0; i < p.conditions.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "id", p.conditions[i].id);
+        set_num(L, "left", p.conditions[i].left);
+        set_num(L, "meter", p.conditions[i].meter);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "conditions");
     return 1;
 }
 
@@ -275,6 +290,8 @@ int l_inventory(lua_State* L) {
         set_str(L, "id", v[i].id);
         set_str(L, "name", v[i].name);
         set_num(L, "count", v[i].count);
+        set_num(L, "condition", v[i].condition);
+        set_num(L, "strength", v[i].strength);
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     return 1;
@@ -297,6 +314,12 @@ int l_item(lua_State* L) {
     set_num(L, "regen", v.regen);
     set_num(L, "duration", v.duration);
     set_str(L, "wear_slot", v.wear_slot);
+    set_str(L, "types", v.types);
+    set_str(L, "builds", v.builds);
+    set_str(L, "takes", v.takes);
+    set_bool(L, "wears", v.wears);
+    set_str(L, "mends", v.mends);
+    set_str(L, "mends_at", v.mends_at);
     set_num(L, "armor", v.armor);
     set_num(L, "weight", v.weight);
     set_num(L, "noise", v.noise);
@@ -446,6 +469,39 @@ int l_craft(lua_State* L) {
         return 2;
     }
     const std::string why = h->craft(id);
+    lua_pushboolean(L, why.empty());
+    lua_pushstring(L, why.c_str());
+    return 2;
+}
+
+int l_repairs(lua_State* L) {
+    Host* h = host_of(L);
+    if (!h || !h->repairs || !h->mends_here || !h->mends_here()) { lua_pushnil(L); return 1; }
+    const std::vector<RepairView> v = h->repairs();
+    lua_newtable(L);
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_newtable(L);
+        set_num(L, "place", v[i].place);
+        set_bool(L, "worn", v[i].worn);
+        set_str(L, "id", v[i].id);
+        set_str(L, "name", v[i].name);
+        set_num(L, "condition", v[i].condition);
+        set_num(L, "after", v[i].after);
+        lua_newtable(L);
+        set_str(L, "id", v[i].cost.id);
+        set_str(L, "name", v[i].cost.name);
+        set_num(L, "need", v[i].cost.need);
+        set_num(L, "have", v[i].cost.have);
+        lua_setfield(L, -2, "cost");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+int l_repair(lua_State* L) {
+    Host* h = host_of(L);
+    const int place = int(luaL_checkinteger(L, 1));
+    const std::string why = h && h->repair ? h->repair(place) : std::string("no repairs");
     lua_pushboolean(L, why.empty());
     lua_pushstring(L, why.c_str());
     return 2;
@@ -638,6 +694,8 @@ int l_creatures(lua_State* L) {
         lua_pushnumber(L, v[i].dist);              lua_setfield(L, -2, "dist");
         lua_pushnumber(L, v[i].hurt_s);            lua_setfield(L, -2, "hurt_s");
         lua_pushboolean(L, v[i].npc);              lua_setfield(L, -2, "npc");
+        set_bool(L, "bleeding", v[i].bleeding);
+        set_bool(L, "burning", v[i].burning);
         lua_pushnumber(L, v[i].sx);                lua_setfield(L, -2, "sx");
         lua_pushnumber(L, v[i].sy);                lua_setfield(L, -2, "sy");
         lua_rawseti(L, -2, lua_Integer(i + 1));
@@ -910,6 +968,8 @@ void open_engine_module(lua_State* L, Host* host) {
         {"captured", l_captured},
         {"recipes", l_recipes},
         {"craft", l_craft},
+        {"repairs", l_repairs},
+        {"repair", l_repair},
         {"station", l_station},
         {"leave_station", l_leave_station},
         {"dialogue", l_dialogue},

@@ -13,6 +13,8 @@
 #define ENGINE_PLAYER_ITEMS_H
 
 #include "engine/character/garment_shape.h"
+#include "engine/conditions.h"
+#include "engine/damage.h"
 #include "engine/player/stealth.h"
 
 #include <string>
@@ -36,6 +38,7 @@ struct WearStats {
     float poise = 0.0f;         // added to the body's own (docs/adr-033)
     float weight_kg = 0.0f;
     float noise_db = 0.0f;      // added to every gait on foot
+    DamageTakes takes;          // what gets through it of each type, before armour (Survival::takes)
     GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
 };
 const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
@@ -48,9 +51,40 @@ const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
 // decision 5) and fights; it fells no tree.
 enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon, Pick };
 
-// Can this tool be swung at a creature? The axe, a pick and a weapon can; a
-// torch, a jackhammer and a hammer cannot.
-inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon || u == ToolUse::Pick; }
+// Can this tool be swung at a creature? The axe, a pick, a weapon and a torch
+// can; a jackhammer and a hammer cannot.
+inline bool swings(ToolUse u) { return u == ToolUse::Axe || u == ToolUse::Weapon || u == ToolUse::Pick || u == ToolUse::Torch; }
+
+// WEAR (docs/adr-034). What a swing met, as far as the tool is concerned: the
+// names items.json's `wear.contacts` uses. `_hard` is what it could not bite.
+enum Contact { kTouchWood, kTouchWoodHard, kTouchPlant, kTouchFlesh, kTouchOre, kTouchOreHard, kTouchPiece, kTouchGround, kContacts };
+constexpr int kToolUses = 7;   // ToolUse's
+struct WearTuning {
+    // Points of durability a swing costs, by the tool's use and what it met.
+    // The dearest thing one swing met, not the sum: a sweep is one blow.
+    float contact[kToolUses][kContacts] = {};
+    // A worn tool hits softer: all of its damage down to dull_from of its
+    // condition, falling from there to dull_damage of it as it breaks.
+    float dull_from = 0.5f, dull_damage = 0.6f;
+    float warn_at = 0.2f;          // the condition at which the player is told
+    // Which part of the body a blow lands on, by WearSlot; the garment there
+    // loses the blow's damage in points.
+    float body[kWearSlots] = {0.2f, 0.4f, 0.25f, 0.15f};
+    // Repair from broken takes this many of the main material (never more than
+    // the thing took to make), at `station` for what is made by hand.
+    int   repair_units = 2;
+    std::string station = "workbench";
+    float strength(float condition) const {
+        return condition >= dull_from ? 1.0f : dull_damage + (1.0f - dull_damage) * condition / dull_from;
+    }
+};
+
+// A thing out of the bag: in a grave. `wear` is Slot's.
+struct Carried {
+    std::string item;
+    int count = 0;
+    float wear = 0.0f;
+};
 
 struct FoodStats {
     float health = 0.0f;       // added to max health while it lasts (at full value)
@@ -136,6 +170,8 @@ struct ToolStats {
     float creature_damage = -1.0f;
     float flesh() const { return creature_damage >= 0.0f ? creature_damage : damage; }
     float poise = 0.0f;        // what a blow wears off a creature's poise (engine/poise.h)
+    DamageMix types;           // `types`: how a blow hurts, swung or thrown (engine/damage.h)
+    float builds[kConditions] = {0, 0};   // what a blow builds of each condition (engine/conditions.h)
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
@@ -266,6 +302,17 @@ struct ItemDef {
     // capability to another boss or a potion is a data edit. Names come
     // from the table's closed `capabilities` list.
     std::vector<std::string> grants;
+    // How much it takes before it breaks (WearTuning's points); 0: it never
+    // wears. Tools and garments only.
+    float durability = 0.0f;
+    // What a contact costs THIS one, over its use's row (`contacts`, points);
+    // under 0, the row's. A spear's point on a trunk or a rock.
+    float contact[kContacts] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    float contact_cost(const WearTuning& w, int c) const { return contact[c] >= 0.0f ? contact[c] : w.contact[int(use)][c]; }
+    // What mends it, when that is not worked out from its recipe
+    // (Survival::repair_rule): `repair` {item, units, station}, each optional.
+    std::string repair_item, repair_station;
+    int repair_units = 0;
 };
 
 // One icon shape from its JSON ({"c": "#rrggbb", "e"|"r"|"p": [...]}), for
@@ -462,6 +509,8 @@ public:
     StealthTuning stealth;          // the `stealth` block: the player as heard and seen
     LogTuning logs;                 // the `logs` block: felled trees, and the wood in them
     DropTuning drops;               // the `drops` block: items lying on the ground
+    ConditionTuning conditions;     // the `conditions` block: bleeding and burning, everybody's
+    WearTuning wear;                // the `wear` block: what wears a thing out, and mending it
     BuoyancyTuning buoyancy;        // the `buoyancy` block: what floats
     float day_length_s = 1800.0f;   // real seconds of play for 24 game hours
     // The hour a FRESH game starts at, and deliberately not --time's default

@@ -27,13 +27,15 @@
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
 //                       dead, walking, day, hour, equipped (slot or 0),
 //                       worn = {head, chest, legs, feet} (item ids or ""), armor, poise_max, poise (0..1), staggered,
-//                       weight (kg worn), load (its name), load_lines = {kg, ...} (where the next load begins),
+//                       worn_condition = {1..0, ...}, weight (kg worn), load (its name), load_lines = {kg, ...} (where the next load begins),
 //                       breath, max_breath, capabilities = {"dive", ...},
+//                       conditions = { {id = "bleed" or "burn", left (0..1 of its time), meter (0..1)}, ... },
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
-//   engine.inventory() -> { {id, name, count}, ... } 32 of them, id "" empty
+//   engine.inventory() -> { {id, name, count, condition (1 as made, 0 broken),
+//                            strength (of its damage, so worn)}, ... } 32, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
 //                       regen, duration, wear_slot, armor, weight, noise, hand_speed, poise, wood_damage,
-//                       damage, reach} or nil
+//                       damage, types and builds (in words), takes (a garment's, in words), reach, wears, mends (a material's name), mends_at (a station's id)} or nil
 //   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs, 4 feet) shows:
 //                                 "" what is worn, "-" nothing, or a garment's
 //                                 id. Its numbers stay the worn one's.
@@ -56,6 +58,9 @@
 //   engine.craft(id) -> ok, message
 //   engine.station() -> name, id   the station being used (E on it), or "", ""
 //   engine.leave_station()         back to the hands
+//   engine.repairs() -> { {place, worn, id, name, condition, after, cost = {id, name, need, have}}, ... }
+//                                  what the station in use would mend, or nil if it mends nothing
+//   engine.repair(place) -> ok, message
 // Building (ADR-009 phase 2) is the other half of the same table, and the
 // hammer is what opens it: a piece is PLACED, never made into the bag, so
 // these never appear in recipes() and the build menu is the only way to
@@ -178,6 +183,7 @@ struct PlayerView {
     // the armour and the weight of it all, the load that makes, and the
     // weights the lighter loads go up to.
     std::string worn[4];
+    float worn_condition[4] = {1, 1, 1, 1};
     std::string look[4];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
     float armor = 0.0f, weight = 0.0f;
     std::string load;
@@ -190,6 +196,10 @@ struct PlayerView {
     // "weapon". The HUD needs it to know whether to offer the dig radius.
     std::string hand;
     std::vector<FoodView> foods;
+    // What they have, or are on the way to (engine/conditions.h): `left` a share
+    // of its time, 0 while it is only building, `meter` how near that is.
+    struct ConditionView { std::string id; float left = 0.0f, meter = 0.0f; };
+    std::vector<ConditionView> conditions;
     // The player as creatures hear and see them (engine/player/stealth.h).
     bool crouching = false;
     float noise_db = -100.0f;   // source level, dB at 1 m; -100 silent
@@ -219,6 +229,8 @@ struct PlayerView {
 struct SlotView {
     std::string id, name;
     int count = 0;
+    float condition = 1.0f;     // 1 as made, 0 broken (docs/adr-034)
+    float strength = 1.0f;      // the share of its damage it does so worn
 };
 
 struct ItemView {
@@ -229,6 +241,10 @@ struct ItemView {
     // A garment: where it is worn ("head", "chest", "legs"), its armour,
     // its weight (kg) and the dB it adds to a step; a tool's share of a run with it in the hand; a tool or weapon: its damage and reach.
     std::string wear_slot;
+    std::string builds;                    // in words: "bleeding 22"
+    std::string types, takes;              // in words: how it hurts, what a garment turns or lets by
+    bool wears = false;                    // it has a durability
+    std::string mends, mends_at;           // the material's name, the station's id
     float armor = 0.0f, weight = 0.0f, noise = 0.0f, hand_speed = 1.0f, damage = 0.0f, reach = 0.0f;
     // Poise worn adds, or a blow takes; an axe's damage to wood (`damage` is
     // to a creature), 0 for anything else.
@@ -252,6 +268,15 @@ struct RecipeView {
     std::string blocked;        // why not, "" when it can
     bool selected = false;      // build recipes: the one in the hammer's hand
     std::vector<RecipeCostView> cost;
+};
+
+// A worn thing the station in use mends, and what that takes.
+struct RepairView {
+    int place = 0;              // a bag slot 1..32, or 33.. for a part of the body
+    bool worn = false;
+    std::string id, name;
+    float condition = 1.0f, after = 1.0f;   // now, and with what is in the bag
+    RecipeCostView cost;
 };
 
 struct JournalView {
@@ -346,6 +371,7 @@ struct CreatureView {
     int stars = 0;
     bool npc = false;        // a person (ADR-022): a name, no health bar
     float health = 0.0f, max_health = 1.0f, dist = 0.0f, hurt_s = -1.0f;
+    bool bleeding = false, burning = false;
     float sx = 0.0f, sy = 0.0f;
 };
 
@@ -423,6 +449,11 @@ struct Host {
     // made, otherwise why it was not.
     std::function<std::vector<RecipeView>()> recipes;
     std::function<std::string(const std::string&)> craft;
+    // Mending (docs/adr-034): whether the station in use mends anything at all,
+    // what is worn that it does, and doing it ("" done, else why not).
+    std::function<bool()> mends_here;
+    std::function<std::vector<RepairView>()> repairs;
+    std::function<std::string(int)> repair;
     // The station the player is using (E on it), as its piece's name
     // ("Workbench"), or "" for the hands; and leaving it (the inventory
     // closed, or opened with Tab).

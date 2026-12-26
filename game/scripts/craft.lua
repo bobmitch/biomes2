@@ -10,6 +10,9 @@
 -- A click on a row makes the thing. A row that cannot be made says why on
 -- itself rather than refusing silently.
 --
+-- At a station that mends things there is a second tab, Repair: everything the
+-- player has that is worn and is mended HERE, and what it takes (docs/adr-034).
+--
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
@@ -23,8 +26,11 @@ local function esc(s)
 	return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
 end
 
+local showing = "make"     -- the tab
+
 function craft.init(d)
 	doc = d
+	showing = "make"
 	shown = nil
 	hover = nil
 end
@@ -55,6 +61,53 @@ end
 
 function craft.hover(id)
 	hover = id
+end
+
+function craft.tab(which)
+	engine.sound("ui_click")
+	showing = which
+	hover = nil
+	if inventory then inventory.refresh() end
+end
+
+function craft.mend(place)
+	local ok = engine.repair(place)
+	if not ok then engine.sound("ui_error") end
+	if inventory then inventory.refresh() end
+end
+
+local function percent(c)
+	return c <= 0 and "broken" or string.format("%d%%", math.max(1, math.min(99, math.floor(100 * c + 0.5))))
+end
+
+local function repair_rows(list)
+	local rows = {}
+	if #list == 0 then
+		rows[1] = '<div class="none">Nothing you have needs mending here.</div>'
+	end
+	for _, r in ipairs(list) do
+		local c = r.cost
+		local note = ""
+		if c.have < 1 then
+			note = '<div class="why">Not enough materials</div>'
+		elseif c.have < c.need then
+			note = string.format('<div class="why">With %d: to %s</div>', c.have, percent(r.after))
+		end
+		rows[#rows + 1] = string.format(
+			'<div class="crow%s" onmousedown="craft.mend(%d)">' ..
+			'<div class="pic"><img src="icon:%s"/>%s</div><div class="body"><div class="nm">%s%s</div>' ..
+			'<div class="cost">%s &nbsp; %s</div>%s</div></div>',
+			c.have < 1 and " off" or "", r.place, r.id, hud.condition_rml(r.condition, 34), esc(r.name),
+			r.worn and ' <span class="n">worn</span>' or "", percent(r.condition), cost_rml({cost = {c}}), note)
+	end
+	return table.concat(rows)
+end
+
+local function show_list(rml)
+	if rml == shown then return end
+	shown = rml
+	local el = doc:GetElementById("craftlist")
+	if el then el.inner_rml = rml end
 end
 
 -- What the info panel shows for the row under the mouse, or nil.
@@ -106,6 +159,12 @@ function craft.refresh()
 		local t = (station_name and station_name ~= "") and ("At the " .. string.lower(station_name)) or "Crafting by hand"
 		if title.inner_rml ~= t then title.inner_rml = t end
 	end
+	local mending = engine.repairs()
+	if not mending then showing = "make" end
+	doc:GetElementById("tabs"):SetClass("on", mending ~= nil)
+	doc:GetElementById("tabmake"):SetClass("on", showing == "make")
+	doc:GetElementById("tabrepair"):SetClass("on", showing == "repair")
+	if showing == "repair" then show_list(repair_rows(mending)) return end
 	local rows = {}
 	if #list == 0 then
 		rows[#rows + 1] = '<div class="none">Nothing yet. Pick things up: a recipe is learned ' ..
@@ -139,12 +198,7 @@ function craft.refresh()
 			'<div class="cost">%s</div>%s</div></div>',
 			cls, r.id, r.id, icon, esc(r.name), count, cost_rml(r), note)
 	end
-	local rml = table.concat(rows)
-	if rml ~= shown then
-		shown = rml
-		local el = doc:GetElementById("craftlist")
-		if el then el.inner_rml = rml end
-	end
+	show_list(table.concat(rows))
 end
 
 return craft
