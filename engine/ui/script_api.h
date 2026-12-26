@@ -33,6 +33,9 @@
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
 //                       regen, duration, wear_slot, armor, stamina_cost, poise, wood_damage,
 //                       damage, reach} or nil
+//   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs) shows:
+//                                 "" what is worn, "-" nothing, or a garment's
+//                                 id. Its numbers stay the worn one's.
 //   engine.use_slot(i)            eat a food, equip or put away a tool, put
 //                                 on or take off a garment
 //   engine.move_slot(from, to) -> bool, engine.split_slot(from, to) -> bool
@@ -173,6 +176,7 @@ struct PlayerView {
     // the armour of it all, and how much more every stamina cost is
     // (Survival::stamina_scale, 1 in nothing at all).
     int worn[3] = {0, 0, 0};
+    std::string look[3];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
     float armor = 0.0f, stamina_scale = 1.0f;
     // POISE (docs/adr-033): what they can take, the share left of it, and
     // whether it is broken this moment.
@@ -404,6 +408,7 @@ struct Host {
     std::function<std::vector<SlotView>()> inventory;
     std::function<ItemView(const std::string&)> item;
     std::function<void(int)> use_slot;                 // 0-based
+    std::function<bool(int, const std::string&)> set_look;   // part (0-based), look
     std::function<bool(int, int)> move_slot;           // 0-based
     std::function<bool(int, int)> split_slot;
     std::function<std::string()> prompt;

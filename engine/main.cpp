@@ -5816,10 +5816,7 @@ void dress_player() {
                 if (g_surv.inventory().at(k).item == give) g_surv.use_slot(k);
         }
         const int parts[3] = {engine::player::kWearLegs, engine::player::kWearChest, engine::player::kWearHead};
-        for (int k = 0; k < 3; ++k) {
-            const int slot = g_surv.worn(parts[k]);
-            if (slot >= 0) worn[size_t(k)] = g_surv.inventory().at(slot).item;
-        }
+        for (int k = 0; k < 3; ++k) worn[size_t(k)] = g_surv.shown(parts[k]);   // what it SHOWS, not what it is
     }
     const Outfit& o = outfit_of(worn);
     g_renderer.character().set_player_worn(o.body, o.meshes);
@@ -10897,6 +10894,7 @@ void setup_ui(HWND hwnd) {
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.worn[k] = g_surv.worn(k) + 1;
+            for (int k = 0; k < engine::player::kWearSlots; ++k) p.look[k] = g_surv.look(k);
             p.armor = g_surv.armor();
             p.stamina_scale = g_surv.stamina_scale();
             p.poise_max = g_surv.poise_max();
@@ -10982,6 +10980,7 @@ void setup_ui(HWND hwnd) {
             return v;
         };
         g_host.use_slot = [](int i) { use_hotbar_slot(i); };
+        g_host.set_look = [](int part, const std::string& look) { return g_surv.set_look(part, look); };
         g_host.move_slot = [](int a, int b) { return g_surv.move_slot(a, b); };
         g_host.split_slot = [](int a, int b) { return g_surv.split_slot(a, b); };
         g_host.prompt = [] { return g_prompt; };
@@ -25779,9 +25778,28 @@ int run_survival_test(HWND hwnd) {
             const bool loaded3 = r3.load("build/survival_test_worn.txt", e3);
             check(saved3 && loaded3 && r3.worn(kWearHead) == to && r3.worn(kWearChest) == sl && close_to(r3.armor(), 3, 1e-4),
                   "what is worn comes back through a save " + e3);
+            // What it SHOWS is apart from what it wears, and moves no number.
+            const float a0 = w.armor(), p0 = w.poise_max();
+            check(w.shown(kWearHead) == HAT && w.set_look(kWearHead, "-") && w.shown(kWearHead) == -1 && w.worn(kWearHead) == to &&
+                      w.armor() == a0 && w.poise_max() == p0,
+                  "the hat hidden: nothing to draw, still worn, armour and poise as they were");
+            check(w.set_look(kWearChest, "heavy") && w.shown(kWearChest) == HEAVY && w.armor() == a0, "the light one showing the heavy's look: only the look");
+            check(!w.set_look(kWearChest, "hat") && !w.set_look(kWearChest, "nothing") && w.look(kWearChest) == "heavy",
+                  "a hat is no look for a chest, nor is an id the table has not got");
+            const bool saved4 = w.save("build/survival_test_worn.txt", e3);
+            r3.new_game(0.0f);
+            const bool fresh = r3.look(kWearHead).empty() && r3.look(kWearChest).empty();
+            const bool loaded4 = r3.load("build/survival_test_worn.txt", e3);
+            check(saved4 && loaded4 && fresh && r3.look(kWearHead) == "-" && r3.shown(kWearHead) == -1 && r3.shown(kWearChest) == HEAVY,
+                  "both come back through a save, and a new character has neither");
+            w.set_look(kWearHead, "");
+            check(w.shown(kWearHead) == HAT, "shown again");
+            w.set_look(kWearHead, "-");
             w.use_slot(sl);
             check(w.worn(kWearChest) < 0 && close_to(w.armor(), 2, 1e-4), "using it again takes it off");
+            check(w.shown(kWearChest) == -1, "... and a look over nothing shows nothing");
             w.strip_inventory();
+            check(w.look(kWearHead) == "-", "a death leaves the choice alone");
             check(w.worn(kWearHead) < 0 && w.armor() == 0.0f, "a death's grave takes what was worn with everything else");
         }
     }
@@ -28313,6 +28331,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         build_garments();
         {
             const std::string wcl = cmdline ? cmdline : "";
+            if (wcl.find("--hide-headgear") != std::string::npos && g_surv_ok) g_surv.set_look(engine::player::kWearHead, "-");
             const size_t at = wcl.find("--wear ");
             char ids[256] = {};
             if (at != std::string::npos && std::sscanf(wcl.c_str() + at + 7, "%255s", ids) == 1)

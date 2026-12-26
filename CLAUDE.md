@@ -204,6 +204,9 @@ are drawn: wool hood, tunic and leggings, leather cap, tunic and trousers.
 - **A HAT TELLS THE HAIR** (`HairHat`, hair_sim.hlsl `under_hat`): a strand under it
   has no width, and by a cap's rim it is drawn in to the head. Never call a function
   that moves a point inside the constructor that reads it.
+- **WHAT A PART SHOWS IS NOT WHAT IT WEARS** (`Survival::look`, `shown`; ADR-033
+  decision 10): drawing asks `shown`, every number asks `worn`. "Show headgear" in the
+  inventory is its first use, transmog the next; `--hide-headgear` for a still.
 - `--wear a,b,c` puts them on through the bag; `--pose-sheet --pose-only
   wear_all,wear_head,wear_nape,wear_legs,wear_sprint,wear_crouch` are stills;
   `BIOMES_GARMENT_OBJ=<path>` writes a mesh. 4K cost: within noise.

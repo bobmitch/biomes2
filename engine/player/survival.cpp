@@ -33,6 +33,7 @@ void Survival::new_character() {
     foods_.clear();
     equipped_ = -1;
     for (int& w : worn_) w = -1;
+    for (std::string& l : look_) l.clear();
     dead_ = false;
     airborne_ = false;
     regen_timer_ = 0.0f;
@@ -171,6 +172,29 @@ int Survival::worn(int part) const {
     if (!Inventory::valid(s) || inv_.at(s).empty()) return -1;
     const ItemDef& d = (*table_)[inv_.at(s).item];
     return d.kind == ItemKind::Wear && d.wear.slot == part ? s : -1;
+}
+
+const std::string& Survival::look(int part) const {
+    static const std::string none;
+    return part < 0 || part >= kWearSlots ? none : look_[part];
+}
+
+bool Survival::set_look(int part, const std::string& look) {
+    if (part < 0 || part >= kWearSlots) return false;
+    if (!look.empty() && look != "-") {
+        const int it = table_->find(look);
+        if (it < 0 || (*table_)[it].kind != ItemKind::Wear || (*table_)[it].wear.slot != part) return false;
+    }
+    look_[part] = look;
+    return true;
+}
+
+int Survival::shown(int part) const {
+    const int slot = worn(part);
+    if (slot < 0 || look_[part] == "-") return -1;
+    // An id the table no longer has: what is worn.
+    const int it = look_[part].empty() ? -1 : table_->find(look_[part]);
+    return it >= 0 ? it : inv_.at(slot).item;
 }
 
 float Survival::armor() const {
@@ -667,6 +691,8 @@ bool Survival::save(const char* path, std::string& error) const {
     std::fprintf(f, "health %.4f\nstamina %.4f\nequipped %d\n", health_, stamina_, equipped_);
     for (int w = 0; w < kWearSlots; ++w)
         if (worn_[w] >= 0) std::fprintf(f, "worn %d %d\n", w, worn_[w]);
+    for (int w = 0; w < kWearSlots; ++w)
+        if (!look_[w].empty()) std::fprintf(f, "look %d %s\n", w, look_[w].c_str());
     for (const ActiveFood& a : foods_) std::fprintf(f, "food %s %.3f\n", (*table_)[a.item].id.c_str(), a.time_left);
     for (int i = 0; i < Inventory::kSlots; ++i) {
         const Slot& s = inv_.at(i);
@@ -857,6 +883,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     foods_.clear();
     equipped_ = -1;
     for (int& w : worn_) w = -1;
+    for (std::string& l : look_) l.clear();
     dead_ = false;
     airborne_ = false;
     held_.clear();
@@ -883,6 +910,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
         else if (k == "worn" && std::sscanf(line, "%*s %d %d", &a, &b) == 2) {
             if (a >= 0 && a < kWearSlots) worn_[a] = b;
         }
+        else if (k == "look" && std::sscanf(line, "%*s %d %95s", &a, id) == 2) set_look(a, id);
         else if (k == "food" && std::sscanf(line, "%*s %95s %lf", id, &v) == 2) {
             const int it = table_->find(id);
             if (it >= 0 && (*table_)[it].kind == ItemKind::Food) {

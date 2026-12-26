@@ -114,6 +114,15 @@ function inventory.down(event, i)
 	inventory.refresh()
 end
 
+-- Headgear hidden is still worn: only its look goes (engine.set_look).
+function inventory.toggle_headgear()
+	local p = engine.player()
+	if not p then return end
+	engine.sound("ui_click")
+	engine.set_look(1, p.look[1] == "-" and "" or "-")
+	inventory.refresh()
+end
+
 function inventory.hover(i)
 	hover = i
 	craft.hover(nil)      -- the mouse left the craft list
@@ -181,6 +190,7 @@ function inventory.refresh()
 			el:SetClass("held", held == i)
 		end
 	end
+	if p and p.look then doc:GetElementById("headgear"):SetClass("on", p.look[1] ~= "-") end
 	craft.refresh()
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()

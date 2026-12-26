@@ -1304,6 +1304,8 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **A structure is never cleaned up**: cells far from the player drop
   their bodies but the pieces are kept for ever, and nothing limits how
   much may be built. [Building]
+- **No transmog screen, and headgear knows one way with hair** (tucked). Both are
+  planned in ADR-033 decision 10; the engine half of transmog is built.
 - **Clothes do not move on their own.** A skirt is skinned to the thighs and a
   hood to the head and shoulders; nothing swings or settles, and there is no cape.
   Feet, hands and neck have no slot (ADR-033 plans them, with weight and poise). Creatures and the hermit wear nothing. The

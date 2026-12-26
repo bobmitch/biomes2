@@ -194,7 +194,35 @@ here a player will feel as a loss.
 - Trousers go INTO leather boots and OVER foot wraps: the order says what is `covers`ed.
 - Costs: 1 wool or leather for the hands, 2 for the feet. A leather set becomes 9.
 
-### 10. Heavy is a way to play, not the next step up
+### 10. What is worn and what is shown are two things
+
+**The foundation is built (2026-12-25); hiding headgear is the first use of it.**
+
+- Each part of the body has a LOOK beside what it wears (`Survival::look`, saved with the
+  character as `look <part> <value>`): nothing for the garment worn, `-` for none, or
+  another garment's id. `Survival::shown` is the one question the drawing asks; armour,
+  poise and every other number only ever ask `worn`.
+- **"Show headgear"** in the inventory is `-` on the head. It outlasts taking a hat off,
+  changing it and dying: it is a choice about the character, not about a hat.
+- A look over a part with nothing on shows nothing, so it is never free clothing.
+- **Transmog, later, is a screen and a rule, not a system**: the engine already draws one
+  garment for another. To decide then: which looks are on offer (every garment ever HELD
+  is already kept, and is the natural answer), and whether it costs anything. Boots and
+  gloves get it by being slots.
+
+**Hair and headgear, later.** One key on a headgear item, `hair`, when an item needs it:
+
+| `hair` | the strands | for |
+| --- | --- | --- |
+| `tuck` | as now: hidden inside, free below the rim | caps, open helmets, hoods; the default |
+| `hide` | none on the head | a closed helmet, a deep cowl |
+| `free` | the item is ignored | a circlet, a headband |
+
+A beard stays under `hide` unless the item says the face is covered too. None of it is
+work in the hair's simulation: `hide` leaves a groom out, `free` hands over no `HairHat`.
+Until then a hat that suits no hairstyle can be hidden.
+
+### 11. Heavy is a way to play, not the next step up
 
 Assumed, since it was asked and not answered: **each age of materials should offer a
 light and a heavy way**, so what a player likes in the first hour is still there in the

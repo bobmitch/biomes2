@@ -102,6 +102,10 @@
 		#info p { font-size: 15dp; color: #d0d6de; margin-bottom: 8dp; }
 		#info .stat { font-size: 15dp; color: #ffffff; }
 		#info .stat span { color: #ffd070; }
+		#headgear { display: flex; flex-direction: row; align-items: center; margin-top: 8dp; font-size: 15dp; color: #d0d6de; }
+		#headgear:hover { color: #ffffff; }
+		#headgear .box { width: 14dp; height: 14dp; margin-right: 8dp; border: 2dp #ffffff60; border-radius: 3dp; }
+		#headgear.on .box { background-color: #f0c860; border-color: #f0c860; }
 		#hint { margin-top: 8dp; font-size: 13dp; color: #ffffff90; }
 	</style>
 </head>
@@ -110,6 +114,7 @@
 		<div id="left">
 			<h1>Inventory</h1>
 			<div id="grid"></div>
+			<div id="headgear" onmousedown="inventory.toggle_headgear()"><div class="box"></div><div>Show headgear</div></div>
 			<div id="hint">Click: take / place &nbsp; Shift + click: split &nbsp; Right click: eat / equip &nbsp; Tab: close &nbsp; J: journal</div>
 		</div>
 		<div id="craft">
