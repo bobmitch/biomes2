@@ -50,6 +50,12 @@
 			font-weight: bold;
 			color: #ffffff;
 		}
+		/* how worn a thing is (hud.condition_rml) */
+		.cond { position: absolute; left: 6dp; bottom: 3dp; width: 42dp; height: 4dp; background-color: #000000b0; border-radius: 2dp; }
+		.cond div { height: 4dp; border-radius: 2dp; }
+		.broke { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #c0201870; border-radius: 3dp; }
+		.islot .cond { left: 8dp; }
+		#wornrow .cond { left: 9dp; bottom: 2dp; }
 		#gap { height: 8dp; width: 100%; }
 		/* ---- crafting (game/scripts/craft.lua, ADR-009) ---- */
 		#craft {
@@ -63,6 +69,14 @@
 			overflow-y: auto;
 			padding-right: 6dp;
 		}
+		#tabs { display: none; flex-direction: row; margin-bottom: 6dp; }
+		#tabs.on { display: flex; }
+		#tabs div { padding: 4dp 14dp; margin-right: 6dp; font-size: 15dp; color: #c0c6ce; background-color: #ffffff0c; border: 1dp #ffffff18; border-radius: 4dp; }
+		#tabs div:hover { border-color: #ffffff70; }
+		#tabs div.on { color: #fff4d8; background-color: #3a3018c0; border-color: #f0c860; }
+		#tabs.on ~ #craftlist { height: 316dp; }
+		.crow .pic { position: relative; width: 34dp; height: 38dp; margin-right: 8dp; }
+		.crow .pic .cond { left: 0; bottom: 0; width: 34dp; }
 		#craftlist .none { font-size: 14dp; color: #ffffff80; padding: 6dp 2dp; }
 		#craftlist .cat {
 			font-size: 12dp;
@@ -132,6 +146,7 @@
 		</div>
 		<div id="craft">
 			<h1 id="crafttitle">Crafting</h1>
+			<div id="tabs"><div id="tabmake" onmousedown="craft.tab('make')">Make</div><div id="tabrepair" onmousedown="craft.tab('repair')">Repair</div></div>
 			<div id="craftlist"></div>
 		</div>
 		<div id="info"></div>

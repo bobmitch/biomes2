@@ -602,6 +602,46 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (b.water_kg_m3 < 100.0f || b.linear_drag < 0.0f || b.angular_drag < 0.0f || b.carcass_kg_m3 < 10.0f)
                 throw std::runtime_error("buoyancy: water_kg_m3 >= 100, drags >= 0, carcass_kg_m3 >= 10");
         }
+        if (root.has("wear")) {
+            const jsonlite::Value& p = root.at("wear");
+            WearTuning& w = wear;
+            held_keys(p, "wear", {"_note", "contacts", "dull_from", "dull_damage", "warn_at", "body", "repair_units", "station"});
+            auto num = [&](const char* k, float& v) { if (p.has(k)) v = float(p.number(k)); };
+            num("dull_from", w.dull_from);
+            num("dull_damage", w.dull_damage);
+            num("warn_at", w.warn_at);
+            if (p.has("repair_units")) w.repair_units = int(p.number("repair_units"));
+            if (p.has("station")) w.station = p.string("station");
+            if (p.has("contacts")) {
+                const jsonlite::Value& c = p.at("contacts");
+                held_keys(c, "wear.contacts", {"axe", "weapon", "pick"});
+                static const struct { const char* k; ToolUse use; } kUse[] = {
+                    {"axe", ToolUse::Axe}, {"weapon", ToolUse::Weapon}, {"pick", ToolUse::Pick}};
+                static const char* kMet[kContacts] = {"wood", "wood_hard", "plant", "flesh", "ore", "ore_hard", "piece", "ground"};
+                for (const auto& u : kUse) {
+                    if (!c.has(u.k)) continue;
+                    const jsonlite::Value& row = c.at(u.k);
+                    const std::string who = std::string("wear.contacts.") + u.k;
+                    held_keys(row, who, {"wood", "wood_hard", "plant", "flesh", "ore", "ore_hard", "piece", "ground"});
+                    for (int k = 0; k < kContacts; ++k) {
+                        if (!row.has(kMet[k])) continue;
+                        const float v = float(row.number(kMet[k]));
+                        if (v < 0.0f) throw std::runtime_error(who + "." + kMet[k] + " >= 0");
+                        w.contact[int(u.use)][k] = v;
+                    }
+                }
+            }
+            if (p.has("body")) {
+                const jsonlite::Value& b = p.at("body");
+                held_keys(b, "wear.body", {"head", "chest", "legs", "feet"});
+                float sum = 0.0f;
+                for (int k = 0; k < kWearSlots; ++k) sum += w.body[k] = b.has(wear_slot_name(k)) ? float(b.number(wear_slot_name(k))) : 0.0f;
+                if (std::fabs(sum - 1.0f) > 1e-3f) throw std::runtime_error("wear.body: the shares add up to 1");
+            }
+            if (w.dull_from <= 0.0f || w.dull_from > 1.0f || w.dull_damage < 0.0f || w.dull_damage > 1.0f ||
+                w.warn_at < 0.0f || w.warn_at >= 1.0f || w.repair_units < 1)
+                throw std::runtime_error("wear: dull_from over 0 to 1, dull_damage 0 to 1, warn_at 0 to under 1, repair_units >= 1");
+        }
         if (root.has("clock")) {
             const jsonlite::Value& c = root.at("clock");
             if (c.has("day_length_min")) day_length_s = float(c.number("day_length_min")) * 60.0f;
@@ -689,6 +729,20 @@ bool ItemTable::load(const char* path, std::string& error) {
                     else throw std::runtime_error(d.id + ": hands is light, one or two");
                 }
             } else if (e.has("hands")) throw std::runtime_error(d.id + ": only a tool has hands");
+            if (e.has("durability")) {
+                d.durability = float(e.number("durability"));
+                if ((d.kind != ItemKind::Tool && d.kind != ItemKind::Wear) || d.durability <= 0.0f)
+                    throw std::runtime_error(d.id + ": durability is a tool's or a garment's, and over 0");
+            }
+            if (e.has("repair")) {
+                const jsonlite::Value& r = e.at("repair");
+                held_keys(r, d.id + ": repair", {"item", "units", "station"});
+                if (r.has("item")) d.repair_item = r.string("item");
+                if (r.has("station")) d.repair_station = r.string("station");
+                if (r.has("units")) d.repair_units = int(r.number("units"));
+                if (d.durability <= 0.0f || d.repair_units < 0)
+                    throw std::runtime_error(d.id + ": repair needs a durability, and units over 0");
+            }
             if (e.has("held")) parse_held(e.at("held"), d.id, d.held);
             if (e.has("throw")) {
                 // It flies and lies as its own held mesh, so it must have one,
@@ -745,6 +799,9 @@ bool ItemTable::load(const char* path, std::string& error) {
         for (const ItemDef& d : items_)
             if (!d.tool.dig_item.empty() && find(d.tool.dig_item) < 0)
                 throw std::runtime_error(d.id + ": dig.yield names unknown item " + d.tool.dig_item);
+        for (const ItemDef& d : items_)
+            if (!d.repair_item.empty() && find(d.repair_item) < 0)
+                throw std::runtime_error(d.id + ": repair names unknown item " + d.repair_item);
         if (root.has("start")) {
             const jsonlite::Array& st = root.array("start");
             for (size_t i = 0; i < st.size(); ++i) {

@@ -1939,6 +1939,7 @@ void hud_say(const std::string& m) {
 
 void drain_survival_messages() {
     for (const std::string& m : g_surv.take_messages()) hud_say(m);
+    if (g_surv.take_broke()) sound("item_break", nullptr);
 }
 
 // Shoving a felled log out of the way. Jolt's character pushes a dynamic
@@ -2229,7 +2230,7 @@ void drops_pulls(float dt) {
             hud_say("Your inventory is full");
         }
         if (n <= 0) continue;
-        g_surv.give(item, n);
+        g_surv.give(item, n, a.wear);
         const std::string what = (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name;
         if (a.by == By::Key) hud_say("+" + std::to_string(n) + " " + g_items[item].name);
         else hud_say((a.by == By::Catch ? "Caught: " : "Picked up: ") + what);
@@ -3989,7 +3990,7 @@ bool equip_from_bag(int item) {
     for (int k = 0; k < slots && at < 0; ++k) {
         const int i = (k + hotkeys) % slots;
         const engine::player::Slot& s = g_surv.inventory().at(i);
-        if (!s.empty() && s.item == item) at = i;
+        if (!s.empty() && s.item == item && !g_surv.broken(s.item, s.wear)) at = i;
     }
     if (at < 0) return false;
     const auto from = g_thrown_from.find(g_items[item].id);
@@ -5613,7 +5614,12 @@ engine::player::ToolStats hand_tool() {
     if (!engine::player::Inventory::valid(slot)) return g_surv.tuning().fist;
     const engine::player::Slot& sl = g_surv.inventory().at(slot);
     if (sl.empty() || !g_items.valid(sl.item)) return g_surv.tuning().fist;
-    return g_items[sl.item].tool;
+    t = g_items[sl.item].tool;
+    // A worn tool bites less, whatever it is swung at (docs/adr-034).
+    const float k = g_items.wear.strength(g_surv.condition(sl.item, sl.wear));
+    t.damage *= k;
+    if (t.creature_damage > 0.0f) t.creature_damage *= k;
+    return t;
 }
 
 // For a test: put `id` in the bag if it is not there and take it in hand,
@@ -7392,6 +7398,11 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
 }
 
 int land_swing_now(float t, engine::TreeFelling::Blow* out);
+// How hard a creature is on what strikes it (creatures.json `hide`).
+float creature_hide(uint32_t id) {
+    const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
+    return m ? g_creature_table.kinds[size_t(m->kind)].hide : 1.0f;
+}
 int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     if (!g_walk || !g_swing.aimed()) return land_swing_now(t, out);
     // IT LANDS WHERE IT WAS AIMED (docs/adr-031): the look put back for the
@@ -7443,6 +7454,12 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     const bool punch = bare_handed();
     const bool weapon = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Weapon;
     const bool pick = g_surv_ok && g_surv.hand() == engine::player::ToolUse::Pick;
+    // WHAT IT COST THE TOOL (docs/adr-034): the dearest thing this swing met.
+    const int use = g_surv_ok ? int(g_surv.hand()) : 0;
+    float wear = 0.0f;
+    auto met = [&](engine::player::Contact c, float times = 1.0f) {
+        wear = (std::max)(wear, g_items.wear.contact[use][c] * times);
+    };
     // What they have built: only the crosshair's piece (a wall in the way
     // still shields the creature and the tree behind it, along each ray).
     // A PUNCH breaks nothing anyone built.
@@ -7451,6 +7468,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         for (const SwingTarget& tg : targets)
             if (tg.kind == SwingTarget::kPiece && tg.centre_first) {
                 piece = strike_piece(tg.id, tg.point, fwd, tool0) || piece;
+                met(engine::player::kTouchPiece);
                 sound("hit_piece", tg.point);
             }
     // The wood. A punch fells nothing and a WEAPON is for what comes at
@@ -7467,8 +7485,10 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     for (const SwingTarget& tg : targets) {
         if (tg.kind != SwingTarget::kOre) continue;
         if (!pick && !tg.centre_first) continue;
-        ore = strike_ore(tg.rock, tg.point, fwd, tool0,
-                         g_surv_ok ? g_surv.hand() : engine::player::ToolUse::None, tg.centre_first || !ore) > 0 || ore;
+        const int bit = strike_ore(tg.rock, tg.point, fwd, tool0,
+                                   g_surv_ok ? g_surv.hand() : engine::player::ToolUse::None, tg.centre_first || !ore);
+        if (bit > 0) met(bit == 1 ? engine::player::kTouchOre : engine::player::kTouchOreHard);
+        ore = bit > 0 || ore;
     }
     if (!punch && !weapon && !pick) {
         // What the tool takes off wood. With no item table in hand the
@@ -7481,6 +7501,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             engine::TreeFelling::Blow bi;
             const int ri = g_felling.chop_wood(tg.wood, t, dmg, &bi, tool.tier);
             if (ri == engine::TreeFelling::kChopNothing) continue;
+            met(ri == engine::TreeFelling::kChopTooHard ? engine::player::kTouchWoodHard : engine::player::kTouchWood);
             if (!wood_seen) {
                 r = ri; b = bi; wood_seen = true;
                 // One knock a swing, at the bite nearest the crosshair.
@@ -7529,12 +7550,17 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     // line is the one the status shows.
     bool other = false;
     for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kSapling) other = strike_sapling(tg.id, tg.species, fwd) || other;
-    for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kBush) other = strike_bush(tg.bush, tg.point, fwd, tool0.damage) || other;
+        if ((tg.kind == SwingTarget::kSapling && strike_sapling(tg.id, tg.species, fwd)) ||
+            (tg.kind == SwingTarget::kBush && strike_bush(tg.bush, tg.point, fwd, tool0.damage))) {
+            other = true;
+            met(engine::player::kTouchPlant);
+        }
     int hits = 0;
-    for (const SwingTarget& tg : targets)
-        if (tg.kind == SwingTarget::kCreature && strike_creature(tg.id, tg.point, fwd, tool)) {
+    for (const SwingTarget& tg : targets) {
+        if (tg.kind != SwingTarget::kCreature) continue;
+        const float hide = creature_hide(tg.id);      // before the blow, which may be its last
+        if (strike_creature(tg.id, tg.point, fwd, tool)) {
+            met(engine::player::kTouchFlesh, hide);
             other = true;
             ++hits;
             sound("hit_creature", tg.point, g_last_crit ? 1.4f : 1.0f);
@@ -7544,6 +7570,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
                 g_renderer.emit_particles("blood", tg.point, back);
             }
         }
+    }
     // THE GROUND, LAST AND ONLY IF NOTHING ELSE TOOK THE SWING: a pick
     // whose swing struck no creature, sapling, ore or piece, and whose
     // crosshair is not on any shape first (a trunk in the way, say), digs
@@ -7554,7 +7581,9 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         bool blocked = false;
         for (const SwingTarget& tg : targets) blocked = blocked || tg.centre_first;
         if (!blocked) dug = pick_dig(fwd, tool0);
+        if (dug) met(engine::player::kTouchGround);
     }
+    if (g_surv_ok) g_surv.wear_hand(wear);
     // What it trained: a hit trains the weapon's type AND its use, for
     // every creature struck; each piece of wood bitten trains woodcutting.
     // A swing at the air trains nothing.
@@ -8375,6 +8404,7 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
     if (!id) return 0;
     g_throw_wait = t.recover_s;
     const int slot = g_surv.equipped();
+    D.set_wear(id, g_surv.inventory().at(slot).wear);
     g_surv.inventory().take(slot, 1);
     g_thrown_from[g_items[item].id] = slot;
     if (g_surv.inventory().at(slot).empty()) {
@@ -8524,6 +8554,17 @@ void thrown_reach() {
 void thrown_frame(float dt) {
     engine::Drops& D = g_renderer.drops();
     if (!D.ready() || !g_surv_ok) return;
+    // What landing costs it, as a swing's would: it comes back so worn.
+    auto wear = [&](const engine::Drops::Drop& d, int it, engine::player::Contact met, float times) {
+        const engine::player::ItemDef& def = g_items[it];
+        const float cost = g_items.wear.contact[int(def.use)][met] * times;
+        if (def.durability <= 0.0f || cost <= 0.0f || g_surv.broken(it, d.wear)) return;
+        const float now = (std::min)(1.0f, d.wear + cost / def.durability);
+        D.set_wear(d.id, now);
+        if (!g_surv.broken(it, now)) return;
+        sound("item_break", d.pos);
+        hud_say("Your " + lower_case(def.name) + " is broken");
+    };
     static float look_t = 0.0f;
     look_t += dt;
     const bool look = look_t >= 0.5f;
@@ -8581,11 +8622,13 @@ void thrown_frame(float dt) {
             engine::player::ToolStats blow;
             blow.sneak_mult = g_items[it].tool.sneak_mult;
             blow.poise = engine::player::throw_poise(t, speed);
-            blow.damage = engine::player::throw_damage(t, speed) *
+            const float hide = creature_hide(who);
+            blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
                           named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
             const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
             D.spend_blow(d.id);
             if (strike_creature(who, at, dir, blow)) {
+                wear(d, it, engine::player::kTouchFlesh, hide);
                 ++g_thrown_hits;
                 sound("hit_creature", at, 0.7f);
                 if (g_skills_ok) {
@@ -8598,6 +8641,7 @@ void thrown_frame(float dt) {
         }
         if (d.swept) {
             if (d.stuck) {
+                wear(d, it, engine::player::kTouchGround, 1.0f);
                 sound("throw_land", d.tip, 1.0f);
                 const float back[3] = {-lin[0] / speed, -lin[1] / speed + 0.6f, -lin[2] / speed};
                 g_renderer.emit_particles("grit", d.tip, back);
@@ -9344,7 +9388,7 @@ void die_and_wake() {
     g_last_death_grave = false;
     if (g_renderer.drops().ready()) {
         g_renderer.drops().let_all_fall();      // what was on its way to them lies where they died
-        std::vector<std::pair<std::string, int> > stuff = g_surv.strip_inventory();
+        const std::vector<engine::player::Carried> stuff = g_surv.strip_inventory();
         if (!stuff.empty()) {
             g_renderer.drops().add_grave(g_char_name, stuff, g_feet, now);
             g_last_death_grave = true;
@@ -9369,15 +9413,15 @@ void die_and_wake() {
 
 // E on a grave: everything back that fits; what does not stays in it.
 void take_grave(uint32_t id) {
-    std::vector<std::pair<std::string, int> > left;
+    std::vector<engine::player::Carried> left;
     int taken = 0, kinds = 0;
     for (const auto& c : g_renderer.drops().grave_contents(id)) {
-        const int item = g_items.find(c.first);
+        const int item = g_items.find(c.item);
         if (item < 0) continue;          // an item the table has lost goes with it
-        const int over = g_surv.give(item, c.second);
-        taken += c.second - over;
-        if (c.second - over > 0) ++kinds;
-        if (over > 0) left.push_back(std::make_pair(c.first, over));
+        const int over = g_surv.give(item, c.count, c.wear);
+        taken += c.count - over;
+        if (c.count - over > 0) ++kinds;
+        if (over > 0) left.push_back({c.item, over, c.wear});
     }
     g_renderer.drops().set_grave_contents(id, left);
     if (left.empty()) hud_say("You take back your things");
@@ -10938,7 +10982,11 @@ void setup_ui(HWND hwnd) {
             p.day = g_surv.day();
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
-            for (int k = 0; k < engine::player::kWearSlots; ++k) if (g_surv.worn(k) >= 0) p.worn[k] = g_items[g_surv.worn(k)].id;
+            for (int k = 0; k < engine::player::kWearSlots; ++k)
+                if (g_surv.worn(k) >= 0) {
+                    p.worn[k] = g_items[g_surv.worn(k)].id;
+                    p.worn_condition[k] = g_surv.condition(g_surv.worn(k), g_surv.worn_wear(k));
+                }
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.look[k] = g_surv.look(k);
             p.armor = g_surv.armor();
             p.weight = g_surv.worn_kg();
@@ -10992,6 +11040,8 @@ void setup_ui(HWND hwnd) {
                 v[size_t(i)].id = g_items[sl.item].id;
                 v[size_t(i)].name = g_items[sl.item].name;
                 v[size_t(i)].count = sl.count;
+                v[size_t(i)].condition = g_surv.condition(sl.item, sl.wear);
+                v[size_t(i)].strength = g_items.wear.strength(v[size_t(i)].condition);
             }
             return v;
         };
@@ -11022,6 +11072,12 @@ void setup_ui(HWND hwnd) {
                 v.reach = d.tool.reach_m;
             }
             v.stack = d.stack;
+            v.wears = d.durability > 0.0f;
+            if (v.wears) {
+                const engine::player::Survival::RepairRule r = g_surv.repair_rule(i);
+                if (r.item >= 0) v.mends = g_items[r.item].name;
+                v.mends_at = r.station;
+            }
             v.health = d.food.health;
             v.stamina = d.food.stamina;
             v.regen = d.food.regen;
@@ -11049,6 +11105,32 @@ void setup_ui(HWND hwnd) {
             const engine::player::CraftResult c = g_surv.craft(r);
             if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
             return g_surv.craft_why(r, c);
+        };
+        g_host.mends_here = [] { return g_surv_ok && g_surv.mends_here(); };
+        g_host.repairs = [] {
+            std::vector<engine::ui::RepairView> out;
+            if (!g_surv_ok) return out;
+            for (const engine::player::Survival::Repair& r : g_surv.repairs()) {
+                engine::ui::RepairView v;
+                v.place = r.place + 1;
+                v.worn = r.place >= engine::player::Inventory::kSlots;
+                v.id = g_items[r.item].id;
+                v.name = g_items[r.item].name;
+                v.condition = r.condition;
+                v.after = r.after;
+                v.cost.id = g_items[r.material].id;
+                v.cost.name = g_items[r.material].name;
+                v.cost.need = r.need;
+                v.cost.have = r.have;
+                out.push_back(v);
+            }
+            return out;
+        };
+        g_host.repair = [](int place) {
+            const engine::player::CraftResult c = g_surv.repair(place - 1);
+            drain_survival_messages();
+            if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
+            return std::string(engine::player::Survival::craft_message(c));
         };
         g_host.station = [] { return g_surv_ok && !g_surv.at_station().empty() ? g_station_name : std::string(); };
         g_host.station_id = [] { return g_surv_ok ? g_surv.at_station() : std::string(); };
@@ -14815,6 +14897,10 @@ int run_throw_test() {
             }
             std::snprintf(buf, sizeof buf, "G7 both thrown the hand is empty (%d); fetched, it is back in hotkey %d", int(none), g_surv.equipped() + 1);
             check(none && g_surv.equipped() == 3 && inv.at(3).item == spear, buf);
+            const float cost = g_items.wear.contact[int(engine::player::ToolUse::Weapon)][engine::player::kTouchGround];
+            const float lost = inv.at(3).wear * g_items[spear].durability;
+            std::snprintf(buf, sizeof buf, "G7b ... %.2f points the worse for landing (%.2f)", lost, cost);
+            check(std::fabs(lost - cost) < 0.01f, buf);
         }
 
         // G6. A second click straight after the first throws nothing.
@@ -16241,6 +16327,13 @@ int run_combat_test() {
         std::snprintf(buf, sizeof buf, "its %.0f-point blow took %.2f health through armour %.2f (want %.2f)",
                       MK.attack.damage, h0 - g_surv.health(), armor, want);
         check(g_combat.blows_landed() > n0 && std::fabs((h0 - g_surv.health()) - want) < 0.01f, buf);
+        // Its damage in points, off the one garment it landed on (docs/adr-034).
+        float points = 0.0f;
+        for (int p = 0; p < engine::player::kWearSlots; ++p)
+            if (g_surv.worn(p) >= 0) points += g_surv.worn_wear(p) * g_items[g_surv.worn(p)].durability;
+        const float blows = float(g_combat.blows_landed() - n0);
+        std::snprintf(buf, sizeof buf, "... and wore the leather by %.1f points (%.0f a blow)", points, MK.attack.damage);
+        check(std::fabs(points - blows * MK.attack.damage) < 0.05f, buf);
         // Off again, so what follows measures the bare player.
         for (int p = 0; p < engine::player::kWearSlots; ++p) g_surv.take_off(p);
         check(g_surv.armor() == 0.0f, "... and off again");
@@ -16288,6 +16381,13 @@ int run_combat_test() {
                     land_swing(tsim);
                     const Mob* w2 = mob();
                     hit = !w2 || w2->health < was;
+                    // Flesh is dear to an axe, and wood is not.
+                    const auto& cost = g_items.wear.contact[int(engine::player::ToolUse::Axe)];
+                    const float lost = g_surv.inventory().at(g_surv.equipped()).wear * g_items[axe].durability;
+                    std::snprintf(buf, sizeof buf, "it cost the axe %.2f points (flesh %.0f, a tree %.0f)", lost,
+                                  cost[engine::player::kTouchFlesh] * MK.hide, cost[engine::player::kTouchWood]);
+                    check(std::fabs(lost - cost[engine::player::kTouchFlesh] * MK.hide) < 0.01f &&
+                              cost[engine::player::kTouchFlesh] >= 5.0f * cost[engine::player::kTouchWood], buf);
                 } else if (now) {
                     aim(*now, eye, dir);
                     hit = swing_at_creature(eye, dir, g_swing.tool());
@@ -16379,6 +16479,32 @@ int run_combat_test() {
             fill_view(g_camera, g_res_w, g_res_h, tsim, v);
             g_renderer.capture(v, "build/combat_hit.bmp", err);
             std::fprintf(f, "      build/combat_hit.bmp: the player facing a wounded satyr\n");
+        }
+        // AN AXE THAT BREAKS on it (docs/adr-034): the blow is dulled and still
+        // lands, the axe leaves the hand and stays in the bag, and cannot be
+        // taken up again.
+        if (const Mob* w = C.find_live(id2)) {
+            const bool in_hand = equip_item("axe");
+            const int at = g_surv.equipped();
+            g_surv.inventory().at(at).wear = 0.95f;
+            const engine::player::ToolStats dull = hand_tool();
+            const engine::player::ToolStats& sharp = g_items[g_surv.inventory().at(at).item].tool;
+            float eye[3], dir[3];
+            aim(*w, eye, dir);
+            g_camera.yaw = std::atan2(dir[0], dir[2]);
+            g_camera.pitch = std::asin(dir[1]);
+            const float was = w->health;
+            g_swing.clear();
+            g_swing.begin(dull);
+            land_swing(tsim);
+            g_swing.clear();
+            const Mob* after = C.find_live(id2);
+            const float took = was - (after ? after->health : 0.0f);
+            const bool out = bare_handed() && !g_surv.inventory().at(at).empty() && g_surv.inventory().at(at).wear >= 1.0f;
+            use_hotbar_slot(at);
+            std::snprintf(buf, sizeof buf, "an axe at 5%% does %.1f of its %.0f, and breaks: out of the hand and in the bag %d, taken up again %d",
+                          dull.flesh(), sharp.flesh(), int(out), int(!bare_handed()));
+            check(in_hand && took > 0.0f && dull.flesh() < 0.7f * sharp.flesh() && out && bare_handed(), buf);
         }
     }
 
@@ -18651,7 +18777,7 @@ int run_wildlife_test() {
             const float at_grave[3] = {player[0] - rx * 0.3f, player[1] + 0.5f, player[2] - rz * 0.3f};
             g_renderer.drops().add("wool", 2, at_near, gs);
             g_renderer.drops().add("wool", 3, at_far, gs);
-            std::vector<std::pair<std::string, int> > grave_holds = {{"stone", 4}};
+            std::vector<engine::player::Carried> grave_holds = {{"stone", 4}};
             g_renderer.drops().add_grave("someone", grave_holds, at_grave, gs);
             // THE PICK-UP CUE: both wool drops are cued, the grave is not,
             // and three seconds of drops_cue_frame throw motes off them. A
@@ -20514,7 +20640,7 @@ size_t grave_items(uint32_t* id_out = nullptr) {
     size_t n = 0;
     for (const engine::Drops::Drop& d : g_renderer.drops().drops())
         if (d.shape == engine::Drops::Shape::Grave) {
-            for (const auto& c : d.contents) n += size_t(c.second);
+            for (const auto& c : d.contents) n += size_t(c.count);
             if (id_out) *id_out = d.id;
         }
     return n;
@@ -23219,6 +23345,123 @@ int run_craft_test() {
                 }
             }
         }
+    }
+
+    std::fprintf(f, "\nC. wear and repair (docs/adr-034), on a table this test writes\n");
+    {
+        FILE* jf = std::fopen("build/craft_test_wear.json", "w");
+        std::fprintf(jf, "{\"wear\": {\"dull_from\": 0.5, \"dull_damage\": 0.6, \"warn_at\": 0.2, \"repair_units\": 2, \"station\": \"bench\"},"
+                         " \"items\": ["
+                         "{\"id\": \"wood\", \"name\": \"Wood\", \"world\": true, \"stack\": 50},"
+                         "{\"id\": \"hide\", \"name\": \"Hide\", \"world\": true, \"stack\": 50},"
+                         "{\"id\": \"hatchet\", \"name\": \"Hatchet\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10},"
+                         "{\"id\": \"rod\", \"name\": \"Rod\", \"kind\": \"tool\", \"use\": \"weapon\"},"
+                         "{\"id\": \"jerkin\", \"name\": \"Jerkin\", \"kind\": \"wear\", \"durability\": 10, "
+                         "\"wear\": {\"slot\": \"chest\", \"armor\": 4, \"poise\": 5}},"
+                         "{\"id\": \"relic\", \"name\": \"Relic\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10, "
+                         "\"repair\": {\"item\": \"hide\", \"units\": 4, \"station\": \"altar\"}}]}\n");
+        std::fclose(jf);
+        jf = std::fopen("build/craft_test_wear_recipes.json", "w");
+        std::fprintf(jf, "{\"recipes\": ["
+                         "{\"id\": \"bench\", \"name\": \"Bench\", \"piece\": \"bench\", \"cost\": [{\"item\": \"wood\", \"count\": 4}]},"
+                         "{\"id\": \"hatchet\", \"name\": \"Hatchet\", \"item\": \"hatchet\", \"cost\": [{\"item\": \"hide\", \"count\": 1}, {\"item\": \"wood\", \"count\": 3}]},"
+                         "{\"id\": \"jerkin\", \"name\": \"Jerkin\", \"item\": \"jerkin\", \"station\": \"bench\", \"cost\": [{\"item\": \"hide\", \"count\": 1}]}]}\n");
+        std::fclose(jf);
+        ItemTable W;
+        RecipeTable WR;
+        std::string e;
+        const bool ok = W.load("build/craft_test_wear.json", e) && WR.load("build/craft_test_wear_recipes.json", W, e);
+        check(ok, "the tables load " + e);
+        if (ok) {
+            const int wood = W.find("wood"), hide = W.find("hide"), hatchet = W.find("hatchet"), jerkin = W.find("jerkin");
+            Survival p;
+            p.init(&W);
+            p.set_recipes(&WR);
+            p.new_game(8.0f);
+            auto near_to = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+            p.give(hatchet, 1);
+            p.use_slot(0);
+            p.wear_hand(4.0f);
+            check(near_to(p.condition(hatchet, p.inventory().at(0).wear), 0.6f) && p.equipped() == 0, "4 of 10 points: at 60%, still in hand");
+            check(near_to(W.wear.strength(0.6f), 1.0f) && near_to(W.wear.strength(0.5f), 1.0f) && near_to(W.wear.strength(0.25f), 0.8f) &&
+                      near_to(W.wear.strength(0.0f), 0.6f), "its damage: all of it to half worn, 80% at a quarter left, 60% at nothing");
+            p.take_messages();
+            p.wear_hand(4.0f);
+            check(p.take_messages().size() == 1 && !p.take_broke(), "told once as it passes 20%");
+            p.wear_hand(5.0f);
+            check(p.take_broke() && !p.take_broke() && p.equipped() == -1 && p.inventory().at(0).item == hatchet, "broken: out of the hand, still in the bag");
+            p.use_slot(0);
+            check(p.equipped() == -1, "and it cannot be taken up");
+            // Mending.
+            check(p.repairs().empty() && !p.mends_here(), "nothing is mended by hand");
+            p.set_at_station("altar");
+            check(p.repairs().empty() && p.mends_here(), "nor at a station it was not made for");
+            p.set_at_station("bench");
+            p.give(wood, 1);
+            std::vector<Survival::Repair> r = p.repairs();
+            check(r.size() == 1 && r[0].material == wood && r[0].need == 2 && r[0].have == 1 && near_to(r[0].after, 0.5f),
+                  "from broken it wants 2 of the wood it is mostly made of; with 1, half");
+            check(p.repair(0) == CraftResult::Ok && near_to(p.inventory().at(0).wear, 0.5f) && p.inventory().count_of(wood) == 0, "1 wood: at 50%");
+            check(p.repair(0) == CraftResult::Missing && near_to(p.inventory().at(0).wear, 0.5f), "no wood: refused, and nothing changed");
+            p.give(wood, 5);
+            r = p.repairs();
+            check(r.size() == 1 && r[0].need == 1 && p.repair(0) == CraftResult::Ok && p.inventory().at(0).wear == 0.0f &&
+                      p.inventory().count_of(wood) == 4, "half worn it wants 1, and is whole");
+            check(p.repairs().empty() && p.repair(0) == CraftResult::NothingToMend && p.inventory().count_of(wood) == 4, "whole, there is nothing to mend or pay");
+            check(p.repair_rule(jerkin).units == 1 && p.repair_rule(jerkin).item == hide, "never more than a new one takes: the jerkin's one hide");
+            const Survival::RepairRule rr = p.repair_rule(W.find("relic"));
+            check(rr.item == hide && rr.units == 4 && rr.station == "altar" && p.repair_rule(W.find("rod")).item < 0,
+                  "an item's own `repair` row is what mends it; what never wears has none");
+            // Clothes.
+            int at = p.inventory().at(1).empty() ? 1 : 2;
+            p.give(jerkin, 1);
+            for (int i = 0; i < Inventory::kSlots; ++i) if (p.inventory().at(i).item == jerkin) at = i;
+            p.use_slot(at);
+            p.wear_garment(kWearHead, 100.0f);
+            check(p.worn(kWearChest) == jerkin && p.worn_wear(kWearChest) == 0.0f, "a blow on the head leaves the chest's alone");
+            p.wear_garment(kWearChest, 9.0f);
+            check(near_to(p.armor(), 4.0f) && near_to(p.poise_max(), W.tuning.poise.base + 5.0f), "nearly through, it turns a blow as when it was new");
+            p.save("build/craft_test_wear.txt", e);
+            Survival q;
+            q.init(&W);
+            q.set_recipes(&WR);
+            q.new_game(0.0f);
+            check(q.load("build/craft_test_wear.txt", e) && near_to(q.worn_wear(kWearChest), 0.9f), "worn through a save " + e);
+            q.take_off(kWearChest);
+            bool kept = false;
+            for (int i = 0; i < Inventory::kSlots; ++i) kept = kept || (q.inventory().at(i).item == jerkin && near_to(q.inventory().at(i).wear, 0.9f));
+            check(kept, "and off into the bag as worn as it was");
+            Survival full = p;
+            for (int i = 0; i < Inventory::kSlots; ++i) if (full.inventory().at(i).empty()) full.inventory().add_at(i, wood, 50);
+            full.wear_garment(kWearChest, 5.0f);
+            check(full.worn(kWearChest) == jerkin && full.armor() == 0.0f && near_to(full.poise_max(), W.tuning.poise.base),
+                  "broken with the bag full: it stays on and turns nothing");
+            p.wear_garment(kWearChest, 5.0f);
+            kept = false;
+            for (int i = 0; i < Inventory::kSlots; ++i)
+                if (p.inventory().at(i).item == jerkin) { kept = true; p.use_slot(i); }
+            check(kept && p.worn(kWearChest) < 0 && p.armor() == 0.0f, "broken: off, in the bag, and not to be put on");
+            float carried = 0.0f;
+            for (const Carried& c : p.strip_inventory()) if (c.item == "jerkin") carried = c.wear;
+            check(carried == 1.0f, "a grave keeps it broken");
+        }
+        ItemTable S;
+        RecipeTable SR2;
+        std::string es;
+        if (S.load("game/data/items.json", es) && SR2.load("game/data/recipes.json", S, es)) {
+            Survival p;
+            p.init(&S);
+            p.set_recipes(&SR2);
+            bool all = true;
+            for (int i = 0; i < S.size(); ++i) {
+                if (S[i].durability <= 0.0f) continue;
+                const Survival::RepairRule rr = p.repair_rule(i);
+                std::fprintf(f, "      %-26s %4.0f points, mended with %d %s at %s\n", S[i].name.c_str(), S[i].durability, rr.units,
+                             rr.item >= 0 ? S[rr.item].id.c_str() : "NOTHING", rr.station.c_str());
+                all = all && rr.item >= 0 && S[rr.item].kind == ItemKind::Resource && SR2.find(rr.station) >= 0;
+            }
+            check(all, "everything in the shipping table that wears can be mended, at a station that can be built");
+        } else check(false, "the shipping tables load " + es);
     }
 
     std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");
@@ -26119,9 +26362,9 @@ int run_survival_test(HWND hwnd) {
                 int bag = 0, all = 0, hats = 0, heavies = 0;
                 for (int i = 0; i < Inventory::kSlots; ++i) bag += v.inventory().at(i).count;
                 for (const auto& g : v.strip_inventory()) {
-                    all += g.second;
-                    if (g.first == "hat") hats += g.second;
-                    if (g.first == "heavy") heavies += g.second;
+                    all += g.count;
+                    if (g.item == "hat") hats += g.count;
+                    if (g.item == "heavy") heavies += g.count;
                 }
                 check(all == bag + 2 && hats == bag_hats + 1 && heavies == 1 && v.worn(kWearHead) < 0 && v.worn(kWearChest) < 0,
                       "a grave holds the bag and what was worn, nothing twice");
@@ -29031,6 +29274,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (got >= 1 && g_surv_ok) {
                 const int it = g_items.find(id);
                 if (it >= 0) g_surv.give(it, got >= 2 && n > 0 ? n : 1);
+            }
+        }
+        // --worn-out <0..1>: everything in the bag that wears is that far gone,
+        // and --at-station <id> uses a station that is not there: a still of the
+        // repair tab, and trying what breaking is like. Testing flags.
+        {
+            const size_t wo = c2.find("--worn-out "), as = c2.find("--at-station ");
+            if (wo != std::string::npos && g_surv_ok)
+                for (int i = 0; i < engine::player::Inventory::kSlots; ++i) {
+                    engine::player::Slot& sl = g_surv.inventory().at(i);
+                    if (!sl.empty() && g_items[sl.item].durability > 0.0f)
+                        sl.wear = (std::min)(1.0f, (std::max)(0.0f, float(std::atof(c2.c_str() + wo + 11))));
+                }
+            char st[96] = "";
+            if (as != std::string::npos && g_surv_ok && std::sscanf(c2.c_str() + as + 13, "%95s", st) == 1) {
+                g_surv.set_at_station(st);
+                g_station_name = st;
             }
         }
         // Local lights (ADR-004 L3): carry a torch; local shadows off for A/B.

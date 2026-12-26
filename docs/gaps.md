@@ -42,7 +42,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   saves on quit outside a session (`--no-menu`, `--cam`, `--snapshot`): F6
   only. [Survival]
 - **Tools have no models in hand** -- the axe swings an empty fist, and the
-  torch is a light over the fist -- and no durability. [Survival]
+  torch is a light over the fist. [Survival]
 - **Only two foods exist** (strawberries, glowing mushrooms), so the third
   food slot and "too full" are reachable only in the test table. [Survival]
 - **Forage plants cast no shadow and do not sway**; they pop between ripe
@@ -1316,8 +1316,13 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   tanning rack is drawn plainly, and a station's panel is the inventory's
   crafting column, not a UI of its own. [Survival; Building; Recipes,
   crafting and the journal]
-- **Crafting is instant and there is no repair**: no progress bar, no
-  partial work, nothing to mend. [Recipes, crafting and the journal]
+- **Crafting is instant**: no progress bar, no partial work. [Recipes,
+  crafting and the journal]
+- **Wear (docs/adr-034) is not yet played**, and every number is a guess.
+  Damage types and conditions are an outline there and not built. Mending a
+  thing that costs two of its material costs as much as a new one. A worn
+  tool looks as it did when new, in the hand and in its icon. Nothing says
+  on the HUD that a garment is going but the message at 20%.
 - **Debris stamps nothing and shades no grass**: it is left out of the
   trample map and the navmesh on purpose (a rebuild for something that
   lives five seconds), so a crown lies ON the sward rather than in it.
@@ -1773,7 +1778,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   - **No blocking, dodging or parrying**, and no armour: the only defence
     is to be out of reach or behind it when the blow lands.
   - **One weapon** (the axe, 15 damage, 2.6 m, impact 0.47 s, recover
-    0.33), no durability, no other damage types, no hit location. A tool's
+    0.33), no other damage types. A tool's
     `tool` block is the hook, and it already carries the swing's timing and
     clip, so a second weapon is data: nothing has been tuned against the
     axe's numbers, and no clip but `Sword_Attack` has been tried.

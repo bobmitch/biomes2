@@ -71,7 +71,8 @@ enum class EatResult { Eaten, Refreshed, Replaced, SameFood, TooFull, NotFood };
 // Why a craft did not happen. Ok is the only one that spends anything.
 // AtStation: the station is in reach, but the thing is MADE AT it -- E on the
 // station opens its crafting -- and the player is not using it.
-enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, AtStation, Missing, NoRoom, NeedsBuilding, Dead };
+// (NothingToMend is a repair's.)
+enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, AtStation, Missing, NoRoom, NeedsBuilding, Dead, NothingToMend };
 
 class Survival {
 public:
@@ -86,7 +87,7 @@ public:
     // Everything carried, for a grave: every stack in the bag (equipped
     // included, as Valheim takes it) and everything worn, as (item id, count),
     // all of it left empty with nothing in hand.
-    std::vector<std::pair<std::string, int> > strip_inventory();
+    std::vector<Carried> strip_inventory();
 
     // A frame of play: `dt` seconds (0 while paused). Advances the clock,
     // the foods, regeneration, the drains, drowning and falls.
@@ -111,7 +112,7 @@ public:
     // comes to have held a thing, so it is where discovery happens
     // (ADR-009 decision 3) -- anything that hands the player an item must
     // come through here, or its recipes are never learned.
-    int give(int item, int count);
+    int give(int item, int count, float wear = 0.0f);
 
     // --- Crafting (ADR-009 decisions 1-3) -------------------------------
     // The recipe table; null means no crafting at all (headless modes that
@@ -201,6 +202,41 @@ public:
     Journal& journal() { return journal_; }
     const Journal& journal() const { return journal_; }
 
+    // --- WEAR AND REPAIR (docs/adr-034) ---------------------------------
+    // 1 as made, 0 broken; what never wears is always 1.
+    float condition(int item, float wear) const;
+    bool broken(int item, float wear) const { return condition(item, wear) <= 0.0f; }
+    // The tool in hand has met something that cost it `points`. Broken, it is
+    // kept, out of the hand, and cannot be taken up again until it is mended.
+    void wear_hand(float points);
+    // A blow of `points` on part of the body: the garment there takes it.
+    // Broken, it comes off into the bag -- or, with no room, hangs there
+    // turning nothing.
+    void wear_garment(int part, float points);
+    float worn_wear(int part) const { return part < 0 || part >= kWearSlots ? 0.0f : worn_wear_[part]; }
+    // Something broke since the last call (a sound's cue).
+    bool take_broke() { const bool b = broke_; broke_ = false; return b; }
+
+    // What mends an item: its row's `repair`, else worked out from its recipe
+    // -- the ingredient it takes most of, at the station it is made at, never
+    // more of it than making a new one. item < 0: nothing does.
+    struct RepairRule {
+        int item = -1, units = 0;       // `units` of `item` from broken to whole
+        std::string station;
+    };
+    RepairRule repair_rule(int item) const;
+    // Everything worn that the station in use mends: a PLACE is a bag slot, or
+    // Inventory::kSlots + a part of the body.
+    struct Repair {
+        int place = -1, item = -1;
+        float condition = 1.0f, after = 1.0f;   // ... and with what is in the bag
+        int material = -1, need = 0, have = 0;
+    };
+    std::vector<Repair> repairs() const;
+    bool mends_here() const;            // ... whether or not anything is worn
+    // As far as the material goes: one unit is 1 / units of its durability.
+    CraftResult repair(int place);
+
     int equipped() const { return equipped_; }   // a slot, -1 for empty hands
     // CLOTHING: the ITEM worn on each part of the body (head, chest, legs,
     // feet), -1 for none. These are SLOTS OF THEIR OWN: a thing put on leaves
@@ -229,7 +265,8 @@ public:
     // A PHYSICAL BLOW (a creature, a falling tree) through the armour:
     // Valheim's curve -- under half the blow, armour comes straight off it;
     // over, the blow is dmg^2 / (4 armour), so armour never makes one
-    // vanish. Takes the health and returns what was taken.
+    // vanish. Takes the health and returns what was taken. The garment on the
+    // part it lands on (WearTuning::body) wears by the blow's whole damage.
     float hit(float dmg);
     static float armor_reduce(float dmg, float armor);
     ToolUse hand() const;
@@ -397,6 +434,10 @@ private:
     float since_use_ = 100.0f;
     int   equipped_ = -1;
     int   worn_[kWearSlots] = {-1, -1, -1, -1};   // items, not slots
+    float worn_wear_[kWearSlots] = {0, 0, 0, 0};
+    bool  broke_ = false;
+    uint32_t blows_ = 0;               // taken, for where the next one lands
+    std::string needs_mending(int item) const;
     std::string look_[kWearSlots];
     // An equipped slot that no longer holds a tool, or a part wearing what the
     // table no longer has for it.

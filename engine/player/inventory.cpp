@@ -13,23 +13,23 @@ int Inventory::stack_of(int item) const {
     return table_ && table_->valid(item) ? (*table_)[item].stack : 1;
 }
 
-int Inventory::add_at(int slot, int item, int count) {
+int Inventory::add_at(int slot, int item, int count, float wear) {
     if (!valid(slot) || count <= 0) return count;
     Slot& s = s_[slot];
     if (!s.empty() && s.item != item) return count;
     const int room = stack_of(item) - (s.empty() ? 0 : s.count);
     const int put = std::min(room, count);
     if (put <= 0) return count;
-    if (s.empty()) { s.item = item; s.count = 0; }
+    if (s.empty()) { s.item = item; s.count = 0; s.wear = wear; }
     s.count += put;
     return count - put;
 }
 
-int Inventory::add(int item, int count) {
+int Inventory::add(int item, int count, float wear) {
     for (int i = 0; i < kSlots && count > 0; ++i)
-        if (!s_[i].empty() && s_[i].item == item) count = add_at(i, item, count);
+        if (!s_[i].empty() && s_[i].item == item) count = add_at(i, item, count, wear);
     for (int i = 0; i < kSlots && count > 0; ++i)
-        if (s_[i].empty()) count = add_at(i, item, count);
+        if (s_[i].empty()) count = add_at(i, item, count, wear);
     return count;
 }
 

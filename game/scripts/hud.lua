@@ -135,6 +135,18 @@ local function update_toasts()
 	end
 end
 
+-- A worn thing's bar along the foot of its slot, green to red, nothing on one
+-- as made; broken, the whole slot is marked. The hotbar's, the bag's and the
+-- worn slots' (docs/adr-034).
+function hud.condition_rml(c, width)
+	if c >= 0.9995 then return "" end
+	if c <= 0 then return '<div class="broke"></div>' end
+	local r = math.floor(math.min(1, 2 * (1 - c)) * 200 + 40)
+	local g = math.floor(math.min(1, 2 * c) * 170 + 40)
+	return string.format('<div class="cond"><div style="width: %ddp; background-color: rgb(%d, %d, 50);"></div></div>',
+		math.max(2, math.floor(width * c + 0.5)), r, g)
+end
+
 local function update_hotbar(p)
 	local inv = engine.inventory()
 	local rows = {}
@@ -145,6 +157,7 @@ local function update_hotbar(p)
 		if s and s.id ~= "" then
 			inner = inner .. string.format('<img src="icon:%s"/>', s.id)
 			if s.count > 1 then inner = inner .. string.format('<div class="count">%d</div>', s.count) end
+			inner = inner .. hud.condition_rml(s.condition, 42)
 		end
 		rows[#rows + 1] = string.format('<div class="%s">%s</div>', cls, inner)
 	end

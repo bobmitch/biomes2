@@ -45,6 +45,17 @@
     "grass_full": 0.7, "grass_moving": 0.7,
     "grass_near_m": 3.0, "grass_full_m": 8.0, "grass_steep_lo": 0.35, "grass_steep_hi": 0.8
   },
+  "_note_wear": "docs/adr-034. A tool or garment with a `durability` loses points of it and at none is BROKEN: kept, never destroyed, but it cannot be held or worn until mended. contacts: what one swing costs a tool, by its use and the dearest thing the swing met -- wood, wood_hard (too hard for it), plant (a sapling, a bush), flesh (times the creature's `hide`, creatures.json), ore, ore_hard (it could not bite), piece (something built), ground. A swing at the air costs nothing. dull_from, dull_damage: a tool keeps all of its damage down to the first, and does the second of it by the time it breaks. warn_at: when the player is told. body: which part a creature's blow lands on; the garment there loses the blow's damage in points, and turns blows in full until it breaks. repair_units: how much of the ingredient it takes most of mends it from broken to whole (never more than making it took), at the station it is made at, or `station` for what the hands make. An item's `repair` {item, units, station} says otherwise.",
+  "wear": {
+    "contacts": {
+      "axe":    {"wood": 1, "wood_hard": 4, "plant": 0.5, "flesh": 10, "ore_hard": 15, "piece": 4},
+      "weapon": {"plant": 0.5, "flesh": 1, "ore_hard": 4, "piece": 2, "ground": 1},
+      "pick":   {"plant": 0.5, "flesh": 6, "ore": 1, "ore_hard": 4, "piece": 4, "ground": 0.5}
+    },
+    "dull_from": 0.5, "dull_damage": 0.6, "warn_at": 0.2,
+    "body": {"head": 0.2, "chest": 0.4, "legs": 0.25, "feet": 0.15},
+    "repair_units": 2, "station": "workbench"
+  },
   "_note_clock": "day_length_min: real minutes of play for 24 game hours. Forage regrows in game days (worldgen/data/archetypes.json forage regrow_days). A claimed bed is slept in from sundown until sleep_latest_hour (no naps), waking at sleep_wake_hour with full health; foods eaten are kept.",
   "clock": {"day_length_min": 30, "start_hour": 4.5, "sleep_wake_hour": 6, "sleep_latest_hour": 3 },
   "_note_logs": "What a felled tree leaves and what it takes to break up (engine/trees/felling.h). A trunk's health is health_per_m3 of its own wood, never under min_health, and chop_damage is what one swing of the reference axe takes off it -- a tool does its own `damage` instead. A whole log breaks at split_at along its length into two halves; a half breaks into `billets`, short rounds of firewood that E picks up for wood_per_m3 of their own volume (at least one each). A tree that lands on another tree, or on a log already down, does it impact_per_chop joules' worth of chopping per chop_damage -- from the mass its body presents AT the point that touched times the CLOSING speed there, above impact_min_speed, and only once it has tipped impact_lean_deg (under that it is leaning on what it was already leaning on). Each pair's damage follows the peak of the load, so a blow that only weakens a tree leaves it quicker to fell with the axe, and a big enough one takes it down; a log takes the same blow against its own health and breaks in two, and a half into firewood. The faller keeps impact_keep of its speed after felling something. A log keeps its crown all the way down and sheds it when that crown meets the GROUND (or after shed_after_s, for one hung up in its neighbours), as debris_pieces clumps thrown at debris_toss of the speed they had, which fall, settle, lie there debris_rest_s and fade over debris_fade_s. crown_mass_share is how much of a standing tree's mass is in that canopy.",
@@ -286,7 +297,7 @@
        {"e": [0.60, 0.33, 0.04, 0.03], "c": "#c8ecff"},
        {"e": [0.66, 0.42, 0.03, 0.022], "c": "#c8ecff"}
      ]},
-    {"id": "axe", "name": "Wooden axe", "kind": "tool", "use": "axe", "held": {"haft": {"length_m": 0.5, "radius_m": 0.016, "colour": "#8a5a2b"}, "head": {"kind": "axe", "at_m": 0.42, "length_m": 0.1, "width_m": 0.11, "thick_m": 0.035, "back_m": 0.02, "material": "wood", "colour": "#5e3f22"}, "wraps": [{"at_m": 0.42, "length_m": 0.07, "colour": "#4e3a26"}]},
+    {"id": "axe", "name": "Wooden axe", "kind": "tool", "durability": 120, "use": "axe", "held": {"haft": {"length_m": 0.5, "radius_m": 0.016, "colour": "#8a5a2b"}, "head": {"kind": "axe", "at_m": 0.42, "length_m": 0.1, "width_m": 0.11, "thick_m": 0.035, "back_m": 0.02, "material": "wood", "colour": "#5e3f22"}, "wraps": [{"at_m": 0.42, "length_m": 0.07, "colour": "#4e3a26"}]},
      "description": "A heavy wooden head lashed to a haft. It bites into soft wood -- birch, alder, willow -- and bounces off oak.",
      "_note_damage": "The id stays `axe` so saves and tests keep it. tier 1 cuts species of hardness 1 (archetypes.json trees). Damage is set so the MEDIAN tier-1 tree the start biomes grow takes 6-7 swings (--fell's `swings by axe` table measures it); a tree's health is logs.chop_damage per 6 cm of trunk diameter plus two.",
      "tool": {"skill": "axes", "use_skill": "one_handed", "damage": 18, "poise": 14, "tier": 1, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33,
@@ -297,7 +308,7 @@
        {"p": [0.55, 0.16, 0.66, 0.08, 0.92, 0.30, 0.88, 0.46, 0.70, 0.34], "c": "#a9aeb5"},
        {"p": [0.86, 0.24, 0.92, 0.30, 0.88, 0.46, 0.83, 0.43], "c": "#e0e4ea"}
      ]},
-    {"id": "stone_axe", "name": "Stone axe", "kind": "tool", "use": "axe", "held": {"haft": {"length_m": 0.52, "radius_m": 0.016, "colour": "#8a5a2b"}, "head": {"kind": "axe", "at_m": 0.44, "length_m": 0.11, "width_m": 0.12, "thick_m": 0.04, "back_m": 0.025, "material": "stone", "colour": "#77756f"}, "wraps": [{"at_m": 0.44, "length_m": 0.08, "colour": "#6a5236"}]},
+    {"id": "stone_axe", "name": "Stone axe", "kind": "tool", "durability": 240, "use": "axe", "held": {"haft": {"length_m": 0.52, "radius_m": 0.016, "colour": "#8a5a2b"}, "head": {"kind": "axe", "at_m": 0.44, "length_m": 0.11, "width_m": 0.12, "thick_m": 0.04, "back_m": 0.025, "material": "stone", "colour": "#77756f"}, "wraps": [{"at_m": 0.44, "length_m": 0.08, "colour": "#6a5236"}]},
      "description": "A knapped stone head bound to a haft. Heavy enough for oak, maple and beech, and quicker than wood on anything softer.",
      "_note_damage": "tier 2 cuts hardness 1 and 2 (archetypes.json trees). Set so the MEDIAN tree it can fell round the spawn -- an oak, 210 health, as most start trees are -- takes 4 swings (--fell's `swings by axe` table): a birch then takes 3 where the wooden axe takes 7.",
      "tool": {"skill": "axes", "use_skill": "one_handed", "damage": 53, "creature_damage": 22, "poise": 18, "tier": 2, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33,
@@ -330,7 +341,7 @@
        {"r": [0.20, 0.29, 0.80, 0.33], "c": "#4c5158"},
        {"r": [0.38, 0.30, 0.62, 0.37], "c": "#5a6068"}
      ]},
-    {"id": "club", "name": "Club", "kind": "tool", "hands": "light", "use": "weapon", "held": {"haft": {"length_m": 0.6, "radius_m": 0.018, "taper": 1.1, "colour": "#7d5530"}, "head": {"kind": "knob", "at_m": 0.5, "length_m": 0.26, "width_m": 0.1, "material": "wood", "colour": "#6f4a2a"}},
+    {"id": "club", "name": "Club", "kind": "tool", "durability": 120, "hands": "light", "use": "weapon", "held": {"haft": {"length_m": 0.6, "radius_m": 0.018, "taper": 1.1, "colour": "#7d5530"}, "head": {"kind": "knob", "at_m": 0.5, "length_m": 0.26, "width_m": 0.1, "material": "wood", "colour": "#6f4a2a"}},
      "description": "A heavy length of wood. It fights; it will not fell a tree.",
      "tool": {"skill": "clubs", "use_skill": "one_handed", "damage": 18, "poise": 22, "reach_m": 2.4, "arc_deg": 110, "arc_v_deg": 60, "impact_s": 0.42, "recover_s": 0.38, "free_s": 0.26,
               "anim": "Sword_Attack", "anim_s": 0.78},
@@ -342,7 +353,7 @@
        {"e": [0.50, 0.33, 0.028, 0.028], "c": "#4e3620"},
        {"r": [0.425, 0.86, 0.575, 0.90], "c": "#4e3620"}
      ]},
-    {"id": "spear", "name": "Leather-wrapped spear", "kind": "tool", "use": "weapon", "held": {"haft": {"length_m": 1.6, "butt_m": 0.45, "radius_m": 0.015, "taper": 0.9, "colour": "#8a5a2b"}, "head": {"kind": "point", "at_m": 1.58, "length_m": 0.18, "width_m": 0.055, "thick_m": 0.012, "material": "stone", "colour": "#6e6c68"}, "wraps": [{"at_m": 1.56, "length_m": 0.06, "colour": "#5c3f27"}, {"at_m": 0.0, "length_m": 0.16, "colour": "#5c3f27"}]},
+    {"id": "spear", "name": "Leather-wrapped spear", "kind": "tool", "durability": 120, "use": "weapon", "held": {"haft": {"length_m": 1.6, "butt_m": 0.45, "radius_m": 0.015, "taper": 0.9, "colour": "#8a5a2b"}, "head": {"kind": "point", "at_m": 1.58, "length_m": 0.18, "width_m": 0.055, "thick_m": 0.012, "material": "stone", "colour": "#6e6c68"}, "wraps": [{"at_m": 1.56, "length_m": 0.06, "colour": "#5c3f27"}, {"at_m": 0.0, "length_m": 0.16, "colour": "#5c3f27"}]},
      "description": "A stone point lashed to a long haft, the grip bound in leather. Left click throws it; hold the right mouse button to aim and throw harder. The faster it hits, the more it hurts. Walk up to it to take it back. Middle click thrusts with it in hand.",
      "_note": "A THRUST: more reach and damage than the club, a much narrower wedge (arc_deg 40), so it must be aimed. THROWN (docs/adr-027) it flies point first and sticks: left click is the quick throw, middle click the thrust; damage is what it does at the hardest throw, in proportion to the speed it hits at.",
      "throw": {"speed_ms": [12, 32], "charge_s": 0.9, "loft_deg": 6, "flight": "point", "quick": 0.75, "recover_s": 0.5, "damage": 40, "poise": 20, "damage_by_speed": true, "stamina": 8, "mass_kg": 1.6, "float_kg_m3": 700, "friction": 0.65, "bounce": 0.12, "auto_pickup": true, "use_skill": "thrown", "move": "spear_throw", "draw_s": 0.2, "release_s": 0.08},
@@ -355,7 +366,7 @@
        {"p": [0.30, 0.74, 0.36, 0.80, 0.46, 0.70, 0.40, 0.64], "c": "#9a6a3c"},
        {"p": [0.62, 0.42, 0.68, 0.48, 0.73, 0.43, 0.67, 0.37], "c": "#5a3a1e"}
      ]},
-    {"id": "hunting_knife", "name": "Hunting knife", "kind": "tool", "hands": "light", "use": "weapon", "held": {"haft": {"length_m": 0.06, "butt_m": 0.05, "radius_m": 0.014, "taper": 1.05, "colour": "#6b4428"}, "head": {"kind": "blade", "at_m": 0.06, "length_m": 0.16, "width_m": 0.035, "thick_m": 0.006, "material": "horn", "colour": "#e3d6b4"}, "wraps": [{"at_m": 0.0, "length_m": 0.1, "colour": "#4e3624"}]},
+    {"id": "hunting_knife", "name": "Hunting knife", "kind": "tool", "durability": 150, "hands": "light", "use": "weapon", "held": {"haft": {"length_m": 0.06, "butt_m": 0.05, "radius_m": 0.014, "taper": 1.05, "colour": "#6b4428"}, "head": {"kind": "blade", "at_m": 0.06, "length_m": 0.16, "width_m": 0.035, "thick_m": 0.006, "material": "horn", "colour": "#e3d6b4"}, "wraps": [{"at_m": 0.0, "length_m": 0.1, "colour": "#4e3624"}]},
      "description": "A goat horn ground to an edge and set in a wooden grip. Quick, short and light -- and deadly from behind: a creature that has not noticed you takes six times the blow.",
      "_note": "A STAB on the punch's own clip (Punch_Jab, landing at 0.22 s): little damage, short reach, a narrow wedge, and almost no recovery. sneak_mult multiplies a blow on a creature that has not seen, heard or been struck by the player for the last few seconds (Minds::unaware_s).",
      "tool": {"skill": "knives", "use_skill": "one_handed", "damage": 10, "poise": 5, "reach_m": 2.2, "arc_deg": 60, "arc_v_deg": 40, "impact_s": 0.22, "recover_s": 0.12, "free_s": 0.04,
@@ -368,7 +379,7 @@
        {"p": [0.42, 0.62, 0.46, 0.66, 0.90, 0.12, 0.80, 0.16], "c": "#b8a688"},
        {"p": [0.44, 0.62, 0.46, 0.64, 0.88, 0.14, 0.82, 0.17], "c": "#e2d6be"}
      ]},
-    {"id": "wool_hood", "name": "Wool hood", "kind": "wear",
+    {"id": "wool_hood", "name": "Wool hood", "kind": "wear", "durability": 80,
      "description": "Felted wool pulled over the head. Warm, light, and it barely turns a blow.",
      "wear": {"slot": "head", "armor": 0.5, "poise": 0.8, "weight_kg": 0.8,
        "garment": {"cut": "hood", "cloth": "wool", "hem_m": 1.40, "ease_m": 0.026, "smooth_m": 0.026, "fold_m": 0.012, "thick_m": 0.006,
@@ -380,7 +391,7 @@
        {"e": [0.50, 0.58, 0.14, 0.15], "c": "#4a3a2c"},
        {"r": [0.24, 0.74, 0.76, 0.84], "c": "#c7bea9"}
      ]},
-    {"id": "wool_tunic", "name": "Wool tunic", "kind": "wear",
+    {"id": "wool_tunic", "name": "Wool tunic", "kind": "wear", "durability": 80,
      "description": "A loose felted tunic. It weighs nothing on a long run, and stops little.",
      "wear": {"slot": "chest", "armor": 1.0, "poise": 1.6, "weight_kg": 1.6,
        "garment": {"cut": "tunic", "cloth": "wool", "hem_m": 0.69, "sleeve_m": 0.43, "ease_m": 0.021, "smooth_m": 0.042, "flare_m": 0.055, "slit_m": 0.0, "neck_m": 0.024, "open_m": 0.07,
@@ -392,7 +403,7 @@
        {"p": [0.33, 0.20, 0.67, 0.20, 0.86, 0.36, 0.80, 0.41, 0.68, 0.32, 0.68, 0.84, 0.32, 0.84, 0.32, 0.32, 0.20, 0.41, 0.14, 0.36], "c": "#d8d0bc"},
        {"e": [0.50, 0.19, 0.08, 0.05], "c": "#8a7f6a"}
      ]},
-    {"id": "wool_leggings", "name": "Wool leggings", "kind": "wear",
+    {"id": "wool_leggings", "name": "Wool leggings", "kind": "wear", "durability": 80,
      "description": "Felted leggings, bound at the ankle. Light enough to forget.",
      "wear": {"slot": "legs", "armor": 0.625, "poise": 1, "weight_kg": 1.0,
        "garment": {"cut": "trousers", "cloth": "wool", "hem_m": 0.115, "ease_m": 0.014, "smooth_m": 0.034, "flare_m": 0.008, "fold_m": 0.010, "thick_m": 0.005, "bind_m": 0.45,
@@ -403,7 +414,7 @@
        {"p": [0.32, 0.16, 0.68, 0.16, 0.70, 0.86, 0.57, 0.86, 0.50, 0.34, 0.43, 0.86, 0.30, 0.86], "c": "#d8d0bc"},
        {"r": [0.28, 0.12, 0.72, 0.18], "c": "#8a7f6a"}
      ]},
-    {"id": "leather_cap", "name": "Leather cap", "kind": "wear",
+    {"id": "leather_cap", "name": "Leather cap", "kind": "wear", "durability": 160,
      "description": "Stiff leather over the skull. It turns a glancing blow, and it weighs on the head.",
      "wear": {"slot": "head", "armor": 1.2, "poise": 3.2, "weight_kg": 2.0, "noise_db": 0.4,
        "garment": {"cut": "cap", "cloth": "leather", "hem_m": 1.748, "ease_m": 0.014, "smooth_m": 0.018, "fold_m": 0.004, "thick_m": 0.005,
@@ -415,7 +426,7 @@
        {"r": [0.18, 0.62, 0.82, 0.72], "c": "#6e4424"},
        {"r": [0.47, 0.30, 0.53, 0.60], "c": "#5a3a1e"}
      ]},
-    {"id": "leather_tunic", "name": "Leather tunic", "kind": "wear",
+    {"id": "leather_tunic", "name": "Leather tunic", "kind": "wear", "durability": 160,
      "description": "Hardened leather over the chest and shoulders. It turns a horn or a claw, and a run is a little slower for it.",
      "_note_garment": "HOW IT IS DRAWN on the wearer (engine/character/garment.h): cut tunic, trousers, cap or hood; cloth leather or wool; metres in the body's bind pose, arms straight out. hem_m the hem's height, sleeve_m out along the arm, ease_m off the body, smooth_m how much of its muscle is hidden, belt_y the belt's height (0 none), bind_m how high crossed cords wrap a trouser leg. A wear item with no garment is not drawn.",
      "wear": {"slot": "chest", "armor": 2.4, "poise": 6.4, "weight_kg": 4.0, "noise_db": 0.8,
@@ -429,7 +440,7 @@
        {"r": [0.32, 0.56, 0.68, 0.60], "c": "#5a3a1e"},
        {"e": [0.50, 0.58, 0.04, 0.03], "c": "#c8b48c"}
      ]},
-    {"id": "leather_trousers", "name": "Leather trousers", "kind": "wear",
+    {"id": "leather_trousers", "name": "Leather trousers", "kind": "wear", "durability": 160,
      "description": "Thick leather breeches. They take a bite, and the weight with it.",
      "wear": {"slot": "legs", "armor": 1.5, "poise": 4, "weight_kg": 2.5, "noise_db": 0.5,
        "garment": {"cut": "trousers", "cloth": "leather", "hem_m": 0.115, "ease_m": 0.014, "smooth_m": 0.034, "flare_m": 0.014, "fold_m": 0.009, "thick_m": 0.005,
@@ -440,7 +451,7 @@
        {"p": [0.32, 0.16, 0.68, 0.16, 0.70, 0.86, 0.57, 0.86, 0.50, 0.34, 0.43, 0.86, 0.30, 0.86], "c": "#9a6a3c"},
        {"r": [0.28, 0.12, 0.72, 0.19], "c": "#5a3a1e"}
      ]},
-    {"id": "wool_wraps", "name": "Wool foot wraps", "kind": "wear",
+    {"id": "wool_wraps", "name": "Wool foot wraps", "kind": "wear", "durability": 80,
      "description": "Long strips of felt wound over the foot and up the ankle. Quiet, and better than nothing.",
      "wear": {"slot": "feet", "armor": 0.375, "poise": 0.6, "weight_kg": 0.6,
        "garment": {"cut": "wraps", "cloth": "wool", "hem_m": 0.20, "ease_m": 0.003, "smooth_m": 0.010, "flare_m": 0.0, "fold_m": 0.002, "thick_m": 0.004,
@@ -453,7 +464,7 @@
        {"p": [0.28, 0.62, 0.58, 0.52, 0.62, 0.57, 0.30, 0.69], "c": "#8a7f6a"},
        {"p": [0.50, 0.86, 0.72, 0.60, 0.77, 0.63, 0.57, 0.88], "c": "#8a7f6a"}
      ]},
-    {"id": "leather_boots", "name": "Leather boots", "kind": "wear",
+    {"id": "leather_boots", "name": "Leather boots", "kind": "wear", "durability": 160,
      "description": "Thick-soled and laced at the ankle, with the trousers tucked into them.",
      "wear": {"slot": "feet", "armor": 0.9, "poise": 2.4, "weight_kg": 1.5, "noise_db": 0.3,
        "garment": {"cut": "boots", "cloth": "leather", "hem_m": 0.31, "sole_m": 0.012, "ease_m": 0.007, "smooth_m": 0.010, "flare_m": 0.012, "fold_m": 0.005, "thick_m": 0.005,
@@ -533,9 +544,9 @@
     {"id": "copper",
       "grants": ["forge"],
       "_note": "Whoever has held a bar of it knows the forge: nobody comes by copper without Hephaestus, and a character from before ADR-028 keeps what they could already do.", "name": "Copper", "kind": "resource", "stack": 30, "description": "Smelted copper, poured into a rough bar. Soft, bright, and the first metal a tool can be made of.", "drop_colour": "#c8743c", "icon": [{"p": [0.16, 0.66, 0.84, 0.66, 0.74, 0.4, 0.26, 0.4], "c": "#8a4a22"}, {"p": [0.2, 0.62, 0.8, 0.62, 0.71, 0.44, 0.29, 0.44], "c": "#c8743c"}, {"r": [0.3, 0.46, 0.6, 0.5], "c": "#f0b080"}]},
-    {"id": "horn_pick", "name": "Horn pick", "kind": "tool", "hands": "two", "use": "pick", "held": {"haft": {"length_m": 0.55, "radius_m": 0.017, "colour": "#8a5a2b"}, "head": {"kind": "pick", "at_m": 0.49, "length_m": 0.2, "width_m": 0.045, "thick_m": 0.045, "curve_m": 0.06, "material": "horn", "colour": "#d8c9a4"}, "wraps": [{"at_m": 0.49, "length_m": 0.07, "colour": "#5c3f27"}]}, "description": "The Satyr Lord's horn bound to a haft: hard enough to break copper out of the rock. It fights, after a fashion; it fells nothing.", "_note": "A PICK (tool use `pick`): it breaks ore nodes whose harvest tool_tier is at most its own tier (archetypes.json rocks.kinds), fights, and fells no tree. Tier 1: copper and tin. Damage 22 takes a copper node of the mean size (160 health) in 8 swings.", "tool": {"skill": "pickaxes", "use_skill": "two_handed", "damage": 22, "creature_damage": 16, "poise": 14, "tier": 1, "reach_m": 2.5, "arc_deg": 80, "arc_v_deg": 60, "impact_s": 0.5, "recover_s": 0.4, "anim": "Sword_Attack", "anim_s": 0.78, "dig": {"depth_m": 4, "radius_m": 0.5, "xp": 0.25, "yield": {"item": "stone", "chance": 0.15, "below_m": 1}}}, "icon": [{"p": [0.2, 0.88, 0.27, 0.92, 0.7, 0.3, 0.63, 0.25], "c": "#8a5a2b"}, {"p": [0.22, 0.89, 0.25, 0.91, 0.68, 0.29, 0.65, 0.26], "c": "#a87440"}, {"p": [0.3, 0.2, 0.5, 0.12, 0.72, 0.14, 0.9, 0.36, 0.84, 0.4, 0.68, 0.26, 0.5, 0.24, 0.34, 0.28], "c": "#d8c9a4"}, {"p": [0.5, 0.13, 0.72, 0.15, 0.74, 0.19, 0.52, 0.18], "c": "#f2e8cc"}]},
-    {"id": "copper_pick", "name": "Copper pick", "kind": "tool", "hands": "two", "use": "pick", "held": {"haft": {"length_m": 0.56, "radius_m": 0.017, "colour": "#7a4e28"}, "head": {"kind": "pick", "at_m": 0.5, "length_m": 0.2, "width_m": 0.04, "thick_m": 0.03, "curve_m": 0.04, "back_m": 0.11, "material": "copper", "colour": "#c27a46"}, "wraps": [{"at_m": -0.01, "length_m": 0.12, "colour": "#5a3a22"}]}, "description": "A copper head on a haft. It breaks what horn only scratches: sulphur, and the iron that falls from the sky.", "_note": "A PICK (tool use `pick`): it breaks ore nodes whose harvest tool_tier is at most its own tier (archetypes.json rocks.kinds), fights, and fells no tree. Tier 2.", "tool": {"skill": "pickaxes", "use_skill": "two_handed", "damage": 34, "creature_damage": 20, "poise": 18, "tier": 2, "reach_m": 2.5, "arc_deg": 80, "arc_v_deg": 60, "impact_s": 0.5, "recover_s": 0.4, "anim": "Sword_Attack", "anim_s": 0.78, "dig": {"depth_m": 8, "radius_m": 0.5, "xp": 0.25, "yield": {"item": "stone", "chance": 0.15, "below_m": 1}}}, "icon": [{"p": [0.2, 0.88, 0.27, 0.92, 0.7, 0.3, 0.63, 0.25], "c": "#8a5a2b"}, {"p": [0.22, 0.89, 0.25, 0.91, 0.68, 0.29, 0.65, 0.26], "c": "#a87440"}, {"p": [0.3, 0.2, 0.5, 0.12, 0.72, 0.14, 0.9, 0.36, 0.84, 0.4, 0.68, 0.26, 0.5, 0.24, 0.34, 0.28], "c": "#c8743c"}, {"p": [0.5, 0.13, 0.72, 0.15, 0.74, 0.19, 0.52, 0.18], "c": "#f0b080"}]},
-    {"id": "copper_axe", "name": "Copper axe", "kind": "tool", "use": "axe", "held": {"haft": {"length_m": 0.55, "radius_m": 0.016, "colour": "#7a4e28"}, "head": {"kind": "axe", "at_m": 0.48, "length_m": 0.12, "width_m": 0.14, "thick_m": 0.03, "back_m": 0.03, "material": "copper", "colour": "#c27a46"}, "wraps": [{"at_m": -0.01, "length_m": 0.12, "colour": "#5a3a22"}]}, "description": "A copper head on a haft, edge enough for the conifers -- pine, fir and spruce -- that turn wood and stone aside.", "_note_damage": "tier 3 cuts hardness 3 (archetypes.json trees): the conifers.", "tool": {"skill": "axes", "use_skill": "one_handed", "damage": 70, "creature_damage": 30, "poise": 20, "tier": 3, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33, "anim": "Sword_Attack", "anim_s": 0.78}, "icon": [{"p": [0.2, 0.86, 0.27, 0.92, 0.74, 0.26, 0.67, 0.2], "c": "#8a5a2b"}, {"p": [0.22, 0.88, 0.25, 0.91, 0.72, 0.25, 0.69, 0.22], "c": "#a87440"}, {"p": [0.55, 0.16, 0.66, 0.08, 0.92, 0.3, 0.88, 0.46, 0.7, 0.34], "c": "#c8743c"}, {"p": [0.66, 0.08, 0.92, 0.3, 0.88, 0.36, 0.68, 0.14], "c": "#f0b080"}]},
+    {"id": "horn_pick", "name": "Horn pick", "kind": "tool", "durability": 150, "hands": "two", "use": "pick", "held": {"haft": {"length_m": 0.55, "radius_m": 0.017, "colour": "#8a5a2b"}, "head": {"kind": "pick", "at_m": 0.49, "length_m": 0.2, "width_m": 0.045, "thick_m": 0.045, "curve_m": 0.06, "material": "horn", "colour": "#d8c9a4"}, "wraps": [{"at_m": 0.49, "length_m": 0.07, "colour": "#5c3f27"}]}, "description": "The Satyr Lord's horn bound to a haft: hard enough to break copper out of the rock. It fights, after a fashion; it fells nothing.", "_note": "A PICK (tool use `pick`): it breaks ore nodes whose harvest tool_tier is at most its own tier (archetypes.json rocks.kinds), fights, and fells no tree. Tier 1: copper and tin. Damage 22 takes a copper node of the mean size (160 health) in 8 swings.", "tool": {"skill": "pickaxes", "use_skill": "two_handed", "damage": 22, "creature_damage": 16, "poise": 14, "tier": 1, "reach_m": 2.5, "arc_deg": 80, "arc_v_deg": 60, "impact_s": 0.5, "recover_s": 0.4, "anim": "Sword_Attack", "anim_s": 0.78, "dig": {"depth_m": 4, "radius_m": 0.5, "xp": 0.25, "yield": {"item": "stone", "chance": 0.15, "below_m": 1}}}, "icon": [{"p": [0.2, 0.88, 0.27, 0.92, 0.7, 0.3, 0.63, 0.25], "c": "#8a5a2b"}, {"p": [0.22, 0.89, 0.25, 0.91, 0.68, 0.29, 0.65, 0.26], "c": "#a87440"}, {"p": [0.3, 0.2, 0.5, 0.12, 0.72, 0.14, 0.9, 0.36, 0.84, 0.4, 0.68, 0.26, 0.5, 0.24, 0.34, 0.28], "c": "#d8c9a4"}, {"p": [0.5, 0.13, 0.72, 0.15, 0.74, 0.19, 0.52, 0.18], "c": "#f2e8cc"}]},
+    {"id": "copper_pick", "name": "Copper pick", "kind": "tool", "durability": 300, "hands": "two", "use": "pick", "held": {"haft": {"length_m": 0.56, "radius_m": 0.017, "colour": "#7a4e28"}, "head": {"kind": "pick", "at_m": 0.5, "length_m": 0.2, "width_m": 0.04, "thick_m": 0.03, "curve_m": 0.04, "back_m": 0.11, "material": "copper", "colour": "#c27a46"}, "wraps": [{"at_m": -0.01, "length_m": 0.12, "colour": "#5a3a22"}]}, "description": "A copper head on a haft. It breaks what horn only scratches: sulphur, and the iron that falls from the sky.", "_note": "A PICK (tool use `pick`): it breaks ore nodes whose harvest tool_tier is at most its own tier (archetypes.json rocks.kinds), fights, and fells no tree. Tier 2.", "tool": {"skill": "pickaxes", "use_skill": "two_handed", "damage": 34, "creature_damage": 20, "poise": 18, "tier": 2, "reach_m": 2.5, "arc_deg": 80, "arc_v_deg": 60, "impact_s": 0.5, "recover_s": 0.4, "anim": "Sword_Attack", "anim_s": 0.78, "dig": {"depth_m": 8, "radius_m": 0.5, "xp": 0.25, "yield": {"item": "stone", "chance": 0.15, "below_m": 1}}}, "icon": [{"p": [0.2, 0.88, 0.27, 0.92, 0.7, 0.3, 0.63, 0.25], "c": "#8a5a2b"}, {"p": [0.22, 0.89, 0.25, 0.91, 0.68, 0.29, 0.65, 0.26], "c": "#a87440"}, {"p": [0.3, 0.2, 0.5, 0.12, 0.72, 0.14, 0.9, 0.36, 0.84, 0.4, 0.68, 0.26, 0.5, 0.24, 0.34, 0.28], "c": "#c8743c"}, {"p": [0.5, 0.13, 0.72, 0.15, 0.74, 0.19, 0.52, 0.18], "c": "#f0b080"}]},
+    {"id": "copper_axe", "name": "Copper axe", "kind": "tool", "durability": 400, "use": "axe", "held": {"haft": {"length_m": 0.55, "radius_m": 0.016, "colour": "#7a4e28"}, "head": {"kind": "axe", "at_m": 0.48, "length_m": 0.12, "width_m": 0.14, "thick_m": 0.03, "back_m": 0.03, "material": "copper", "colour": "#c27a46"}, "wraps": [{"at_m": -0.01, "length_m": 0.12, "colour": "#5a3a22"}]}, "description": "A copper head on a haft, edge enough for the conifers -- pine, fir and spruce -- that turn wood and stone aside.", "_note_damage": "tier 3 cuts hardness 3 (archetypes.json trees): the conifers.", "tool": {"skill": "axes", "use_skill": "one_handed", "damage": 70, "creature_damage": 30, "poise": 20, "tier": 3, "reach_m": 2.6, "arc_deg": 100, "arc_v_deg": 60, "impact_s": 0.47, "recover_s": 0.33, "anim": "Sword_Attack", "anim_s": 0.78}, "icon": [{"p": [0.2, 0.86, 0.27, 0.92, 0.74, 0.26, 0.67, 0.2], "c": "#8a5a2b"}, {"p": [0.22, 0.88, 0.25, 0.91, 0.72, 0.25, 0.69, 0.22], "c": "#a87440"}, {"p": [0.55, 0.16, 0.66, 0.08, 0.92, 0.3, 0.88, 0.46, 0.7, 0.34], "c": "#c8743c"}, {"p": [0.66, 0.08, 0.92, 0.3, 0.88, 0.36, 0.68, 0.14], "c": "#f0b080"}]},
     {"id": "jackhammer", "name": "Jackhammer", "kind": "tool", "hands": "light", "use": "dig", "held": {"haft": {"length_m": 0.35, "radius_m": 0.02, "material": "metal", "colour": "#c8a030"}, "head": {"kind": "hammer", "at_m": 0.33, "length_m": 0.12, "width_m": 0.07, "material": "metal", "colour": "#5a5f66"}},
      "description": "A testing tool. Equip it to dig (left click) and to fill (right click); , and . size the bite.",
      "tool": {"damage": 0, "reach_m": 2.0, "impact_s": 0.0, "recover_s": 0.18,

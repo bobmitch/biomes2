@@ -267,6 +267,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             num("stagger_s", k.stagger_s);
             if (k.poise < 0.0f || k.stagger_s <= 0.0f || k.stagger_s > 5.0f)
                 throw std::runtime_error(k.id + ": poise >= 0, stagger_s over 0 and at most 5");
+            num("hide", k.hide);
+            if (k.hide < 0.0f) throw std::runtime_error(k.id + ": hide >= 0");
             num("scale", k.scale);
             if (k.scale <= 0.1f || k.scale > 4.0f) throw std::runtime_error(k.id + ": scale must be in (0.1, 4]");
             num("tempo", k.tempo);

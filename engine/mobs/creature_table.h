@@ -87,6 +87,9 @@ struct CreatureKind {
     // How much of that it takes itself before it staggers, and for how long
     // (engine/poise.h). 0: it never does.
     float poise = 0.0f, stagger_s = 1.0f;
+    // How hard its hide, or what it wears, is on whatever strikes it: a blow
+    // wears the tool by this times what flesh does (items.json `wear`).
+    float hide = 1.0f;
     std::string script;                  // game/scripts/<script>
     // A PERSON, not prey (ADR-022 decision 8): `npc: true` in its row. No
     // blow of the player's, of a creature's or of a tree's touches it,

@@ -16,6 +16,10 @@ namespace player {
 struct Slot {
     int item = -1;    // index into the ItemTable, -1 empty
     int count = 0;
+    // How worn it is: 0 as made, 1 broken. A SHARE of the item's durability, so
+    // a retuned table leaves a thing as worn as it was. Only what does not
+    // stack has any.
+    float wear = 0.0f;
     bool empty() const { return item < 0 || count <= 0; }
 };
 
@@ -27,9 +31,9 @@ public:
     void clear();
 
     // Adds what fits and returns what did not.
-    int add(int item, int count);
+    int add(int item, int count, float wear = 0.0f);
     // Into one slot (empty, or a stack of the same item): what did not fit.
-    int add_at(int slot, int item, int count);
+    int add_at(int slot, int item, int count, float wear = 0.0f);
     // Takes up to `count` from a slot; returns how many it took.
     int take(int slot, int count);
     // Takes up to `count` of an item from wherever it is, smallest stacks
