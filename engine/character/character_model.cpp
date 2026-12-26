@@ -678,7 +678,7 @@ void CharacterAnimator::update(const LocomotionInput& in) {
     // mends retargeting's few centimetres. Uncapped it pulled a run's flight
     // phase down 18 cm and glued a foot to the ground.
     if (lib_ && drop > 0.02f) drop = 0.02f;
-    drop_ = drop * (1.0f - air_) * (1.0f - swim_);
+    drop_ = (drop * (1.0f - air_) - sole_) * (1.0f - swim_);
     // In the water the head rides at the surface, where buoyancy holds the
     // eye: the swim clips lay the body level at the pelvis's height, which
     // stood on the capsule's feet would be a metre and more under water.

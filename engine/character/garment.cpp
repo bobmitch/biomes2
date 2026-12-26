@@ -65,6 +65,13 @@ struct Maker {
     int pelvis = 0, thigh[2] = {0, 0};
     float mark[kMarkN] = {};
     float kCell = 0.0105f;
+    // FEET are cut a side at a time (+1 the left, on +X; 0 for anything else), on
+    // a finer grid than would reach both.
+    int   side = 0;
+    float kNear = 0.022f, kStep = 0.007f;      // how wide the skin's weights are taken; the gradient's arm
+    V3    foot, ball;                          // this side's joints
+    float floor_ = 0.0f;                       // the lowest of the foot
+    bool on_foot() const { return is(GarmentCut::Boots) || is(GarmentCut::Wraps); }
 
     static float along(const float* from, const float* to, float y) {
         int i = 0;
@@ -79,6 +86,7 @@ struct Maker {
     void blur(float sigma) {
         // Three box passes an axis stand in for a gaussian.
         soft = skin;
+        if (sigma < 0.4f * skin.cell) return;
         const int r = (std::max)(1, int(sigma / skin.cell + 0.5f));
         const int n[3] = {soft.nx, soft.ny, soft.nz}, st[3] = {1, soft.nx, soft.nx * soft.ny};
         std::vector<float> line;
@@ -149,10 +157,51 @@ struct Maker {
         d = smin(d, cone(p, v3(0, 1.655f, -0.030f), v3(0, 1.500f, -0.040f), 0.094f, 0.118f) - (e - g.ease_m), 0.055f);
         return smin(d, cone(p, v3(0, 1.760f, -0.060f), v3(0, 1.800f, -0.142f), 0.070f, 0.022f), 0.05f);
     }
+    // The foot without its sole. `y` the man's height.
+    float upper(V3 p, float y, const float q[3]) const {
+        float e = g.ease_m + g.flare_m * smooth(g.hem_m - 0.13f, g.hem_m, y);
+        // Creased round the ankle, where it bends.
+        const float f = vnoise(v3(p.x * 13.0f + float(side), y * 40.0f, p.z * 13.0f)) - 0.5f;
+        e += g.fold_m * 1.6f * f * smooth(0.055f, 0.09f, y) * smooth(0.26f, 0.14f, y);
+        if (is(GarmentCut::Wraps)) e += winding(p);
+        float d = smin(soft.at(q) - e, skin.at(q) - 0.4f * e, 0.010f);
+        // Round the toes, together.
+        const V3 t = p - v3(ball.x + float(side) * 0.010f, floor_ + 0.027f, ball.z + 0.022f);
+        d = smin(d, egg(t, is(GarmentCut::Boots) ? v3(0.053f, 0.031f, 0.056f) : v3(0.048f, 0.024f, 0.049f)) - (e - g.ease_m), 0.018f);
+        // Straight from the shin to the instep.
+        if (is(GarmentCut::Boots)) d = smin(d, cone(p, v3(foot.x, foot.y + 0.085f, foot.z + 0.012f), v3(ball.x, ball.y + 0.018f, ball.z - 0.020f), 0.040f, 0.030f), 0.020f);
+        return d;
+    }
+    // Strips wound over the foot and up the ankle, each lying on the last.
+    float winding(V3 p) const {
+        const V3 heel = v3(foot.x, foot.y - 0.030f, foot.z + 0.030f);
+        const V3 a = p - heel;
+        const bool leg = p.y - heel.y > (p.z - heel.z) * 0.75f;
+        const float along = leg ? a.y : -a.z * 0.75f;
+        const float turn = (leg ? std::atan2(p.x - foot.x, p.z - foot.z) : std::atan2(p.x - ball.x, p.y - 0.035f)) * float(side) / (2.0f * kPi);
+        float s = along / 0.034f + turn;
+        s -= std::floor(s);
+        return 0.0055f * (s < 0.22f ? smooth(0.0f, 0.22f, s) : 1.0f - 0.85f * (s - 0.22f) / 0.78f);
+    }
+    float footprint(V3 p) const {          // out from the foot's outline, on the level
+        p.y = floor_ + 0.020f;
+        const float q[3] = {p.x, p.y, p.z};
+        return upper(p, his(p.y), q) - 0.0035f;
+    }
+    float shoe(V3 p, const float q[3]) const {
+        const float d = upper(p, his(p.y), q);
+        if (g.sole_m <= 0.0f) return (std::max)(d, floor_ - 0.002f - p.y);
+        // Flat under it, on a slab a little wider than the foot, thinner at the arch.
+        const float body_ = (std::max)(d, floor_ - p.y);
+        const float waist = 0.4f * g.sole_m * smooth(0.034f, 0.010f, std::fabs(p.z - (0.45f * foot.z + 0.55f * ball.z)));
+        const float slab = (std::max)(footprint(p), (std::max)(p.y - (floor_ + 0.005f), floor_ - g.sole_m + waist - p.y));
+        return (std::min)(body_, slab);
+    }
     float belt_near(float y) const { return g.belt_y > 0.0f ? smooth(0.085f, 0.0f, std::fabs(y - g.belt_y)) : 0.0f; }
 
     float field(V3 p) const {
         const float q[3] = {p.x, p.y, p.z};
+        if (on_foot()) return shoe(p, q);
         p.y = his(p.y);
         if (is(GarmentCut::Trousers)) return trousers(p, q);
         if (is(GarmentCut::Cap)) return cap(p, q);
@@ -183,7 +232,8 @@ struct Maker {
         }
         return d;
     }
-    V3 grad(V3 p, float e = 0.007f) const {
+    V3 grad(V3 p, float e = 0.0f) const {
+        if (e <= 0.0f) e = kStep;
         return norm(v3(field(p + v3(e, 0, 0)) - field(p - v3(e, 0, 0)), field(p + v3(0, e, 0)) - field(p - v3(0, e, 0)),
                        field(p + v3(0, 0, e)) - field(p - v3(0, 0, e))));
     }
@@ -198,8 +248,10 @@ struct Maker {
     static constexpr float kFlapZ = -0.012f, kFlapHalf = 0.034f, kFlapFoot = 1.638f;
     static constexpr float kGapY = 1.702f, kGapX = 0.070f, kGapH = 0.094f;
     float cut(V3 p) const {
+        if (side && p.x * float(side) < 0.0f) return -1.0f;
         p.y = his(p.y);
         const float ax = std::fabs(p.x);
+        if (on_foot()) return g.hem_m + 0.10f * (p.z - foot.z) - p.y;      // higher in front
         if (is(GarmentCut::Trousers)) return (std::min)(1.088f - p.y, p.y - g.hem_m);
         if (is(GarmentCut::Cap)) {
             // Down over the ears in a rounded flap.
@@ -267,7 +319,7 @@ struct Maker {
         // fork, and shared between them the cloth was drawn out to it in a stride.
         const float other = is(GarmentCut::Trousers) ? smooth(0.845f, 0.900f, his(p.y)) : 1.0f;
         for (const auto& k : got) {
-            const float x = (k.first - best) / 0.022f;
+            const float x = (k.first - best) / kNear;
             if (x > 3.0f) continue;
             const float w = std::exp(-x * x) * (body.vertices[k.second].pos[0] * p.x < 0.0f ? other : 1.0f);
             const CharacterVertex& v = body.vertices[k.second];
@@ -367,6 +419,12 @@ struct Maker {
         if (is(GarmentCut::Trousers)) { lo.x = -0.31f; hi = v3(0.31f, mine(1.088f) + 3.0f * h, 0.20f); }
         if (is(GarmentCut::Cap)) { lo = v3(-0.15f, mine(kFlapFoot) - 3.0f * h, -0.18f); hi = v3(0.15f, mine(1.90f), 0.17f); }
         if (is(GarmentCut::Hood)) { lo.x = -0.25f; lo.z = -0.26f; hi = v3(0.25f, mine(1.90f), 0.21f); }
+        if (side) {
+            const V3 a = v3(foot.x * float(side) - 0.085f, floor_ - g.sole_m, foot.z - 0.090f);
+            const V3 b = v3(foot.x * float(side) + 0.110f, mine(g.hem_m + 0.02f), ball.z + 0.105f);
+            lo = v3(side > 0 ? a.x : -b.x, a.y, a.z) - v3(1, 1, 1) * (3.0f * h);
+            hi = v3(side > 0 ? b.x : -a.x, b.y, b.z) + v3(1, 1, 1) * (3.0f * h);
+        }
         const int nx = int((hi.x - lo.x) / h) + 1, ny = int((hi.y - lo.y) / h) + 1, nz = int((hi.z - lo.z) / h) + 1;
         std::vector<float> d(size_t(nx) * size_t(ny) * size_t(nz));
         auto id = [&](int x, int y, int z) { return (size_t(z) * size_t(ny) + size_t(y)) * size_t(nx) + size_t(x); };
@@ -466,7 +524,7 @@ struct Maker {
                 const int i = T[size_t(k)];
                 if (to[size_t(i)] < 0) {
                     const P& p = pts[size_t(i)];
-                    to[size_t(i)] = int(add(p.p, p.n, g.colour, (std::max)(p.c, 0.0f), open_at(p.p, p.n), skin_at(p.p)));
+                    to[size_t(i)] = int(add(p.p, p.n, g.sole_m > 0.0f && p.p.y < floor_ + 0.0052f ? g.belt : g.colour, (std::max)(p.c, 0.0f), open_at(p.p, p.n), skin_at(p.p)));
                 }
                 const int j = T[size_t((k + 1) % 3)];
                 ++once[std::make_pair(std::min(i, j), std::max(i, j))];
@@ -657,6 +715,54 @@ struct Maker {
             cord({k0, onto(k0 + v3(s * 0.018f, 0.006f, 0), 0.006f), onto(k0 + v3(s * 0.028f, -0.008f, 0), 0.005f), k0}, 0.0024f, g.cord, &sk);
         }
     }
+    // A cord right round a leg at `at`, about the axis `up`.
+    V3 round(V3 at, V3 up, float a, float off) const {
+        const V3 u = norm(cross(up, std::fabs(up.z) < 0.9f ? v3(0, 0, 1) : v3(1, 0, 0))), w = cross(up, u);
+        return from_axis(at, u * std::cos(a) + w * std::sin(a), 0.11f, off);
+    }
+    void tie(V3 at, V3 up, float r, float drop_) {
+        for (int n = 0; n < 2; ++n) {
+            std::vector<V3> ring;
+            for (int i = 0; i <= 40; ++i) ring.push_back(round(at + up * (0.0052f * float(n)), up, 2.0f * kPi * float(i) / 40.0f, 0.6f * r));
+            cord(ring, r, g.cord);
+        }
+        // Its ends, from the outside of it.
+        V3 k0 = at;
+        float out = -1e9f;
+        for (int i = 0; i < 24; ++i) {
+            const V3 q = round(at, up, 2.0f * kPi * float(i) / 24.0f, r);
+            const float o = float(side) * q.x + 0.5f * q.z;
+            if (o > out) { out = o; k0 = q; }
+        }
+        const Skin sk = skin_at(k0);
+        const V3 n = grad(k0), t = norm(cross(up, n));
+        const V3 hang = v3(0, -1, 0);
+        for (int k = 0; k < 2; ++k) {
+            const float s = k ? 1.0f : -1.0f;
+            cord({k0, onto(k0 + t * (s * 0.006f) + hang * (0.35f * drop_), 1.2f * r), onto(k0 + t * (s * 0.010f) + hang * (drop_ * (1.0f + 0.2f * float(k))), r)}, 0.8f * r, g.cord, &sk);
+            cord({k0, onto(k0 + t * (s * 0.012f) + hang * -0.003f, 2.2f * r), onto(k0 + t * (s * 0.017f) + hang * 0.006f, 1.6f * r), k0}, 0.8f * r, g.cord, &sk);
+        }
+    }
+    void foot_trim() {
+        const V3 up = v3(0, 1, 0);
+        const V3 shin = v3(foot.x, 0, foot.z + 0.004f);
+        if (is(GarmentCut::Wraps)) { tie(v3(shin.x, mine(g.hem_m - 0.022f), shin.z), up, 0.0024f, 0.035f); return; }
+        tie(v3(shin.x, mine(0.128f), shin.z), up, 0.0030f, 0.045f);
+        // Up the back, and a cord sewn round where the sole meets it.
+        std::vector<V3> line;
+        for (float y = 0.055f; y < g.hem_m - 0.014f; y += 0.010f) line.push_back(from_axis(v3(shin.x, mine(y), shin.z), v3(0, 0, -1), 0.12f, 0.0f));
+        seam(line, 0.022f);
+        std::vector<V3> welt;
+        const V3 mid = v3(0.5f * (foot.x + ball.x) + 0.006f * float(side), floor_ + 0.0062f, 0.5f * (foot.z + ball.z));
+        for (int i = 0; i <= 72; ++i) {
+            const float a = 2.0f * kPi * float(i) / 72.0f;
+            const V3 dir = v3(std::sin(a), 0, std::cos(a));
+            float r0 = 0.01f, r1 = 0.19f;
+            for (int b = 0; b < 16; ++b) { const float r = 0.5f * (r0 + r1); (footprint(mid + dir * r) < -0.0022f ? r0 : r1) = r; }
+            welt.push_back(mid + dir * r0);
+        }
+        cord(welt, 0.0020f, g.cord);
+    }
     void cap_trim() {
         // Four panels, sewn over the crown: brow to nape, and ear to ear.
         const V3 mid = v3(0, mine(1.700f), -0.005f);
@@ -792,7 +898,112 @@ struct Maker {
 
 }  // namespace
 
+// A pair, cut a side at a time into the one mesh.
+static bool build_pair(const GarmentShape& g, const CharacterModel& body, int scan_row, Garment& out, std::string& error) {
+    const auto t0 = std::chrono::steady_clock::now();
+    out = Garment();
+    out.mesh.joints = body.joints;
+    out.mesh.height = body.height;
+    std::memcpy(out.mesh.root, body.root, sizeof out.mesh.root);
+    std::vector<uint8_t> sculpted;
+    hair::sculpted_hair(body, sculpted);
+    std::vector<float> still(body.joints.size() * 12, 0.0f);
+    for (size_t j = 0; j < body.joints.size(); ++j) still[j * 12] = still[j * 12 + 5] = still[j * 12 + 10] = 1.0f;
+    std::shared_ptr<Maker> two[2];
+    size_t cloth_tris = 0;
+    int loops = 0, stitches = 0;
+    for (int n = 0; n < 2; ++n) {
+        two[n] = std::make_shared<Maker>(Maker{g, body, out.mesh, scan_row});
+        Maker& k = *two[n];
+        k.side = n ? -1 : 1;
+        for (int i = 0; i + 1 < kMarkN; ++i) {
+            const int j = body.find(kMarks[i]);
+            if (j < 0) { error = std::string("a body with no ") + kMarks[i]; return false; }
+            k.mark[i] = body.joints[size_t(j)].rest_p[1];
+        }
+        k.mark[kMarkN - 1] = body.height;
+        bool all = true;
+        auto joint = [&](const char* name) {
+            const int j = body.find((std::string(name) + (n ? "_r" : "_l")).c_str());
+            all = all && j >= 0;
+            return j < 0 ? v3(0, 0, 0) : vec(body.joints[size_t(j)].rest_p);
+        };
+        k.pelvis = body.find(n ? "foot_r" : "foot_l");   // for what is near no skin
+        k.foot = joint("foot");
+        k.ball = joint("ball");
+        if (!all || k.pelvis < 0) { error = "a body with no feet"; return false; }
+        std::vector<uint8_t> mine(body.vertices.size(), 0);
+        k.floor_ = 1.0f;
+        for (size_t t = 0; t < body.indices.size() / 3; ++t)
+            for (int i = 0; i < 3; ++i) {
+                const uint32_t v = body.indices[t * 3 + size_t(i)];
+                const V3 p = vec(body.vertices[v].pos);
+                if (sculpted[t] || mine[v] || p.x * float(k.side) < 0.0f) continue;
+                if (p.y > k.mine(g.hem_m + 0.12f)) continue;
+                mine[v] = 1;
+                k.verts.push_back(v);
+                k.floor_ = (std::min)(k.floor_, p.y);
+            }
+        k.kCell = 0.0062f;
+        k.kNear = 0.014f;
+        k.kStep = 0.0032f;
+        const V3 at = v3(k.foot.x, 0.5f * k.mine(g.hem_m), 0.5f * (k.foot.z + k.ball.z));
+        const float c[3] = {at.x, at.y, at.z};
+        const float half = (std::max)(0.5f * k.mine(g.hem_m) + 0.05f, 0.185f);
+        hair::posed_field(body, still.data(), c, half, 0.0045f, k.skin);
+        for (int i = 0; i < 3; ++i) k.skin.lo[i] += c[i];
+        k.blur(g.smooth_m);
+        k.index();
+        const size_t was = out.mesh.indices.size();
+        k.cloth();
+        if (out.mesh.indices.size() == was) { error = "no cloth left after the cut"; return false; }
+        cloth_tris += (out.mesh.indices.size() - was) / 3;
+        k.foot_trim();
+        loops += k.loops;
+        stitches += k.stitches;
+    }
+    const std::shared_ptr<Maker> L = two[0], R = two[1];
+    // Under boots, whatever is in the shaft; else what lies close.
+    const float close = g.cut == GarmentCut::Boots ? 0.05f : 0.016f;
+    out.covers = [L, R, close](const float q[3], float in) {
+        const V3 p = vec(q);
+        const Maker& k = p.x > 0.0f ? *L : *R;
+        return k.cut(p) > in && k.field(p) < close;
+    };
+    if (g.cut == GarmentCut::Boots)
+        out.tuck = [L, R](float q[3]) {
+            V3 p = vec(q);
+            const Maker& k = p.x > 0.0f ? *L : *R;
+            const float c = k.cut(p);
+            if (c < -0.075f || c > 0.10f) return;           // lower, it is not drawn
+            const float over = k.field(p) + 0.007f;
+            if (over <= 0.0f) return;
+            p = p - k.grad(p) * (over * smooth(-0.075f, 0.0f, c));
+            q[0] = p.x; q[1] = p.y; q[2] = p.z;
+        };
+    out.sole = g.cut == GarmentCut::Boots ? g.sole_m : 0.0f;
+    out.hide.assign(body.indices.size() / 3, 0);
+    size_t hid = 0;
+    for (size_t t = 0; t < out.hide.size(); ++t) {
+        bool in = !sculpted[t];
+        for (int i = 0; i < 3 && in; ++i) {
+            const float* p = body.vertices[body.indices[t * 3 + size_t(i)]].pos;
+            in = (p[0] > 0.0f ? *L : *R).field(vec(p)) < -0.001f && out.covers(p, 0.030f);
+        }
+        out.hide[t] = in;
+        hid += in;
+    }
+    char buf[240];
+    std::snprintf(buf, sizeof buf, "%zu triangles (%zu of cloth), %d edges, %d stitches, %zu of the body's %zu hidden, %.0f ms",
+                  out.mesh.indices.size() / 3, cloth_tris, loops, stitches, hid, out.hide.size(),
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    out.note = buf;
+    return true;
+}
+
 bool build_garment(const GarmentShape& g, const CharacterModel& body, int scan_row, Garment& out, std::string& error) {
+    if (g.cut == GarmentCut::Boots || g.cut == GarmentCut::Wraps)
+        return build_pair(g, body, scan_row, out, error);
     const auto t0 = std::chrono::steady_clock::now();
     out = Garment();
     out.mesh.joints = body.joints;

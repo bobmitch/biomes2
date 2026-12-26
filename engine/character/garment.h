@@ -44,6 +44,9 @@ struct Garment {
     HairHat hat;
     // Whether a point of what is worn UNDER it is covered, `in` metres inside its edges.
     std::function<bool(const float p[3], float in)> covers;
+    // What is worn UNDER it drawn in: a trouser leg into a boot's top. None for most.
+    std::function<void(float p[3])> tuck;
+    float sole = 0.0f;             // how much it stands the foot off the ground
     std::string note;
 };
 

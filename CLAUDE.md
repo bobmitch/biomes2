@@ -190,17 +190,21 @@ pipes and satchel as tubes, numbers in the row's `body`. The Satyr Lord wears it
   3 0 0 1 0 3.5` stands one at the blow (pose 3 to 4 is the move, 3.5 landing).
 
 **CLOTHES ARE CUT FROM THE BODY THEY ARE WORN ON** (2026-12-25, played;
-`engine/character/garment.{h,cpp}`, a wear item's `garment` block). All six pieces
-are drawn: wool hood, tunic and leggings, leather cap, tunic and trousers.
+`engine/character/garment.{h,cpp}`, a wear item's `garment` block). All eight pieces
+are drawn: a hood or cap, tunic, leggings or trousers, foot wraps or boots, in wool and leather.
 - The cloth is a surface let out from a BLURRED distance field of the body (from the
   skin itself it is body paint), cut to its edges, those rolled and whip-stitched,
-  skinned as the skin under it, a skirt as the thighs. Four `cut`s, two `cloth`s
+  skinned as the skin under it, a skirt as the thighs. Six `cut`s, two `cloth`s
   (character.hlsl classes 15 leather, 16 wool, over the Leather030 and Fabric001
   scans in the bind pose). Heights are the MALE body's and are mapped by joint onto
   another's, so one row fits both packs.
 - **WHAT IS UNDER IS LEFT OUT** (`covers`): skin by any garment, trousers by the
   tunic, the tunic by the hood, so nothing pokes through. An OUTFIT is made per
   combination the first time it is worn (`outfit_of`, main.cpp; ~120 ms for a set).
+- **NOTHING IS WORN ON THE HANDS**: they hold things. Gloves were built and removed; what goes
+  on a hand later is a weapon.
+- **FEET ARE A PAIR**, cut a side at a time on a finer grid (`build_pair`), placed by the joints. Trousers go over foot wraps and INTO boots: `Garment::tuck` draws them in
+  to the boot's top. A boot's `sole_m` lifts the body (`set_sole`).
 - **A HAT TELLS THE HAIR** (`HairHat`, hair_sim.hlsl `under_hat`): a strand under it
   has no width, and by a cap's rim it is drawn in to the head. Never call a function
   that moves a point inside the constructor that reads it.
@@ -208,7 +212,7 @@ are drawn: wool hood, tunic and leggings, leather cap, tunic and trousers.
   decision 10): drawing asks `shown`, every number asks `worn`. "Show headgear" in the
   inventory is its first use, transmog the next; `--hide-headgear` for a still.
 - `--wear a,b,c` puts them on through the bag; `--pose-sheet --pose-only
-  wear_all,wear_head,wear_nape,wear_legs,wear_sprint,wear_crouch` are stills;
+  wear_all,wear_head,wear_nape,wear_legs,wear_sprint,wear_crouch,wear_feet,wear_feet_side` are stills;
   `BIOMES_GARMENT_OBJ=<path>` writes a mesh. 4K cost: within noise.
 
 **ADR-023 (`docs/adr-023-raft.md`, 2026-12-19) is the RAFT**, the first thing
@@ -385,13 +389,13 @@ crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 swing's or a dodge's. `--dodge-test` is the guard.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
-STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its six slots and copper are only proposed.
+STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built 2026-12-26, not yet played; no hands slot).
 - **WEIGHT PICKS A LOAD** (phase 3, 2026-12-26, played): what is WORN, never the bag
   or the hand, is light (to 6 kg), medium (to 14) or heavy (items.json `player.loads`):
   the speed of a jog and a sprint, stamina regen and the dodge. Ask `Survival::load`,
   `jog_speed()`, `sprint_speed()`, never `kJogSpeed`, for what the player does; a dodge
   keeps the numbers it began with (`g_dodge.how`). `stamina_cost` is gone and refused.
-  `--give lead_vest` is heavy, until copper is. `--dodge-test` does each load.
+  `--give lead_vest` is heavy, until bronze armour is. `--dodge-test` does each load.
 - **A TOOL IN THE HAND slows a run too** (`Survival::hand_speed`, a tool's `hands`: one
   unless its row says `light` or `two`; `player.hands_speed`): 10%, 20% with two (the
   picks), nothing for club, knife and torch. Never the load or the dodge. The use skills
@@ -4273,30 +4277,32 @@ Valheim's rules, deliberately (`engine/player/`, data in
   - Guards: `--build-test` 1b, `--survival-test` B4, `--wildlife-test` W10b,
     `--session-test` C.
 - **CLOTHING: armour bought with weight** (2026-12-13; weight since 2026-12-26, ADR-033). items.json kind
-  `wear` with a `wear` block -- `slot` head / chest / legs, `armor`,
-  `poise`, `weight_kg`, `noise_db`. Worn things stay in the bag, marked as the
-  tool in hand is (`Survival::worn`, saved as `worn <part> <slot>`, carried
-  through moves, gone with a grave); right click or the hotbar key puts
-  one on (replacing what that part wore) or takes it off. `Survival::hit`
+  `wear` with a `wear` block -- `slot` head / chest / legs / feet, `armor`,
+  `poise`, `weight_kg`, `noise_db`. WHAT IS WORN HAS SLOTS OF ITS OWN, out of
+  the bag (`Survival::worn` is an ITEM, not a slot; saved as `wears <part> <id>`, an
+  older save's `worn <part> <slot>` moved out on load; gone with a grave); right click
+  or the hotbar key puts one on, what it replaces taking its place in the bag, and a
+  click on the worn slot takes it off (`take_off`; refused by a full bag). `Survival::hit`
   takes a creature's blow through the armour on VALHEIM'S CURVE -- armour
   off the blow while it is under half of it, dmg^2 / 4a over. The weight picks
   the load (above) and costs no action anything. A falling tree is NOT
   armoured: its blow arrives a frame's growth at a time and the curve
   taken off each slice would cancel a crushing weight. The two sets, made
-  at the workbench: **wool** (hood, tunic, leggings: 2, 4, 3 wool) is armour
-  2.0 at 3.2 kg, light; **leather** (cap, tunic, trousers: 1, 3, 2 leather) is
-  armour 4.8 at 8 kg, medium -- a satyr's 8-point blow takes 6 through wool
-  and 3.33 through leather (80% of a set until hands and feet have slots). The **leather-wrapped spear**
+  at the workbench: **wool** (hood, tunic, leggings, foot wraps: 2, 4,
+  3, 2 wool) is armour 2.5 at 4 kg, light; **leather** (cap, tunic, trousers,
+  boots: 1, 3, 2, 2 leather) is armour 6 at 10 kg, medium -- a
+  satyr's 8-point blow takes 5.5 through wool and 2.67 through leather. Each
+  piece has its slot's share: 20, 40, 25, 15%. The **leather-wrapped spear**
   (4 wood, 2 stone, a leather) is a weapon of 24 damage at 2.8 m in a
   narrow 40-degree wedge, against the club's 18 at 2.4 m over 110: it must
-  be aimed. The inventory marks what is worn and, with nothing under the
+  be aimed. The inventory, with nothing under the
   mouse, totals the armour and poise, over a bar of the weight worn; the item panel shows a
   garment's numbers and a weapon's damage and reach (`engine.item`'s
   `wear_slot`, `armor`, `weight`, `noise`, `damage`, `reach`; `engine.player`'s
   `worn`, `armor`, `weight`, `load`, `load_lines`). `--survival-test` A1b (the curve, wearing,
   swapping, the loads, a blow through armour, a move and a
   save) and `--combat-test` 1b (the satyr's real blow on a player in the
-  shipping leather set, put on through the hotbar: 3.33 taken) are the
+  shipping leather set, put on through the hotbar: 2.67 taken) are the
   guards, with `--craft-test` B for the recipes. Nothing is drawn on the
   character, and the spear is not thrown (gaps.md).
 - **The clock** runs in the window: a day is 30 real minutes (`clock`

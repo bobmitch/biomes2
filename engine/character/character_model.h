@@ -233,6 +233,8 @@ public:
     float air_blend() const { return air_; }
     float crouch_blend() const { return crouch_; }
     float foot_drop() const { return drop_; }
+    // What is worn under the foot, in the model's metres: the body stands that much higher.
+    void  set_sole(float m) { sole_ = m; }
 
 private:
     void apply(int j, const float q_model[4]);
@@ -274,7 +276,7 @@ private:
     std::vector<float> local_q_, global_m_;   // 4 per joint, 12 per joint
     float pelvis_offset_[3] = {0, 0, 0};       // model space
     float phase_ = 0.0f, move_ = 0.0f, run_ = 0.0f, air_ = 0.0f, swim_ = 0.0f;
-    float drop_ = 0.0f;
+    float drop_ = 0.0f, sole_ = 0.0f;
     // Joints the animator touches, by name, -1 if the skeleton lacks one.
     int pelvis_ = -1, spine_[3] = {-1, -1, -1}, neck_ = -1, head_ = -1;
     int thigh_[2] = {-1, -1}, calf_[2] = {-1, -1}, foot_[2] = {-1, -1}, ball_[2] = {-1, -1};

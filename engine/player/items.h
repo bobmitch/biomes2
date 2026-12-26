@@ -29,7 +29,7 @@ enum class ItemKind { Resource, Food, Tool, Wear };
 // garment a part. `armor` takes the edge off a physical blow (Survival::hit,
 // Valheim's curve); `weight_kg`, summed over what is worn, picks the LOAD
 // (PlayerTuning::Load): how fast they run, get their wind back and dodge.
-enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearSlots = 3 };
+enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearFeet = 3, kWearSlots = 4 };   // a save's numbers: only ever added to
 struct WearStats {
     int   slot = kWearChest;
     float armor = 0.0f;
@@ -38,7 +38,7 @@ struct WearStats {
     float noise_db = 0.0f;      // added to every gait on foot
     GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
 };
-const char* wear_slot_name(int slot);   // "head", "chest", "legs"
+const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
 // What a tool does in the hands. Digging is one of these rather than a
 // mouse button (ADR-009 decision 13): what the hands do is the equipped
 // tool's business, and digging was the one verb bolted to the mouse.

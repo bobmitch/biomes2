@@ -26,7 +26,7 @@
 // The player (engine/player/survival.h). Slots are 1..32, the hotbar 1..8:
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
 //                       dead, walking, day, hour, equipped (slot or 0),
-//                       worn = {head, chest, legs} (slots or 0), armor, poise_max, poise (0..1), staggered,
+//                       worn = {head, chest, legs, feet} (item ids or ""), armor, poise_max, poise (0..1), staggered,
 //                       weight (kg worn), load (its name), load_lines = {kg, ...} (where the next load begins),
 //                       breath, max_breath, capabilities = {"dive", ...},
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
@@ -34,11 +34,12 @@
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
 //                       regen, duration, wear_slot, armor, weight, noise, hand_speed, poise, wood_damage,
 //                       damage, reach} or nil
-//   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs) shows:
+//   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs, 4 feet) shows:
 //                                 "" what is worn, "-" nothing, or a garment's
 //                                 id. Its numbers stay the worn one's.
+//   engine.take_off(part)         what is worn there, into the bag
 //   engine.use_slot(i)            eat a food, equip or put away a tool, put
-//                                 on or take off a garment
+//                                 on a garment
 //   engine.move_slot(from, to) -> bool, engine.split_slot(from, to) -> bool
 //   engine.prompt() -> text       what E would do now, "" for nothing
 //   engine.messages() -> { text, ... }  what happened since the last call
@@ -173,11 +174,11 @@ struct PlayerView {
     int day = 1;
     float hour = 0.0f;
     int equipped = 0;   // 1-based slot, 0 for empty hands
-    // CLOTHING: the 1-based slot worn on the head, chest and legs (0 none),
+    // CLOTHING: the item worn on the head, chest, legs and feet ("" none),
     // the armour and the weight of it all, the load that makes, and the
     // weights the lighter loads go up to.
-    int worn[3] = {0, 0, 0};
-    std::string look[3];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
+    std::string worn[4];
+    std::string look[4];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
     float armor = 0.0f, weight = 0.0f;
     std::string load;
     std::vector<float> load_lines;
@@ -410,6 +411,7 @@ struct Host {
     std::function<PlayerView()> player;
     std::function<std::vector<SlotView>()> inventory;
     std::function<ItemView(const std::string&)> item;
+    std::function<void(int)> take_off;                 // a part, 0-based
     std::function<void(int)> use_slot;                 // 0-based
     std::function<bool(int, const std::string&)> set_look;   // part (0-based), look
     std::function<bool(int, int)> move_slot;           // 0-based

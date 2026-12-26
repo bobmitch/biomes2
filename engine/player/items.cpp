@@ -168,13 +168,16 @@ void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape
     else if (cut == "trousers") g.cut = GarmentCut::Trousers;
     else if (cut == "cap") g.cut = GarmentCut::Cap;
     else if (cut == "hood") g.cut = GarmentCut::Hood;
-    else throw std::runtime_error(who + ": cut is tunic, trousers, cap or hood");
+    else if (cut == "boots") g.cut = GarmentCut::Boots;
+    else if (cut == "wraps") g.cut = GarmentCut::Wraps;
+    else throw std::runtime_error(who + ": cut is tunic, trousers, cap, hood, boots or wraps");
     if (cloth != "leather" && cloth != "wool") throw std::runtime_error(who + ": cloth is leather or wool");
     g.wool = cloth == "wool";
     const bool tunic = g.cut == GarmentCut::Tunic, legs = g.cut == GarmentCut::Trousers;
     held_keys(v, who, {"cut", "cloth", "bind_m", "hem_m", "sleeve_m", "ease_m", "smooth_m", "flare_m", "slit_m", "neck_m", "open_m", "fold_m", "thick_m",
-                       "belt_y", "belt_h", "colour", "cord", "belt"});
+                       "belt_y", "belt_h", "sole_m", "colour", "cord", "belt"});
     g.has = true;
+    const bool foot = g.cut == GarmentCut::Boots || g.cut == GarmentCut::Wraps;
     auto num = [&](const char* k, float& f, float lo, float hi) {
         if (!v.has(k)) return;
         f = float(v.number(k));
@@ -183,9 +186,10 @@ void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape
     };
     if (!tunic) g.belt_y = 0.0f;
     num("bind_m", g.bind_m, 0.0f, 0.48f);
-    num("hem_m", g.hem_m, tunic ? 0.66f : (legs ? 0.10f : 1.38f), tunic ? 0.92f : (legs ? 0.50f : 1.78f));
+    num("hem_m", g.hem_m, tunic ? 0.66f : (legs ? 0.10f : (foot ? 0.12f : 1.38f)), tunic ? 0.92f : (legs ? 0.50f : (foot ? 0.40f : 1.78f)));
+    num("sole_m", g.sole_m, 0.0f, 0.03f);
     num("sleeve_m", g.sleeve_m, 0.26f, 0.45f);
-    num("ease_m", g.ease_m, 0.004f, 0.04f);
+    num("ease_m", g.ease_m, 0.003f, 0.04f);
     num("smooth_m", g.smooth_m, 0.0f, 0.05f);
     num("flare_m", g.flare_m, 0.0f, 0.12f);
     num("slit_m", g.slit_m, 0.0f, 0.2f);
@@ -341,6 +345,7 @@ const char* wear_slot_name(int slot) {
         case kWearHead: return "head";
         case kWearChest: return "chest";
         case kWearLegs: return "legs";
+        case kWearFeet: return "feet";
         default: return "";
     }
 }
@@ -643,7 +648,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 const std::string sl = w.string("slot");
                 d.wear.slot = -1;
                 for (int k = 0; k < kWearSlots; ++k) if (sl == wear_slot_name(k)) d.wear.slot = k;
-                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest or legs");
+                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest, legs or feet");
                 d.wear.armor = w.has("armor") ? float(w.number("armor")) : 0.0f;
                 // Weight took its place (docs/adr-033): refused, not ignored.
                 if (w.has("stamina_cost")) throw std::runtime_error(d.id + ": wear.stamina_cost is gone, give it a weight_kg");

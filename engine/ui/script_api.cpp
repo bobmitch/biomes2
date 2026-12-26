@@ -226,13 +226,13 @@ int l_player(lua_State* L) {
     }
     lua_setfield(L, -2, "capabilities");
     lua_newtable(L);
-    for (int k = 0; k < 3; ++k) {
-        lua_pushinteger(L, lua_Integer(p.worn[k]));
+    for (int k = 0; k < 4; ++k) {
+        lua_pushstring(L, p.worn[k].c_str());
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
     lua_setfield(L, -2, "worn");
     lua_newtable(L);
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
         lua_pushstring(L, p.look[k].c_str());
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
@@ -314,6 +314,13 @@ int l_set_look(lua_State* L) {
     const std::string look = luaL_checkstring(L, 2);
     lua_pushboolean(L, h && h->set_look && h->set_look(part - 1, look));
     return 1;
+}
+
+int l_take_off(lua_State* L) {
+    Host* h = host_of(L);
+    const int part = int(luaL_checkinteger(L, 1));
+    if (h && h->take_off) h->take_off(part - 1);
+    return 0;
 }
 
 int l_use_slot(lua_State* L) {
@@ -894,6 +901,7 @@ void open_engine_module(lua_State* L, Host* host) {
         {"inventory", l_inventory},
         {"item", l_item},
         {"set_look", l_set_look},
+        {"take_off", l_take_off},
         {"use_slot", l_use_slot},
         {"move_slot", l_move_slot},
         {"split_slot", l_split_slot},

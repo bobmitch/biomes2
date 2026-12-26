@@ -5753,8 +5753,9 @@ void build_held_models() {
 // when it is first put on and kept. Models are never taken away, so an F12 reload
 // adds new ones.
 std::vector<engine::Garment> g_garments;          // by item; no triangles for one not drawn
-struct Outfit { int body = -1, hair = -1; std::vector<int> meshes; engine::HairHat hat; bool hatted = false; };
-std::map<std::array<int, 3>, Outfit> g_outfits;   // by the items worn: legs, chest, head
+struct Outfit { int body = -1, hair = -1; std::vector<int> meshes; engine::HairHat hat; bool hatted = false; float sole = 0.0f; };
+typedef std::array<int, engine::player::kWearSlots> Worn;
+std::map<Worn, Outfit> g_outfits;                 // by the items shown, by part
 std::vector<int> g_wear_give;                     // --wear a,b,c: in the bag and put on, as a player would
 
 void build_garments() {
@@ -5781,14 +5782,19 @@ void build_garments() {
     }
 }
 
-// Inside to outside: the trousers go under the tunic and the tunic under the hood.
-const Outfit& outfit_of(const std::array<int, 3>& worn) {
+// Inside to outside: trousers under the tunic and over foot wraps, but INTO boots;
+// the tunic under the hood.
+const Outfit& outfit_of(const Worn& worn) {
     const auto at = g_outfits.find(worn);
     if (at != g_outfits.end()) return at->second;
     Outfit& o = g_outfits[worn];
     engine::CharacterRenderer& cr = g_renderer.character();
     std::vector<const engine::Garment*> on;
-    for (int it : worn) if (it >= 0 && size_t(it) < g_garments.size() && !g_garments[size_t(it)].mesh.indices.empty()) on.push_back(&g_garments[size_t(it)]);
+    using namespace engine::player;
+    const int feet = worn[kWearFeet];
+    const bool boots = g_items.valid(feet) && g_items[feet].wear.look.cut == engine::GarmentCut::Boots;
+    for (int it : {boots ? -1 : feet, worn[kWearLegs], boots ? feet : -1, worn[kWearChest], worn[kWearHead]})
+        if (it >= 0 && size_t(it) < g_garments.size() && !g_garments[size_t(it)].mesh.indices.empty()) on.push_back(&g_garments[size_t(it)]);
     if (on.empty()) return o;
     const auto t0 = std::chrono::steady_clock::now();
     std::string err;
@@ -5800,6 +5806,8 @@ const Outfit& outfit_of(const std::array<int, 3>& worn) {
         std::vector<uint8_t> under(m.vertices.size(), 0);
         for (size_t j = k + 1; j < on.size(); ++j)
             for (size_t v = 0; v < under.size(); ++v) if (!under[v]) under[v] = on[j]->covers(m.vertices[v].pos, 0.012f);
+        for (size_t j = k + 1; j < on.size(); ++j)
+            if (on[j]->tuck) for (engine::CharacterVertex& v : m.vertices) on[j]->tuck(v.pos);
         std::vector<uint32_t> ix;
         for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
             if (!(under[m.indices[t]] && under[m.indices[t + 1]] && under[m.indices[t + 2]])) ix.insert(ix.end(), m.indices.begin() + std::ptrdiff_t(t), m.indices.begin() + std::ptrdiff_t(t + 3));
@@ -5807,6 +5815,7 @@ const Outfit& outfit_of(const std::array<int, 3>& worn) {
         const int mesh = cr.add_model(m, err);
         if (mesh >= 0) o.meshes.push_back(mesh);
         const bool hat = on[k]->hat.gap[3] != 0.0f;
+        o.sole = (std::max)(o.sole, on[k]->sole);
         if (hat) { o.hat = on[k]->hat; o.hatted = true; }
         // Hair goes under a hat, not over it, and cannot reach a pair of trousers.
         else if (on[k]->mesh.vertices[0].pos[1] > 0.6f) lies_on.push_back(&on[k]->mesh);
@@ -5823,7 +5832,8 @@ const Outfit& outfit_of(const std::array<int, 3>& worn) {
 }
 
 void dress_player() {
-    std::array<int, 3> worn = {-1, -1, -1};
+    Worn worn;
+    worn.fill(-1);
     if (g_surv_ok) {
         for (int give : g_wear_give) {
             const int part = g_items[give].wear.slot;
@@ -5831,11 +5841,11 @@ void dress_player() {
             for (int k = 0; engine::player::Inventory::valid(k) && g_surv.worn(part) < 0; ++k)
                 if (g_surv.inventory().at(k).item == give) g_surv.use_slot(k);
         }
-        const int parts[3] = {engine::player::kWearLegs, engine::player::kWearChest, engine::player::kWearHead};
-        for (int k = 0; k < 3; ++k) worn[size_t(k)] = g_surv.shown(parts[k]);   // what it SHOWS, not what it is
+        for (int k = 0; k < engine::player::kWearSlots; ++k) worn[size_t(k)] = g_surv.shown(k);   // what it SHOWS, not what it is
     }
     const Outfit& o = outfit_of(worn);
     g_renderer.character().set_player_worn(o.body, o.meshes);
+    g_anim.set_sole(o.sole);
     static int hair = -1;
     if (o.hair != hair) g_renderer.wear_hair_surface(hair = o.hair);
     g_renderer.set_player_hat(o.hatted ? o.hat.plane : nullptr, o.hatted ? o.hat.gap : nullptr);
@@ -10924,7 +10934,7 @@ void setup_ui(HWND hwnd) {
             p.day = g_surv.day();
             p.hour = g_surv.hour();
             p.equipped = g_surv.equipped() + 1;
-            for (int k = 0; k < engine::player::kWearSlots; ++k) p.worn[k] = g_surv.worn(k) + 1;
+            for (int k = 0; k < engine::player::kWearSlots; ++k) if (g_surv.worn(k) >= 0) p.worn[k] = g_items[g_surv.worn(k)].id;
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.look[k] = g_surv.look(k);
             p.armor = g_surv.armor();
             p.weight = g_surv.worn_kg();
@@ -11014,6 +11024,7 @@ void setup_ui(HWND hwnd) {
             v.duration = d.food.duration_s;
             return v;
         };
+        g_host.take_off = [](int part) { if (body_locked()) return; const std::string m = g_surv.take_off(part); if (!m.empty()) hud_say(m); };
         g_host.use_slot = [](int i) { use_hotbar_slot(i); };
         g_host.set_look = [](int part, const std::string& look) { return g_surv.set_look(part, look); };
         g_host.move_slot = [](int a, int b) { return g_surv.move_slot(a, b); };
@@ -16059,7 +16070,7 @@ int run_combat_test() {
     // through the hotbar's own path: armour off the blow by Valheim's curve.
     std::fprintf(f, "\n1b. in leather\n");
     {
-        const char* set[] = {"leather_cap", "leather_tunic", "leather_trousers"};
+        const char* set[] = {"leather_cap", "leather_tunic", "leather_trousers", "leather_boots"};
         bool all = true;
         for (const char* id : set) {
             const int it = g_items.find(id);
@@ -16071,7 +16082,8 @@ int run_combat_test() {
         const float armor = g_surv.armor();
         std::snprintf(buf, sizeof buf, "the leather set is worn: armour %.2f, %.1f kg, a %s load", armor,
                       g_surv.worn_kg(), g_surv.load().name.c_str());
-        check(all && armor > 4.0f && g_surv.load().name == "medium", buf);
+        check(all && std::fabs(armor - 6.0f) < 1e-3f && std::fabs(g_surv.worn_kg() - 10.0f) < 1e-3f && std::fabs(g_surv.poise_max() - 26.0f) < 1e-3f &&
+                  std::fabs(g_surv.worn_noise() - 2.0f) < 1e-3f && g_surv.load().name == "medium", buf);
         const unsigned long long n0 = g_combat.blows_landed();
         const float h0 = g_surv.health();
         run(MK.attack.recover_s + MK.attack.windup_s + 1.0f, [&] { return g_combat.blows_landed() > n0; });
@@ -16080,8 +16092,7 @@ int run_combat_test() {
                       MK.attack.damage, h0 - g_surv.health(), armor, want);
         check(g_combat.blows_landed() > n0 && std::fabs((h0 - g_surv.health()) - want) < 0.01f, buf);
         // Off again, so what follows measures the bare player.
-        for (int p = 0; p < engine::player::kWearSlots; ++p)
-            if (g_surv.worn(p) >= 0) use_hotbar_slot(g_surv.worn(p));
+        for (int p = 0; p < engine::player::kWearSlots; ++p) g_surv.take_off(p);
         check(g_surv.armor() == 0.0f, "... and off again");
     }
 
@@ -23020,11 +23031,11 @@ int run_craft_test() {
                 // a medium load, wool a light one, and the trade between
                 // them is armour against weight.
                 const int wool = SI.find("wool");
-                const char* heavy[] = {"leather_cap", "leather_tunic", "leather_trousers"};
-                const char* light[] = {"wool_hood", "wool_tunic", "wool_leggings"};
+                const char* heavy[] = {"leather_cap", "leather_tunic", "leather_trousers", "leather_boots"};
+                const char* light[] = {"wool_hood", "wool_tunic", "wool_leggings", "wool_wraps"};
                 float ha = 0.0f, hs = 0.0f, la = 0.0f, ls = 0.0f;
                 bool rows = wool >= 0 && SR.find("spear") >= 0;
-                for (int k = 0; k < 3; ++k) {
+                for (int k = 0; k < engine::player::kWearSlots; ++k) {
                     const int a = SI.find(heavy[k]), b = SI.find(light[k]);
                     const int ra = SR.find(heavy[k]), rb = SR.find(light[k]);
                     rows = rows && a >= 0 && b >= 0 && ra >= 0 && rb >= 0 && SR[ra].station == "workbench" &&
@@ -23035,10 +23046,11 @@ int run_craft_test() {
                 }
                 char b3[240];
                 std::snprintf(b3, sizeof b3,
-                              "a head, chest and legs of each, made at the workbench: leather armour %.2f at %.1f kg "
+                              "all four parts of each, made at the workbench: leather armour %.2f at %.1f kg "
                               "(%s), wool armour %.2f at %.1f kg (%s)",
                               ha, hs, SI.tuning.load_for(hs).name.c_str(), la, ls, SI.tuning.load_for(ls).name.c_str());
-                check(rows && ha > la && SI.tuning.load_for(hs).name == "medium" && SI.tuning.load_for(ls).name == "light", b3);
+                check(rows && ha > la && SI.tuning.load_for(hs).name == "medium" && SI.tuning.load_for(ls).name == "light" &&
+                          std::fabs(ha - 6.0f) < 1e-3f && std::fabs(la - 2.5f) < 1e-3f, b3);
                 if (rows) {
                     check(sp.known(SR.find("leather_tunic")) && sp.known(SR.find("spear")),
                           "holding leather teaches the leather clothes and the spear");
@@ -25700,6 +25712,7 @@ int run_survival_test(HWND hwnd) {
                          "  {\"id\": \"light\", \"name\": \"Light\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 1, \"weight_kg\": 2}},\n"
                          "  {\"id\": \"heavy\", \"name\": \"Heavy\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 6, \"weight_kg\": 14, \"noise_db\": 4}},\n"
                          "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"weight_kg\": 5, \"noise_db\": 1}},\n"
+                         "  {\"id\": \"boot\", \"name\": \"Boot\", \"kind\": \"wear\", \"wear\": {\"slot\": \"feet\", \"armor\": 0.25, \"weight_kg\": 1}},\n"
                          "  {\"id\": \"gift\", \"name\": \"Gift\", \"stack\": 1, \"grants\": [\"dive\"]}\n"
                          " ]}\n");
         std::fclose(jf);
@@ -25901,9 +25914,9 @@ int run_survival_test(HWND hwnd) {
             check(close_to(back(), 6.0, 1e-2), "light: 6 stamina back a second");
             w.use_slot(sh);
             char b2[200];
-            std::snprintf(b2, sizeof b2, "put on the heavy one: worn on the chest, armour %.1f, %.0f kg, a %s load",
+            std::snprintf(b2, sizeof b2, "put on the heavy one: on the chest and OUT of the bag, armour %.1f, %.0f kg, a %s load",
                           w.armor(), w.worn_kg(), w.load().name.c_str());
-            check(w.worn(kWearChest) == sh && close_to(w.armor(), 6, 1e-4) && w.load().name == "medium" && w.load().speed == 0.9f, b2);
+            check(w.worn(kWearChest) == HEAVY && w.inventory().count_of(HEAVY) == 0 && w.inventory().at(sh).empty() && close_to(w.armor(), 6, 1e-4) && w.load().name == "medium" && w.load().speed == 0.9f, b2);
             check(close_to(back(), 3.0, 1e-2), "on the line is still medium: half the stamina back");
             for (int i = 0; i < 100; ++i) w.update(0.1f, Motion());
             const float s0 = w.stamina();
@@ -25912,31 +25925,82 @@ int run_survival_test(HWND hwnd) {
             check(w.load().name == "heavy" && close_to(back(), 1.5, 1e-2) && w.load().dodge.jog_m == 3.0f && w.load().dodge.time_s == 0.6f &&
                       T.tuning.loads[1].dodge.jog_m == 4.0f && close_to(w.worn_noise(), 5, 1e-4),
                   "the hat with it: heavy, a quarter back, its dodge the common one but for what it changes, 5 dB");
-            w.use_slot(st);
+            w.take_off(kWearHead);
+            check(w.worn(kWearHead) < 0 && w.inventory().count_of(HAT) == 1, "the hat off: back in the bag");
             w.use_slot(sl);
-            check(w.worn(kWearChest) == sl && close_to(w.armor(), 1, 1e-4) && w.load().name == "light",
-                  "putting on the light one swaps it for the heavy (one garment a part)");
+            check(w.worn(kWearChest) == LIGHT && w.inventory().at(sl).item == HEAVY && w.inventory().count_of(LIGHT) == 0 && close_to(w.armor(), 1, 1e-4) && w.load().name == "light",
+                  "putting on the light one leaves the heavy in the slot it came from (one garment a part)");
+            for (int i = 0; i < Inventory::kSlots; ++i) if (w.inventory().at(i).item == HAT) st = i;
             w.use_slot(st);
-            check(w.worn(kWearHead) == st && close_to(w.armor(), 3, 1e-4) && w.load().name == "medium",
+            check(w.worn(kWearHead) == HAT && close_to(w.armor(), 3, 1e-4) && w.load().name == "medium",
                   "a hat on top: armour 3, 7 kg, medium");
+            {
+                // Feet are a part like the rest, through a save too.
+                Survival v;
+                v.init(&T);
+                v.new_game(8.0f);
+                const char* ids[] = {"hat", "light", "boot"};
+                for (const char* id : ids) {
+                    v.give(T.find(id), 1);
+                    for (int i = 0; i < Inventory::kSlots; ++i) if (v.inventory().at(i).item == T.find(id)) v.use_slot(i);
+                }
+                check(v.worn(engine::player::kWearFeet) >= 0 && close_to(v.armor(), 3.25, 1e-4) && close_to(v.worn_kg(), 8, 1e-4),
+                      "a hat, a chest and boots at once: armour 3.25, 8 kg");
+                std::string e5;
+                v.save("build/survival_test_worn5.txt", e5);
+                Survival u;
+                u.init(&T);
+                u.new_game(0.0f);
+                check(u.load("build/survival_test_worn5.txt", e5) && u.worn(engine::player::kWearFeet) == v.worn(engine::player::kWearFeet) && close_to(u.armor(), 3.25, 1e-4),
+                      "and all of it back through a save " + e5);
+            }
             const float h0 = w.health();
             const float took = w.hit(8.0f);
             check(close_to(took, 5, 1e-4) && close_to(h0 - w.health(), 5, 1e-4), "an 8-point blow through armour 3 takes 5");
-            int to = -1;
-            for (int i = Inventory::kSlots - 1; i >= 0 && to < 0; --i) if (w.inventory().at(i).empty()) to = i;
-            w.move_slot(st, to);
-            check(w.worn(kWearHead) == to, "moving the worn hat in the bag keeps it worn");
+            {
+                // A full bag: a swap still fits, taking off does not, and loses nothing.
+                Survival v = w;
+                for (int i = 0; i < Inventory::kSlots; ++i) if (v.inventory().at(i).empty()) v.inventory().add_at(i, HAT, 1);
+                const std::string no = v.take_off(kWearChest);
+                check(no == "Your inventory is full" && v.worn(kWearChest) == LIGHT, "with the bag full it stays on: " + no);
+                v.use_slot(sl);
+                check(v.worn(kWearChest) == HEAVY && v.inventory().at(sl).item == LIGHT, "... and a change of clothes still fits");
+                const int bag_hats = v.inventory().count_of(HAT);
+                int bag = 0, all = 0, hats = 0, heavies = 0;
+                for (int i = 0; i < Inventory::kSlots; ++i) bag += v.inventory().at(i).count;
+                for (const auto& g : v.strip_inventory()) {
+                    all += g.second;
+                    if (g.first == "hat") hats += g.second;
+                    if (g.first == "heavy") heavies += g.second;
+                }
+                check(all == bag + 2 && hats == bag_hats + 1 && heavies == 1 && v.worn(kWearHead) < 0 && v.worn(kWearChest) < 0,
+                      "a grave holds the bag and what was worn, nothing twice");
+            }
+            {
+                // A save from when worn things were bag slots, marked.
+                if (FILE* old = std::fopen("build/survival_test_oldworn.txt", "w")) {
+                    std::fprintf(old, "player 1\nhealth 20\nequipped -1\nworn 0 5\nworn 1 9\nworn 2 3\nslot 5 hat 1\nslot 9 light 1\nslot 3 heavy 1\n");
+                    std::fclose(old);
+                }
+                Survival o;
+                o.init(&T);
+                o.new_game(0.0f);
+                std::string eo;
+                check(o.load("build/survival_test_oldworn.txt", eo) && o.worn(kWearHead) == HAT && o.worn(kWearChest) == LIGHT && o.inventory().at(5).empty() &&
+                          o.inventory().at(9).empty() && o.worn(engine::player::kWearLegs) < 0 && o.inventory().at(3).item == HEAVY,
+                      "an older save's marked clothes move out of the bag; a mark on the wrong part stays in it " + eo);
+            }
             std::string e3;
             const bool saved3 = w.save("build/survival_test_worn.txt", e3);
             Survival r3;
             r3.init(&T);
             r3.new_game(0.0f);
             const bool loaded3 = r3.load("build/survival_test_worn.txt", e3);
-            check(saved3 && loaded3 && r3.worn(kWearHead) == to && r3.worn(kWearChest) == sl && close_to(r3.armor(), 3, 1e-4),
+            check(saved3 && loaded3 && r3.worn(kWearHead) == HAT && r3.worn(kWearChest) == LIGHT && r3.inventory().count_of(HAT) == 0 && r3.inventory().count_of(HEAVY) == 1 && close_to(r3.armor(), 3, 1e-4),
                   "what is worn comes back through a save " + e3);
             // What it SHOWS is apart from what it wears, and moves no number.
             const float a0 = w.armor(), p0 = w.poise_max();
-            check(w.shown(kWearHead) == HAT && w.set_look(kWearHead, "-") && w.shown(kWearHead) == -1 && w.worn(kWearHead) == to &&
+            check(w.shown(kWearHead) == HAT && w.set_look(kWearHead, "-") && w.shown(kWearHead) == -1 && w.worn(kWearHead) == HAT &&
                       w.armor() == a0 && w.poise_max() == p0,
                   "the hat hidden: nothing to draw, still worn, armour and poise as they were");
             check(w.set_look(kWearChest, "heavy") && w.shown(kWearChest) == HEAVY && w.armor() == a0, "the light one showing the heavy's look: only the look");
@@ -25951,8 +26015,8 @@ int run_survival_test(HWND hwnd) {
             w.set_look(kWearHead, "");
             check(w.shown(kWearHead) == HAT, "shown again");
             w.set_look(kWearHead, "-");
-            w.use_slot(sl);
-            check(w.worn(kWearChest) < 0 && close_to(w.armor(), 2, 1e-4), "using it again takes it off");
+            w.take_off(kWearChest);
+            check(w.worn(kWearChest) < 0 && close_to(w.armor(), 2, 1e-4), "taken off");
             check(w.shown(kWearChest) == -1, "... and a look over nothing shows nothing");
             w.strip_inventory();
             check(w.look(kWearHead) == "-", "a death leaves the choice alone");
@@ -27004,6 +27068,35 @@ int run_survival_test(HWND hwnd) {
             g_surv.skills().set(wc, level0);
             g_walk = was_walk;
             g_surv_run = was_run;
+        }
+    }
+
+    // --- B6c. every garment was cut (engine/character/garment.h) ----------------
+    if (!g_garments.empty() && g_renderer.character().ready()) {
+        int want = 0, cut = 0;
+        std::string none;
+        for (int i = 0; i < g_items.size(); ++i) {
+            if (!g_items[i].wear.look.has) continue;
+            ++want;
+            if (!g_garments[size_t(i)].mesh.indices.empty()) ++cut; else none += " " + g_items[i].id;
+        }
+        check(want >= 8 && cut == want, num("%.0f garments of %.0f cut for this body", cut, want) + none);
+        // The trousers go into the boots, and over the wraps.
+        const int legs = g_items.find("leather_trousers"), boots = g_items.find("leather_boots"), wraps = g_items.find("wool_wraps");
+        if (legs >= 0 && boots >= 0 && wraps >= 0) {
+            const engine::Garment& B = g_garments[size_t(boots)];
+            const engine::Garment& L = g_garments[size_t(legs)];
+            float most = 0.0f;
+            int moved = 0;
+            for (engine::CharacterVertex v : L.mesh.vertices) {
+                const float was[3] = {v.pos[0], v.pos[1], v.pos[2]};
+                if (B.tuck) B.tuck(v.pos);
+                const float d = std::sqrt((v.pos[0] - was[0]) * (v.pos[0] - was[0]) + (v.pos[1] - was[1]) * (v.pos[1] - was[1]) + (v.pos[2] - was[2]) * (v.pos[2] - was[2]));
+                moved += d > 1e-4f;
+                most = (std::max)(most, d);
+            }
+            check(B.tuck && moved > 100 && most < 0.05f && !g_garments[size_t(wraps)].tuck && B.sole > 0.0f,
+                  num("the boots draw %.0f points of the trousers in, by %.1f cm at most; the wraps none", moved, 100.0f * most));
         }
     }
 
@@ -47791,6 +47884,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             {"wear_legs", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.6f, -0.1f, 1.5f, 0.5f},
             {"wear_seat", 0.0f, false, false, false, -1.0f, 0.0f, front, 0.12f, 1.3f, 0.72f},
             {"wear_seat_back", 0.0f, false, false, false, -1.0f, 0.0f, front + 3.1416f, 0.12f, 1.3f, 0.72f},
+            {"wear_feet", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.7f, -0.25f, 0.85f, 0.14f},
+            {"wear_feet_side", 0.0f, false, false, false, -1.0f, 0.0f, side, -0.08f, 0.8f, 0.14f},
+            {"wear_feet_run", 8.0f, false, false, false, -1.0f, 0.0f, front + 1.1f, -0.1f, 1.4f, 0.3f},
             {"wear_chop", 0.0f, false, false, false, 0.30f, 0.0f, front + 0.4f, -0.05f, 2.2f, 1.2f},
             // Towards the sun and away from it, wherever the hour has it.
             {"to_sun", 0.0f, false, false, false, -1.0f, 0.0f, 100.0f, 0.0f, 4.5f, 2.6f},

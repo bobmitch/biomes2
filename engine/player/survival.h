@@ -84,8 +84,8 @@ public:
     // (ADR-015 decision 10). new_game is this plus setting the clock.
     void new_character();
     // Everything carried, for a grave: every stack in the bag (equipped
-    // included, as Valheim takes it), as (item id, count), and the bag left
-    // empty with nothing in hand.
+    // included, as Valheim takes it) and everything worn, as (item id, count),
+    // all of it left empty with nothing in hand.
     std::vector<std::pair<std::string, int> > strip_inventory();
 
     // A frame of play: `dt` seconds (0 while paused). Advances the clock,
@@ -202,10 +202,12 @@ public:
     const Journal& journal() const { return journal_; }
 
     int equipped() const { return equipped_; }   // a slot, -1 for empty hands
-    // CLOTHING: the inventory slot worn on each part of the body (head,
-    // chest, legs), -1 for none. Worn things stay in the bag, marked, as the
-    // equipped tool does; using one puts it on or takes it off.
+    // CLOTHING: the ITEM worn on each part of the body (head, chest, legs,
+    // feet), -1 for none. These are SLOTS OF THEIR OWN: a thing put on leaves
+    // the bag, and what it replaces takes its place there (use_slot).
     int worn(int part) const;
+    // Off, into the bag's first empty slot; a full bag refuses. A message, or "".
+    std::string take_off(int part);
     // WHAT A PART SHOWS, apart from what it wears: "" the garment worn, "-"
     // nothing (headgear hidden), or a garment's id worn over it for its look
     // alone. Every number -- armour, poise -- is the worn one's. Kept through
@@ -394,10 +396,10 @@ private:
     float regen_timer_ = 0.0f;
     float since_use_ = 100.0f;
     int   equipped_ = -1;
-    int   worn_[kWearSlots] = {-1, -1, -1};
+    int   worn_[kWearSlots] = {-1, -1, -1, -1};   // items, not slots
     std::string look_[kWearSlots];
-    // The equipped and worn slots that no longer hold what they did: an
-    // emptied slot, or a different kind of thing in it.
+    // An equipped slot that no longer holds a tool, or a part wearing what the
+    // table no longer has for it.
     void fix_slots();
     bool  dead_ = false;
     bool  airborne_ = false;
