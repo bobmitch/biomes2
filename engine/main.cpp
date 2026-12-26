@@ -10144,6 +10144,10 @@ void register_tunables() {
           [&] { return R.hair().settings().self_shadow; }, [&](float v) { R.hair().settings().self_shadow = v; });
     range("hair_ambient", "Hair", "Sky light", 0.0f, 3.0f, 0.05f, "x",
           [&] { return R.hair().settings().ambient; }, [&](float v) { R.hair().settings().ambient = v; });
+    range("hair_sheen", "Hair", "Sheen from the sky", 0.0f, 4.0f, 0.05f, "x",
+          [&] { return R.hair().settings().sheen; }, [&](float v) { R.hair().settings().sheen = v; });
+    range("hair_fire_day", "Hair", "Firelight by day", 0.0f, 1.0f, 0.05f, "",
+          [&] { return R.hair().settings().fire_day; }, [&](float v) { R.hair().settings().fire_day = v; });
     range("hair_wind", "Hair", "Wind", 0.0f, 4.0f, 0.05f, "x",
           [&] { return R.hair().settings().wind; }, [&](float v) { R.hair().settings().wind = v; });
     range("hair_water", "Hair", "Water's eddies", 0.0f, 4.0f, 0.05f, "x",
@@ -29309,7 +29313,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             float dbg = 0.0f, detail = float(S.detail);
             const struct { const char* f; float* v; } dial[] = {{"--hair-detail ", &detail}, {"--hair-density ", &S.density}, {"--hair-wet ", &S.wet}, {"--hair-debug ", &dbg},
                                                                 {"--hair-shadow ", &S.self_shadow}, {"--hair-ambient ", &S.ambient},
-                                                                {"--hair-wind ", &S.wind}};
+                                                                {"--hair-wind ", &S.wind}, {"--hair-sheen ", &S.sheen}, {"--hair-fire-day ", &S.fire_day}};
             for (const auto& d : dial) {
                 const size_t at = c2.find(d.f);
                 if (at != std::string::npos) *d.v = float(std::atof(c2.c_str() + at + std::strlen(d.f)));

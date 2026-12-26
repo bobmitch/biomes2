@@ -59,13 +59,14 @@ struct Fibre {
 };
 
 // Radiance to the eye per lux from direction l, through n hairs.
-float3 scatter(Fibre F, float3 l, float n) {
+// `soft`: a variance, for a light that is not a point.
+float3 scatter(Fibre F, float3 l, float n, float soft = 0.0f) {
     const float si = clamp(dot(F.t, l), -1.0f, 1.0f), so = clamp(dot(F.t, F.v), -1.0f, 1.0f);
     const float3 lp = l - si * F.t, vp = F.v - so * F.t;
     const float cp = dot(lp, vp) * rsqrt(max(dot(lp, lp) * dot(vp, vp), 1e-8f));
     const float ci = sqrt(max(1.0f - si * si, 0.0f));
-    HbLobes a = hb_lobes(si, so, cp, F.beta, 0.0f, F.shift, F.smoothness);
-    HbLobes b = hb_lobes(si, so, cp, F.beta, 0.03f + 0.035f * min(n, 8.0f), F.shift, F.smoothness * 0.4f);
+    HbLobes a = hb_lobes(si, so, cp, F.beta, soft, F.shift, F.smoothness);
+    HbLobes b = hb_lobes(si, so, cp, F.beta, soft + 0.03f + 0.035f * min(n, 8.0f), F.shift, F.smoothness * 0.4f);
     a.r *= F.r_gain;
     b.r *= F.r_gain;
     const float3 one = float3(hb_channel(a, F.sigma.x), hb_channel(a, F.sigma.y), hb_channel(a, F.sigma.z));
@@ -139,6 +140,21 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
     const float n_sky = 0.5f * (n_out + n_up);
     const float3 open = 0.5f * (exp(-0.6f * n_sky * (1.0f - F.af)) + exp(-0.8f * n_sky));
     L += E * (1.0f / kPi) * open * (F.colour * h_dial.y + 0.035f * F.r_gain * exp(-n_out));
+    // That is the same whichever way a strand lies, and with no sun it was all the
+    // light there is: a dark cut-out under cloud, in shade, at dusk. So the same
+    // light goes through the fibre as well, as one soft source where most of it comes
+    // from: overhead, towards the brighter horizon, and towards the side this hair
+    // faces. It is a share of what ARRIVES, so a cave stays dark. n_up's ray lies near
+    // enough along it. The brighter horizon and not the key light: after sunset the
+    // key is the moon, across the sky from the glow, and where the two are equal the
+    // lean is nothing, so nothing jumps when one takes over from the other.
+    if (h_sky.x > 0.0f) {
+        const float under_key = gi_luma(l_sky_horizon_sun.rgb), across = gi_luma(l_sky_horizon_away.rgb);
+        const float2 lean = l_sun_dir.xz * (0.9f * (under_key - across) /
+                                            max((under_key + across) * length(l_sun_dir.xz), 1e-9f));
+        const float3 from = normalize(out_n + float3(lean.x, 1.2f, lean.y));
+        L += scatter(F, from, n_up, 0.02f) * E * h_sky.x;
+    }
 
     // ---- a room's lamps, a flash
     if (max(h_room.y, max(h_room.z, h_room.w)) > 0.0f) L += scatter(F, h_lamp.xyz, n_out) * h_room.yzw;
@@ -156,10 +172,15 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
         const uint cl = cluster_of(world, clip);
         const uint cnt = min(g_cluster_n[cl], 12u);
         const float fill = lerp(1.0f, kFillUnderCover, nf_cover(world));
+        // A flame is DRAWN to the eye by day, thousands of times its night self
+        // (fire_glow), and what it casts is not: beside a torch that looks as bright
+        // as ever, dark hair, which sends back a tenth of what skin does, showed
+        // nothing. So on hair its light follows part of the way. 1 at night.
+        const float day = pow(max(l_fire.x, 1.0f), h_sky.y);
         [loop] for (uint k = 0u; k < cnt; ++k) {
             const LocalLightGpu G = g_lights[g_cluster_ix[cl * kClusterMaxItems + k]];
             float3 l;
-            const float3 Ei = light_illuminance(G, world, l);
+            const float3 Ei = light_illuminance(G, world, l) * (G.flame > 0.5f ? day : 1.0f);
             if (max(Ei.r, max(Ei.g, Ei.b)) <= 0.0f) continue;
             const float dist = length(G.pos - world);
             float t;
@@ -168,7 +189,7 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
             // casts into it too.
             const float vis = local_shadow_taps(G, world + l * min(t, 0.6f * dist), l, l, true);
             L += scatter(F, l, n) * Ei * vis;
-            L += F.colour / kPi * open * (fill * local_fill_irradiance(G, world, out_n, vis));
+            L += F.colour / kPi * open * (fill * local_fill_irradiance(G, world, out_n, vis) * (G.flame > 0.5f ? day : 1.0f));
         }
     }
     if (h_dial.z > 0.5f && h_dial.z < 1.5f) L = hair_rand(s + 5u) * float3(0.4f, 0.8f, 1.0f) * 2000.0f;

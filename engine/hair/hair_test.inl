@@ -609,7 +609,7 @@ int hair_test(const std::string& cl) {
         const float kPi = 3.1415927f;
         auto want = [&](const char* n) { return only.empty() || std::string(n).find(only) != std::string::npos; };
         auto take = [&](const char* n, float yaw, float pitch, float dist, float up) {
-            if (!want(n)) return;
+            if (only != "fire" && !want(n)) return;
             rig.yaw = yaw; rig.pitch = pitch; rig.dist = dist; rig.up = up;
             rig.run(0.2f);
             const bool ok = rig.shot(n);
@@ -634,6 +634,37 @@ int hair_test(const std::string& cl) {
             take("day_top", 0.35f, -0.9f, 0.8f, 1.64f);
             take("day_play", 0.35f, -0.2f, 4.5f, 1.55f);
             take("day_far", 0.35f, -0.1f, 14.0f, 1.3f);
+        }
+        // No sun on it: under a closed sky, in the shade of a wood, at dusk, by the
+        // moon, in the rain. Each without the sky's sheen (_0) and with it (_1).
+        if (only.compare(0, 5, "shade") == 0) {   // --hair-only shade, or shade_wood and so on
+            const struct { const char* n; float hour, storm; bool trees; float wet; } at[] = {
+                {"overcast", 12.0f, 0.92f, false, 0.0f}, {"wood", 10.0f, 0.0f, true, 0.0f}, {"dusk", 20.0f, 0.0f, false, 0.0f},
+                {"moon", 23.0f, 0.0f, false, 0.0f}, {"rain", 12.0f, 0.92f, false, 1.0f}};
+            for (const auto& q : at) {
+                if (only.size() > 6 && only.compare(6, std::strlen(q.n), q.n) != 0) continue;
+                reset();
+                g_renderer.set_trees(q.trees);
+                g_renderer.set_time_of_day(q.hour);
+                g_renderer.set_rain(0.0f);
+                H.settings().wet = q.wet;
+                H.settings().sim = false;
+                W.set_storm(q.storm);
+                rig.run(1.0f);
+                const float ys[] = {kPi, kPi * 0.6f, 0.35f}, ds[] = {0.75f, 0.9f, 2.2f};
+                const float was = H.settings().sheen;
+                for (int v = 0; v < 3; ++v)
+                    for (int m = 0; m < 2; ++m) {
+                        H.settings().sheen = m ? was : 0.0f;
+                        const std::string n = std::string("shade_") + q.n + "_" + char('0' + v) + "_" + char('0' + m);
+                        take(n.c_str(), ys[v], -0.05f, ds[v], 1.60f);
+                    }
+                H.settings().sheen = was;
+            }
+            H.settings().sim = true;
+            g_renderer.set_rain(-1.0f);
+            g_renderer.set_trees(false);
+            g_renderer.set_time_of_day(hour);
         }
         if (want("wind")) {
             reset();
@@ -698,6 +729,36 @@ int hair_test(const std::string& cl) {
             take("night_front", kPi, 0.0f, 0.75f, 1.60f);
             take("night_back", 0.3f, 0.0f, 0.9f, 1.60f);
             g_renderer.set_carried_torch(false);
+            g_renderer.set_time_of_day(hour);
+        }
+        // By firelight, from where it is played: --hair-only fire. Nothing, the torch
+        // carried, a campfire behind the player and one before them.
+        if (only == "fire") {
+            reset();
+            if (cl.find("--time ") == std::string::npos) g_renderer.set_time_of_day(23.0f);
+            H.settings().sim = false;
+            for (int k = 0; k < 4; ++k) {
+                g_renderer.set_carried_torch(k == 1);
+                g_renderer.clear_lights();
+                if (k > 1) {
+                    engine::LocalLight l;
+                    l.pos[0] = g_feet[0] + 0.5f;
+                    l.pos[2] = g_feet[2] + (k == 2 ? -1.8f : 1.8f);
+                    l.pos[1] = g_renderer.ground_below(l.pos[0], l.pos[2], g_feet[1] + 2.0f) + 0.62f;
+                    l.color[0] = 1.0f; l.color[1] = 0.58f; l.color[2] = 0.25f;
+                    l.lumens = 1500.0f; l.range = 30.0f; l.flicker = 0.0f;
+                    g_renderer.add_light(l);
+                }
+                settle(1.0f);
+                const std::string n = "fire_" + std::to_string(k);
+                take((n + "_play").c_str(), 0.35f, -0.2f, 4.5f, 1.55f);
+                take((n + "_back").c_str(), 0.2f, -0.1f, 1.4f, 1.60f);
+                take((n + "_right").c_str(), 1.2f, -0.1f, 1.4f, 1.60f);
+                take((n + "_left").c_str(), -1.2f, -0.1f, 1.4f, 1.60f);
+            }
+            g_renderer.set_carried_torch(false);
+            g_renderer.clear_lights();
+            H.settings().sim = true;
             g_renderer.set_time_of_day(hour);
         }
         if (!only.empty() && want("shimmer")) {

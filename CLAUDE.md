@@ -8587,6 +8587,19 @@ work in). No editor for now; a preset library for the player comes later.
 - **Self shadow is the density volume**, for the sun, every local light and the sky;
   the cascades are read from where the ray leaves the hair. Hair casts into the
   first two cascades and the lights' faces.
+- **WITH NO SUN ON IT the sky goes through the fibre too** (2026-12-26, "Sheen from the
+  sky" in the Hair group, `--hair-sheen <k>`, 1, 0 the A/B): the ambient alone is the
+  same whichever way a strand lies, and hair under cloud was a cut-out. A share of the
+  light that ARRIVES (a cave stays dark), from overhead, the brighter horizon and the
+  side the hair faces. Not a hero light from the sun: after sunset the key is the MOON,
+  and it lit the wrong side. No extra march, +0.007 ms at most. `--hair-test look
+  --hair-only shade` (or `shade_dusk` and so on) is the pairs.
+- **A FLAME'S LIGHT ON HAIR FOLLOWS THE EYE BY DAY** (2026-12-26, "Firelight by day",
+  `--hair-fire-day <k>`, 0.7, 0 the A/B): `l_fire` to that power, for lights with
+  `LocalLightGpu::flame`. Torch and campfire always lit hair; by night it is plain, but
+  by day the flame is drawn up to the eye and its light is not, and dark hair showed
+  none of it. Hair alone: skin and ground still take what is cast. `--hair-test look
+  --hair-only fire [--time h]` is the stills.
 - **A groom is numbers**: parts (hair, beard, moustache, ridge), each a `region` of
   skin by degrees round and metres up from `centre`, or a `band` along joints;
   lengths, a parting, a comb, clumps, waves; a colour AS SEEN;

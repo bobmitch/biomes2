@@ -166,3 +166,19 @@ Several heads close up at once have not been timed.
 - **Drawn after the composite, hair must bring its own air.** It takes the haze,
   the height fog and the mist from the composite's own functions
   (`post_constants.hlsli`, `haze.hlsli`), or a distant head stands out of the mist.
+- **Hair went flat out of the sun because the sky was not hair light** (2026-12-26).
+  The ambient ignored the strand's direction, so with no sun nothing did not. Two
+  cures were put side by side under cloud, in shade and at dusk. A HERO LIGHT from
+  the sun or moon, never shadowed: a white patch on the fringe at dusk, from the
+  moon's side while the glow was opposite. The SKY AS A SOFT SOURCE, a share of the
+  light that arrives put through the fibre from where most of it comes: the waves
+  read all round the head, a cave stays dark, and nothing jumps when the moon takes
+  over. It shipped (`Settings::sheen`). Straight overhead it left the lengths dark;
+  leaning to the side the hair faces brought them in, along a ray already marched.
+  The strength, 1 on top of the ambient (1.5 was tried first), is by eye.
+- **"Hair takes no light from a torch"** (2026-12-26) was reported and not reproduced
+  by night: at 4K with FSR, clothed, and in the window's own loop, a torch and a
+  campfire lit it. By day and at dusk it was so. Flames are drawn up to the eye
+  (`fire_gain`), what they cast is not, and hair sends back a tenth of what skin does.
+  So on hair a flame's light is raised too, by that gain to the power 0.7: a warm lock
+  by the torch at dusk, an ember's edge at noon, nothing changed at night.
