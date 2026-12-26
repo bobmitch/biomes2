@@ -3525,6 +3525,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         g.shadow = (slot_of[i] >= 0 && shadow_slots_[slot_of[i]].ready) ? slot_of[i] * 6 : -1;
         if (g.shadow >= 0) ++light_stats_.shadowed;
         g.moving = is_moving[i] ? 1.0f : 0.0f;
+        g.flame = L.flicker > 0.0f ? 1.0f : 0.0f;
         gl[i] = g;
     }
     std::memcpy(faces_up_cpu_[frame_], faces_cpu_, sizeof faces_cpu_);

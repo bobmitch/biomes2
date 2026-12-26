@@ -609,7 +609,7 @@ int hair_test(const std::string& cl) {
         const float kPi = 3.1415927f;
         auto want = [&](const char* n) { return only.empty() || std::string(n).find(only) != std::string::npos; };
         auto take = [&](const char* n, float yaw, float pitch, float dist, float up) {
-            if (!want(n)) return;
+            if (only != "fire" && !want(n)) return;
             rig.yaw = yaw; rig.pitch = pitch; rig.dist = dist; rig.up = up;
             rig.run(0.2f);
             const bool ok = rig.shot(n);
@@ -729,6 +729,36 @@ int hair_test(const std::string& cl) {
             take("night_front", kPi, 0.0f, 0.75f, 1.60f);
             take("night_back", 0.3f, 0.0f, 0.9f, 1.60f);
             g_renderer.set_carried_torch(false);
+            g_renderer.set_time_of_day(hour);
+        }
+        // By firelight, from where it is played: --hair-only fire. Nothing, the torch
+        // carried, a campfire behind the player and one before them.
+        if (only == "fire") {
+            reset();
+            if (cl.find("--time ") == std::string::npos) g_renderer.set_time_of_day(23.0f);
+            H.settings().sim = false;
+            for (int k = 0; k < 4; ++k) {
+                g_renderer.set_carried_torch(k == 1);
+                g_renderer.clear_lights();
+                if (k > 1) {
+                    engine::LocalLight l;
+                    l.pos[0] = g_feet[0] + 0.5f;
+                    l.pos[2] = g_feet[2] + (k == 2 ? -1.8f : 1.8f);
+                    l.pos[1] = g_renderer.ground_below(l.pos[0], l.pos[2], g_feet[1] + 2.0f) + 0.62f;
+                    l.color[0] = 1.0f; l.color[1] = 0.58f; l.color[2] = 0.25f;
+                    l.lumens = 1500.0f; l.range = 30.0f; l.flicker = 0.0f;
+                    g_renderer.add_light(l);
+                }
+                settle(1.0f);
+                const std::string n = "fire_" + std::to_string(k);
+                take((n + "_play").c_str(), 0.35f, -0.2f, 4.5f, 1.55f);
+                take((n + "_back").c_str(), 0.2f, -0.1f, 1.4f, 1.60f);
+                take((n + "_right").c_str(), 1.2f, -0.1f, 1.4f, 1.60f);
+                take((n + "_left").c_str(), -1.2f, -0.1f, 1.4f, 1.60f);
+            }
+            g_renderer.set_carried_torch(false);
+            g_renderer.clear_lights();
+            H.settings().sim = true;
             g_renderer.set_time_of_day(hour);
         }
         if (!only.empty() && want("shimmer")) {

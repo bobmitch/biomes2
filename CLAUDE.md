@@ -8594,6 +8594,12 @@ work in). No editor for now; a preset library for the player comes later.
   side the hair faces. Not a hero light from the sun: after sunset the key is the MOON,
   and it lit the wrong side. No extra march, +0.007 ms at most. `--hair-test look
   --hair-only shade` (or `shade_dusk` and so on) is the pairs.
+- **A FLAME'S LIGHT ON HAIR FOLLOWS THE EYE BY DAY** (2026-12-26, "Firelight by day",
+  `--hair-fire-day <k>`, 0.7, 0 the A/B): `l_fire` to that power, for lights with
+  `LocalLightGpu::flame`. Torch and campfire always lit hair; by night it is plain, but
+  by day the flame is drawn up to the eye and its light is not, and dark hair showed
+  none of it. Hair alone: skin and ground still take what is cast. `--hair-test look
+  --hair-only fire [--time h]` is the stills.
 - **A groom is numbers**: parts (hair, beard, moustache, ridge), each a `region` of
   skin by degrees round and metres up from `centre`, or a `band` along joints;
   lengths, a parting, a comb, clumps, waves; a colour AS SEEN;

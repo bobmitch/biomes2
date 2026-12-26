@@ -176,3 +176,9 @@ Several heads close up at once have not been timed.
   over. It shipped (`Settings::sheen`). Straight overhead it left the lengths dark;
   leaning to the side the hair faces brought them in, along a ray already marched.
   The strength, 1 on top of the ambient (1.5 was tried first), is by eye.
+- **"Hair takes no light from a torch"** (2026-12-26) was reported and not reproduced
+  by night: at 4K with FSR, clothed, and in the window's own loop, a torch and a
+  campfire lit it. By day and at dusk it was so. Flames are drawn up to the eye
+  (`fire_gain`), what they cast is not, and hair sends back a tenth of what skin does.
+  So on hair a flame's light is raised too, by that gain to the power 0.7: a warm lock
+  by the torch at dusk, an ember's edge at noon, nothing changed at night.

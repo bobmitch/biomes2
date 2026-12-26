@@ -172,10 +172,15 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
         const uint cl = cluster_of(world, clip);
         const uint cnt = min(g_cluster_n[cl], 12u);
         const float fill = lerp(1.0f, kFillUnderCover, nf_cover(world));
+        // A flame is DRAWN to the eye by day, thousands of times its night self
+        // (fire_glow), and what it casts is not: beside a torch that looks as bright
+        // as ever, dark hair, which sends back a tenth of what skin does, showed
+        // nothing. So on hair its light follows part of the way. 1 at night.
+        const float day = pow(max(l_fire.x, 1.0f), h_sky.y);
         [loop] for (uint k = 0u; k < cnt; ++k) {
             const LocalLightGpu G = g_lights[g_cluster_ix[cl * kClusterMaxItems + k]];
             float3 l;
-            const float3 Ei = light_illuminance(G, world, l);
+            const float3 Ei = light_illuminance(G, world, l) * (G.flame > 0.5f ? day : 1.0f);
             if (max(Ei.r, max(Ei.g, Ei.b)) <= 0.0f) continue;
             const float dist = length(G.pos - world);
             float t;
@@ -184,7 +189,7 @@ void cs_shade(uint3 grp : SV_GroupID, uint gi : SV_GroupIndex) {
             // casts into it too.
             const float vis = local_shadow_taps(G, world + l * min(t, 0.6f * dist), l, l, true);
             L += scatter(F, l, n) * Ei * vis;
-            L += F.colour / kPi * open * (fill * local_fill_irradiance(G, world, out_n, vis));
+            L += F.colour / kPi * open * (fill * local_fill_irradiance(G, world, out_n, vis) * (G.flame > 0.5f ? day : 1.0f));
         }
     }
     if (h_dial.z > 0.5f && h_dial.z < 1.5f) L = hair_rand(s + 5u) * float3(0.4f, 0.8f, 1.0f) * 2000.0f;

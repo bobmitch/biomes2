@@ -747,7 +747,7 @@ void HairSystem::prepare(const Frame& f) {
         std::memcpy(cb.cloud, f.cloud, sizeof cb.cloud);
         cb.centre[3] = R;
         cb.dial[0] = set_.self_shadow; cb.dial[1] = set_.ambient; cb.dial[2] = float(set_.debug); cb.dial[3] = 1.0f;
-        cb.sky[0] = set_.sheen; cb.sky[1] = cb.sky[2] = cb.sky[3] = 0.0f;
+        cb.sky[0] = set_.sheen; cb.sky[1] = set_.fire_day; cb.sky[2] = cb.sky[3] = 0.0f;
 
         std::memcpy(in->palette_cpu[f.index], in->bones, 16 * 48);
         std::memcpy(in->palette_cpu[f.index] + 16 * 48, in->prev_bones, 16 * 48);
