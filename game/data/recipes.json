@@ -57,7 +57,7 @@
 
     {"id": "wool_hood", "name": "Wool hood", "item": "wool_hood",
      "station": "workbench", "category": "clothing",
-     "_note": "WOOL IS LIGHT: little armour and no stamina cost (items.json `wear`). Leather is the heavy set.",
+     "_note": "WOOL IS LIGHT: little armour, a light load (items.json `wear`, player.loads). Leather is a medium one.",
      "cost": [{"item": "wool", "count": 2}]},
     {"id": "wool_tunic", "name": "Wool tunic", "item": "wool_tunic",
      "station": "workbench", "category": "clothing",

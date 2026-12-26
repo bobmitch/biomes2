@@ -381,11 +381,21 @@ the guards. No block or stagger yet.
 played: the crouch key at a jog or a sprint rolls the way the player is going
 (`dodge_frame`, items.json `player.dodge`, UAL's `Roll`); still, slow or sneaking it
 crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
-(`dodge_safe`). What asks whether the body is the player's asks `body_locked`, a
+(`dodge_safe`; how far, how long and how safe is the LOAD's since ADR-033 phase 3). What asks whether the body is the player's asks `body_locked`, a
 swing's or a dodge's. `--dodge-test` is the guard.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
-STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its six slots, weight and copper are only proposed.
+STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its six slots and copper are only proposed.
+- **WEIGHT PICKS A LOAD** (phase 3, 2026-12-26, played): what is WORN, never the bag
+  or the hand, is light (to 6 kg), medium (to 14) or heavy (items.json `player.loads`):
+  the speed of a jog and a sprint, stamina regen and the dodge. Ask `Survival::load`,
+  `jog_speed()`, `sprint_speed()`, never `kJogSpeed`, for what the player does; a dodge
+  keeps the numbers it began with (`g_dodge.how`). `stamina_cost` is gone and refused.
+  `--give lead_vest` is heavy, until copper is. `--dodge-test` does each load.
+- **A TOOL IN THE HAND slows a run too** (`Survival::hand_speed`, a tool's `hands`: one
+  unless its row says `light` or `two`; `player.hands_speed`): 10%, 20% with two (the
+  picks), nothing for club, knife and torch. Never the load or the dodge. The use skills
+  ease it from level 25 (`carry_mult`); mining trains `two_handed` too.
 - **A tool's `damage` is to WOOD, ore and pieces; `creature_damage` (`ToolStats::flesh`),
   where given, is to creatures** -- the stone axe 53 and 22. Ask `flesh()` for a fight.
 - **A blow wears POISE** (`engine/poise.h`, one rule for the player and every creature):
@@ -4262,32 +4272,31 @@ Valheim's rules, deliberately (`engine/player/`, data in
     campfire's 10 m) in reach, else "It is too cold to sleep".
   - Guards: `--build-test` 1b, `--survival-test` B4, `--wildlife-test` W10b,
     `--session-test` C.
-- **CLOTHING: armour bought with stamina** (2026-12-13). items.json kind
+- **CLOTHING: armour bought with weight** (2026-12-13; weight since 2026-12-26, ADR-033). items.json kind
   `wear` with a `wear` block -- `slot` head / chest / legs, `armor`,
-  `stamina_cost` (a share). Worn things stay in the bag, marked as the
+  `poise`, `weight_kg`, `noise_db`. Worn things stay in the bag, marked as the
   tool in hand is (`Survival::worn`, saved as `worn <part> <slot>`, carried
   through moves, gone with a grave); right click or the hotbar key puts
   one on (replacing what that part wore) or takes it off. `Survival::hit`
   takes a creature's blow through the armour on VALHEIM'S CURVE -- armour
-  off the blow while it is under half of it, dmg^2 / 4a over -- and
-  `stamina_scale` (1 + every worn `stamina_cost`, at least 0.25) multiplies
-  every `spend` and the sprint and swim drains. A falling tree is NOT
+  off the blow while it is under half of it, dmg^2 / 4a over. The weight picks
+  the load (above) and costs no action anything. A falling tree is NOT
   armoured: its blow arrives a frame's growth at a time and the curve
   taken off each slice would cancel a crushing weight. The two sets, made
   at the workbench: **wool** (hood, tunic, leggings: 2, 4, 3 wool) is armour
-  2.5 for no stamina; **leather** (cap, tunic, trousers: 1, 3, 2 leather) is
-  armour 6 for +16% on every stamina cost -- a satyr's 8-point blow takes
-  5.5 through wool and 2.67 through leather. The **leather-wrapped spear**
+  2.0 at 3.2 kg, light; **leather** (cap, tunic, trousers: 1, 3, 2 leather) is
+  armour 4.8 at 8 kg, medium -- a satyr's 8-point blow takes 6 through wool
+  and 3.33 through leather (80% of a set until hands and feet have slots). The **leather-wrapped spear**
   (4 wood, 2 stone, a leather) is a weapon of 24 damage at 2.8 m in a
   narrow 40-degree wedge, against the club's 18 at 2.4 m over 110: it must
   be aimed. The inventory marks what is worn and, with nothing under the
-  mouse, totals the armour and the stamina cost; the item panel shows a
+  mouse, totals the armour and poise, over a bar of the weight worn; the item panel shows a
   garment's numbers and a weapon's damage and reach (`engine.item`'s
-  `wear_slot`, `armor`, `stamina_cost`, `damage`, `reach`; `engine.player`'s
-  `worn`, `armor`, `stamina_scale`). `--survival-test` A1b (the curve, wearing,
-  swapping, the stamina multiplier, a blow through armour, a move and a
+  `wear_slot`, `armor`, `weight`, `noise`, `damage`, `reach`; `engine.player`'s
+  `worn`, `armor`, `weight`, `load`, `load_lines`). `--survival-test` A1b (the curve, wearing,
+  swapping, the loads, a blow through armour, a move and a
   save) and `--combat-test` 1b (the satyr's real blow on a player in the
-  shipping leather set, put on through the hotbar: 2.67 taken) are the
+  shipping leather set, put on through the hotbar: 3.33 taken) are the
   guards, with `--craft-test` B for the recipes. Nothing is drawn on the
   character, and the spear is not thrown (gaps.md).
 - **The clock** runs in the window: a day is 30 real minutes (`clock`
@@ -7576,7 +7585,7 @@ built, not yet played.**
   tool naming a skill skills.json has not got refuses the skills
   (`skills_unknown`, the creature drops' rule). Effects are a closed
   vocabulary (`stamina_mult`, `damage_mult`, `noise_db`, `visibility_mult`,
-  `radius_m`, `crit_chance`, `crit_mult`), `at0` -> `at100`; an effect with
+  `radius_m`, `crit_chance`, `crit_mult`, `carry_mult`), `at0` -> `at100`; an effect with
   a `from` level is a PERK, nothing below it.
 - **What trains what**: per second sprinting, swimming under way and moving
   crouched (twice as fast with a creature within `sneak_near_m`), per jump
@@ -7586,7 +7595,8 @@ built, not yet played.**
 - **What it buys**: sprint, jump, swim and swing stamina; a type's damage on
   a creature and, from 50, the CRITICAL HIT (5% -> 20% at x2; rolled once a
   swing from `g_swing_count` by `swing_roll`, so a test sets the count);
-  woodcutting's damage on wood (fewer swings); sneaking's dB and visibility,
+  woodcutting's damage on wood (fewer swings) and, from 25, a CLEAN BITE (`clean_bite`:
+  10% -> 25% of swings do wood double); sneaking's dB and visibility,
   crouched only (`StealthInput::sneak_db` / `sneak_vis`); and pick-up reach.
   A built piece takes the tool's own damage, untouched by skill.
 - **PICK-UP REACH** (`drops_reach`, after `drops_catch` in `drops_frame`):

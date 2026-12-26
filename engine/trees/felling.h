@@ -316,6 +316,8 @@ public:
     // Base, height, trunk radius and the chops a tree needs, for a test that
     // wants one to fell.
     bool tree_info(uint32_t id, float base[3], float& height, float& trunk_r, int& hits) const;
+    // Health taken off a standing tree so far.
+    float tree_damage(uint32_t id) const { const auto it = damage_.find(id); return it == damage_.end() ? 0.0f : it->second; }
     // Fell a standing tree outright, toward `dir` (horizontal). For the
     // tests, which need a tree to go a particular way. `knocked` (the
     // default, --fell-chain's) throws it as a free body, as a tree struck by

@@ -206,7 +206,14 @@ int l_player(lua_State* L) {
     set_num(L, "equipped", p.equipped);
     set_str(L, "hand", p.hand);
     set_num(L, "armor", p.armor);
-    set_num(L, "stamina_scale", p.stamina_scale);
+    set_num(L, "weight", p.weight);
+    set_str(L, "load", p.load);
+    lua_newtable(L);
+    for (size_t k = 0; k < p.load_lines.size(); ++k) {
+        lua_pushnumber(L, p.load_lines[k]);
+        lua_rawseti(L, -2, lua_Integer(k + 1));
+    }
+    lua_setfield(L, -2, "load_lines");
     set_num(L, "poise_max", p.poise_max);
     set_num(L, "poise", p.poise);
     set_bool(L, "staggered", p.staggered);
@@ -291,7 +298,9 @@ int l_item(lua_State* L) {
     set_num(L, "duration", v.duration);
     set_str(L, "wear_slot", v.wear_slot);
     set_num(L, "armor", v.armor);
-    set_num(L, "stamina_cost", v.stamina_cost);
+    set_num(L, "weight", v.weight);
+    set_num(L, "noise", v.noise);
+    set_num(L, "hand_speed", v.hand_speed);
     set_num(L, "damage", v.damage);
     set_num(L, "poise", v.poise);
     set_num(L, "wood_damage", v.wood_damage);

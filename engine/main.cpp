@@ -262,6 +262,10 @@ void build_held_models();
 // each near the speed its clip covers (5.4, 8.3 and 1.0 m/s), so the
 // stride a clip shows is the stride physics moves.
 const float kJogSpeed = 5.0f, kSprintSpeed = 8.0f, kWalkSpeed = 1.4f;
+// ... less what the load worn and the tool in hand take off a run (docs/adr-033);
+// a walk keeps its own.
+float jog_speed();
+float sprint_speed();
 float g_cam_dist = 4.5f;        // wanted, metres; 0 is first person
 float g_cam_dist_now = 4.5f;    // after collision, eased back out
 float g_char_yaw = 0.0f;        // the character's facing, Camera's convention
@@ -325,6 +329,7 @@ struct DodgeRun {
     bool  pressed = false;    // crouch went down, not yet judged
     float want = 0.0f;        // a dodge asked for while it could not start, kept this long
     bool  strike = false;     // a swing asked for in it, for when it is over
+    engine::player::PlayerTuning::Dodge how;   // the load's, as it began
 } g_dodge;
 // POISE (docs/adr-033): what blows have worn off the player's, and the stagger
 // when it is gone. Nothing the player asks for is done in one.
@@ -1487,6 +1492,12 @@ float swing_roll(uint64_t n) {
     z ^= z >> 31;
     return float(z >> 40) / float(1ull << 24);
 }
+// A CLEAN BITE: the chop skill's own critical, on wood alone. Its roll is not the
+// weapon's, or one swing would be both or neither.
+bool g_last_clean = false;
+bool clean_bite(uint64_t n) {
+    return swing_roll(n ^ 0xC1EA4B17Eull) < action_effect(engine::player::Action::Chop, engine::player::Effect::CritChance);
+}
 // The panel's rows (engine.skills()): each skill's level and progress, its
 // effects in words at the value it has now, and the next perk ahead.
 std::vector<engine::ui::SkillView> skill_views() {
@@ -1517,8 +1528,12 @@ std::vector<engine::ui::SkillView> skill_views() {
             case Effect::NoiseDb: std::snprintf(buf, sizeof buf, "Noise %+.1f dB crouched", x); break;
             case Effect::VisibilityMult: std::snprintf(buf, sizeof buf, "Seen %+.0f%% crouched", (x - 1.0f) * 100.0f); break;
             case Effect::RadiusM: std::snprintf(buf, sizeof buf, "Reach %.1f m", x); break;
-            case Effect::CritChance: if (crit_on) std::snprintf(buf, sizeof buf, "Critical chance %.0f%%", x * 100.0f); break;
-            case Effect::CritMult: if (crit_on) std::snprintf(buf, sizeof buf, "Critical damage x%.1f", x); break;
+            case Effect::CritChance:       // by the perk's own name: a weapon's critical hits, an axe's clean bite
+                if (crit_on) std::snprintf(buf, sizeof buf, "%s %.0f%%", e.name.empty() ? "Critical hits" : e.name.c_str(), x * 100.0f);
+                buf[0] = char(std::toupper((unsigned char)buf[0]));
+                break;
+            case Effect::CarryMult: if (x != 1.0f) std::snprintf(buf, sizeof buf, "Slowed by what you carry %+.0f%%", (x - 1.0f) * 100.0f); break;
+            case Effect::CritMult: if (crit_on) std::snprintf(buf, sizeof buf, "x%.1f damage when it lands", x); break;
             default: break;
             }
             if (buf[0]) v.benefits.push_back(buf);
@@ -4282,6 +4297,7 @@ void stealth_frame(float dt) {
         // A trained sneak (ADR-019): quieter and harder to see, crouched.
         in.sneak_db = action_effect(engine::player::Action::Sneak, engine::player::Effect::NoiseDb);
         in.sneak_vis = action_effect(engine::player::Action::Sneak, engine::player::Effect::VisibilityMult);
+        in.wear_db = g_surv_ok ? g_surv.worn_noise() : 0.0f;
     }
     g_ev_jumped = g_ev_swung = g_ev_punched = g_ev_dug = false;
     g_stealth.update(dt, in);
@@ -7194,7 +7210,10 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f", lower_case(ore).c_str(),
                       double(health - g_mining.taken(r.id)), double(health));
     }
-    if (g_skills_ok) train_action(engine::player::Action::Mine, g_skills.xp_mine);
+    if (g_skills_ok) {
+        train_action(engine::player::Action::Mine, g_skills.xp_mine);
+        train_named(tool.use_skill, g_skills.xp_mine);
+    }
     return 1;
 }
 
@@ -7352,7 +7371,10 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
             ++g_pick_dig_yields;
         }
     }
-    if (g_skills_ok && voxels > 0) train_action(engine::player::Action::Mine, g_skills.xp_mine * tool.dig_xp);
+    if (g_skills_ok && voxels > 0) {
+        train_action(engine::player::Action::Mine, g_skills.xp_mine * tool.dig_xp);
+        train_named(tool.use_skill, g_skills.xp_mine * tool.dig_xp);
+    }
     std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug %zu voxels, %.1f m from the original surface (the pick reaches %.1f)",
                   voxels, double(depth), double(tool.dig_depth_m));
     g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -7398,6 +7420,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     ++g_swing_count;
     const float crit_chance = named_skill_effect(tool0.skill, engine::player::Effect::CritChance);
     g_last_crit = crit_chance > 0.0f && swing_roll(g_swing_count) < crit_chance;
+    g_last_clean = clean_bite(g_swing_count);
     engine::player::ToolStats tool = tool0;
     // From here `tool` is for creatures; wood, ore and pieces ask tool0.
     tool.damage = tool0.flesh() * named_skill_effect(tool0.skill, engine::player::Effect::DamageMult) *
@@ -7441,7 +7464,8 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         // What the tool takes off wood. With no item table in hand the
         // reference chop stands, so a chop still fells a tree.
         const float dmg = (tool0.damage > 0.0f ? tool0.damage : g_felling.tuning().chop_damage) *
-                          action_effect(engine::player::Action::Chop, engine::player::Effect::DamageMult);
+                          action_effect(engine::player::Action::Chop, engine::player::Effect::DamageMult) *
+                          (g_last_clean ? action_effect(engine::player::Action::Chop, engine::player::Effect::CritMult) : 1.0f);
         for (const SwingTarget& tg : targets) {
             if (tg.kind != SwingTarget::kWood) continue;
             engine::TreeFelling::Blow bi;
@@ -7450,7 +7474,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             if (!wood_seen) {
                 r = ri; b = bi; wood_seen = true;
                 // One knock a swing, at the bite nearest the crosshair.
-                sound(ri == engine::TreeFelling::kChopTooHard ? "chop_hard" : "chop_wood", tg.point);
+                sound(ri == engine::TreeFelling::kChopTooHard ? "chop_hard" : "chop_wood", tg.point, g_last_clean ? 1.5f : 1.0f);
                 if (ri == engine::TreeFelling::kChopFelled) sound("tree_fall", tg.point);
             }
             if (ri == engine::TreeFelling::kChopTooHard) continue;
@@ -7459,7 +7483,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             // towards whoever swung and upwards, as they do off a real one.
             const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
                                   -fwd[2] + up[2] * 0.8f};
-            g_renderer.emit_particles("wood_chip", tg.point, dir);
+            for (int n = g_last_clean ? 3 : 1; n > 0; --n) g_renderer.emit_particles("wood_chip", tg.point, dir);
             // ... and a standing tree shakes leaves down with it. Not a felled
             // log: a bole on the ground has no crown left to shake (the crown
             // came off against the ground, see Felling).
@@ -7471,6 +7495,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         }
     }
     if (out) *out = b;
+    if (g_last_clean && bites > 0) hud_say("A clean bite!");
     if (wood_seen) {
         switch (r) {
         case engine::TreeFelling::kChopNothing:
@@ -8192,8 +8217,9 @@ bool wear_player(float poise, float dx, float dz) {
     g_throw.cancel();
     g_arm = ThrowArm();
     if (g_dodge.on) {
+        const float again = g_dodge.how.again_s;
         g_dodge = DodgeRun();
-        g_dodge.again = g_surv.tuning().dodge.again_s;
+        g_dodge.again = again;
     }
     g_stagger_strike = false;
     return true;
@@ -8225,7 +8251,7 @@ void commit_frame(float dt, float& vx, float& vz, bool& jump) {
     if (g_dodge.on) {
         // Fastest as it goes, down to about a jog as the feet come under again:
         // the way covered from here to the end of this frame, as a speed.
-        const auto& d = g_surv.tuning().dodge;
+        const auto& d = g_dodge.how;
         auto way = [](float u) { u = (std::min)(1.0f, u); return u * (1.35f - 0.35f * u); };
         const float v = dt > 1e-5f ? g_dodge.dist * (way((g_dodge.t + dt) / d.time_s) - way(g_dodge.t / d.time_s)) / dt : 0.0f;
         vx = g_walk_v[0] = g_dodge.dir[0] * v;
@@ -8252,16 +8278,20 @@ void commit_frame(float dt, float& vx, float& vz, bool& jump) {
 
 // Is a creature's blow going through the player this moment?
 bool dodge_safe() {
-    const auto& d = g_surv.tuning().dodge;
+    const auto& d = g_dodge.how;
     return g_dodge.on && g_dodge.t >= d.safe_s[0] && g_dodge.t < d.safe_s[1];
 }
 
 // Its clip, and how far into it.
 const char* dodge_clip(float& t) {
-    const auto& d = g_surv.tuning().dodge;
+    const auto& d = g_dodge.how;
     t = d.clip_s[0] + (d.clip_s[1] - d.clip_s[0]) * (std::min)(1.0f, g_dodge.t / d.time_s);
     return d.clip.c_str();
 }
+
+float run_share() { return g_surv_ok ? g_surv.load().speed * g_surv.hand_speed() : 1.0f; }
+float jog_speed() { return kJogSpeed * run_share(); }
+float sprint_speed() { return kSprintSpeed * run_share(); }
 
 // CROUCH, JUDGED (docs/adr-032), with (wx, wz) the way the player is asking to
 // go and `speed` what they would go at. At a jog or faster, standing, it is a
@@ -8269,12 +8299,12 @@ const char* dodge_clip(float& t) {
 // was. A dodge pressed while committed to a swing is kept for a moment and goes
 // as the swing lets go -- cutting the rest of its recovery short.
 void dodge_frame(float dt, float wx, float wz, float speed) {
-    const auto& d = g_surv.tuning().dodge;
+    const auto& d = g_surv.load().dodge;
     if (!g_dodge.on) g_dodge.again = (std::max)(0.0f, g_dodge.again - dt);
     g_dodge.want = (std::max)(0.0f, g_dodge.want - dt);
     const float l = std::sqrt(wx * wx + wz * wz);
     const bool land = g_walk && !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming;
-    const bool fast = g_surv_ok && l > 0.1f && speed > 0.9f * kJogSpeed && !g_crouch;
+    const bool fast = g_surv_ok && l > 0.1f && speed > 0.9f * jog_speed() && !g_crouch;
     if (g_dodge.pressed) {
         g_dodge.pressed = false;
         if (land && fast) g_dodge.want = 0.3f + dt;
@@ -8296,7 +8326,8 @@ void dodge_frame(float dt, float wx, float wz, float speed) {
     g_dodge.dir[0] = wx / l;
     g_dodge.dir[1] = wz / l;
     g_dodge.yaw = std::atan2(wx, wz);
-    g_dodge.dist = speed > 0.5f * (kJogSpeed + kSprintSpeed) ? d.sprint_m : d.jog_m;
+    g_dodge.how = d;
+    g_dodge.dist = speed > 0.5f * (jog_speed() + sprint_speed()) ? d.sprint_m : d.jog_m;
     sound("jump", g_feet);
 }
 
@@ -10896,7 +10927,9 @@ void setup_ui(HWND hwnd) {
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.worn[k] = g_surv.worn(k) + 1;
             for (int k = 0; k < engine::player::kWearSlots; ++k) p.look[k] = g_surv.look(k);
             p.armor = g_surv.armor();
-            p.stamina_scale = g_surv.stamina_scale();
+            p.weight = g_surv.worn_kg();
+            p.load = g_surv.load().name;
+            for (size_t k = 0; k + 1 < g_surv.tuning().loads.size(); ++k) p.load_lines.push_back(g_surv.tuning().loads[k].to_kg);
             p.poise_max = g_surv.poise_max();
             p.poise = (std::max)(0.0f, 1.0f - g_poise.worn / p.poise_max);
             p.staggered = g_poise.staggered();
@@ -10964,9 +10997,11 @@ void setup_ui(HWND hwnd) {
                 v.wear_slot = engine::player::wear_slot_name(d.wear.slot);
                 v.armor = d.wear.armor;
                 v.poise = d.wear.poise;
-                v.stamina_cost = d.wear.stamina_cost;
+                v.weight = d.wear.weight_kg;
+                v.noise = d.wear.noise_db;
             }
             if (d.kind == engine::player::ItemKind::Tool) {
+                v.hand_speed = g_surv.hand_speed(i);
                 v.damage = d.tool.flesh();      // to a creature; to wood too, for what cuts it
                 v.wood_damage = d.use == engine::player::ToolUse::Axe ? d.tool.damage : 0.0f;
                 v.poise = d.tool.poise;
@@ -14929,7 +14964,18 @@ int run_dodge_test(const std::string& cl) {
     g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
     load_world_for_test();
     engine::player::PlayerTuning& T = g_items.tuning;
-    const auto D = T.dodge;
+    const auto D = T.load_for(0.0f).dodge;      // in nothing at all
+    // Each load, by the real garments through the hotbar's own path.
+    const std::vector<const char*> outfit[3] = {{}, {"leather_cap", "leather_tunic", "leather_trousers"}, {"lead_vest"}};
+    auto wear = [&](const std::vector<const char*>& ids) {
+        for (const char* id : ids) {
+            const int it = g_items.find(id);
+            if (it < 0) continue;
+            g_surv.give(it, 1);
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == it) { use_hotbar_slot(i); break; }
+        }
+    };
     // The window's order: crouch judged, physics, the body, the swing.
     auto step = [&](float x, float z, float speed) {
         dodge_frame(dt, x, z, speed);
@@ -15016,12 +15062,18 @@ int run_dodge_test(const std::string& cl) {
     }
 
     std::fprintf(f, "\nB. where it goes\n");
-    for (int s = 0; s < 2; ++s) {
-        const float speed = s ? kSprintSpeed : kJogSpeed, want = s ? D.sprint_m : D.jog_m;
+    for (int c = 0; c < 6; ++c) {
+        const int s = c % 2;
+        ready();
+        wear(outfit[c / 2]);
+        const engine::player::PlayerTuning::Load L = g_surv.load();
+        const auto& D = L.dodge;
+        const float speed = s ? sprint_speed() : jog_speed(), want = s ? D.sprint_m : D.jog_m;
         std::vector<float> ways;
         float aside = 0.0f, turned = 0.0f, longest = 0.0f;
         for (int k = 0; k < 8; ++k) {
             ready();
+            wear(outfit[c / 2]);
             const float yaw = float(k) * 0.7853982f, fx = std::sin(yaw), fz = std::cos(yaw);
             g_camera.yaw = yaw + 1.3f;               // the look is not the way
             go(yaw, speed, 20);
@@ -15038,8 +15090,8 @@ int run_dodge_test(const std::string& cl) {
             longest = (std::max)(longest, t);
         }
         std::sort(ways.begin(), ways.end());
-        std::snprintf(buf, sizeof buf, "from %s: %.2f to %.2f m over eight ways (asked %.1f), %.2f m aside at most with the keys held sideways, over in %.2f s, the body %.2f rad off its way",
-                      s ? "a sprint" : "a jog", ways.front(), ways.back(), want, aside, longest, turned);
+        std::snprintf(buf, sizeof buf, "%s load, from %s of %.2f m/s: %.2f to %.2f m over eight ways (asked %.1f), %.2f m aside at most with the keys held sideways, over in %.2f s, the body %.2f rad off its way",
+                      L.name.c_str(), s ? "a sprint" : "a jog", speed, ways.front(), ways.back(), want, aside, longest, turned);
         check(std::fabs(ways[4] - want) < 0.4f && ways.back() < want + 0.3f && aside < 0.35f && std::fabs(longest - D.time_s) < 2.6f * dt && turned < 0.3f, buf);
     }
     ready();
@@ -15049,21 +15101,56 @@ int run_dodge_test(const std::string& cl) {
     const bool low = g_physics.character_crouched();
     go(0.4f, kJogSpeed, 60);
     check(low && !g_physics.character_crouched() && !g_crouch, "B3 it goes low, and comes up standing");
+    for (int c = 0; c < 3; ++c) {       // pressed the whole time: how long between two
+        ready();
+        wear(outfit[c]);
+        const auto how = g_surv.load().dodge;
+        float t = 0.0f, first = -1.0f, next = -1.0f;
+        bool was = false;
+        for (; t < 3.0f && next < 0.0f; t += dt) {
+            g_dodge.pressed = true;
+            step(1.0f, 0.0f, jog_speed());
+            if (g_dodge.on && !was) (first < 0.0f ? first : next) = t;
+            was = g_dodge.on;
+        }
+        std::snprintf(buf, sizeof buf, "B4 %s: the next dodge %.2f s after the first (want %.2f)", g_surv.load().name.c_str(), next - first, how.time_s + how.again_s);
+        check(next > 0.0f && std::fabs(next - first - how.time_s - how.again_s) < 3.1f * dt, buf);
+    }
+    {
+        ready();
+        go(0.4f, jog_speed(), 10);
+        g_dodge.pressed = true;
+        go(0.4f, jog_speed(), 5);
+        const bool on = g_dodge.on;
+        const int vest = g_items.find("lead_vest");
+        g_surv.give(vest, 1);
+        for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+            if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == vest) g_surv.use_slot(i);
+        float t = 5.0f * dt;
+        for (; g_dodge.on && t < 3.0f; t += dt) step(std::sin(0.4f), std::cos(0.4f), jog_speed());
+        std::snprintf(buf, sizeof buf, "B5 the heavy load put on in the middle of a light dodge: it ends at %.2f s, as it began (%.2f)", t, D.time_s);
+        check(on && g_surv.load().name == "heavy" && std::fabs(t - D.time_s) < 2.6f * dt, buf);
+    }
 
     std::fprintf(f, "\nC. a blow in the middle of it\n");
     {
         const int kind = g_creature_table.find("satyr");
-        for (int c = 0; c < 4; ++c) {        // in its safe part; late; no safe part; not dodging
+        const auto keep = T.loads;
+        // In its safe part; late; no safe part; not dodging; then 0.34 s in, at each load.
+        for (int c = 0; c < 7; ++c) {
             ready();
-            T.dodge.jog_m = 0.0f;            // on the spot, so only the timing can save it
-            if (c == 2) T.dodge.safe_s[0] = T.dodge.safe_s[1] = 0.0f;
+            if (c >= 4) wear(outfit[c - 4]);
+            for (auto& l : T.loads) {
+                l.dodge.jog_m = 0.0f;        // on the spot, so only the timing can save it
+                if (c == 2) l.dodge.safe_s[0] = l.dodge.safe_s[1] = 0.0f;
+            }
             g_creatures.clear();
             g_combat.clear();
             const float p[3] = {home[0], home[1], home[2] + 1.3f};
             const uint32_t id = g_creatures.spawn_at(kind, p, 3.1415927f, g_surv.game_seconds(), 0);
             const float full = g_surv.health();
             if (const engine::mobs::Mob* m = g_creatures.find_live(id)) g_combat.begin(*m);
-            const float lead = c == 1 ? D.safe_s[1] + 0.12f : 0.5f * (D.safe_s[0] + D.safe_s[1]);
+            const float lead = c >= 4 ? 0.34f : c == 1 ? D.safe_s[1] + 0.12f : 0.5f * (D.safe_s[0] + D.safe_s[1]);
             bool asked = c == 3;
             for (int i = 0; i < 120 && g_combat.winding_up(id); ++i) {
                 if (!asked && g_combat.windup_left(id) <= lead) {
@@ -15076,10 +15163,11 @@ int run_dodge_test(const std::string& cl) {
                 combat_frame(dt);
             }
             const float lost = full - g_surv.health();
-            static const char* what[] = {"in its safe part", "past its safe part", "the control, no safe part", "not dodging"};
+            static const char* what[] = {"in its safe part", "past its safe part", "the control, no safe part", "not dodging",
+                                         "0.34 s in, light", "0.34 s in, medium", "0.34 s in, heavy (safe to 0.30)"};
             std::snprintf(buf, sizeof buf, "a satyr's blow %s takes %.1f", what[c], lost);
-            check(c == 0 ? lost == 0.0f : lost > 1.0f, buf);
-            T.dodge = D;
+            check(c == 0 || c == 4 || c == 5 ? lost == 0.0f : lost > 1.0f, buf);
+            T.loads = keep;
         }
         g_creatures.clear();
         g_combat.clear();
@@ -15104,6 +15192,43 @@ int run_dodge_test(const std::string& cl) {
         std::snprintf(buf, sizeof buf, "pressed %.2f s into the spear's thrust, held until %.2f: %s %.2f", press, free,
                       began >= 0.0f ? "dodges at" : "nothing,", began);
         check(c == 0 ? std::fabs(began - free) < 2.6f * dt && !g_swing.busy() : began < 0.0f, buf);
+    }
+    std::fprintf(f, "\nE. what is in the hand\n");
+    {
+        const struct { const char* id; float share; } rows[] = {
+            {"", 1.0f}, {"club", 1.0f}, {"hunting_knife", 1.0f}, {"torch", 1.0f}, {"spear", 0.9f}, {"axe", 0.9f},
+            {"stone_axe", 0.9f}, {"copper_axe", 0.9f}, {"hammer", 0.9f}, {"horn_pick", 0.8f}, {"copper_pick", 0.8f}};
+        for (const auto& r : rows) {
+            ready();
+            if (r.id[0]) equip_item(r.id);
+            const std::string load = g_surv.load().name;
+            const float jog = jog_speed(), sprint = sprint_speed();
+            g_dodge.pressed = true;
+            step(1.0f, 0.0f, jog);
+            const bool ok = g_dodge.on && g_dodge.dist == D.jog_m;     // slower is not a shorter roll
+            std::snprintf(buf, sizeof buf, "%s: a jog %.2f, a sprint %.2f m/s, a %s load, and a dodge of %.1f m still", r.id[0] ? r.id : "empty hands", jog, sprint, load.c_str(), g_dodge.dist);
+            check(ok && load == "light" && std::fabs(jog - kJogSpeed * r.share) < 1e-3f && std::fabs(sprint - kSprintSpeed * r.share) < 1e-3f, buf);
+        }
+        ready();
+        wear(outfit[1]);
+        equip_item("spear");
+        std::snprintf(buf, sizeof buf, "in leather with a spear, both: a jog %.2f, a sprint %.2f m/s", jog_speed(), sprint_speed());
+        check(std::fabs(jog_speed() - kJogSpeed * 0.97f * 0.9f) < 1e-3f, buf);
+        // The perk: nothing under 25, a quarter of the slowdown gone there, half at 100.
+        for (const char* id : {"spear", "horn_pick", "club"}) {
+            const int it = g_items.find(id), sk = it >= 0 ? g_surv.skill_id(g_items[it].tool.use_skill) : -1;
+            float got[3] = {};
+            const int at[3] = {24, 25, 100};
+            for (int k = 0; k < 3; ++k) {
+                ready();
+                equip_item(id);
+                g_surv.skills().set(sk, at[k]);
+                got[k] = jog_speed() / kJogSpeed;
+            }
+            const float off = 1.0f - g_items.tuning.hands_speed[g_items[it].hands];
+            std::snprintf(buf, sizeof buf, "%s, its use skill at 24, 25 and 100: %.4f, %.4f, %.4f of a jog", id, got[0], got[1], got[2]);
+            check(sk >= 0 && std::fabs(got[0] - 1.0f + off) < 1e-4f && std::fabs(got[1] - 1.0f + 0.75f * off) < 1e-4f && std::fabs(got[2] - 1.0f + 0.5f * off) < 1e-4f, buf);
+        }
     }
     g_dodge = DodgeRun();
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
@@ -15944,9 +16069,9 @@ int run_combat_test() {
                 if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == it) use_hotbar_slot(i);
         }
         const float armor = g_surv.armor();
-        std::snprintf(buf, sizeof buf, "the leather set is worn: armour %.2f, stamina costs x%.2f", armor,
-                      g_surv.stamina_scale());
-        check(all && armor > 5.0f && g_surv.stamina_scale() > 1.1f, buf);
+        std::snprintf(buf, sizeof buf, "the leather set is worn: armour %.2f, %.1f kg, a %s load", armor,
+                      g_surv.worn_kg(), g_surv.load().name.c_str());
+        check(all && armor > 4.0f && g_surv.load().name == "medium", buf);
         const unsigned long long n0 = g_combat.blows_landed();
         const float h0 = g_surv.health();
         run(MK.attack.recover_s + MK.attack.windup_s + 1.0f, [&] { return g_combat.blows_landed() > n0; });
@@ -16214,8 +16339,16 @@ int run_combat_test() {
         for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
             const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
             if (K.npc || K.attack.damage <= 0.0f) continue;
-            float hurt[3] = {0, 0, 0}, off[3] = {0, 0, 0}, went = 0.0f;
-            for (int c = 0; c < 3; ++c) {          // standing, stepping round, the control
+            // Standing, stepping round, the control; then stepping round as slowly
+            // as a load and a tool in hand make a jog.
+            const auto& tn = g_surv.tuning();
+            const auto& hs = tn.hands_speed;
+            const float lo = tn.loads.back().speed, mid = tn.load_for(8.0f).speed;
+            const struct { const char* what; float share; } slow[] = {
+                {"one hand", hs[1]}, {"leather, one hand", mid * hs[1]}, {"heavy", lo}, {"heavy, one hand", lo * hs[1]},
+                {"two hands", hs[2]}, {"heavy, two hands", lo * hs[2]}};
+            float hurt[9] = {}, off[9] = {}, went = 0.0f;
+            for (int c = 0; c < 9; ++c) {
                 C.clear();
                 g_combat.clear();
                 g_loco.clear();
@@ -16236,8 +16369,8 @@ int run_combat_test() {
                     float vx = 0.0f, vz = 0.0f;
                     const float rx = g_feet[0] - m->pos[0], rz = g_feet[2] - m->pos[2], r = std::sqrt(rx * rx + rz * rz);
                     if (c > 0 && g_combat.windup_left(id) <= K.attack.commit_s) {
-                        vx = rz / r * kJogSpeed;
-                        vz = -rx / r * kJogSpeed;
+                        vx = rz / r * kJogSpeed * (c >= 3 ? slow[c - 3].share : 1.0f);
+                        vz = -rx / r * kJogSpeed * (c >= 3 ? slow[c - 3].share : 1.0f);
                     }
                     step_window_physics(1.0f / 60.0f, tsim, vx, vz, false, 0.0f);
                     g_loco.face(*m, g_feet[0], g_feet[2]);
@@ -16258,6 +16391,9 @@ int run_combat_test() {
             std::snprintf(buf, sizeof buf, "%-14s arc %.0f, set for its last %.2f s: standing takes %.0f, stepping %.1f m round takes %.0f (%.0f degrees off its face); "
                           "the control, nothing set, %.0f (%.0f degrees)", K.id.c_str(), K.attack.arc_deg, K.attack.commit_s, hurt[0], went, hurt[1], off[1], hurt[2], off[2]);
             check(hurt[0] > 0.0f && hurt[1] == 0.0f && hurt[2] > 0.0f, buf);
+            // Known, not asserted (docs/adr-033): the slow may have to dodge or hold.
+            for (int c = 3; c < 9; ++c)
+                std::fprintf(f, "      %-18s %.2f m/s: %s (%.0f degrees)\n", slow[c - 3].what, kJogSpeed * slow[c - 3].share, hurt[c] > 0.0f ? "HIT  " : "clear", off[c]);
         }
         g_loco.held = keep;
         C.clear();
@@ -22881,8 +23017,8 @@ int run_craft_test() {
                 sp.set_at_station("");
 
                 // CLOTHING AND THE SPEAR, made at the workbench: leather is
-                // the heavy set, wool the light one, and the trade between
-                // them is armour against stamina.
+                // a medium load, wool a light one, and the trade between
+                // them is armour against weight.
                 const int wool = SI.find("wool");
                 const char* heavy[] = {"leather_cap", "leather_tunic", "leather_trousers"};
                 const char* light[] = {"wool_hood", "wool_tunic", "wool_leggings"};
@@ -22894,15 +23030,15 @@ int run_craft_test() {
                     rows = rows && a >= 0 && b >= 0 && ra >= 0 && rb >= 0 && SR[ra].station == "workbench" &&
                            SR[rb].station == "workbench" && SI[a].kind == engine::player::ItemKind::Wear &&
                            SI[b].kind == engine::player::ItemKind::Wear && SI[a].wear.slot == k && SI[b].wear.slot == k;
-                    if (a >= 0) { ha += SI[a].wear.armor; hs += SI[a].wear.stamina_cost; }
-                    if (b >= 0) { la += SI[b].wear.armor; ls += SI[b].wear.stamina_cost; }
+                    if (a >= 0) { ha += SI[a].wear.armor; hs += SI[a].wear.weight_kg; }
+                    if (b >= 0) { la += SI[b].wear.armor; ls += SI[b].wear.weight_kg; }
                 }
                 char b3[240];
                 std::snprintf(b3, sizeof b3,
-                              "a head, chest and legs of each, made at the workbench: leather armour %.2f for +%.0f%% "
-                              "stamina, wool armour %.2f for +%.0f%%",
-                              ha, hs * 100.0f, la, ls * 100.0f);
-                check(rows && ha > la && hs > ls, b3);
+                              "a head, chest and legs of each, made at the workbench: leather armour %.2f at %.1f kg "
+                              "(%s), wool armour %.2f at %.1f kg (%s)",
+                              ha, hs, SI.tuning.load_for(hs).name.c_str(), la, ls, SI.tuning.load_for(ls).name.c_str());
+                check(rows && ha > la && SI.tuning.load_for(hs).name == "medium" && SI.tuning.load_for(ls).name == "light", b3);
                 if (rows) {
                     check(sp.known(SR.find("leather_tunic")) && sp.known(SR.find("spear")),
                           "holding leather teaches the leather clothes and the spear");
@@ -25548,7 +25684,10 @@ int run_survival_test(HWND hwnd) {
                          "\"stamina_regen\": 6, \"stamina_regen_delay_s\": 1, \"sprint_drain\": 10, \"swim_drain\": 6, "
                          "\"jump_cost\": 10, \"drown_damage\": 5, \"fall_safe_m\": 4, \"fall_lethal_m\": 20, "
                          "\"fall_max_damage\": 100, \"food_slots\": 3, \"food_decay_power\": 0.3, \"food_refresh_at\": 0.5, "
-                         "\"breath_s\": 20, \"dive_breath_s\": 100, \"breath_refill\": 5},\n"
+                         "\"breath_s\": 20, \"dive_breath_s\": 100, \"breath_refill\": 5,\n"
+                         "  \"dodge\": {\"jog_m\": 4, \"time_s\": 0.6},\n"
+                         "  \"loads\": [{\"name\": \"light\", \"to_kg\": 6}, {\"name\": \"medium\", \"to_kg\": 14, \"speed\": 0.9, \"regen\": 0.5}, "
+                         "{\"name\": \"heavy\", \"speed\": 0.8, \"regen\": 0.25, \"dodge\": {\"jog_m\": 3}}]},\n"
                          " \"clock\": {\"day_length_min\": 30},\n"
                          " \"capabilities\": {\"dive\": \"you can dive\", \"grapple\": \"you can climb\"},\n"
                          " \"start\": [{\"item\": \"axe\", \"slot\": 0}],\n"
@@ -25558,9 +25697,9 @@ int run_survival_test(HWND hwnd) {
                          "  {\"id\": \"c\", \"name\": \"C\", \"kind\": \"food\", \"stack\": 50, \"food\": {\"health\": 5, \"stamina\": 5, \"regen\": 1, \"duration_s\": 50}},\n"
                          "  {\"id\": \"d\", \"name\": \"D\", \"kind\": \"food\", \"stack\": 50, \"food\": {\"health\": 8, \"stamina\": 8, \"regen\": 1, \"duration_s\": 100}},\n"
                          "  {\"id\": \"axe\", \"name\": \"Axe\", \"kind\": \"tool\", \"use\": \"axe\"},\n"
-                         "  {\"id\": \"light\", \"name\": \"Light\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 1, \"stamina_cost\": 0}},\n"
-                         "  {\"id\": \"heavy\", \"name\": \"Heavy\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 6, \"stamina_cost\": 0.2}},\n"
-                         "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"stamina_cost\": 0.1}},\n"
+                         "  {\"id\": \"light\", \"name\": \"Light\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 1, \"weight_kg\": 2}},\n"
+                         "  {\"id\": \"heavy\", \"name\": \"Heavy\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 6, \"weight_kg\": 14, \"noise_db\": 4}},\n"
+                         "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"weight_kg\": 5, \"noise_db\": 1}},\n"
                          "  {\"id\": \"gift\", \"name\": \"Gift\", \"stack\": 1, \"grants\": [\"dive\"]}\n"
                          " ]}\n");
         std::fclose(jf);
@@ -25722,7 +25861,7 @@ int run_survival_test(HWND hwnd) {
         }
 
         // --- A1b. clothing: armour, and the stamina it costs ---------------
-        std::fprintf(f, "\nA1b. clothing (light: chest 1 armour; heavy: chest 6, +20%% stamina; hat: head 2, +10%%)\n");
+        std::fprintf(f, "\nA1b. clothing (light: chest 1 armour, 2 kg; heavy: chest 6, 14 kg; hat: head 2, 5 kg; loads to 6 and 14 kg)\n");
         {
             using engine::player::kWearChest;
             using engine::player::kWearHead;
@@ -25748,21 +25887,38 @@ int run_survival_test(HWND hwnd) {
                 if (w.inventory().at(i).item == LIGHT) sl = i;
                 if (w.inventory().at(i).item == HAT) st = i;
             }
-            check(w.armor() == 0.0f && w.stamina_scale() == 1.0f && w.worn(kWearChest) < 0,
-                  "carried is not worn: armour 0, stamina x1");
+            check(w.armor() == 0.0f && w.worn_kg() == 0.0f && w.load().name == "light" && w.worn(kWearChest) < 0,
+                  "carried is not worn: armour 0, no weight, a light load");
+            // Stamina back over a second, past the delay, at the load worn.
+            auto back = [&]() {
+                Motion still;
+                w.drain(1000.0f);
+                for (int i = 0; i < 11; ++i) w.update(0.1f, still);
+                const float a = w.stamina();
+                for (int i = 0; i < 10; ++i) w.update(0.1f, still);
+                return w.stamina() - a;
+            };
+            check(close_to(back(), 6.0, 1e-2), "light: 6 stamina back a second");
             w.use_slot(sh);
             char b2[200];
-            std::snprintf(b2, sizeof b2, "put on the heavy one: worn on the chest, armour %.1f, stamina x%.2f",
-                          w.armor(), w.stamina_scale());
-            check(w.worn(kWearChest) == sh && close_to(w.armor(), 6, 1e-4) && close_to(w.stamina_scale(), 1.2, 1e-4), b2);
+            std::snprintf(b2, sizeof b2, "put on the heavy one: worn on the chest, armour %.1f, %.0f kg, a %s load",
+                          w.armor(), w.worn_kg(), w.load().name.c_str());
+            check(w.worn(kWearChest) == sh && close_to(w.armor(), 6, 1e-4) && w.load().name == "medium" && w.load().speed == 0.9f, b2);
+            check(close_to(back(), 3.0, 1e-2), "on the line is still medium: half the stamina back");
+            for (int i = 0; i < 100; ++i) w.update(0.1f, Motion());
             const float s0 = w.stamina();
-            check(w.spend(10.0f) && close_to(s0 - w.stamina(), 12.0, 1e-3), "a 10-stamina action costs 12 in it");
+            check(w.spend(10.0f) && close_to(s0 - w.stamina(), 10.0, 1e-3), "a 10-stamina action still costs 10 in it");
+            w.use_slot(st);
+            check(w.load().name == "heavy" && close_to(back(), 1.5, 1e-2) && w.load().dodge.jog_m == 3.0f && w.load().dodge.time_s == 0.6f &&
+                      T.tuning.loads[1].dodge.jog_m == 4.0f && close_to(w.worn_noise(), 5, 1e-4),
+                  "the hat with it: heavy, a quarter back, its dodge the common one but for what it changes, 5 dB");
+            w.use_slot(st);
             w.use_slot(sl);
-            check(w.worn(kWearChest) == sl && close_to(w.armor(), 1, 1e-4) && close_to(w.stamina_scale(), 1.0, 1e-4),
+            check(w.worn(kWearChest) == sl && close_to(w.armor(), 1, 1e-4) && w.load().name == "light",
                   "putting on the light one swaps it for the heavy (one garment a part)");
             w.use_slot(st);
-            check(w.worn(kWearHead) == st && close_to(w.armor(), 3, 1e-4) && close_to(w.stamina_scale(), 1.1, 1e-4),
-                  "a hat on top: armour 3, stamina x1.10");
+            check(w.worn(kWearHead) == st && close_to(w.armor(), 3, 1e-4) && w.load().name == "medium",
+                  "a hat on top: armour 3, 7 kg, medium");
             const float h0 = w.health();
             const float took = w.hit(8.0f);
             check(close_to(took, 5, 1e-4) && close_to(h0 - w.health(), 5, 1e-4), "an 8-point blow through armour 3 takes 5");
@@ -25801,6 +25957,20 @@ int run_survival_test(HWND hwnd) {
             w.strip_inventory();
             check(w.look(kWearHead) == "-", "a death leaves the choice alone");
             check(w.worn(kWearHead) < 0 && w.armor() == 0.0f, "a death's grave takes what was worn with everything else");
+            // Tables that must not load.
+            const struct { const char* what; const char* json; } bad[] = {
+                {"the old stamina_cost", "{\"items\": [{\"id\": \"x\", \"name\": \"X\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"stamina_cost\": 0.1}}]}"},
+                {"loads out of order", "{\"player\": {\"loads\": [{\"name\": \"a\", \"to_kg\": 9}, {\"name\": \"b\", \"to_kg\": 5}, {\"name\": \"c\"}]}, \"items\": []}"},
+                {"a last load with a limit", "{\"player\": {\"loads\": [{\"name\": \"a\", \"to_kg\": 9}]}, \"items\": []}"}};
+            for (const auto& b : bad) {
+                FILE* bf = std::fopen("build/survival_test_bad.json", "w");
+                std::fputs(b.json, bf);
+                std::fclose(bf);
+                ItemTable X;
+                std::string why;
+                const bool took_it = X.load("build/survival_test_bad.json", why);
+                check(!took_it && !why.empty(), std::string("refused, ") + b.what + ": " + why);
+            }
         }
     }
 
@@ -25924,6 +26094,28 @@ int run_survival_test(HWND hwnd) {
             in.speed = 5.0f;
             st.update(1.0f / 60.0f, in);
             check(st.level_db() <= pc::kSilent, "a jog's footsteps stop in the air");
+            {
+                // What is worn is heard on every step, and only on a step.
+                Stealth q;
+                StealthInput w;
+                w.body = true;
+                w.wear_db = 6.0f;
+                q.update(0.1f, w);
+                const float still = q.level_db();
+                w.speed = 1.4f;
+                q.update(0.1f, w);
+                const float walk = q.level_db();
+                w.crouching = true;
+                q.update(0.1f, w);
+                const float sneak = q.level_db();
+                w.crouching = false;
+                w.swimming = true;
+                q.update(0.1f, w);
+                check(still <= pc::kSilent && close_to(pc::hear_distance(walk, kHear, kThr), 12.6, 0.1) &&
+                          close_to(pc::hear_distance(sneak, kHear, kThr), 2.24, 0.05) && close_to(q.level_db(), 55, 1e-3),
+                      num("6 dB worn: a walk heard to %.1f m, a crouch walk to %.2f; standing and swimming as they were",
+                          pc::hear_distance(walk, kHear, kThr), pc::hear_distance(sneak, kHear, kThr)));
+            }
             in.grounded = true;
             in.swung = true;
             st.update(1.0f / 60.0f, in);
@@ -26665,6 +26857,8 @@ int run_survival_test(HWND hwnd) {
             give_hand(horn);
             check(g_surv.hand() == engine::player::ToolUse::Pick, "the horn pick is in hand");
             const float xp0 = g_surv.skills().value(g_surv.skill_for(engine::player::Action::Mine));
+            const int two = g_surv.skill_id("two_handed");
+            const float two0 = g_surv.skills().value(two);
             int swings = 0;
             bool half_shot = false;
             float smallest = now.size;
@@ -26702,6 +26896,7 @@ int run_survival_test(HWND hwnd) {
             check(int(g_ore_chunks - chunks0) == chunks && ore1 - ore0 == ore_due,
                   num("%.0f chunks came off it and %.0f ore lies on the ground", double(g_ore_chunks - chunks0), ore1 - ore0));
             check(smallest < node.size * 0.9f, "it was drawn smaller as it broke");
+            check(two >= 0 && g_surv.skills().value(two) > two0, "... and two-handed with it");
             check(g_surv.skills().value(g_surv.skill_for(engine::player::Action::Mine)) > xp0,
                   "the swings trained the pick's skill");
             check(half_shot, "build/mine_half.bmp");
@@ -26734,6 +26929,79 @@ int run_survival_test(HWND hwnd) {
             check(g_renderer.edits().edited_voxels() == voxels_b6,
                   num("swinging the pick at the node dug no ground (%.0f voxels edited)",
                       double(g_renderer.edits().edited_voxels() - voxels_b6)));
+            g_walk = was_walk;
+            g_surv_run = was_run;
+        }
+    }
+
+    // --- B6b. a clean bite (docs/adr-019) ----------------------------------------
+    // The wooden axe on a real tree through land_swing, on swing counts whose roll
+    // is known: nothing under 25, double at 25 on the roll, plain off it.
+    std::fprintf(f, "\nB6b. a clean bite\n");
+    if (g_surv_ok && g_skills_ok) {
+        const int axe = g_items.find("axe"), wc = g_surv.skill_for(engine::player::Action::Chop);
+        uint32_t tree = 0;
+        float base[3] = {}, height = 0.0f, tr = 0.0f, best = 1e30f, dirx = 0.0f, dirz = 0.0f;
+        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+            float b[3], h, r;
+            int hits;
+            if (!g_felling.tree_info(t.id, b, h, r, hits) || g_felling.species_hardness(int(t.species)) > g_items[axe].tool.tier) continue;
+            const float d = std::hypot(t.x - g_spawn.x, t.z - g_spawn.z);
+            if (float(hits) * g_felling.tuning().chop_damage < 100.0f || d >= best) continue;
+            // A level side to stand on, with no other trunk near.
+            for (int k = 0; k < 8; ++k) {
+                const float a = 0.785398f * float(k), x = t.x + std::sin(a) * (r + 1.4f), z = t.z + std::cos(a) * (r + 1.4f);
+                bool ok = std::fabs(g_renderer.world().height(x, z) - t.y) < 0.4f;
+                for (const worldgen::TreeInstance& o : g_renderer.tree_field().standing())
+                    if (o.id != t.id && std::hypot(o.x - x, o.z - z) < 3.0f) { ok = false; break; }
+                if (!ok) continue;
+                best = d; tree = t.id; tr = r; dirx = std::sin(a); dirz = std::cos(a);
+                std::memcpy(base, b, sizeof base);
+                break;
+            }
+        }
+        check(tree != 0 && wc >= 0, "a tree the wooden axe can bite near the spawn");
+        if (tree != 0 && wc >= 0) {
+            const bool was_walk = g_walk, was_run = g_surv_run;
+            g_surv_run = true;          // or the hand holds the reference axe
+            const int level0 = g_surv.skills().level(wc);
+            g_walk = false;             // the eye is the camera
+            if (g_surv.inventory().count_of(axe) == 0) g_surv.give(axe, 1);
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (g_surv.inventory().at(i).item == axe && g_surv.equipped() != i) { g_surv.use_slot(i); break; }
+            g_camera.x = base[0] + dirx * (tr + 1.4f);
+            g_camera.y = base[1] + 1.4f;
+            g_camera.z = base[2] + dirz * (tr + 1.4f);
+            g_camera.yaw = std::atan2(-dirx, -dirz);
+            g_camera.pitch = 0.0f;
+            uint64_t lucky = 0, plain = 0;
+            for (uint64_t n = 5000; n < 9000 && !(lucky && plain); ++n) {
+                const float roll = swing_roll((n + 1) ^ 0xC1EA4B17Eull);
+                if (!lucky && roll < 0.05f) lucky = n;
+                if (!plain && roll > 0.5f) plain = n;
+            }
+            const struct { const char* what; int level; bool roll; float mult; } rows[] = {
+                {"at 24 on a clean roll", 24, true, 1.0f}, {"at 25 off it", 25, false, 1.0f}, {"at 25 on a clean roll", 25, true, 2.0f}};
+            for (const auto& r : rows) {
+                g_surv.skills().set(wc, r.level);
+                const float want = g_items[axe].tool.damage * (1.0f + 0.006f * float(r.level)) * r.mult;
+                const float was = g_felling.tree_damage(tree);
+                g_hud_msgs.clear();
+                g_swing_count = r.roll ? lucky : plain;
+                g_swing.clear();
+                g_swing.begin(hand_tool());
+                for (int fr = 0; fr < 90; ++fr) if (g_swing.update(1.0f / 60.0f)) { land_swing(float(t0)); break; }
+                g_swing.clear();
+                const float took = g_felling.tree_damage(tree) - was;
+                bool said = false;
+                for (const std::string& m : g_hud_msgs) said = said || m == "A clean bite!";
+                check(std::fabs(took - want) < 0.05f && said == (r.mult > 1.0f),
+                      std::string(r.what) + num(": the tree takes %.2f (want %.2f)", took, want) + (said ? ", and it says so" : ""));
+            }
+            check(close_to(g_surv.skills().effect_at(wc, engine::player::Effect::CritChance, 25.0f), 0.10, 1e-4) &&
+                      close_to(g_surv.skills().effect_at(wc, engine::player::Effect::CritChance, 100.0f), 0.25, 1e-4),
+                  "one swing in ten at 25, one in four at 100");
+            g_surv.skills().set(wc, level0);
             g_walk = was_walk;
             g_surv_run = was_run;
         }
@@ -48482,18 +48750,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float sy = std::sin(g_camera.yaw), cy = std::cos(g_camera.yaw);
             // A jog; Shift sprints, Caps Lock (toggled) walks. A diagonal is
             // no faster than straight ahead.
-            float sp = kJogSpeed;
+            const bool swimming = g_physics.medium() == engine::Medium::Swimming;
+            float sp = swimming ? kJogSpeed : jog_speed();   // physics makes a swim of it
             if (GetKeyState(VK_CAPITAL) & 1) sp = kWalkSpeed;
             // A sprint needs stamina (engine/player/survival.h); with none
             // left it is a jog until some has come back.
             const bool moving = mx != 0.0f || mz != 0.0f;
-            const bool swimming = g_physics.medium() == engine::Medium::Swimming;
             const bool sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && moving && !swimming && !g_throw.aiming() &&
                                    (!g_surv_run || g_surv.can_sprint());
             // Swimming and sprinting stand the player up; crouched is slow.
             if (swimming || (sprinting && !swing_holds_feet())) g_crouch = false;
             if (g_crouch) sp = g_stealth.tuning().crouch_speed;
-            if (sprinting) sp = kSprintSpeed;
+            if (sprinting) sp = sprint_speed();
             walk_moving = moving;
             walk_sprinting = sprinting;
             // Committed to a swing: no stride, no sprint's cost, no turning.

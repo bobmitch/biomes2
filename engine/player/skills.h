@@ -42,6 +42,7 @@ enum class Effect {
     RadiusM,             // pick-up reach, metres (neutral 0: none)
     CritChance,          // 0..1 a swing
     CritMult,            // a crit's damage multiplier
+    CarryMult,           // how much is left of what a tool in the hand takes off a run
     kCount
 };
 const char* effect_name(Effect e);

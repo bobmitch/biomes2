@@ -76,6 +76,8 @@ struct StealthInput {
     // gait (0 or less) and a multiplier on the visibility (1 or less).
     float sneak_db = 0.0f;
     float sneak_vis = 1.0f;
+    // What is WORN creaks (docs/adr-033): dB on every gait on foot.
+    float wear_db = 0.0f;
 };
 
 class Stealth {

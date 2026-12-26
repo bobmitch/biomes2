@@ -217,7 +217,13 @@ public:
     int shown(int part) const;
     float armor() const;           // every worn garment's, summed
     float poise_max() const;       // the body's own and every worn garment's (docs/adr-033)
-    float stamina_scale() const;   // 1 + every worn garment's stamina_cost, at least 0.25
+    float worn_kg() const;         // every worn garment's weight, and nothing else's
+    float worn_noise() const;      // ... and the dB they add to a gait
+    // A run's share with a tool in the hand -- the one that is, or `item` -- its
+    // slowdown eased by the tool's use skill (Effect::CarryMult).
+    float hand_speed() const;
+    float hand_speed(int item) const;
+    const PlayerTuning::Load& load() const { return tuning().load_for(worn_kg()); }
     // A PHYSICAL BLOW (a creature, a falling tree) through the armour:
     // Valheim's curve -- under half the blow, armour comes straight off it;
     // over, the blow is dmg^2 / (4 armour), so armour never makes one

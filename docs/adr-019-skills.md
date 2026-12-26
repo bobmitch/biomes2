@@ -118,6 +118,7 @@ interpolated linearly in between:
 | `noise_db` | added to the crouched gait's level (sneaking) |
 | `visibility_mult` | on the crouched visibility (sneaking) |
 | `radius_m` | pick-up reach |
+| `carry_mult` | what is left of what a tool in the hand takes off a run (ADR-033), by its use |
 
 A PERK is an effect with a `from` level. It is nothing below that, its
 `start` value at `from`, and its `end` value at 100. The first is the
@@ -125,6 +126,11 @@ critical hit, on every weapon type: `crit_chance` from 5% at level 50 to
 20% at 100, each crit doing `crit_mult` (2x). The roll is deterministic
 from the swing's own count, so a test can reproduce it. A crit says so on
 the HUD and throws a bigger burst of blood.
+
+Woodcutting's is A CLEAN BITE (2026-12-26): from 25, one swing in ten does wood
+double damage, one in four at 100, by the same two effects on the `chop` action's
+skill and a roll of its own (`clean_bite`). It says so, louder and with three times
+the chips. Creatures never feel it, nor wood a weapon's critical hit.
 
 More perks are rows, not code, as long as they are made of effects the
 engine already reads.
@@ -137,7 +143,8 @@ items.json gives each tool a `skill` (its type: `axes`, `clubs`,
 something in both:
 
 - the **type** raises damage and unlocks crits;
-- the **use** lowers the swing's stamina cost.
+- the **use** lowers the swing's stamina cost, and from 25 what carrying it takes off a
+  run. Mining and digging train a pick's use too (2026-12-26).
 
 An axe swung at a tree trains **woodcutting**, which raises the damage done
 to wood (so the same axe fells in fewer swings). It does not lower the

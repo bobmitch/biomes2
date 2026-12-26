@@ -118,7 +118,6 @@ float Survival::clock_rate() const { return float(kDay / double(table_->day_leng
 bool Survival::spend(float cost) {
     if (cost <= 0.0f) return true;
     // Valheim's leniency: an action needs SOME stamina, and may take it to 0.
-    cost *= stamina_scale();   // the weight of what is worn
     if (stamina_ <= 0.0f || stamina_ < 0.5f * cost) return false;
     stamina_ = std::max(0.0f, stamina_ - cost);
     since_use_ = 0.0f;
@@ -211,11 +210,30 @@ float Survival::poise_max() const {
     return p;
 }
 
-float Survival::stamina_scale() const {
-    float s = 1.0f;
+float Survival::worn_kg() const {
+    float kg = 0.0f;
     for (int p = 0; p < kWearSlots; ++p)
-        if (worn(p) >= 0) s += (*table_)[inv_.at(worn(p)).item].wear.stamina_cost;
-    return std::max(0.25f, s);
+        if (worn(p) >= 0) kg += (*table_)[inv_.at(worn(p)).item].wear.weight_kg;
+    return kg;
+}
+
+float Survival::hand_speed() const {
+    if (!Inventory::valid(equipped_) || inv_.at(equipped_).empty()) return 1.0f;
+    return hand_speed(inv_.at(equipped_).item);
+}
+
+float Survival::hand_speed(int item) const {
+    if (!table_->valid(item) || (*table_)[item].kind != ItemKind::Tool) return 1.0f;
+    const ItemDef& d = (*table_)[item];
+    const int use = d.tool.use_skill.empty() ? -1 : skill_id(d.tool.use_skill);
+    return 1.0f - (1.0f - tuning().hands_speed[d.hands]) * skills_.effect(use, Effect::CarryMult);
+}
+
+float Survival::worn_noise() const {
+    float db = 0.0f;
+    for (int p = 0; p < kWearSlots; ++p)
+        if (worn(p) >= 0) db += (*table_)[inv_.at(worn(p)).item].wear.noise_db;
+    return db;
 }
 
 float Survival::armor_reduce(float dmg, float armor) {
@@ -284,7 +302,7 @@ void Survival::update(float dt, const Motion& m) {
         if (st && m.crouching && m.moving && !m.swimming && m.grounded)
             train(skill_for(Action::Sneak), st->xp_sneak_s * dt * (m.creature_near ? st->sneak_near_mult : 1.0f));
         if (drain > 0.0f) {
-            stamina_ = std::max(0.0f, stamina_ - drain * stamina_scale() * dt);
+            stamina_ = std::max(0.0f, stamina_ - drain * dt);
             since_use_ = 0.0f;
         }
         // Breath: spent while the head is under, refilled faster above.
@@ -325,7 +343,7 @@ void Survival::update(float dt, const Motion& m) {
     }
     if (dead_) return;
     if (since_use_ >= t.stamina_regen_delay_s && !m.swimming)
-        stamina_ += t.stamina_regen * dt;
+        stamina_ += t.stamina_regen * load().regen * dt;
     clamp_to_max();
 }
 
@@ -389,12 +407,12 @@ std::string Survival::use_slot(int slot) {
     }
     if (d.kind == ItemKind::Wear) {
         const int part = d.wear.slot;
-        if (worn(part) == slot) {
-            worn_[part] = -1;
-            return "Took off the " + lower(d.name);
-        }
-        worn_[part] = slot;   // and whatever was on that part comes off
-        return "Put on the " + lower(d.name);
+        const std::string was = load().name;
+        const bool off = worn(part) == slot;
+        worn_[part] = off ? -1 : slot;   // and whatever was on that part comes off
+        std::string m = (off ? "Took off the " : "Put on the ") + lower(d.name);
+        if (load().name != was) m += " -- a " + load().name + " load";
+        return m;
     }
     if (d.kind == ItemKind::Tool) {
         if (equipped_ == slot) {

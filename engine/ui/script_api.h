@@ -26,12 +26,13 @@
 // The player (engine/player/survival.h). Slots are 1..32, the hotbar 1..8:
 //   engine.player() -> {health, max_health, stamina, max_stamina, since_stamina, hurt,
 //                       dead, walking, day, hour, equipped (slot or 0),
-//                       worn = {head, chest, legs} (slots or 0), armor, stamina_scale, poise_max, poise (0..1), staggered,
+//                       worn = {head, chest, legs} (slots or 0), armor, poise_max, poise (0..1), staggered,
+//                       weight (kg worn), load (its name), load_lines = {kg, ...} (where the next load begins),
 //                       breath, max_breath, capabilities = {"dive", ...},
 //                       foods = { {id, name, value, share, time_left, can_eat}, ... }}
 //   engine.inventory() -> { {id, name, count}, ... } 32 of them, id "" empty
 //   engine.item(id) -> {id, name, description, kind, stack, health, stamina,
-//                       regen, duration, wear_slot, armor, stamina_cost, poise, wood_damage,
+//                       regen, duration, wear_slot, armor, weight, noise, hand_speed, poise, wood_damage,
 //                       damage, reach} or nil
 //   engine.set_look(part, look)   what a part (1 head, 2 chest, 3 legs) shows:
 //                                 "" what is worn, "-" nothing, or a garment's
@@ -173,11 +174,13 @@ struct PlayerView {
     float hour = 0.0f;
     int equipped = 0;   // 1-based slot, 0 for empty hands
     // CLOTHING: the 1-based slot worn on the head, chest and legs (0 none),
-    // the armour of it all, and how much more every stamina cost is
-    // (Survival::stamina_scale, 1 in nothing at all).
+    // the armour and the weight of it all, the load that makes, and the
+    // weights the lighter loads go up to.
     int worn[3] = {0, 0, 0};
     std::string look[3];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
-    float armor = 0.0f, stamina_scale = 1.0f;
+    float armor = 0.0f, weight = 0.0f;
+    std::string load;
+    std::vector<float> load_lines;
     // POISE (docs/adr-033): what they can take, the share left of it, and
     // whether it is broken this moment.
     float poise_max = 0.0f, poise = 1.0f;
@@ -222,10 +225,10 @@ struct ItemView {
     std::string id, name, description, kind;
     int stack = 1;
     float health = 0.0f, stamina = 0.0f, regen = 0.0f, duration = 0.0f;
-    // A garment: where it is worn ("head", "chest", "legs"), its armour and
-    // its stamina cost (a share); a tool or weapon: its damage and reach.
+    // A garment: where it is worn ("head", "chest", "legs"), its armour,
+    // its weight (kg) and the dB it adds to a step; a tool's share of a run with it in the hand; a tool or weapon: its damage and reach.
     std::string wear_slot;
-    float armor = 0.0f, stamina_cost = 0.0f, damage = 0.0f, reach = 0.0f;
+    float armor = 0.0f, weight = 0.0f, noise = 0.0f, hand_speed = 1.0f, damage = 0.0f, reach = 0.0f;
     // Poise worn adds, or a blow takes; an axe's damage to wood (`damage` is
     // to a creature), 0 for anything else.
     float poise = 0.0f, wood_damage = 0.0f;

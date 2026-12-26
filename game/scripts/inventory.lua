@@ -151,18 +151,35 @@ local function info_rml(s)
 				r[#r + 1] = string.format('<div class="stat">Breaks poise by <span>%g</span></div>', it.poise)
 			end
 		end
+		local slow = (1 - it.hand_speed) * 100
+		if slow > 0.05 then r[#r + 1] = string.format('<div class="stat">Run speed in hand <span>-%.3g%%</span></div>', slow) end
 		r[#r + 1] = '<p>Right click (or its number on the hotbar) to equip.</p>'
 	elseif it.kind == "wear" then
 		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
-		r[#r + 1] = string.format('<div class="stat">Armour <span>+%g</span></div>', it.armor)
+		r[#r + 1] = string.format('<div class="stat">Armour <span>+%.3g</span></div>', it.armor)
 		r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
-		local pct = math.floor(it.stamina_cost * 100 + 0.5)
-		r[#r + 1] = string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>',
-			pct >= 0 and "+" or "", pct)
+		r[#r + 1] = string.format('<div class="stat">Weight <span>%.1f kg</span></div>', it.weight)
+		if it.noise > 0 then r[#r + 1] = string.format('<div class="stat">Noise <span>+%g dB</span></div>', it.noise) end
 		r[#r + 1] = '<p>Right click to put it on, or take it off.</p>'
 	end
 	if it.stack > 1 then r[#r + 1] = string.format('<div class="stat">Stack <span>%d / %d</span></div>', s.count, it.stack) end
 	return table.concat(r)
+end
+
+-- The weight worn against the lines where a heavier load begins, and the load.
+local last_load
+local function load_refresh(p)
+	if not p or #p.load_lines == 0 then return end
+	local key = p.load .. p.weight .. ":" .. table.concat(p.load_lines, ",")   -- F12 moves the lines
+	if key == last_load then return end
+	last_load = key
+	local full = math.max(p.load_lines[#p.load_lines] * 1.5, p.weight)
+	local r = {string.format('<div class="fill" style="width: %.1f%%;"></div>', 100 * p.weight / full)}
+	for _, kg in ipairs(p.load_lines) do
+		r[#r + 1] = string.format('<div class="line" style="left: %.1f%%;"></div>', 100 * kg / full)
+	end
+	doc:GetElementById("loadbar").inner_rml = table.concat(r)
+	doc:GetElementById("loadtext").inner_rml = string.format("%.1f kg worn: <span>%s load</span>", p.weight, esc(p.load))
 end
 
 function inventory.refresh()
@@ -191,6 +208,7 @@ function inventory.refresh()
 		end
 	end
 	if p and p.look then doc:GetElementById("headgear"):SetClass("on", p.look[1] ~= "-") end
+	load_refresh(p)
 	craft.refresh()
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()
@@ -199,10 +217,8 @@ function inventory.refresh()
 		-- With nothing under the mouse: what they are wearing adds up to.
 		rml = '<p>Nothing here.</p>'
 		if p then
-			local pct = math.floor((p.stamina_scale - 1) * 100 + 0.5)
-			rml = rml .. string.format('<div class="stat">Armour <span>%g</span></div>', p.armor) ..
-				string.format('<div class="stat">Poise <span>%g</span></div>', p.poise_max) ..
-				string.format('<div class="stat">Stamina costs <span>%s%d%%</span></div>', pct >= 0 and "+" or "", pct)
+			rml = rml .. string.format('<div class="stat">Armour <span>%.4g</span></div>', p.armor) ..
+				string.format('<div class="stat">Poise <span>%g</span></div>', p.poise_max)
 		end
 	end
 	if rml ~= last_info then

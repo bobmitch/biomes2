@@ -2,8 +2,8 @@
 
 2026-12-25. **Phases 1 and 2 are built and played ("a solid opening
 for now"; the numbers may be revisited soon)**: axes against flesh, and poise
-and stagger for both sides (what differs from the plan is under "As built"). The rest is
-proposed. Every number here is a first guess to be
+and stagger for both sides. **Phase 3, weight and loads, is built and played (2026-12-26,
+"feels good so far")**; what a tool in the hand takes off a run was added after that. What differs from the plan is under "As built". The rest is proposed. Every number here is a first guess to be
 played, and lives in data. The garments it dresses the player in (leather and wool:
 head, chest, legs) are built; the rules they play by are what this changes.
 
@@ -260,6 +260,52 @@ can only be tried with a test item.
 - A flinch plays only on a body that is not in the middle of a blow of its own.
 - **Three satyrs swinging as fast as they can hold an unarmoured player staggered 31% of the
   time.** Two in three of any three seconds are the player's.
+
+## As built (phase 3)
+
+- **The loads are rows** (items.json `player.loads`: `to_kg`, `speed`, `regen`, and a
+  `dodge` that says only what differs from `player.dodge`). `Survival::load` is the one
+  question; `jog_speed` and `sprint_speed` (main.cpp) are what a run asks. A walk, a
+  crouch and a swim keep their speeds.
+- **A garment has `weight_kg` and `noise_db`**; `stamina_cost` is refused by the loader.
+- **Three pieces, each with its own slot's share, as poise already was**: until hands and
+  feet exist a leather set is armour 4.8 (was 6), 8 kg, +1.6 dB, a medium load, and a
+  satyr's 8 takes 3.33 through it (was 2.67); wool is 2.0 (was 2.5), 3.2 kg, light.
+- **A dodge keeps the load it began with.** Bare or in wool the player now has the light
+  dodge, longer and quicker than the one played before.
+- Noise is on every gait on foot, wading and crouched included; not swimming, not a spike.
+- The inventory has a bar of the weight worn with a mark where each heavier load begins,
+  and putting a garment on says so when the load changes.
+- **`lead_vest`** (20 kg, no armour, in no recipe) is the test item for heavy:
+  `--give lead_vest`, or `--wear lead_vest`.
+- **Jogging round a blow still works in heavy** (`--combat-test` C4, at 4.6 m/s): clear of
+  all five creatures, by 4 to 5 degrees less than at a full jog. The narrowest are the
+  Satyr Lord and the satyr, 6 and 7 degrees outside the arc.
+
+### What is in the hand (added after the first play)
+
+- **A tool in the hand slows a jog and a sprint**: 10% with one hand taken, 20% with two,
+  on top of the load (items.json `player.hands_speed`, a tool's `hands`: `light`, `one` or
+  `two`; one unless it says). The club, the hunting knife and the torch are light. Axes,
+  the spear and the hammer take one hand, the picks two. The debug jackhammer is light.
+- **Only the run.** Decision 3 kept the hand out of the LOAD so that a hotbar key could not
+  change the dodge in mid-fight, and it still cannot.
+- **Stepping round a blow** at a jog (`--combat-test` C4, reported and not asserted): one
+  hand gets clear of everything, even in heavy (0 to 1 degree to spare against the satyr and
+  the Satyr Lord there). Two hands are HIT by the satyr and the Satyr Lord, and in heavy
+  by the cyclops and the warden too. A pick has to dodge.
+- In leather with a spear a sprint is 6.98 m/s against a goat's 7.0: it is no longer outrun.
+
+**Skill eases it (built 2026-12-26).** An effect `carry_mult`, the share of the
+slowdown left, on the USE skills (`one_handed`, `two_handed`): the type skills already
+give damage and crits. Two things decided it:
+
+- **Linear from 0 would not be felt.** Halving the slowdown at 100 makes level 20 (390 hits)
+  worth 1% of a run. So it is a PERK, "a practised grip": from level 25 (about 670 hits)
+  a quarter of the slowdown gone, half of it at 100.
+- **`two_handed` hardly trained**: only striking a creature did it, and nobody fights with
+  a pick. Mining and digging now train the pick's use as well as `pickaxes`, by the same
+  XP. Chopping does not train `one_handed`. The hammer has no use skill, so nothing eases it.
 
 ## Guards
 
