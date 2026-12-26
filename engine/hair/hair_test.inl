@@ -635,6 +635,37 @@ int hair_test(const std::string& cl) {
             take("day_play", 0.35f, -0.2f, 4.5f, 1.55f);
             take("day_far", 0.35f, -0.1f, 14.0f, 1.3f);
         }
+        // No sun on it: under a closed sky, in the shade of a wood, at dusk, by the
+        // moon, in the rain. Each without the sky's sheen (_0) and with it (_1).
+        if (only.compare(0, 5, "shade") == 0) {   // --hair-only shade, or shade_wood and so on
+            const struct { const char* n; float hour, storm; bool trees; float wet; } at[] = {
+                {"overcast", 12.0f, 0.92f, false, 0.0f}, {"wood", 10.0f, 0.0f, true, 0.0f}, {"dusk", 20.0f, 0.0f, false, 0.0f},
+                {"moon", 23.0f, 0.0f, false, 0.0f}, {"rain", 12.0f, 0.92f, false, 1.0f}};
+            for (const auto& q : at) {
+                if (only.size() > 6 && only.compare(6, std::strlen(q.n), q.n) != 0) continue;
+                reset();
+                g_renderer.set_trees(q.trees);
+                g_renderer.set_time_of_day(q.hour);
+                g_renderer.set_rain(0.0f);
+                H.settings().wet = q.wet;
+                H.settings().sim = false;
+                W.set_storm(q.storm);
+                rig.run(1.0f);
+                const float ys[] = {kPi, kPi * 0.6f, 0.35f}, ds[] = {0.75f, 0.9f, 2.2f};
+                const float was = H.settings().sheen;
+                for (int v = 0; v < 3; ++v)
+                    for (int m = 0; m < 2; ++m) {
+                        H.settings().sheen = m ? was : 0.0f;
+                        const std::string n = std::string("shade_") + q.n + "_" + char('0' + v) + "_" + char('0' + m);
+                        take(n.c_str(), ys[v], -0.05f, ds[v], 1.60f);
+                    }
+                H.settings().sheen = was;
+            }
+            H.settings().sim = true;
+            g_renderer.set_rain(-1.0f);
+            g_renderer.set_trees(false);
+            g_renderer.set_time_of_day(hour);
+        }
         if (want("wind")) {
             reset();
             W.set_wind(12.0f);

@@ -34,7 +34,7 @@ struct HairCb {
     uint32_t sdf_n[4];
     float inv[12];
     float wind[4], accel[4], stiff[4], phys[4], water[4];
-    float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4], flow[4], hat[4], gap[4];
+    float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4], flow[4], hat[4], gap[4], sky[4];
 };
 static_assert(sizeof(HairCb) % 16 == 0 && sizeof(HairCb) <= 1024, "HairCb is a cbuffer of float4s");
 const UINT kCbBytes = 1024;
@@ -747,6 +747,7 @@ void HairSystem::prepare(const Frame& f) {
         std::memcpy(cb.cloud, f.cloud, sizeof cb.cloud);
         cb.centre[3] = R;
         cb.dial[0] = set_.self_shadow; cb.dial[1] = set_.ambient; cb.dial[2] = float(set_.debug); cb.dial[3] = 1.0f;
+        cb.sky[0] = set_.sheen; cb.sky[1] = cb.sky[2] = cb.sky[3] = 0.0f;
 
         std::memcpy(in->palette_cpu[f.index], in->bones, 16 * 48);
         std::memcpy(in->palette_cpu[f.index] + 16 * 48, in->prev_bones, 16 * 48);

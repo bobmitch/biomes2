@@ -166,3 +166,13 @@ Several heads close up at once have not been timed.
 - **Drawn after the composite, hair must bring its own air.** It takes the haze,
   the height fog and the mist from the composite's own functions
   (`post_constants.hlsli`, `haze.hlsli`), or a distant head stands out of the mist.
+- **Hair went flat out of the sun because the sky was not hair light** (2026-12-26).
+  The ambient ignored the strand's direction, so with no sun nothing did not. Two
+  cures were put side by side under cloud, in shade and at dusk. A HERO LIGHT from
+  the sun or moon, never shadowed: a white patch on the fringe at dusk, from the
+  moon's side while the glow was opposite. The SKY AS A SOFT SOURCE, a share of the
+  light that arrives put through the fibre from where most of it comes: the waves
+  read all round the head, a cave stays dark, and nothing jumps when the moon takes
+  over. It shipped (`Settings::sheen`). Straight overhead it left the lengths dark;
+  leaning to the side the hair faces brought them in, along a ray already marched.
+  The strength, 1.5 on top of the ambient, is by eye and is more than physics gives.

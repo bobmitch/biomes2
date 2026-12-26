@@ -48,6 +48,7 @@ cbuffer HairInst : register(b0, space1) {
     float4 h_hat;               // A HAT, in bind space (garment.h's HairHat): hidden where dot(p, xyz) > w; 0 none
     float4 h_gap;               // w > 0 a hood's opening: middle y, front z, half width, half height;
                                 // w < 0 a cap's ear flaps: middle z, half width, foot y
+    float4 h_sky;               // x how much of the sky's light goes through the fibre
 };
 
 struct Bone { float4 r0, r1, r2; };
