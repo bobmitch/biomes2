@@ -9,7 +9,8 @@
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
-local prose = require("widgets").prose
+local widgets = require("widgets")
+local prose = widgets.prose
 
 journal = {}
 
@@ -115,6 +116,11 @@ function journal.close(recapture)
 	engine.sound("ui_close")
 	doc:Hide()
 	if recapture ~= false then engine.capture_mouse(true) end
+end
+
+-- A press beside the panel closes it.
+function journal.outside(event)
+	if widgets.on_body(event) then journal.close() end
 end
 
 function journal.toggle()

@@ -16,6 +16,8 @@
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
+local widgets = require("widgets")
+
 craft = {}
 
 local doc
@@ -49,7 +51,8 @@ local function cost_rml(r)
 	return table.concat(parts, "&nbsp;&nbsp;")
 end
 
-function craft.click(id)
+function craft.click(event, id)
+	if not widgets.left(event) then return end
 	local ok, why = engine.craft(id)
 	-- A craft that worked is heard from the engine ("craft"); one refused here.
 	if not ok then engine.sound("ui_error") end
@@ -70,7 +73,8 @@ function craft.tab(which)
 	if inventory then inventory.refresh() end
 end
 
-function craft.mend(place)
+function craft.mend(event, place)
+	if not widgets.left(event) then return end
 	local ok = engine.repair(place)
 	if not ok then engine.sound("ui_error") end
 	if inventory then inventory.refresh() end
@@ -94,7 +98,7 @@ local function repair_rows(list)
 			note = string.format('<div class="why">With %d: to %s</div>', c.have, percent(r.after))
 		end
 		rows[#rows + 1] = string.format(
-			'<div class="crow%s" onmousedown="craft.mend(%d)">' ..
+			'<div class="crow%s" onmousedown="craft.mend(event, %d)">' ..
 			'<div class="pic"><img src="icon:%s"/>%s</div><div class="body"><div class="nm">%s%s</div>' ..
 			'<div class="cost">%s &nbsp; %s</div>%s</div></div>',
 			c.have < 1 and " off" or "", r.place, r.id, hud.condition_rml(r.condition, 34), esc(r.name),
@@ -193,7 +197,7 @@ function craft.refresh()
 		local icon = r.output
 		if r.builds and r.cost[1] then icon = r.cost[1].id end
 		rows[#rows + 1] = string.format(
-			'<div class="%s" onmousedown="craft.click(\'%s\')" onmouseover="craft.hover(\'%s\')">' ..
+			'<div class="%s" onmousedown="craft.click(event, \'%s\')" onmouseover="craft.hover(\'%s\')">' ..
 			'<img src="icon:%s"/><div class="body"><div class="nm">%s%s</div>' ..
 			'<div class="cost">%s</div>%s</div></div>',
 			cls, r.id, r.id, icon, esc(r.name), count, cost_rml(r), note)

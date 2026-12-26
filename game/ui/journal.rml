@@ -79,7 +79,7 @@
 		#hint { margin-top: 8dp; font-size: 16dp; color: #f6ecd890; }
 	</style>
 </head>
-<body>
+<body onmousedown="journal.outside(event)">
 	<div id="panel" class="frame">
 		<div id="head">
 			<h1>Journal</h1>

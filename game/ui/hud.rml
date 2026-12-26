@@ -236,6 +236,7 @@
 			align-items: flex-end;
 		}
 		#toasts.aside { right: 230dp; }
+		#toasts.up { right: 18dp; top: 56dp; }
 		.toast {
 			display: flex;
 			flex-direction: row;

@@ -124,7 +124,7 @@
 		#hint { margin-top: 8dp; font-size: 16dp; color: #f6ecd890; }
 	</style>
 </head>
-<body>
+<body onmousedown="inventory.outside(event)">
 	<div id="panel" class="frame">
 		<div id="left">
 			<h1>Inventory</h1>
@@ -132,7 +132,7 @@
 			<div id="wornrow"></div>
 			<div id="headgear" onmousedown="inventory.toggle_headgear()"><div class="box"></div><div>Show headgear</div></div>
 			<div id="load"><div id="loadbar"></div><div id="loadtext"></div></div>
-			<div id="hint"><span class="cap">Click</span> move &nbsp;<span class="cap">Shift + click</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap">Tab</span> close &nbsp;<span class="cap">J</span> journal</div>
+			<div id="hint"><span class="cap">Click</span> move &nbsp;<span class="cap">Shift + click</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap" id="closekey">Tab</span> close &nbsp;<span class="cap">J</span> journal</div>
 		</div>
 		<div id="craft">
 			<h1 id="crafttitle">Crafting</h1>

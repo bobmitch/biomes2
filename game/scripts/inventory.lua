@@ -11,6 +11,8 @@
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
+local widgets = require("widgets")
+
 inventory = {}
 
 local doc
@@ -44,6 +46,18 @@ function inventory.init(ctx)
 end
 
 function inventory.is_open() return open end
+
+-- Is it a station's panel (E), or the bag opened by hand (Tab)?
+function inventory.at_station()
+	local _, id = engine.station()
+	return id ~= nil and id ~= ""
+end
+
+-- A press beside the panel: what was taken goes back, else it closes.
+function inventory.outside(event)
+	if not widgets.on_body(event) then return end
+	if held then held = nil inventory.refresh() else inventory.close() end
+end
 
 -- Tab opens it with the HANDS: whatever station was being used is left, so
 -- the crafting column offers what is made by hand and says where the rest is
@@ -262,6 +276,9 @@ function inventory.refresh()
 	worn_refresh(p)
 	load_refresh(p)
 	craft.refresh()
+	local k = inventory.at_station() and "E" or "Tab"
+	local ck = doc:GetElementById("closekey")
+	if ck.inner_rml ~= k then ck.inner_rml = k end
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()
 	local on = hover_part and not held and p and p.worn[hover_part]

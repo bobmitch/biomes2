@@ -77,6 +77,11 @@ function build.close(recapture)
 	if recapture ~= false then engine.capture_mouse(true) end
 end
 
+-- A press beside the panel closes it.
+function build.outside(event)
+	if widgets.on_body(event) then build.close() end
+end
+
 function build.toggle()
 	if open then build.close() else build.open() end
 end

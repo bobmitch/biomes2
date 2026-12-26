@@ -1353,9 +1353,14 @@ struct TestTunnel { bool dug = false; float x0 = 0, z0 = 0, fx = 0, fz = 1, floo
 // Time of day running on its own (H): an hour every ten seconds.
 bool g_time_lapse = false;
 
+// The pointer is wherever a menu or another window left it, not the player's
+// look: the next frame puts it back to the middle and turns nothing.
+bool g_look_stale = true;
+
 void set_capture(HWND hwnd, bool on) {
     if (on == g_captured) return;
     g_captured = on;
+    g_look_stale = true;
     ShowCursor(on ? FALSE : TRUE);
     if (on) {
         SetCapture(hwnd);
@@ -26643,6 +26648,65 @@ int run_map_test(HWND hwnd) {
                 const int c4 = cyan("build/map_ping_gone.bmp", ahead.sx * W, ahead.sy * H, 0.03f * H);
                 check(c4 >= 0 && c4 < c1 / 10, num("and it goes after its %.0f s in view (%.0f px left)", g_map_tuning.ping_s, double(c4)));
             }
+
+            // --- G. the inventory's mouse and keys, by the window's own messages ---
+            std::fprintf(f, "\nG. the inventory (real mouse and keyboard messages)\n");
+            {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                const float kx = float(cr.right - cr.left) / float((std::max)(1u, g_renderer.width()));
+                const float ky = float(cr.bottom - cr.top) / float((std::max)(1u, g_renderer.height()));
+                auto tick = [&] { for (int k = 0; k < 2; ++k) g_ui.update(0.02f); };
+                auto is_open = [&] { return g_ui.run("assert(inventory.is_open())"); };
+                auto press = [&](UINT down, UINT up, float sx, float sy) {
+                    const LPARAM at = MAKELPARAM(WORD(int(sx * kx + 0.5f)), WORD(int(sy * ky + 0.5f)));
+                    g_ui.on_message(hwnd, WM_MOUSEMOVE, 0, at, false);
+                    const bool took = g_ui.on_message(hwnd, down, 0, at, false);
+                    g_ui.on_message(hwnd, up, 0, at, false);
+                    tick();
+                    return took;
+                };
+                auto key = [&](WPARAM vk, bool repeat) {
+                    const bool took = g_ui.on_message(hwnd, WM_KEYDOWN, vk, repeat ? (1 << 30) : 0, g_captured);
+                    tick();
+                    return took;
+                };
+                const int axe = g_items.find("stone_axe");
+                check(g_surv_ok && axe >= 0, "there is a bag, and an axe to put in it");
+                if (g_surv_ok && axe >= 0) {
+                    g_surv.give(axe, 1);
+                    int slot = -1;
+                    for (int k = 0; k < 32 && slot < 0; ++k)
+                        if (g_surv.inventory().at(k).item == axe) slot = k;
+                    if (g_surv.equipped() == slot) g_surv.use_slot(slot);
+                    set_capture(hwnd, false);
+                    g_ui.run("inventory.open()");
+                    tick();
+                    float x = 0, y = 0;
+                    const std::string id = "is" + std::to_string(slot + 1);
+                    const bool found = g_ui.centre_of(id.c_str(), x, y);
+                    const bool took = found && press(WM_RBUTTONDOWN, WM_RBUTTONUP, x, y);
+                    check(took && g_surv.equipped() == slot && is_open() && !g_captured,
+                          "right click on the axe equips it, the bag stays open and the mouse stays free");
+                    const bool again = press(WM_RBUTTONDOWN, WM_RBUTTONUP, x, y);
+                    check(again && g_surv.equipped() != slot && is_open(), "again, without moving, puts it away; still open");
+                    check(!key('E', false) && is_open(), "opened by hand, E does not close it");
+                    press(WM_LBUTTONDOWN, WM_LBUTTONUP, x, y);
+                    press(WM_LBUTTONDOWN, WM_LBUTTONUP, 6.0f, 0.5f * float(g_renderer.height()));
+                    check(is_open(), "a click outside with a stack taken puts it back, no more");
+                    press(WM_LBUTTONDOWN, WM_LBUTTONUP, 6.0f, 0.5f * float(g_renderer.height()));
+                    check(!is_open() && g_captured, "and with nothing taken closes the bag");
+                    set_capture(hwnd, false);
+                    g_surv.set_at_station("workbench");
+                    g_ui.run("inventory.open_station()");
+                    tick();
+                    check(key('E', false) && !is_open() && g_captured && g_surv.at_station().empty(),
+                          "at a station, E closes it and gives the mouse back");
+                    check(key('E', true), "... and held, E does not go on to use the station again");
+                    check(!key('E', false), "pressed afresh, it is the game's");
+                    set_capture(hwnd, false);
+                }
+            }
             g_renderer.flush();
             g_renderer.set_overlay(nullptr);
             g_ui.shutdown();
@@ -50188,7 +50252,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             ScreenToClient(hwnd, &p);
             const float dx = static_cast<float>(p.x - c.x);
             const float dy = static_cast<float>(p.y - c.y);
-            const bool look = !loading_blocks();   // still recentred, or the view would jump when it ends
+            const bool look = !loading_blocks() && !g_look_stale;   // still recentred, or the view would jump when it ends
             if (dx != 0.0f || dy != 0.0f) {
                 // Minus dx: increasing yaw turns forward toward +x, and the
                 // view's right vector at yaw 0 is -x (Camera::basis), so +yaw
@@ -50198,7 +50262,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 ClientToScreen(hwnd, &back);
                 SetCursorPos(back.x, back.y);
             }
+            g_look_stale = false;
             if (!g_walk && look) g_camera.update(static_cast<float>(dt));
+        } else {
+            g_look_stale = true;
         }
         survival_frame(float(dt), walk_moving, walk_sprinting);
         sleep_frame(float(wall_dt));   // a night in a claimed bed: the game is paused, so on the wall clock

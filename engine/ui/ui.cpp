@@ -178,6 +178,19 @@ bool Ui::typing() const {
            e->IsVisible(true);
 }
 
+bool Ui::centre_of(const char* id, float& x, float& y) const {
+    for (int k = 0; context_ && k < context_->GetNumDocuments(); ++k) {
+        Rml::ElementDocument* d = context_->GetDocument(k);
+        Rml::Element* e = d && d->IsVisible() ? d->GetElementById(id) : nullptr;
+        if (!e) continue;
+        const Rml::Vector2f at = e->GetAbsoluteOffset(Rml::BoxArea::Border), size = e->GetBox().GetSize(Rml::BoxArea::Border);
+        x = at.x + 0.5f * size.x;
+        y = at.y + 0.5f * size.y;
+        return true;
+    }
+    return false;
+}
+
 bool Ui::call_on_key(const char* name) {
     if (!impl_ || !impl_->L) return false;
     lua_pushstring(impl_->L, name);
@@ -193,20 +206,31 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
     // The keys the script owns, whatever else is going on -- unless they are
     // letters and digits being typed.
     const bool text = typing();
+    // A key the script acted on is spent until it is let go: held, its repeats
+    // went on to the window, where E used the station it had just left and
+    // Escape, its menu closed, freed the mouse and then quit the game.
+    if (msg == WM_KEYDOWN) {
+        const bool repeat = (lp & (1 << 30)) != 0;
+        if (!repeat) spent_key_ = 0;
+        else if (wp == spent_key_) return true;
+    }
     if (msg == WM_KEYDOWN && (!text || wp == VK_ESCAPE)) {
         // Tab, J, M and 1-8 too: the inventory, the journal, the map and the
         // hotbar are the script's.
         static const char* kDigits[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
         const char* name = wp == VK_ESCAPE ? "escape" : wp == VK_F1 ? "f1" : wp == VK_F2 ? "f2"
                          : wp == VK_OEM_3 ? "grave"
-                         : wp == VK_TAB ? "tab" : wp == 'J' ? "j"
+                         : wp == VK_TAB ? "tab" : wp == 'J' ? "j" : wp == 'E' ? "e"
                          // M is the map (ADR-016); Shift + M stays the
                          // window's wireframe toggle and never reaches here.
                          : (wp == 'M' && !(GetKeyState(VK_SHIFT) & 0x8000)) ? "m"
                          // The minimap's zoom (ADR-016 phase 3).
                          : wp == VK_ADD ? "kp_plus" : wp == VK_SUBTRACT ? "kp_minus"
                          : (wp >= '1' && wp <= '9') ? kDigits[wp - '1'] : nullptr;
-        if (name && !(lp & (1 << 30)) && call_on_key(name)) return true;   // not on auto-repeat
+        if (name && !(lp & (1 << 30)) && call_on_key(name)) {   // not on auto-repeat
+            spent_key_ = wp;
+            return true;
+        }
     }
 
     // The right and middle buttons reach the script the same way the keys
@@ -250,8 +274,13 @@ bool Ui::on_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool mouse_captur
     }
     // "Propagating" is RmlUi's "the mouse is over no element": a click on
     // no element is the game's (it captures the mouse).
+    // For a press, what it was over BEFORE its handler ran: a right click on a
+    // slot redraws the slot, the element under the mouse is gone, and the
+    // click read as one on no element -- it took the mouse and shut the bag.
+    const bool press = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN;
+    const bool over = press && context_->IsMouseInteracting();
     const bool propagating = RmlWin32::WindowProcedure(context_, impl_->ime, hwnd, msg, wp, lp);
-    return paused || !propagating;
+    return paused || over || !propagating;
 }
 
 bool Ui::run(const std::string& code) {

@@ -35,6 +35,17 @@ function widgets.keys(rml)
 	return (rml:gsub("%[([^%]]+)%]", '<span class="cap">%1</span>'))
 end
 
+-- Was the press on the document itself, beside its panel?
+function widgets.on_body(event)
+	local e = event and event.target_element
+	return e ~= nil and e.tag_name == "body"
+end
+
+-- The left button? A right click in a list of recipes is not a purchase.
+function widgets.left(event)
+	return (event and event.parameters and tonumber(event.parameters["button"]) or 0) == 0
+end
+
 local function row_rml(t)
 	local id = "tn-" .. t.id
 	if t.kind == "toggle" then

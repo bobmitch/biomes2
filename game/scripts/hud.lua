@@ -305,6 +305,8 @@ function hud.update(paused)
 	update_toasts()
 	-- The sailing gauge stands where they do (minimap.rml).
 	set_class("toasts", "aside", engine.raft() ~= nil)
+	-- Under an open panel they stood half hidden: up, where the minimap was.
+	set_class("toasts", "up", inventory.is_open() or journal.is_open() or build.is_open())
 
 	local p = engine.player()
 	if not p then return end

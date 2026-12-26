@@ -58,6 +58,9 @@ public:
     // A text field on screen has the focus: every key is its, the game's
     // running or not, so typing a marker's name opens no journal.
     bool typing() const;
+    // The middle of the element `id` in a document on screen, in the render's
+    // pixels: where a test clicks.
+    bool centre_of(const char* id, float& x, float& y) const;
     void update(float dt);
     // Runs a chunk of Lua in the UI's state (--shot --ui). Errors go to the log.
     bool run(const std::string& code);
@@ -75,6 +78,7 @@ private:
     // What init was given, so reload() can give it again: shutdown takes
     // the Impl that was holding the window with it.
     HWND hwnd_ = nullptr;
+    WPARAM spent_key_ = 0;   // the held key the script consumed
     ID3D12Device* device_ = nullptr;
     UINT width_ = 0, height_ = 0;
 };

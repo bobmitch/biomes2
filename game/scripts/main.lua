@@ -45,7 +45,7 @@ local ctx = rmlui.contexts["main"]
 
 game = {}
 
--- Esc, F1, F2, `, Tab, J, M, 1-9 and the right and middle mouse buttons reach here
+-- Esc, F1, F2, `, Tab, E, J, M, 1-9 and the right and middle mouse buttons reach here
 -- before anything else sees them (engine/ui/ui.cpp). Return true to consume
 -- the key; the buttons then never reach the window's own bindings.
 function game.on_key(name)
@@ -113,6 +113,11 @@ function game.on_key(name)
 		if build.is_open() then build.close(false) end
 		map.toggle()
 		return true
+	end
+	-- E brought a station's panel up, so E puts it away.
+	if name == "e" then
+		if inventory.is_open() and inventory.at_station() then inventory.close() return true end
+		return false
 	end
 	if name == "tab" then
 		if map.is_open() then map.close(false) end

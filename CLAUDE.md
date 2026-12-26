@@ -1991,6 +1991,13 @@ and validate do not see them.
 - Script errors and RmlUi warnings go to `build/ui_log.txt` (no console). A
   UI that fails to start leaves the engine as before (Esc releases the mouse,
   then quits) and says why in `build/engine_error.txt`.
+- **A press belongs to what it was over BEFORE its handler ran** (`Ui::on_message`):
+  a handler that redraws its own slot removes the element under the mouse, and the
+  click then read as one on nothing, took the mouse and shut the bag. A key the
+  script consumed is SPENT until let go (`spent_key_`). Taking the mouse back turns
+  nothing (`g_look_stale`). E closes a panel E opened; a press beside a panel closes
+  it. `--map-test` G drives them by window messages; a test finds an element with
+  `Ui::centre_of(id)`.
 - **THE LOOK IS PAINTED GREEK POTTERY** (2026-12-26): black glaze, terracotta,
   bronze, marble, square corners. The palette and its rules head
   `game/ui/common.rcss` (RCSS has no variables). `"Marcellus SC"` for titles,
