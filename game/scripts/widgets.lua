@@ -25,6 +25,16 @@ function widgets.escape(s)
 end
 local esc = widgets.escape
 
+-- The engine's own words are plain ASCII: " -- " in one is a dash.
+function widgets.prose(s)
+	return (esc(s):gsub(" %-%- ", " — "))
+end
+
+-- "[E] Pick up", escaped already, with each bracketed key drawn as a keycap.
+function widgets.keys(rml)
+	return (rml:gsub("%[([^%]]+)%]", '<span class="cap">%1</span>'))
+end
+
 local function row_rml(t)
 	local id = "tn-" .. t.id
 	if t.kind == "toggle" then

@@ -20,19 +20,17 @@
 			width: 760dp;
 			margin-left: -380dp;
 			bottom: 130dp;
-			padding: 16dp 22dp 12dp 22dp;
-			background-color: #0b0e12d8;
-			border: 1dp #c8a45a90;
-			border-radius: 6dp;
+			padding: 24dp 30dp 20dp 30dp;
+			background-color: #17100bd8;
 		}
 		div { pointer-events: none; }
-		#speaker { font-size: 17dp; font-weight: bold; color: #e6c27a; letter-spacing: 1dp; }
-		#text { font-size: 20dp; color: #e8ebf0; margin-top: 8dp; line-height: 28dp; }
-		#more { font-size: 13dp; color: #8a93a0; margin-top: 10dp; text-align: right; }
+		#speaker { font-family: "Marcellus SC"; font-size: 22dp; color: #dca94f; letter-spacing: 1dp; }
+		#text { font-size: 23dp; color: #efe4cf; margin-top: 8dp; line-height: 28dp; }
+		#more { font-size: 16dp; color: #b5a486; margin-top: 10dp; text-align: right; }
 	</style>
 </head>
 <body>
-	<div id="panel">
+	<div id="panel" class="frame">
 		<div id="speaker"></div>
 		<div id="text"></div>
 		<div id="more"></div>

@@ -16,13 +16,15 @@
 			align-items: center;
 			background-color: #000000e0;
 		}
-		#died { font-size: 64dp; font-weight: bold; letter-spacing: 10dp; color: #c8423a; }
-		#what { font-size: 20dp; color: #d8dde6; margin-top: 18dp; text-align: center; }
-		#skip { font-size: 14dp; color: #7f8896; margin-top: 30dp; }
+		#died { font-size: 64dp; font-family: "Marcellus SC"; letter-spacing: 6dp; color: #c8543a; }
+		#what { font-size: 23dp; color: #efe4cf; margin-top: 18dp; text-align: center; }
+		#skip { font-size: 17dp; color: #b5a486; margin-top: 30dp; }
+		.orn { width: 96dp; height: 96dp; margin-bottom: 18dp; decorator: image( "icon:orn.palmette" fill ); image-color: #c8543a; }
 	</style>
 </head>
 <body onclick="death.close()">
-	<div id="died">YOU DIED</div>
+	<div class="orn"></div>
+	<div id="died">You Died</div>
 	<div id="what"></div>
 	<div id="skip">click to go on</div>
 </body>

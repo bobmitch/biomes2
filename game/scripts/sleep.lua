@@ -33,6 +33,7 @@ function sleep.update()
 		end
 		-- The words only once it is nearly dark, so the fade reads as a fade.
 		local words = string.format("%.2f", math.max(0, math.min(1, (dark - 0.6) / 0.4)))
+		doc:GetElementById("orn").style.opacity = words
 		doc:GetElementById("day").style.opacity = words
 		doc:GetElementById("what").style.opacity = words
 		doc.style.opacity = string.format("%.2f", dark)

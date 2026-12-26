@@ -6,6 +6,9 @@
 -- inventory, and touches an element only when what it shows has changed:
 -- RmlUi lays a document out again whenever its content changes.
 
+local keys = require("widgets").keys
+local prose = require("widgets").prose
+
 hud = {}
 
 local doc
@@ -22,6 +25,16 @@ local kMsgMax = 5
 local toasts = {}       -- {text, subject, born}
 local kToastLife = 7.0
 local kToastMax = 3
+local kToastChars = 130
+
+-- A toast is a glance: the first wood teaches forty pieces, and naming them
+-- all filled the screen's side. The journal keeps the whole of it.
+local function brief(s)
+	if #s <= kToastChars then return s end
+	local cut = s:sub(1, kToastChars):match("^(.*), ") or s:sub(1, kToastChars):match("^(.*) ")
+	if not cut then return s end
+	return cut .. "... and more, in the journal"
+end
 
 local function esc(s)
 	return (tostring(s):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
@@ -92,7 +105,7 @@ local function update_messages()
 	if changed then
 		local rows = {}
 		for i, m in ipairs(msgs) do
-			rows[#rows + 1] = string.format('<div id="msg%d"><span>%s</span></div>', i, esc(m.text))
+			rows[#rows + 1] = string.format('<div id="msg%d"><span class="line">%s</span></div>', i, keys(prose(m.text)))
 		end
 		last["msgs"] = nil
 		set("msgs", table.concat(rows))
@@ -124,7 +137,7 @@ local function update_toasts()
 				icon = string.format('<img src="icon:%s"/>', t.subject)
 			end
 			rows[#rows + 1] = string.format('<div class="toast" id="toast%d">%s<span>%s</span></div>',
-				i, icon, esc(t.text))
+				i, icon, prose(brief(t.text)))
 		end
 		last["toasts"] = nil
 		set("toasts", table.concat(rows))
@@ -217,7 +230,7 @@ local function update_vitals(p)
 
 	local h = math.floor(p.hour)
 	local m = math.floor((p.hour - h) * 60)
-	set("clock", string.format("Day %d &nbsp; %02d:%02d", p.day, h, m))
+	set("clock", string.format("Day %d &nbsp;·&nbsp; %02d:%02d", p.day, h, m))
 end
 
 -- Stealth (docs/adr-007-*): how loud the player is (the source level, 30 to
@@ -287,9 +300,11 @@ function hud.update(paused)
 	if paused then return end
 
 	local prompt = engine.prompt()
-	set("prompt", prompt ~= "" and ("<span>" .. esc(prompt) .. "</span>") or "")
+	set("prompt", prompt ~= "" and ('<span class="line">' .. keys(esc(prompt)) .. "</span>") or "")
 	update_messages()
 	update_toasts()
+	-- The sailing gauge stands where they do (minimap.rml).
+	set_class("toasts", "aside", engine.raft() ~= nil)
 
 	local p = engine.player()
 	if not p then return end
@@ -297,8 +312,8 @@ function hud.update(paused)
 	-- radius line is only there when the jackhammer is in hand.
 	if p.hand == "dig" then
 		local i = math.floor(engine.get("dig_radius") + 0.5)
-		set("dig", "<span>radius " .. esc(names[i + 1] or "?") ..
-			" &nbsp;&nbsp; [click] dig &nbsp; [right click] fill &nbsp; [, .] size</span>")
+		set("dig", keys("<span>radius " .. esc(names[i + 1] or "?") ..
+			" &nbsp;&nbsp; [click] dig &nbsp; [right click] fill &nbsp; [, .] size</span>"))
 	else
 		set("dig", "")
 	end

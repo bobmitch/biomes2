@@ -174,7 +174,7 @@ function craft.refresh()
 	for _, r in ipairs(list) do
 		local cat = r.category
 		if r.station ~= "" and r.station ~= station_id then
-			cat = cat .. " -- at a " .. (r.station:gsub("_", " "))
+			cat = cat .. ", at a " .. (r.station:gsub("_", " "))
 		end
 		if cat ~= last_cat then
 			last_cat = cat

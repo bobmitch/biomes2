@@ -8,7 +8,53 @@
  * they draw nothing, so they are not used here. Nor is `transform`: under
  * one RmlUi clips with clip masks instead of scissor, so an overflow box
  * inside a transformed element does not clip (its content spills out).
+ *
+ * THE LOOK is painted pottery: black glaze, terracotta, bronze and marble,
+ * square corners, a Greek key. RCSS has no variables, so the palette is here:
+ *   glaze #17100b (panels), marble #efe4cf (text), sand #cbbd9f, dust #b5a486
+ *   (what matters less), bronze #dca94f (what is chosen, what a key does),
+ *   terracotta #c8643a (what is under the mouse), aegean #6fb6c8 (what is held).
+ * "Marcellus SC" is for what is read at a glance -- titles, buttons, names --
+ * and is small capitals, so write it "Like This"; it has one weight, never
+ * bold. "GFS Neohellenic" is for everything else; it is small for its size:
+ * under 15dp it is hard to read.
+ *
+ * The ornaments are painted, white (engine/ui/ornaments.h) and tinted by
+ * image-color.
  */
+
+@spritesheet orn-frame {
+	src: icon:orn.frame;
+	frame-outer: 0px 0px 64px 64px;
+	frame-inner: 14px 14px 36px 36px;
+}
+
+/* A panel's frame: pad it 24dp or more, so nothing sits on the line. */
+.frame { decorator: ninepatch( frame-outer, frame-inner ); image-color: #a87c3e; }
+/* A band of Greek key. A width of 16n - 2 dp ends it on a whole turn. */
+.meander {
+	display: block;
+	height: 14dp;
+	margin: 0 auto;
+	decorator: image( "icon:orn.meander" repeat-x left top );
+	image-color: #b98a45;
+}
+.rule {
+	display: block;
+	width: 240dp;
+	height: 9dp;
+	margin: 0 auto 16dp auto;
+	decorator: image( "icon:orn.rule" fill );
+	image-color: #b98a45;
+}
+/* A key to press (widgets.keys). */
+.cap {
+	display: inline-block;
+	padding: 0 6dp;
+	font-weight: bold;
+	color: #17100b;
+	background-color: #dca94f;
+}
 
 div, p, h1, h2, h3, form, section { display: block; }
 strong { font-weight: bold; }
@@ -18,11 +64,11 @@ tr { box-sizing: border-box; display: table-row; }
 td { box-sizing: border-box; display: table-cell; }
 
 body {
-	font-family: LatoLatin;
+	font-family: "GFS Neohellenic";
 	font-weight: normal;
 	font-style: normal;
-	font-size: 17dp;
-	color: #e8ecf2;
+	font-size: 20dp;
+	color: #efe4cf;
 }
 
 .hidden { display: none; }
@@ -31,39 +77,45 @@ body {
 
 button {
 	display: block;
-	font-size: 22dp;
-	padding: 10dp 18dp;
+	font-family: "Marcellus SC";
+	font-size: 21dp;
+	padding: 9dp 18dp;
 	margin: 6dp 0;
 	text-align: center;
-	color: #e8ecf2;
-	background-color: #ffffff12;
-	border: 1dp #ffffff26;
-	border-radius: 4dp;
+	color: #efe4cf;
+	background-color: #e8c98c12;
+	border: 1dp #e8c98c26;
 	tab-index: auto;
 	nav: auto;
 	transition: background-color 0.12s linear-in-out;
 }
 button:hover, button:focus-visible {
-	background-color: #ffffff2e;
-	border-color: #ffffff60;
+	color: #ffe6b4;
+	background-color: #c8643a58;
+	border-color: #dca94f;
 }
-button:active { background-color: #ffffff45; }
+button:active { background-color: #c8643a90; }
+/* The one most people came for. */
+button.primary { background-color: #a34a27; border-color: #dca94f; color: #fff0d2; }
+button.primary:hover, button.primary:focus-visible { background-color: #c8643a; }
 button.small {
 	display: inline-block;
-	font-size: 16dp;
-	padding: 5dp 12dp;
+	font-size: 17dp;
+	padding: 4dp 12dp;
+	vertical-align: middle;
 	margin: 0 4dp 0 0;
 }
 button.tab {
 	display: inline-block;
-	font-size: 15dp;
+	font-size: 18dp;
 	padding: 5dp 10dp;
 	margin: 0 3dp 4dp 0;
-	background-color: #ffffff0c;
+	background-color: #e8c98c0c;
 }
 button.tab.selected {
-	background-color: #ffffff38;
-	border-color: #ffffff80;
+	color: #17100b;
+	background-color: #dca94f;
+	border-color: #dca94f;
 }
 
 /* ---- Form controls ---- */
@@ -78,17 +130,15 @@ input.range {
 input.range slidertrack {
 	height: 4dp;
 	margin-top: 7dp;
-	background-color: #ffffff2a;
-	border-radius: 2dp;
+	background-color: #e8c98c2a;
 }
 input.range sliderbar {
 	width: 12dp;
 	height: 18dp;
-	background-color: #cfd7e3;
-	border-radius: 3dp;
+	background-color: #dca94f;
 }
-input.range sliderbar:hover, input.range:focus-visible sliderbar { background-color: #ffffff; }
-input.range sliderbar:active { background-color: #9fc3ff; }
+input.range sliderbar:hover, input.range:focus-visible sliderbar { background-color: #f6ecd8; }
+input.range sliderbar:active { background-color: #dca94f; }
 input.range sliderarrowdec, input.range sliderarrowinc { width: 0; height: 0; }
 
 input.checkbox {
@@ -96,15 +146,14 @@ input.checkbox {
 	width: 18dp;
 	height: 18dp;
 	vertical-align: middle;
-	background-color: #ffffff14;
-	border: 1dp #ffffff50;
-	border-radius: 3dp;
+	background-color: #e8c98c14;
+	border: 1dp #e8c98c50;
 	nav: auto;
 }
-input.checkbox:hover, input.checkbox:focus-visible { border-color: #ffffffb0; }
+input.checkbox:hover, input.checkbox:focus-visible { border-color: #f6ecd8b0; }
 input.checkbox:checked {
-	background-color: #7fb0ff;
-	border-color: #b8d2ff;
+	background-color: #dca94f;
+	border-color: #f3e2bd;
 }
 
 select {
@@ -118,11 +167,10 @@ select {
 select selectvalue {
 	height: 26dp;
 	padding: 3dp 8dp;
-	background-color: #ffffff14;
-	border: 1dp #ffffff40;
-	border-radius: 3dp;
+	background-color: #e8c98c14;
+	border: 1dp #e8c98c40;
 }
-select:hover selectvalue, select:focus-visible selectvalue { border-color: #ffffffa0; }
+select:hover selectvalue, select:focus-visible selectvalue { border-color: #f6ecd8a0; }
 select selectarrow {
 	width: 18dp;
 	height: 26dp;
@@ -130,12 +178,11 @@ select selectarrow {
 select selectbox {
 	margin-top: 2dp;
 	padding: 2dp;
-	background-color: #1d232ef8;
-	border: 1dp #ffffff40;
-	border-radius: 3dp;
+	background-color: #231810f8;
+	border: 1dp #e8c98c40;
 }
 select selectbox option { padding: 4dp 8dp; }
-select selectbox option:hover { background-color: #ffffff2a; }
+select selectbox option:hover { background-color: #e8c98c2a; }
 select selectbox option:checked { font-weight: bold; }
 
 input.text {
@@ -143,26 +190,24 @@ input.text {
 	width: 200dp;
 	height: 24dp;
 	padding: 3dp 6dp;
-	font-size: 16dp;
-	color: #ffffff;
-	background-color: #ffffff14;
-	border: 1dp #ffffff40;
-	border-radius: 3dp;
+	font-size: 19dp;
+	color: #f6ecd8;
+	background-color: #e8c98c14;
+	border: 1dp #e8c98c40;
 	nav: auto;
 }
-input.text:focus { border-color: #9fc3ff; }
+input.text:focus { border-color: #dca94f; }
 
 /* ---- Scrollbars ---- */
 
 scrollbarvertical { width: 8dp; margin-left: 4dp; }
-scrollbarvertical slidertrack { background-color: #ffffff10; border-radius: 4dp; }
+scrollbarvertical slidertrack { background-color: #e8c98c10; }
 scrollbarvertical sliderbar {
 	width: 8dp;
 	min-height: 30dp;
-	background-color: #ffffff50;
-	border-radius: 4dp;
+	background-color: #e8c98c50;
 }
-scrollbarvertical sliderbar:hover { background-color: #ffffff80; }
+scrollbarvertical sliderbar:hover { background-color: #f6ecd880; }
 scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; height: 0; }
 
 /* ---- Rows: a label, a control, a value ---- */
@@ -174,36 +219,37 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 }
 .row .label {
 	display: block;
-	font-size: 15dp;
-	color: #b9c2cf;
+	font-size: 18dp;
+	color: #cbbd9f;
 	margin-bottom: 2dp;
 }
 .row .value {
-	font-family: "Roboto Mono";
-	font-size: 14dp;
-	color: #ffffff;
+	
+	font-size: 17dp;
+	color: #f6ecd8;
 	float: right;
 }
 .row.toggle .label { display: inline-block; margin: 0 0 0 8dp; }
 
 h1 {
-	font-size: 40dp;
-	font-weight: bold;
-	letter-spacing: 2dp;
-	margin-bottom: 20dp;
+	font-family: "Marcellus SC";
+	font-size: 38dp;
+	letter-spacing: 3dp;
+	color: #f3e2bd;
+	margin-bottom: 6dp;
 	text-align: center;
 }
 h2 {
-	font-size: 15dp;
-	font-weight: bold;
+	font-family: "Marcellus SC";
+	font-size: 19dp;
 	letter-spacing: 1dp;
-	color: #8fa0b8;
-	margin: 18dp 0 4dp 0;
+	color: #dca94f;
+	margin: 18dp 0 6dp 0;
 	padding-bottom: 3dp;
-	border-bottom: 1dp #ffffff20;
+	border-bottom: 1dp #b98a4560;
 }
 .hint {
-	font-size: 14dp;
-	color: #8f9aaa;
+	font-size: 17dp;
+	color: #b5a486;
 	margin-top: 6dp;
 }

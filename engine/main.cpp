@@ -62,6 +62,7 @@
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
 #include "engine/rocks/mining.h"
+#include "engine/ui/ornaments.h"
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
 #include "engine/player/icons.h"
@@ -11546,6 +11547,13 @@ void setup_ui(HWND hwnd) {
             return v;
         };
         g_host.image = [](const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h) {
+            // "orn.<name>": a painted ornament of the UI's own.
+            if (name.compare(0, 4, "orn.") == 0) {
+                std::string why;
+                if (engine::ui::paint_ornament("game/data/ornaments.json", name.substr(4), rgba, w, h, why)) return true;
+                std::fprintf(stderr, "ornament: %s\n", why.c_str());
+                return false;
+            }
             // "map.<kind>": a mark's icon, from map.json (ADR-016 phase 4).
             if (name.compare(0, 4, "map.") == 0) {
                 ensure_explored();   // loads map.json
@@ -11706,6 +11714,7 @@ void watch_data_files() {
     watch_glob("ui", "game/scripts", "*.lua");
     watch_glob("ui", "game/ui", "*.rml");
     watch_glob("ui", "game/ui", "*.rcss");
+    g_watch.watch("ui", "game/data/ornaments.json");
     watch_glob("minds", "game/scripts", "*.lua");
     watch_glob("minds", "game/scripts/creatures", "*.lua");
 }

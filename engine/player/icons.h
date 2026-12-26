@@ -18,6 +18,10 @@ namespace player {
 // `size` x `size` pixels, 4 x 4 samples a pixel, shapes painted in order.
 void paint_icon(const ItemDef& item, int size, std::vector<uint8_t>& rgba);
 
+// The same over `w` x `h` pixels, the shapes in units of a `gw` x `gh` grid.
+void paint_shapes(const std::vector<IconShape>& shapes, int w, int h, float gw, float gh,
+                  std::vector<uint8_t>& rgba);
+
 }  // namespace player
 }  // namespace engine
 

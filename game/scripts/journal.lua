@@ -9,6 +9,8 @@
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
+local prose = require("widgets").prose
+
 journal = {}
 
 local doc
@@ -171,7 +173,7 @@ function journal.refresh()
 			end
 			rows[#rows + 1] = string.format(
 				'<div class="entry %s%s"><div class="when">%02d:%02d</div>%s<div class="what">%s</div></div>',
-				esc(e.cat), e.toast and " toast" or "", h, m, icon, esc(e.text))
+				esc(e.cat), e.toast and " toast" or "", h, m, icon, prose(e.text))
 		end
 	end
 	if n == 0 then

@@ -7,15 +7,22 @@
 
 package.path = "game/scripts/?.lua;" .. package.path
 
+-- Titles and buttons, then everything else (common.rcss says which is which).
+-- Lato and the mono face are the frame profile's, whose rows are too small for
+-- the others; Lato also stands in for a glyph they have not got.
 local FONTS = {
-	"third_party/RmlUi/Samples/assets/LatoLatin-Regular.ttf",
+	"game/ui/fonts/MarcellusSC-Regular.ttf",
+	"game/ui/fonts/GFSNeohellenic.ttf",
+	"game/ui/fonts/GFSNeohellenicBold.ttf",
+	"game/ui/fonts/GFSNeohellenicItalic.ttf",
+	"game/ui/fonts/GFSNeohellenicBoldItalic.ttf",
 	"third_party/RmlUi/Samples/assets/LatoLatin-Bold.ttf",
-	"third_party/RmlUi/Samples/assets/LatoLatin-Italic.ttf",
 	"third_party/RmlUi/Samples/assets/RobotoMono-Regular.ttf",
 }
 for _, f in ipairs(FONTS) do
 	if not rmlui:LoadFontFace(f) then engine.log("could not load font " .. f) end
 end
+rmlui:LoadFontFace("third_party/RmlUi/Samples/assets/LatoLatin-Regular.ttf", true)
 
 local settings = require("settings")
 require("hud")
@@ -148,7 +155,8 @@ function game.on_update(dt)
 	build.update()
 	-- The minimap shows whenever nothing covers the play view.
 	local front = mainmenu.is_open() or death.is_open() or sleep.is_open() or loading.is_open()
-	map.update(not (front or menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()))
+	map.update(not (front or menu.is_open() or inventory.is_open() or journal.is_open() or build.is_open()
+		or tuning.is_shown()))   -- the panel stands where the minimap does
 	-- The HUD would draw over the map's chrome; the map has the player.
 	hud.update(front or menu.is_open() or map.is_open())
 	dialogue.update(front or menu.is_open() or map.is_open())

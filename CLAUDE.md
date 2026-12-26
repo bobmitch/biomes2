@@ -1991,8 +1991,17 @@ and validate do not see them.
 - Script errors and RmlUi warnings go to `build/ui_log.txt` (no console). A
   UI that fails to start leaves the engine as before (Esc releases the mouse,
   then quits) and says why in `build/engine_error.txt`.
-- Fonts are RmlUi's sample Lato and Roboto Mono (OFL), read from the
-  submodule; the family is `LatoLatin`, not `Lato`.
+- **THE LOOK IS PAINTED GREEK POTTERY** (2026-12-26): black glaze, terracotta,
+  bronze, marble, square corners. The palette and its rules head
+  `game/ui/common.rcss` (RCSS has no variables). `"Marcellus SC"` for titles,
+  buttons and names (small capitals: write "Like This", never bold), `"GFS
+  Neohellenic"` for the rest (small for its size: 15dp or more); both OFL, in
+  `game/ui/fonts/`. The F2 profile keeps RmlUi's Lato (`LatoLatin`) and Roboto Mono.
+- **Ornaments** (Greek key, panel frame, rule, wreath, palmette) are images
+  `icon:orn.<name>`: rows of `game/data/ornaments.json`, WRITTEN BY
+  `tools/ui/build_ornaments.py`, painted white at twice their dp and tinted by
+  `image-color`. They alone may tile (`repeat-x`). Classes `.frame`, `.meander`,
+  `.rule`; `.cap` is a key, which `widgets.keys` makes of "[E]".
 
 ### The frame profile (F2)
 

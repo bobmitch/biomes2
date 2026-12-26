@@ -4,7 +4,7 @@
   map inside it is drawn by the engine into #mm's client box, under the UI
   (engine/map/map_renderer.cpp); game/scripts/map.lua reads that box each
   frame and hands it over, so moving or resizing the frame here moves the
-  map with it. Takes no mouse, as the HUD takes none. Lato has no arrow
+  map with it. Takes no mouse, as the HUD takes none. The fonts have no arrow
   glyphs (U+2191 drew as a box): keep the label to plain text.
 -->
 <head>
@@ -23,8 +23,7 @@
 			top: 56dp;
 			width: 200dp;
 			height: 200dp;
-			border: 2dp #10141ad0;
-			border-radius: 2dp;
+			border: 2dp #a87c3e;
 		}
 		/* Marks inside the minimap's frame; one outside it is a PIP on the
 		   edge, turned to point at it (map.lua). */
@@ -37,8 +36,9 @@
 			right: 18dp;
 			top: 258dp;
 			width: 200dp;
-			font-size: 13dp;
-			color: #ffffffc0;
+			font-size: 16dp;
+			color: #f6ecd8;
+			font-effect: outline(1dp #17100bc0);
 			text-align: center;
 		}
 		/* THE SAILING GAUGE (ADR-023), shown only while piloting a vessel
@@ -51,38 +51,37 @@
 			top: 278dp;
 			width: 200dp;
 			height: 252dp;
-			background-color: #10141ab8;
-			border-radius: 3dp;
+			background-color: #17100bb8;
 			display: none;
 		}
-		#wind-name { position: absolute; left: 8dp; top: 5dp; width: 110dp; font-size: 13dp; color: #ffffffc0; }
+		#wind-name { position: absolute; left: 8dp; top: 5dp; width: 110dp; font-family: "Marcellus SC"; font-size: 14dp; color: #f6ecd8c0; }
 		#wind-speed {
 			position: absolute; right: 8dp; top: 4dp; width: 80dp;
-			font-size: 15dp; font-weight: bold; color: #ffffff; text-align: right;
+			font-size: 18dp; font-weight: bold; color: #f6ecd8; text-align: right;
 		}
 		/* Her hull's health, a line under her name. */
-		#wind-hullbox { position: absolute; left: 8dp; top: 23dp; width: 184dp; height: 2dp; background-color: #ffffff20; }
+		#wind-hullbox { position: absolute; left: 8dp; top: 23dp; width: 184dp; height: 2dp; background-color: #e8c98c20; }
 		#wind-hull { height: 2dp; width: 100%; background-color: #d86a5a; }
 		#wg { position: absolute; left: 30dp; top: 40dp; width: 140dp; height: 140dp; }
 		#wg-dial { position: absolute; left: 0; top: 0; width: 140dp; height: 140dp; }
-		.seg { position: absolute; width: 6dp; border-radius: 1dp; }
+		.seg { position: absolute; width: 6dp; }
 		/* In the dial, at the wind's eye, blowing in. */
 		#wg-ptr { position: absolute; left: 59dp; top: -10dp; width: 22dp; height: 22dp; transform: rotate(90deg); }
 		#wg-n {
 			position: absolute; width: 12dp; height: 12dp;
-			font-size: 10dp; line-height: 12dp; color: #ffffffb0; text-align: center;
+			font-size: 12dp; line-height: 12dp; color: #f6ecd8b0; text-align: center;
 		}
 		#wind-txt {
 			position: absolute; left: 4dp; top: 187dp; width: 192dp;
-			font-size: 11dp; line-height: 13dp; color: #ffffffe0; text-align: center;
+			font-size: 15dp; line-height: 14dp; color: #f6ecd8e0; text-align: center;
 		}
 		#wl { position: absolute; left: 7dp; top: 231dp; width: 186dp; height: 16dp; }
 		.wl {
 			position: absolute; top: 0; width: 29dp; height: 14dp;
-			font-size: 9dp; line-height: 14dp; text-align: center;
-			color: #ffffff80; background-color: #ffffff14; border-radius: 2dp;
+			font-size: 13dp; line-height: 14dp; text-align: center;
+			color: #f6ecd880; background-color: #e8c98c14;
 		}
-		.wl-on { color: #10141a; background-color: #f0c860; }
+		.wl-on { color: #17100b; background-color: #dca94f; }
 	</style>
 </head>
 <body>

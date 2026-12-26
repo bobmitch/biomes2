@@ -84,7 +84,7 @@ local function build_main()
 	doc:GetElementById("btn-continue"):SetClass("hidden", not can)
 	if can then
 		doc:GetElementById("continue-what").inner_rml =
-			esc(string.format("%s in %s  --  day %d, %s", saves.last_character, saves.last_world, w.day, hour_text(w.hour)))
+			esc(string.format("%s in %s · day %d, %s", saves.last_character, saves.last_world, w.day, hour_text(w.hour)))
 	end
 	doc:GetElementById("subtitle").inner_rml = esc(string.format("world generator v%d", saves.generator))
 	say(saves.message)
@@ -102,7 +102,7 @@ local function build_play()
 	if new_char then
 		rows[#rows + 1] = string.format(
 			'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_char(\'%s\')"><span class="name">%s</span>' ..
-			'<span class="meta">new -- made when you play</span></div></div>',
+			'<span class="meta">new · made when you play</span></div></div>',
 			sel_char == new_char and " selected" or "", new_char, esc(new_char))
 	end
 	for _, c in ipairs(saves.characters) do
@@ -118,7 +118,7 @@ local function build_play()
 	if new_world then
 		rows[#rows + 1] = string.format(
 			'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_world(\'%s\')"><span class="name">%s</span>' ..
-			'<span class="meta">new -- seed %s -- made when you play</span></div></div>',
+			'<span class="meta">new · seed %s · made when you play</span></div></div>',
 			sel_world == new_world.name and " selected" or "", new_world.name, esc(new_world.name),
 			new_world.seed == "" and "random" or esc(new_world.seed))
 	end
@@ -126,12 +126,12 @@ local function build_play()
 		if w.playable then
 			rows[#rows + 1] = string.format(
 				'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_world(\'%s\')"><span class="name">%s</span>' ..
-				'<span class="meta">seed %s -- day %d, %s -- saved %s</span></div><span class="acts">%s</span></div>',
+				'<span class="meta">seed %s · day %d, %s · saved %s</span></div><span class="acts">%s</span></div>',
 				sel_world == w.name and " selected" or "", w.name, esc(w.name), esc(w.seed), w.day, hour_text(w.hour),
 				esc(w.modified), del_button("world", w.name))
 		else
 			rows[#rows + 1] = string.format(
-				'<div class="pick outdated"><span class="name">%s</span><span class="meta">seed %s -- saved %s</span>' ..
+				'<div class="pick outdated"><span class="name">%s</span><span class="meta">seed %s · saved %s</span>' ..
 				'<span class="why">%s</span><span class="acts">' ..
 				'<button class="small" onclick="mainmenu.regenerate(\'%s\')">Regenerate</button> %s</span></div>',
 				esc(w.name), esc(w.seed), esc(w.modified), esc(w.why), w.name, del_button("world", w.name))

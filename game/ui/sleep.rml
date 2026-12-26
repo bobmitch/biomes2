@@ -17,11 +17,13 @@
 			align-items: center;
 			background-color: #000000;
 		}
-		#day { font-size: 44dp; font-weight: bold; letter-spacing: 6dp; color: #d8dde6; }
-		#what { font-size: 20dp; color: #9aa3b0; margin-top: 14dp; text-align: center; }
+		#day { font-size: 44dp; font-family: "Marcellus SC"; letter-spacing: 6dp; color: #efe4cf; }
+		#what { font-size: 23dp; color: #cbbd9f; margin-top: 14dp; text-align: center; }
+		.orn { width: 96dp; height: 96dp; margin-bottom: 18dp; decorator: image( "icon:orn.wreath" fill ); image-color: #b98a45; }
 	</style>
 </head>
 <body>
+	<div class="orn" id="orn"></div>
 	<div id="day"></div>
 	<div id="what"></div>
 </body>

@@ -16,26 +16,25 @@
 			display: flex;
 			justify-content: flex-start;
 			align-items: center;
-			background-color: #05080c50;
+			background-color: #0c070450;
 		}
 		#panel {
-			width: 400dp;
+			width: 414dp;
 			margin-left: 7%;
-			padding: 28dp 32dp;
-			background-color: #121822e0;
-			border: 1dp #ffffff22;
-			border-radius: 6dp;
+			padding: 30dp 34dp;
+			background-color: #17100be0;
 		}
 		#panel.wide { width: 940dp; }
 		#title {
-			font-size: 54dp;
-			font-weight: bold;
-			letter-spacing: 8dp;
+			font-family: "Marcellus SC";
+			font-size: 68dp;
+			letter-spacing: 6dp;
+			color: #f3e2bd;
 			text-align: center;
-			margin-bottom: 4dp;
+			margin: 8dp 0 2dp 0;
 		}
-		#subtitle { text-align: center; color: #8f9aaa; font-size: 14dp; margin-bottom: 22dp; }
-		#continue-what { display: block; font-size: 14dp; color: #b9c2cf; }
+		#subtitle { text-align: center; color: #b5a486; font-size: 17dp; margin: 8dp 0 22dp 0; }
+		#continue-what { display: block; font-family: "GFS Neohellenic"; font-size: 17dp; color: #cbbd9f; }
 		.cols { display: block; }
 		.col {
 			display: inline-block;
@@ -48,40 +47,42 @@
 			overflow-y: auto;
 			padding-right: 6dp;
 			background-color: #00000030;
-			border: 1dp #ffffff18;
-			border-radius: 3dp;
+			border: 1dp #e8c98c18;
 		}
 		.pick {
 			display: block;
 			padding: 6dp 10dp;
-			border-bottom: 1dp #ffffff10;
+			border-bottom: 1dp #e8c98c10;
 		}
 		.pick .hit { display: block; }
-		.pick .hit:hover { background-color: #ffffff12; }
-		.pick.selected { background-color: #6f9cff40; }
+		.pick .hit:hover { background-color: #e8c98c12; }
+		.pick.selected { background-color: #c8643a40; }
 		.pick.outdated { color: #9a8f86; }
-		.pick .name { font-size: 18dp; color: #ffffff; }
+		.pick .name { font-family: "Marcellus SC"; font-size: 20dp; color: #f6ecd8; }
 		.pick.outdated .name { color: #b0a59c; }
-		.pick .meta { display: block; font-size: 13dp; color: #8f9aaa; }
-		.pick .why { display: block; font-size: 13dp; color: #e0a070; }
+		.pick .meta { display: block; font-size: 16dp; color: #b5a486; }
+		.pick .why { display: block; font-size: 16dp; color: #e0a070; }
 		.pick .acts { display: block; margin-top: 3dp; }
-		.pick button.small { font-size: 13dp; padding: 2dp 8dp; }
+		.pick button.small { font-size: 16dp; padding: 2dp 8dp; }
 		.pick button.danger { color: #ffb0a0; }
-		input.text.seed { width: 130dp; }
+		.newrow input.text { width: 170dp; margin-right: 6dp; vertical-align: middle; }
+		.newrow input.text.seed { width: 120dp; }
 		.newrow { display: block; margin-top: 8dp; }
-		.newrow .label { display: block; font-size: 13dp; color: #8f9aaa; margin-bottom: 2dp; }
+		.newrow .label { display: block; font-size: 16dp; color: #b5a486; margin-bottom: 2dp; }
 		#play-bar { display: block; margin-top: 18dp; }
 		#play-bar button { display: inline-block; width: 200dp; margin-right: 10dp; }
-		#message { color: #ffc690; font-size: 15dp; margin-top: 10dp; }
-		#loading { text-align: center; font-size: 22dp; color: #ffffff; }
+		#message { color: #ffc690; font-size: 18dp; margin-top: 10dp; }
+		#loading { text-align: center; font-family: "Marcellus SC"; font-size: 24dp; margin: 14dp 0; color: #f6ecd8; }
 	</style>
 </head>
 <body>
-	<div id="panel">
+	<div id="panel" class="frame">
 		<div id="screen-main">
-			<div id="title">BIOMES</div>
+			<div class="meander" style="width: 414dp;"></div>
+			<div id="title">Biomes</div>
+			<div class="meander" style="width: 414dp;"></div>
 			<div id="subtitle"></div>
-			<button id="btn-continue" onclick="mainmenu.continue()">Continue<span id="continue-what"></span></button>
+			<button id="btn-continue" class="primary" onclick="mainmenu.continue()">Continue<span id="continue-what"></span></button>
 			<button onclick="mainmenu.show('play')">Play</button>
 			<button onclick="mainmenu.options()">Options</button>
 			<button onclick="engine.quit()">Quit</button>
@@ -89,10 +90,11 @@
 		</div>
 
 		<div id="screen-play" class="hidden">
-			<h1>PLAY</h1>
+			<h1>Play</h1>
+			<div class="rule"></div>
 			<div class="cols">
 				<div class="col">
-					<h2>CHARACTER</h2>
+					<h2>Character</h2>
 					<div class="list" id="characters"></div>
 					<div class="newrow">
 						<span class="label">A new character</span>
@@ -101,7 +103,7 @@
 					</div>
 				</div>
 				<div class="col right">
-					<h2>WORLD</h2>
+					<h2>World</h2>
 					<div class="list" id="worlds"></div>
 					<div class="newrow">
 						<span class="label">A new world: a name, and a seed (empty for a random one)</span>
@@ -112,14 +114,16 @@
 				</div>
 			</div>
 			<div id="play-bar">
-				<button id="btn-play" onclick="mainmenu.play()">Play</button>
+				<button id="btn-play" class="primary" onclick="mainmenu.play()">Play</button>
 				<button onclick="mainmenu.show('main')">Back</button>
 			</div>
 			<div id="message"></div>
 		</div>
 
 		<div id="screen-loading" class="hidden">
+			<div class="meander" style="width: 414dp;"></div>
 			<div id="loading">Loading...</div>
+			<div class="meander" style="width: 414dp;"></div>
 		</div>
 	</div>
 </body>

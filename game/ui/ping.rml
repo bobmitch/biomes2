@@ -17,7 +17,7 @@
 		#icon { width: 34dp; height: 34dp; }
 		#dist {
 			position: absolute; width: 100dp; text-align: center;
-			font-size: 15dp; color: #c8f6ff;
+			font-size: 18dp; color: #c8f6ff;
 			font-effect: outline(1dp #000000c0);
 		}
 	</style>

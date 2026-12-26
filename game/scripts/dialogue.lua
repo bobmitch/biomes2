@@ -4,7 +4,8 @@
 -- in the window goes on -- the mouse stays captured, so the camera still
 -- looks -- and walking away is the engine's to notice.
 
-local esc = require("widgets").escape
+local prose = require("widgets").prose
+local keys = require("widgets").keys
 
 dialogue = {}
 
@@ -22,7 +23,7 @@ function dialogue.is_open() return open end
 local function set(id, text)
 	if shown[id] == text then return end
 	shown[id] = text
-	doc:GetElementById(id).inner_rml = esc(text)
+	doc:GetElementById(id).inner_rml = keys(prose(text))
 end
 
 -- Every frame. `hidden`: something covers the play view (the pause menu,

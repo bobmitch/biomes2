@@ -46,22 +46,27 @@ bool inside(const IconShape& s, float x, float y) {
 }  // namespace
 
 void paint_icon(const ItemDef& item, int size, std::vector<uint8_t>& rgba) {
-    const int n = size * size;
+    paint_shapes(item.icon, size, size, 1.0f, 1.0f, rgba);
+}
+
+void paint_shapes(const std::vector<IconShape>& shapes, int w, int h, float gw, float gh,
+                  std::vector<uint8_t>& rgba) {
+    const int n = w * h;
     std::vector<float> acc(size_t(n) * 4, 0.0f);   // premultiplied, sRGB
     const int S = 4;
-    for (const IconShape& sh : item.icon) {
-        for (int py = 0; py < size; ++py) {
-            for (int px = 0; px < size; ++px) {
+    for (const IconShape& sh : shapes) {
+        for (int py = 0; py < h; ++py) {
+            for (int px = 0; px < w; ++px) {
                 int hit = 0;
                 for (int sy = 0; sy < S; ++sy)
                     for (int sx = 0; sx < S; ++sx) {
-                        const float x = (float(px) + (float(sx) + 0.5f) / S) / float(size);
-                        const float y = (float(py) + (float(sy) + 0.5f) / S) / float(size);
+                        const float x = (float(px) + (float(sx) + 0.5f) / S) / float(w) * gw;
+                        const float y = (float(py) + (float(sy) + 0.5f) / S) / float(h) * gh;
                         if (inside(sh, x, y)) ++hit;
                     }
                 if (!hit) continue;
                 const float a = sh.col[3] * float(hit) / float(S * S);
-                float* d = &acc[size_t(py * size + px) * 4];
+                float* d = &acc[size_t(py * w + px) * 4];
                 for (int k = 0; k < 3; ++k) d[k] = sh.col[k] * a + d[k] * (1.0f - a);
                 d[3] = a + d[3] * (1.0f - a);
             }

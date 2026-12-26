@@ -20,32 +20,31 @@
 			display: flex;
 			flex-direction: column;
 			width: 720dp;
-			padding: 18dp;
-			background-color: #0c1016e8;
-			border: 1dp #ffffff30;
-			border-radius: 6dp;
+			padding: 26dp;
+			background-color: #17100be8;
 		}
 		#head { display: flex; flex-direction: row; align-items: center; margin-bottom: 10dp; }
-		h1 { font-size: 24dp; flex: 1; }
+		h1 { font-size: 25dp; letter-spacing: 1dp; text-align: left; flex: 1; margin-bottom: 0; }
 		#tabs { display: flex; flex-direction: row; }
 		.tab {
-			font-size: 14dp;
-			color: #c0c6ce;
+			font-family: "Marcellus SC";
+			font-size: 15dp;
+			color: #cbbd9f;
 			padding: 4dp 10dp;
 			margin-left: 4dp;
-			background-color: #ffffff0c;
-			border: 1dp #ffffff20;
-			border-radius: 3dp;
+			background-color: #e8c98c0c;
+			border: 1dp #e8c98c20;
 		}
-		.tab:hover { border-color: #ffffff70; }
-		.tab.on { color: #10141a; background-color: #f0c860; border-color: #f0c860; }
+		.tab:hover { border-color: #f6ecd870; }
+		.tab.on { color: #17100b; background-color: #dca94f; border-color: #dca94f; }
 		#list { height: 420dp; overflow-y: auto; padding-right: 6dp; }
-		#list .none { font-size: 15dp; color: #ffffff80; padding: 10dp 2dp; }
+		#list .none { font-size: 18dp; color: #f6ecd880; padding: 10dp 2dp; }
 		.day {
-			font-size: 13dp;
-			color: #ffffff70;
+			font-family: "Marcellus SC";
+			font-size: 17dp;
+			color: #c99a4e;
 			margin: 10dp 0 4dp 0;
-			border-bottom: 1dp #ffffff20;
+			border-bottom: 1dp #e8c98c20;
 		}
 		.entry {
 			display: flex;
@@ -53,17 +52,16 @@
 			align-items: center;
 			padding: 4dp 6dp;
 			margin-bottom: 2dp;
-			border-radius: 3dp;
 		}
-		.entry:hover { background-color: #ffffff10; }
-		.entry.toast { background-color: #ffffff08; border-left: 2dp #f0c860; }
-		.entry .when { width: 54dp; font-size: 13dp; color: #ffffff80; }
+		.entry:hover { background-color: #e8c98c10; }
+		.entry.toast { background-color: #e8c98c08; border-left: 2dp #dca94f; }
+		.entry .when { width: 54dp; font-size: 16dp; color: #f6ecd880; }
 		.entry img { width: 24dp; height: 24dp; margin-right: 8dp; }
 		.entry .pad { width: 32dp; }
-		.entry .what { flex: 1; font-size: 15dp; color: #e4e8ee; }
-		.entry.recipe .what { color: #fff4d8; }
+		.entry .what { flex: 1; font-size: 18dp; color: #efe4cf; }
+		.entry.recipe .what { color: #f3e2bd; }
 		.entry.death .what { color: #ff9a7a; }
-		.entry.skill .what { color: #d8f0ff; }
+		.entry.skill .what { color: #bfe0e4; }
 		.skill {
 			display: flex;
 			flex-direction: row;
@@ -71,24 +69,24 @@
 			padding: 4dp 6dp;
 			margin-bottom: 2dp;
 		}
-		.skill:hover { background-color: #ffffff10; }
-		.skill .sname { width: 130dp; font-size: 15dp; color: #e4e8ee; }
-		.skill .slevel { width: 34dp; font-size: 15dp; color: #f0c860; text-align: right; margin-right: 10dp; }
-		.skill .sbar { width: 120dp; height: 8dp; background-color: #ffffff18; border-radius: 3dp; margin-right: 12dp; }
-		.skill .sfill { height: 8dp; background-color: #f0c860; border-radius: 3dp; }
-		.skill .sfx { flex: 1; font-size: 13dp; color: #c0c6ce; }
-		.skill .perk { font-size: 12dp; color: #ffffff70; }
-		#hint { margin-top: 8dp; font-size: 13dp; color: #ffffff90; }
+		.skill:hover { background-color: #e8c98c10; }
+		.skill .sname { width: 130dp; font-size: 18dp; color: #efe4cf; }
+		.skill .slevel { width: 34dp; font-size: 18dp; color: #dca94f; text-align: right; margin-right: 10dp; }
+		.skill .sbar { width: 120dp; height: 8dp; background-color: #e8c98c18; margin-right: 12dp; }
+		.skill .sfill { height: 8dp; background-color: #dca94f; }
+		.skill .sfx { flex: 1; font-size: 16dp; color: #cbbd9f; }
+		.skill .perk { font-size: 15dp; color: #f6ecd870; }
+		#hint { margin-top: 8dp; font-size: 16dp; color: #f6ecd890; }
 	</style>
 </head>
 <body>
-	<div id="panel">
+	<div id="panel" class="frame">
 		<div id="head">
 			<h1>Journal</h1>
 			<div id="tabs"></div>
 		</div>
 		<div id="list"></div>
-		<div id="hint">J or Esc: close</div>
+		<div id="hint"><span class="cap">J</span> or <span class="cap">Esc</span> close</div>
 	</div>
 </body>
 </rml>
