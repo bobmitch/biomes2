@@ -135,6 +135,7 @@ function game.on_key(name)
 	end
 	local n = tonumber(name)
 	if n and n >= 1 and n <= 8 then
+		if inventory.is_open() and inventory.assign(n) then return true end
 		engine.use_slot(n)
 		if inventory.is_open() then inventory.refresh() end
 		return true

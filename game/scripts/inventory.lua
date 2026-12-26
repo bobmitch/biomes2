@@ -5,6 +5,7 @@
 -- slot puts it there -- onto a stack of the same item, or swapping. Shift +
 -- click splits the taken stack in half into an empty slot. A right click
 -- uses a slot: eats a food, equips or puts away a tool, puts on a garment.
+-- 1-8 send what is under the mouse to that slot of the hotbar.
 -- What is worn has slots of its own under the bag, one a part. The rules are the
 -- engine's (engine/player/survival.h); this only says which slots.
 --
@@ -18,7 +19,8 @@ inventory = {}
 local doc
 local open = false
 local held = nil        -- the slot taken, 1..32
-local hover = nil
+local hover = nil       -- the slot last under the mouse, whose item the panel describes
+local under = nil       -- the slot under it NOW, or nil
 local hover_part = nil  -- a worn slot under the mouse, 1..4
 local shown = {}        -- each slot's last content
 local last_info
@@ -36,8 +38,8 @@ function inventory.init(ctx)
 	local rows = {}
 	for i = 1, 32 do
 		rows[#rows + 1] = string.format(
-			'<div class="islot%s" id="is%d" onmousedown="inventory.down(event, %d)" onmouseover="inventory.hover(%d)"></div>',
-			i <= 8 and " hot" or "", i, i, i)
+			'<div class="islot%s" id="is%d" onmousedown="inventory.down(event, %d)" onmouseover="inventory.hover(%d)" onmouseout="inventory.unhover(event, %d)"></div>',
+			i <= 8 and " hot" or "", i, i, i, i)
 		if i == 8 then rows[#rows + 1] = '<div id="gap"></div>' end
 	end
 	doc:GetElementById("grid").inner_rml = table.concat(rows)
@@ -79,6 +81,7 @@ function inventory.show()
 	if open or not doc then return end
 	open = true
 	held = nil
+	under = nil
 	shown = {}
 	last_info = nil
 	engine.sound("ui_open")
@@ -139,8 +142,27 @@ function inventory.toggle_headgear()
 	inventory.refresh()
 end
 
+-- 1-8 with the bag open: the stack taken, else the one under the mouse, goes to
+-- that hotbar slot, changing places with what is there. False with neither, or
+-- on that very slot: the key then uses it, as it does in play.
+function inventory.assign(n)
+	local from = held or under
+	if not from or from == n then return false end
+	if not engine.move_slot(from, n) then return false end
+	held = nil
+	engine.sound("ui_click")
+	inventory.refresh()
+	return true
+end
+
+-- Leaving the slot, not the picture in it (whose mouseout bubbles up here).
+function inventory.unhover(event, i)
+	if under == i and event.target_element.id == "is" .. i then under = nil end
+end
+
 function inventory.hover(i)
 	hover = i
+	under = i
 	hover_part = nil
 	craft.hover(nil)      -- the mouse left the craft list
 end

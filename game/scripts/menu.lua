@@ -28,7 +28,7 @@ local KEYS = {
 	{"Shift", "Sprint (uses stamina); fly faster"},
 	{"Caps Lock", "Walk (toggle)"},
 	{"Tab", "Inventory (8 x 4; the top row is the hotbar)"},
-	{"1 - 8", "Use the hotbar: eat a food, equip or put away a tool"},
+	{"1 - 8", "Use the hotbar: eat a food, equip or put away a tool; in the bag, move what is under the mouse there"},
 	{"E", "Pick up or use what the crosshair is on; close a station's panel"},
 	{"J", "Journal and skills"},
 	{"M", "Map"},

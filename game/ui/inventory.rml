@@ -132,7 +132,7 @@
 			<div id="wornrow"></div>
 			<div id="headgear" onmousedown="inventory.toggle_headgear()"><div class="box"></div><div>Show headgear</div></div>
 			<div id="load"><div id="loadbar"></div><div id="loadtext"></div></div>
-			<div id="hint"><span class="cap">Click</span> move &nbsp;<span class="cap">Shift + click</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap" id="closekey">Tab</span> close &nbsp;<span class="cap">J</span> journal</div>
+			<div id="hint"><span class="cap">Click</span> move &nbsp;<span class="cap">Shift + click</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap">1 - 8</span> hotbar &nbsp;<span class="cap" id="closekey">Tab</span> close</div>
 		</div>
 		<div id="craft">
 			<h1 id="crafttitle">Crafting</h1>

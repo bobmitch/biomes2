@@ -26691,6 +26691,37 @@ int run_map_test(HWND hwnd) {
                     const bool again = press(WM_RBUTTONDOWN, WM_RBUTTONUP, x, y);
                     check(again && g_surv.equipped() != slot && is_open(), "again, without moving, puts it away; still open");
                     check(!key('E', false) && is_open(), "opened by hand, E does not close it");
+                    {
+                        engine::player::Inventory& bag = g_surv.inventory();
+                        auto over = [&](int k) {
+                            float hx = 0, hy = 0;
+                            g_ui.centre_of(("is" + std::to_string(k + 1)).c_str(), hx, hy);
+                            press(WM_NULL, WM_NULL, hx, hy);
+                        };
+                        const int wood = g_items.find("wood");
+                        for (int k = 0; k < 32; ++k) bag.at(k) = engine::player::Slot();
+                        bag.add_at(12, axe, 1);
+                        bag.add_at(4, wood, 7);
+                        tick();
+                        over(12);
+                        key('5', false);
+                        check(bag.at(4).item == axe && bag.at(12).item == wood && bag.at(12).count == 7 && is_open(),
+                              "5 over an axe in the bag puts it in slot 5, the wood there taking its place");
+                        over(20);
+                        const int hand0 = g_surv.equipped();
+                        key('5', false);
+                        check(bag.at(4).item == axe && hand0 != 4 && g_surv.equipped() == 4, "over an empty slot, 5 equips it as in play");
+                        over(12);
+                        press(WM_NULL, WM_NULL, 6.0f, 6.0f);   // off the panel: the wood was only the LAST thing hovered
+                        key('3', false);
+                        check(bag.at(12).item == wood && bag.at(2).empty(), "with the mouse off the slots, 3 moves nothing");
+                        g_surv.use_slot(4);   // 3 was an empty slot, which empties the hand
+                        over(4);
+                        key('1', false);
+                        check(bag.at(0).item == axe && g_surv.equipped() == 0, "the axe in hand moves to slot 1 and stays in hand");
+                        g_surv.use_slot(0);
+                        g_ui.centre_of("is1", x, y);
+                    }
                     press(WM_LBUTTONDOWN, WM_LBUTTONUP, x, y);
                     press(WM_LBUTTONDOWN, WM_LBUTTONUP, 6.0f, 0.5f * float(g_renderer.height()));
                     check(is_open(), "a click outside with a stack taken puts it back, no more");
