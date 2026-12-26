@@ -130,6 +130,52 @@ void parse_held_part(const jsonlite::Value& v, const std::string& who, HeldPart&
     }
 }
 
+// How a garment is cut (engine/character/garment_shape.h): a closed set of keys.
+void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape& g) {
+    const std::string who = id + ": wear.garment";
+    const std::string cut = v.has("cut") ? v.string("cut") : "tunic", cloth = v.has("cloth") ? v.string("cloth") : "leather";
+    if (cut == "tunic") g.cut = GarmentCut::Tunic;
+    else if (cut == "trousers") g.cut = GarmentCut::Trousers;
+    else if (cut == "cap") g.cut = GarmentCut::Cap;
+    else if (cut == "hood") g.cut = GarmentCut::Hood;
+    else throw std::runtime_error(who + ": cut is tunic, trousers, cap or hood");
+    if (cloth != "leather" && cloth != "wool") throw std::runtime_error(who + ": cloth is leather or wool");
+    g.wool = cloth == "wool";
+    const bool tunic = g.cut == GarmentCut::Tunic, legs = g.cut == GarmentCut::Trousers;
+    held_keys(v, who, {"cut", "cloth", "bind_m", "hem_m", "sleeve_m", "ease_m", "smooth_m", "flare_m", "slit_m", "neck_m", "open_m", "fold_m", "thick_m",
+                       "belt_y", "belt_h", "colour", "cord", "belt"});
+    g.has = true;
+    auto num = [&](const char* k, float& f, float lo, float hi) {
+        if (!v.has(k)) return;
+        f = float(v.number(k));
+        if (!(f >= lo && f <= hi))
+            throw std::runtime_error(who + ": " + k + " is " + std::to_string(lo) + " to " + std::to_string(hi));
+    };
+    if (!tunic) g.belt_y = 0.0f;
+    num("bind_m", g.bind_m, 0.0f, 0.48f);
+    num("hem_m", g.hem_m, tunic ? 0.66f : (legs ? 0.10f : 1.38f), tunic ? 0.92f : (legs ? 0.50f : 1.78f));
+    num("sleeve_m", g.sleeve_m, 0.26f, 0.45f);
+    num("ease_m", g.ease_m, 0.004f, 0.04f);
+    num("smooth_m", g.smooth_m, 0.0f, 0.05f);
+    num("flare_m", g.flare_m, 0.0f, 0.12f);
+    num("slit_m", g.slit_m, 0.0f, 0.2f);
+    num("neck_m", g.neck_m, 0.0f, 0.05f);
+    num("open_m", g.open_m, 0.0f, 0.25f);
+    num("fold_m", g.fold_m, 0.0f, 0.015f);
+    num("thick_m", g.thick_m, 0.002f, 0.012f);
+    num("belt_y", g.belt_y, 0.0f, 1.15f);
+    num("belt_h", g.belt_h, 0.02f, 0.09f);
+    auto colour = [&](const char* k, float* out) {
+        if (!v.has(k)) return;
+        float c[4];
+        parse_colour(v.string(k), c);
+        for (int i = 0; i < 3; ++i) out[i] = c[i];
+    };
+    colour("colour", g.colour);
+    colour("cord", g.cord);
+    colour("belt", g.belt);
+}
+
 void parse_held(const jsonlite::Value& v, const std::string& id, HeldShape& h) {
     const std::string who = id + ": held";
     held_keys(v, who, {"haft", "head", "wraps", "hold_anim", "hold_weight"});
@@ -541,6 +587,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (d.wear.armor < 0.0f) throw std::runtime_error(d.id + ": wear.armor must not be negative");
                 if (d.wear.stamina_cost < -0.5f || d.wear.stamina_cost > 1.0f)
                     throw std::runtime_error(d.id + ": wear.stamina_cost is a share, -0.5 to 1");
+                if (w.has("garment")) parse_garment(w.at("garment"), d.id, d.wear.look);
                 d.stack = 1;
             }
             if (d.kind == ItemKind::Food) {

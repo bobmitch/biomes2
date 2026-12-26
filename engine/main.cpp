@@ -51,6 +51,7 @@
 #include "engine/camera.h"
 #include "engine/character/quadruped.h"
 #include "engine/character/satyr.h"
+#include "engine/character/garment.h"
 #include "engine/character/bird.h"
 #include "engine/character/held_item.h"
 #include "engine/guide/guide.h"
@@ -873,6 +874,8 @@ void footstep_frame() {
     g_renderer.emit_particles("grit", at, dir);
 }
 
+void dress_player();   // what they wear, drawn: with the held models below
+
 // Hand the renderer this frame's pose (or nothing), and the torch's hand.
 // The map's explored mask (ADR-016 phase 2), defined with the rest of the
 // map further down: publish_character reveals from it, the character's save
@@ -904,6 +907,7 @@ void publish_character() {
     const bool show = g_walk && g_anim.ready() && !first_person();
     if (show) g_anim.skin(g_feet, g_char_yaw, g_bones);
     g_renderer.character().set_pose(g_bones, show);
+    dress_player();
     // What the hand holds (ADR-025), placed by the grip socket the animator
     // worked out from this character's own fist. Phase 1 draws one test haft
     // for every item in hand.
@@ -5699,6 +5703,103 @@ void build_held_models() {
                      errs.empty() ? "" : "; FAILED:", errs.c_str());
         std::fclose(sf);
     }
+}
+
+// WHAT THE PLAYER WEARS, DRAWN (engine/character/garment.h): every item with a
+// `garment` made for this body, and an OUTFIT for each combination worn -- the
+// body, and each garment, with what lies over them left out. An outfit is made
+// when it is first put on and kept. Models are never taken away, so an F12 reload
+// adds new ones.
+std::vector<engine::Garment> g_garments;          // by item; no triangles for one not drawn
+struct Outfit { int body = -1, hair = -1; std::vector<int> meshes; engine::HairHat hat; bool hatted = false; };
+std::map<std::array<int, 3>, Outfit> g_outfits;   // by the items worn: legs, chest, head
+std::vector<int> g_wear_give;                     // --wear a,b,c: in the bag and put on, as a player would
+
+void build_garments() {
+    g_garments.assign(size_t(g_items.size()), engine::Garment());
+    g_outfits.clear();
+    if (!g_renderer.character().ready()) return;
+    std::vector<int> made;
+    for (int i = 0; i < g_items.size(); ++i) if (g_items[i].wear.look.has) made.push_back(i);
+    std::vector<std::string> errs(made.size());
+    std::vector<std::thread> workers;
+    for (size_t k = 0; k < made.size(); ++k)
+        workers.emplace_back([&, k] {
+            const engine::GarmentShape& s = g_items[made[k]].wear.look;
+            engine::Garment& g = g_garments[size_t(made[k])];
+            if (!engine::build_garment(s, g_renderer.character().model(), s.wool ? g_renderer.wool_row() : g_renderer.leather_row(), g, errs[k]))
+                g = engine::Garment();
+        });
+    for (std::thread& w : workers) w.join();
+    if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        for (size_t k = 0; k < made.size(); ++k)
+            std::fprintf(sf, "          garment %s -- %s\n", g_items[made[k]].id.c_str(),
+                         errs[k].empty() ? g_garments[size_t(made[k])].note.c_str() : ("NOT made: " + errs[k]).c_str());
+        std::fclose(sf);
+    }
+}
+
+// Inside to outside: the trousers go under the tunic and the tunic under the hood.
+const Outfit& outfit_of(const std::array<int, 3>& worn) {
+    const auto at = g_outfits.find(worn);
+    if (at != g_outfits.end()) return at->second;
+    Outfit& o = g_outfits[worn];
+    engine::CharacterRenderer& cr = g_renderer.character();
+    std::vector<const engine::Garment*> on;
+    for (int it : worn) if (it >= 0 && size_t(it) < g_garments.size() && !g_garments[size_t(it)].mesh.indices.empty()) on.push_back(&g_garments[size_t(it)]);
+    if (on.empty()) return o;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string err;
+    std::vector<uint8_t> hide(on[0]->hide.size(), 0);
+    std::vector<const engine::CharacterModel*> lies_on;
+    for (size_t k = 0; k < on.size(); ++k) {
+        for (size_t t = 0; t < hide.size(); ++t) hide[t] |= on[k]->hide[t];
+        engine::CharacterModel m = on[k]->mesh;
+        std::vector<uint8_t> under(m.vertices.size(), 0);
+        for (size_t j = k + 1; j < on.size(); ++j)
+            for (size_t v = 0; v < under.size(); ++v) if (!under[v]) under[v] = on[j]->covers(m.vertices[v].pos, 0.012f);
+        std::vector<uint32_t> ix;
+        for (size_t t = 0; t + 2 < m.indices.size(); t += 3)
+            if (!(under[m.indices[t]] && under[m.indices[t + 1]] && under[m.indices[t + 2]])) ix.insert(ix.end(), m.indices.begin() + std::ptrdiff_t(t), m.indices.begin() + std::ptrdiff_t(t + 3));
+        m.indices.swap(ix);
+        const int mesh = cr.add_model(m, err);
+        if (mesh >= 0) o.meshes.push_back(mesh);
+        const bool hat = on[k]->hat.gap[3] != 0.0f;
+        if (hat) { o.hat = on[k]->hat; o.hatted = true; }
+        // Hair goes under a hat, not over it, and cannot reach a pair of trousers.
+        else if (on[k]->mesh.vertices[0].pos[1] > 0.6f) lies_on.push_back(&on[k]->mesh);
+    }
+    o.body = cr.dressed_body(hide, err);
+    if (o.body < 0) o.meshes.clear();
+    if (!lies_on.empty()) o.hair = g_renderer.hair_surface_over(lies_on, err);
+    if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        std::fprintf(sf, "          outfit of %zu -- %zu meshes, body %d, hair %d, %.0f ms %s\n", on.size(), o.meshes.size(), o.body, o.hair,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), err.c_str());
+        std::fclose(sf);
+    }
+    return o;
+}
+
+void dress_player() {
+    std::array<int, 3> worn = {-1, -1, -1};
+    if (g_surv_ok) {
+        for (int give : g_wear_give) {
+            const int part = g_items[give].wear.slot;
+            if (g_surv.worn(part) >= 0 || g_surv.give(give, 1) != 0) continue;
+            for (int k = 0; engine::player::Inventory::valid(k) && g_surv.worn(part) < 0; ++k)
+                if (g_surv.inventory().at(k).item == give) g_surv.use_slot(k);
+        }
+        const int parts[3] = {engine::player::kWearLegs, engine::player::kWearChest, engine::player::kWearHead};
+        for (int k = 0; k < 3; ++k) {
+            const int slot = g_surv.worn(parts[k]);
+            if (slot >= 0) worn[size_t(k)] = g_surv.inventory().at(slot).item;
+        }
+    }
+    const Outfit& o = outfit_of(worn);
+    g_renderer.character().set_player_worn(o.body, o.meshes);
+    static int hair = -1;
+    if (o.hair != hair) g_renderer.wear_hair_surface(hair = o.hair);
+    g_renderer.set_player_hat(o.hatted ? o.hat.plane : nullptr, o.hatted ? o.hat.gap : nullptr);
 }
 
 // THE PLAYER'S SWING, at a sapling (layer 10's struck kind): any swing --
@@ -10997,6 +11098,7 @@ bool reload_items(std::string& note) {
     g_items = fresh;
     g_recipes = fresh_r;
     build_held_models();   // ADR-025: a tool's look is its row's
+    build_garments();
     if (!g_surv_ok) {
         // It was never up (a broken table at startup): a fresh game rather
         // than a remap, since there is no live state to carry.
@@ -27753,6 +27855,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     std::fprintf(sf, "          pieces NOT loaded (no building): %s\n", perr.c_str());
                 std::fclose(sf);
             }
+        }
+        build_garments();
+        {
+            const std::string wcl = cmdline ? cmdline : "";
+            const size_t at = wcl.find("--wear ");
+            char ids[256] = {};
+            if (at != std::string::npos && std::sscanf(wcl.c_str() + at + 7, "%255s", ids) == 1)
+                for (char* id = std::strtok(ids, ","); id; id = std::strtok(nullptr, ",")) {
+                    const int it = g_items.find(id);
+                    if (it >= 0 && g_items[it].kind == engine::player::ItemKind::Wear) g_wear_give.push_back(it);
+                }
         }
         g_renderer.drops().set_physics(&g_physics);
         // Where a bundle comes to rest: the EDITED ground under it, so one
@@ -46916,6 +47029,21 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // the horizon rather than the ground (lighting.hlsli sky_radiance).
             {"low_front", 0.0f, false, false, false, -1.0f, 0.0f, front, 0.2f, 4.0f, 1.1f},
             {"low_side", 0.0f, false, false, false, -1.0f, 0.0f, side, 0.2f, 4.0f, 1.1f},
+            // Close on the body, for what it wears (--wear).
+            {"wear_front", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.35f, -0.05f, 1.9f, 1.12f},
+            {"wear_side", 0.0f, false, false, false, -1.0f, 0.0f, side, -0.05f, 1.9f, 1.12f},
+            {"wear_back", 0.0f, false, false, false, -1.0f, 0.0f, 0.3f, -0.05f, 1.9f, 1.12f},
+            {"wear_neck", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.25f, -0.1f, 0.85f, 1.36f},
+            {"wear_sprint", 8.0f, false, false, false, -1.0f, 0.0f, front + 0.8f, -0.05f, 2.2f, 1.0f},
+            {"wear_crouch", 0.0f, false, false, false, -1.0f, 0.0f, 0.9f, -0.15f, 1.9f, 0.7f, true},
+            {"wear_crouch_side", 0.0f, false, false, false, -1.0f, 0.0f, -side - 0.4f, -0.1f, 1.9f, 0.7f, true},
+            {"wear_head", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.5f, -0.05f, 0.75f, 1.58f},
+            {"wear_nape", 0.0f, false, false, false, -1.0f, 0.0f, 0.75f, -0.1f, 0.9f, 1.52f},
+            {"wear_all", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.35f, -0.05f, 2.5f, 0.92f},
+            {"wear_legs", 0.0f, false, false, false, -1.0f, 0.0f, front + 0.6f, -0.1f, 1.5f, 0.5f},
+            {"wear_seat", 0.0f, false, false, false, -1.0f, 0.0f, front, 0.12f, 1.3f, 0.72f},
+            {"wear_seat_back", 0.0f, false, false, false, -1.0f, 0.0f, front + 3.1416f, 0.12f, 1.3f, 0.72f},
+            {"wear_chop", 0.0f, false, false, false, 0.30f, 0.0f, front + 0.4f, -0.05f, 2.2f, 1.2f},
             // Towards the sun and away from it, wherever the hour has it.
             {"to_sun", 0.0f, false, false, false, -1.0f, 0.0f, 100.0f, 0.0f, 4.5f, 2.6f},
             {"from_sun", 0.0f, false, false, false, -1.0f, 0.0f, 200.0f, -0.05f, 3.2f, 1.0f},

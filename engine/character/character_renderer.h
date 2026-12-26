@@ -105,6 +105,12 @@ public:
     // hair_bodies() is what HairSystem::set_bodies wants, and strands_on() says
     // which of them really have it this frame: those bodies' SCULPTED hair is
     // left out of the draw and their scalp takes the hair's colour.
+    // CLOTHES (engine/character/garment.h) on the player: models skinned to the
+    // body's own joints, drawn with its block bound, and the body with what they
+    // cover left out (dressed_body's; -1 the whole body).
+    void set_player_worn(int body, const std::vector<int>& worn) { dressed_ = body; worn_ = worn; }
+    // The pack's body without the triangles marked, as a model of its own.
+    int dressed_body(const std::vector<uint8_t>& hide, std::string& error);
     void set_player_groom(int groom) { player_groom_ = groom; }
     void set_creature_grooms(const std::vector<int>& g) { creature_grooms_ = g; }
     // ... and a second groom a body, its PELT (hair.json `pelt`), -1 none.
@@ -183,6 +189,8 @@ private:
     std::vector<uint64_t> creature_ids_;
     size_t creature_n_ = 0;
     int player_groom_ = -1;
+    int dressed_ = -1;
+    std::vector<int> worn_;
     std::vector<int> creature_grooms_, creature_pelts_;
     std::vector<int> creature_held_;
     std::vector<float> creature_sockets_;

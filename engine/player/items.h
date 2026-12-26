@@ -12,6 +12,7 @@
 #ifndef ENGINE_PLAYER_ITEMS_H
 #define ENGINE_PLAYER_ITEMS_H
 
+#include "engine/character/garment_shape.h"
 #include "engine/player/stealth.h"
 
 #include <string>
@@ -34,6 +35,7 @@ struct WearStats {
     int   slot = kWearChest;
     float armor = 0.0f;
     float stamina_cost = 0.0f;  // +0.06 is 6% more stamina for everything
+    GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
 };
 const char* wear_slot_name(int slot);   // "head", "chest", "legs"
 // What a tool does in the hands. Digging is one of these rather than a

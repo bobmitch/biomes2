@@ -95,6 +95,8 @@ public:
     int  add_surface(const hair::BodySurface& s, std::string& error);
     // A change of clothes: this body lies on `surface` and not its own; -1 its own.
     void wear(uint64_t id, int surface);
+    // A hat on this body (garment.h's HairHat); null for none.
+    void set_hat(uint64_t id, const float plane[4], const float gap[4]);
     void clear_bodies();                 // every body starts again (a load, a reload)
 
     Settings& settings() { return set_; }
@@ -196,6 +198,8 @@ private:
     struct Surface { ComPtr<ID3D12Resource> r; UINT points = 0; };
     std::vector<Surface> surfaces_;
     std::vector<std::pair<uint64_t, int> > worn_;
+    struct Hat { uint64_t id = 0; float plane[4] = {}, gap[4] = {}; };
+    std::vector<Hat> hats_;
     std::vector<std::unique_ptr<Groom> > grooms_;
     Inst inst_[kMaxBodies];
     std::vector<Body> bodies_;

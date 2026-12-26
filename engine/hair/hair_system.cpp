@@ -34,7 +34,7 @@ struct HairCb {
     uint32_t sdf_n[4];
     float inv[12];
     float wind[4], accel[4], stiff[4], phys[4], water[4];
-    float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4], flow[4];
+    float sigma[4], af[4], ab[4], colour[4], room[4], lamp[4], cloud[4], centre[4], dial[4], flow[4], hat[4], gap[4];
 };
 static_assert(sizeof(HairCb) % 16 == 0 && sizeof(HairCb) <= 1024, "HairCb is a cbuffer of float4s");
 const UINT kCbBytes = 1024;
@@ -431,6 +431,16 @@ void HairSystem::wear(uint64_t id, int surface) {
     if (surface >= 0) worn_.push_back({id, surface});
 }
 
+void HairSystem::set_hat(uint64_t id, const float plane[4], const float gap[4]) {
+    for (size_t i = hats_.size(); i-- > 0;) if (hats_[i].id == id) hats_.erase(hats_.begin() + ptrdiff_t(i));
+    if (!plane || !gap) return;
+    Hat h;
+    h.id = id;
+    std::memcpy(h.plane, plane, sizeof h.plane);
+    std::memcpy(h.gap, gap, sizeof h.gap);
+    hats_.push_back(h);
+}
+
 void HairSystem::clear_bodies() {
     for (Inst& in : inst_) { in.fresh = true; in.prev_ok = false; in.id = 0; in.live = false; }
     live_ = 0;
@@ -706,6 +716,7 @@ void HairSystem::prepare(const Frame& f) {
         cb.accel[3] = (std::max)(dt / float((std::max)(in->substeps, 1)), 1.0f / 480.0f);
         cb.wind[3] = 0.45f;
         cb.flow[3] = set_.water;
+        for (const Hat& h : hats_) if (h.id == b.id) { std::memcpy(cb.hat, h.plane, sizeof cb.hat); std::memcpy(cb.gap, h.gap, sizeof cb.gap); }
         const float half = R * 1.12f + 0.01f;
         for (int k = 0; k < 3; ++k) cb.grid[k] = -half;
         cb.grid[3] = 2.0f * half / float(kGrid);

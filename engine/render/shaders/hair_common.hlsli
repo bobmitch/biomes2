@@ -45,6 +45,9 @@ cbuffer HairInst : register(b0, space1) {
     float4 h_centre;            // the middle of the groom, and its radius
     float4 h_dial;              // self shadow's strength, ambient's, debug, fade
     float4 h_flow;              // the WATER's velocity past the head (m/s), what it drags along included; w how lively it is
+    float4 h_hat;               // A HAT, in bind space (garment.h's HairHat): hidden where dot(p, xyz) > w; 0 none
+    float4 h_gap;               // w > 0 a hood's opening: middle y, front z, half width, half height;
+                                // w < 0 a cap's ear flaps: middle z, half width, foot y
 };
 
 struct Bone { float4 r0, r1, r2; };

@@ -21,6 +21,7 @@
 #include "engine/render/shaders/motion.hlsli"
 #include "engine/render/shaders/flash.hlsli"
 #include "engine/render/shaders/local_lights.hlsli"
+#include "engine/render/shaders/scan.hlsli"   // what clothes are made of
 
 cbuffer MeshConstants : register(b0) {
     row_major float4x4 view_proj;
@@ -42,7 +43,6 @@ static const uint kPrevBones = 255;  // CharacterRenderer::kMaxJoints
 // texture, roughness (tools/models/pack_character.py).
 Texture2DArray<float4> g_char_a : register(t49);
 Texture2DArray<float4> g_char_b : register(t50);
-SamplerState           g_char_samp : register(s5);   // anisotropic, wrap
 
 struct VSIn {
     float3 pos : POSITION;
@@ -78,6 +78,7 @@ struct VSOut {
     // roots, not a bald head. 0 on a body with none.
     float  scalp : TEXCOORD11;
     nointerpolation float3 hair : TEXCOORD12;
+    float3 rest_n : TEXCOORD13;   // the normal in the bind pose: a garment's scan is laid by it
 };
 
 void skin(VSIn v, out float3 p, out float3 n) {
@@ -115,6 +116,7 @@ VSOut vs_character(VSIn v) {
     o.uv = v.uv;
     o.mat = v.mat;
     o.rest = v.pos;
+    o.rest_n = v.nrm;
     o.tint = g_bones[kTintBone].r0.rgb;
     o.room = float4(g_bones[kTintBone].r0.w, g_bones[kTintBone].r1.xyz);
     o.lamp_dir = g_bones[kTintBone].r2.xyz;
@@ -338,6 +340,60 @@ void quad_surface(VSOut i, QuadSample q, float3 n, out float3 albedo, out float 
     }
 }
 
+// CLOTH (class 15 leather, 16 wool, engine/character/garment.cpp): a CC0 scan laid on the
+// garment in its bind pose, so it goes with the body. uv.x is how far in from
+// the nearest edge, metres; uv.y the scan's row, and in its fraction how open
+// the point stands to the sky.
+void cloth_surface(VSOut i, float3 n, float3 v, float px, float3 rx, float3 ry, float3 wx, float3 wy,
+                   out float3 albedo, out float rough, out float3 ns, out float open) {
+    const uint c = i.mat & 0xFFFFFFu;
+    albedo = srgb_to_linear(float3((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu) / 255.0f);
+    ns = n;
+    rough = 0.7f;
+    const float row = floor(i.uv.y);
+    open = saturate((i.uv.y - row) / 0.98f);
+    const float k1 = saturate(0.05f / px - 0.5f);
+    // Handled, sat on, rained on: blotches a hand across, and finer.
+    const float wear = 0.6f * q_noise(i.rest * 9.0f + 3.0f) + 0.4f * q_noise(i.rest * 27.0f);
+    const bool wool = (i.mat >> 24) == 0x90u;
+    float tone = wool ? lerp(0.86f, 1.10f, wear) : lerp(0.74f, 1.22f, wear);
+    // The edge is worn pale and the stitching pulls a crease in behind it.
+    const float e = i.uv.x;
+    tone *= 1.0f + 0.35f * k1 * (1.0f - smoothstep(0.0f, 0.006f, e));
+    tone *= 1.0f - 0.38f * k1 * smoothstep(0.007f, 0.0125f, e) * (1.0f - smoothstep(0.0125f, 0.021f, e));
+    albedo *= tone;
+    rough = wool ? 0.95f : lerp(0.62f, 0.82f, wear);
+    if (wool) {
+        // Homespun: flecked, and a nap that stands out against the light where the
+        // cloth turns away.
+        const float k2 = saturate(0.012f / px - 0.5f);
+        albedo *= lerp(1.0f, 0.78f + 0.44f * q_noise(i.rest * float3(420.0f, 150.0f, 420.0f)), k2);
+        albedo *= lerp(1.0f, 0.90f + 0.2f * q_noise(i.rest * 130.0f + 11.0f), k1);
+        const float turn = 1.0f - saturate(dot(n, v));
+        albedo *= 1.0f + 0.55f * turn * turn * turn;
+    }
+    if (row < 0.0f) return;
+    const ScanMaterial M = g_scan_mat[uint(row)];
+    if (M.ground_layer < 0.0f) return;
+    const float3 rn = normalize(i.rest_n);
+    float3 bw = pow(abs(rn), 6.0f);
+    bw /= bw.x + bw.y + bw.z;
+    const ScanSample s = scan_triplanar(M.ground_layer, M.ground_inv_tile, (wool ? 0.62f : 1.0f) * i.rest, rn, bw, (wool ? 0.62f : 1.0f) * rx, (wool ? 0.62f : 1.0f) * ry);
+    albedo *= clamp(s.albedo * M.ground_tint, 0.25f, 2.0f);
+    rough = clamp(rough * s.rough / max(M.ground_scan_rough, 0.05f), 0.35f, 1.0f);
+    open *= lerp(1.0f, s.ao, 0.7f);
+    // Its relief, from the bind pose to where the pose has put it: along the
+    // two screen steps, which are the same two steps on both.
+    const float3 t = normalize(s.n) - rn * dot(normalize(s.n), rn);
+    const float a = dot(rx, rx), b = dot(rx, ry), d = dot(ry, ry), det = a * d - b * b;
+    if (det > 1e-20f) {
+        const float u = (d * dot(t, rx) - b * dot(t, ry)) / det, v = (a * dot(t, ry) - b * dot(t, rx)) / det;
+        const float3 w = wx * u + wy * v;
+        const float l = length(w);
+        ns = normalize(n + w * (min(l, 1.5f) / max(l, 1e-6f)) * (wool ? 1.5f : 1.3f));
+    }
+}
+
 SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     // Every material in the kit is double sided, and the draw culls nothing:
     // a back face takes the other side's normal.
@@ -350,8 +406,8 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     // cannot know that, and a gradient in a branch is undefined.
     const QuadSample qs = quad_sample(i);
     const float3 layer = float3(i.uv, float(i.mat & 0xFFFFu));
-    const float4 a = g_char_a.Sample(g_char_samp, layer);
-    const float4 b = g_char_b.Sample(g_char_samp, layer);
+    const float4 a = g_char_a.Sample(g_scan_samp, layer);
+    const float4 b = g_char_b.Sample(g_scan_samp, layer);
     // The normal map, in a frame from the derivatives (Schueler).
     const float3 dp1 = qs.sx, dp2 = qs.sy;
     const float2 du1 = ddx(i.uv), du2 = ddy(i.uv);
@@ -363,9 +419,12 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
                                    0.2500f, 0.7500f, 0.1250f, 0.6250f, 1.0000f, 0.5000f, 0.8750f, 0.3750f};
         if (i.fade >= kDither[fp.y * 4u + fp.x]) discard;
     }
-    float metal = 0.0f;
+    float metal = 0.0f, open = 1.0f;
     float3 emit = 0.0f;
-    if ((i.mat & kQuadBit) != 0u) {
+    const float3 rest_x = ddx(i.rest), rest_y = ddy(i.rest);
+    if ((i.mat >> 24) == 0x8Fu || (i.mat >> 24) == 0x90u) {
+        cloth_surface(i, n, v, qs.px, rest_x, rest_y, qs.sx, qs.sy, albedo, rough, ns, open);
+    } else if ((i.mat & kQuadBit) != 0u) {
         quad_surface(i, qs, n, albedo, rough, ns, metal, emit);   // its tint is its saddle's colour
     } else {
         const float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
@@ -400,7 +459,7 @@ SceneOut ps_character(VSOut i, bool front : SV_IsFrontFace) {
     // across is not a point. No shadow: the CPU's ray was the shadow.
     const float lamp_lam = saturate((dot(ns, i.lamp_dir) + 0.3f) * (1.0f / 1.3f));
     const float3 from_lamps = s.albedo * (1.0f - s.metal) * i.room.yzw * (lamp_lam / kPi);
-    SceneOut o = scene_out(sun_light(s, sh), ambient_light(s, i.world) * i.room.x + from_lamps +
+    SceneOut o = scene_out(sun_light(s, sh), (ambient_light(s, i.world) * i.room.x + from_lamps) * open +
                            local_lights(s, i.world, i.clip) + flash_light(s, i.world) + emit,
                            i.world, cam_pos, far_plane);
     o.motion = motion_uv(i.mv_now, i.mv_prev);

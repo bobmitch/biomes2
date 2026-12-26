@@ -189,6 +189,25 @@ pipes and satchel as tubes, numbers in the row's `body`. The Satyr Lord wears it
   (`Combat::swing_u`), so the club comes down as the windup ends. `--creature satyr
   3 0 0 1 0 3.5` stands one at the blow (pose 3 to 4 is the move, 3.5 landing).
 
+**CLOTHES ARE CUT FROM THE BODY THEY ARE WORN ON** (2026-12-25, played;
+`engine/character/garment.{h,cpp}`, a wear item's `garment` block). All six pieces
+are drawn: wool hood, tunic and leggings, leather cap, tunic and trousers.
+- The cloth is a surface let out from a BLURRED distance field of the body (from the
+  skin itself it is body paint), cut to its edges, those rolled and whip-stitched,
+  skinned as the skin under it, a skirt as the thighs. Four `cut`s, two `cloth`s
+  (character.hlsl classes 15 leather, 16 wool, over the Leather030 and Fabric001
+  scans in the bind pose). Heights are the MALE body's and are mapped by joint onto
+  another's, so one row fits both packs.
+- **WHAT IS UNDER IS LEFT OUT** (`covers`): skin by any garment, trousers by the
+  tunic, the tunic by the hood, so nothing pokes through. An OUTFIT is made per
+  combination the first time it is worn (`outfit_of`, main.cpp; ~120 ms for a set).
+- **A HAT TELLS THE HAIR** (`HairHat`, hair_sim.hlsl `under_hat`): a strand under it
+  has no width, and by a cap's rim it is drawn in to the head. Never call a function
+  that moves a point inside the constructor that reads it.
+- `--wear a,b,c` puts them on through the bag; `--pose-sheet --pose-only
+  wear_all,wear_head,wear_nape,wear_legs,wear_sprint,wear_crouch` are stills;
+  `BIOMES_GARMENT_OBJ=<path>` writes a mesh. 4K cost: within noise.
+
 **ADR-023 (`docs/adr-023-raft.md`, 2026-12-19) is the RAFT**, the first thing
 that crosses water: built in water near a workbench (50 wood, 12 leather, 6
 wool), boarded with E, sailed with the weather's wind at four sail levels on

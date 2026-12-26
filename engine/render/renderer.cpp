@@ -9514,6 +9514,15 @@ Renderer::AimedDig Renderer::dig_target(const float from[3], const float dir[3],
     return r;
 }
 
+int Renderer::hair_surface_over(const std::vector<const CharacterModel*>& worn, std::string& error) {
+    if (!hair_.ready()) { error = "no strand hair"; return -1; }
+    const CharacterModel& body = character_.model();
+    hair::BodySurface s;
+    if (!hair::add_surface(body, body, "Head", s, error)) return -1;
+    for (const CharacterModel* w : worn) if (!hair::add_surface(body, *w, "Head", s, error)) return -1;
+    return hair_.add_surface(s, error);
+}
+
 bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     if (!device_ || !queue_ || !mesh_root_) { error = "renderer not initialised"; return false; }
     if (!builds_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), table, error)) return false;
@@ -9530,6 +9539,8 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
         drops_.set_scan_row(scans_.add_row(Drops::kBarkScan, white, Drops::kGrainScan, white));
         // ...and a sapling's or a fallen branch's bark (forage.h), white so
         // the vertex's own bark colour does the retint.
+        leather_row_ = scans_.add_row("Leather030", white, "Leather030", white);
+        wool_row_ = scans_.add_row("Fabric001", white, "Fabric001", white);
         forage_.set_scan_row(scans_.add_row(Forage::kBarkScan, white, Forage::kBarkScan, white));
     }
     {

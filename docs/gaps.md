@@ -1304,9 +1304,11 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **A structure is never cleaned up**: cells far from the player drop
   their bodies but the pieces are kept for ever, and nothing limits how
   much may be built. [Building]
-- **Clothing is numbers, not a look.** Wool and leather clothes give armour
-  and cost stamina, and nothing is drawn on the character: the body is the
-  packed CC0 mesh with no attachment points for garments. There is
+- **Clothes do not move on their own.** A skirt is skinned to the thighs and a
+  hood to the head and shoulders; nothing swings or settles, and there is no cape.
+  Feet, hands and neck have no slot. Creatures and the hermit wear nothing. The
+  first time a combination is put on is a hitch of ~120 ms, most of it the
+  hair's surface. There are no levels of detail (30-45k triangles a tunic). There is
   no bow, no arrows and no feathers. Armour applies to creature blows
   only (a falling tree's per-frame blow is left alone on purpose). The
   tanning rack is drawn plainly, and a station's panel is the inventory's
@@ -3894,11 +3896,9 @@ world under the player with no screen.
   leaves out); only a head inside or behind a cloud would show it.
 - **No volume force between strands**, so nothing but the shape constraint keeps
   hair from thinning to a sheet under a strong steady wind.
-- **What the hair lies on is the skin alone, so far**: garments go in through
-  `hair::add_surface` and `HairSystem::wear`, tested with a made-up jerkin, and
-  nothing in the game wears anything yet. A HAT also has to flatten the hair under
-  it, which being kept out of a surface does not do; and a cape moved by cloth
-  physics is not skinned to joints, so its points would have to come from there.
+- **A cape moved by cloth physics** is not skinned to joints, so its points for the
+  hair to lie on would have to come from there. Under a cap only the DRAWN strands
+  are drawn in, not the guides, so the hair there does not press on anything.
 - **Fingers are thinner than a cell** (1.4 cm) of the body's field and pass through
   hair; palms, arms and shoulders do not. Nor is a held tool in it.
 - **A strand is kept out where it is, not carried round**: 0.1% of the drawn points
