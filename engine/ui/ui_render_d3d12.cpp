@@ -1,4 +1,5 @@
 #include "engine/ui/ui_render_d3d12.h"
+#include "engine/ui/ornaments.h"
 #include "engine/render/shader_compile.h"
 
 #include <RmlUi/Core/Log.h>
@@ -43,28 +44,33 @@ bool RenderD3D12::init(ID3D12Device* device, DXGI_FORMAT target_format, std::str
     device_ = device;
     set_identity(transform_);
 
-    // Root: 20 constants (transform, translate, inverse size) and one SRV.
+    // Root: 21 constants (transform, translate, inverse size, repeat) and one SRV.
     D3D12_DESCRIPTOR_RANGE range = {};
     range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     range.NumDescriptors = 1;
     D3D12_ROOT_PARAMETER params[2] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[0].Constants.Num32BitValues = 20;
-    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    params[0].Constants.Num32BitValues = 21;
+    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[1].DescriptorTable.NumDescriptorRanges = 1;
     params[1].DescriptorTable.pDescriptorRanges = &range;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    D3D12_STATIC_SAMPLER_DESC smp = {};
-    smp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    smp.AddressU = smp.AddressV = smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    smp.MaxLOD = D3D12_FLOAT32_MAX;
-    smp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    // s0 clamps; s1 repeats, for an ornament tiled along a band (repeat-x).
+    D3D12_STATIC_SAMPLER_DESC smp[2] = {};
+    for (UINT k = 0; k < 2; ++k) {
+        smp[k].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        smp[k].AddressU = smp[k].AddressV = smp[k].AddressW =
+            k ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        smp[k].MaxLOD = D3D12_FLOAT32_MAX;
+        smp[k].ShaderRegister = k;
+        smp[k].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
     D3D12_ROOT_SIGNATURE_DESC rsd = {};
     rsd.NumParameters = 2;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 1;
-    rsd.pStaticSamplers = &smp;
+    rsd.NumStaticSamplers = 2;
+    rsd.pStaticSamplers = smp;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> sig, err;
     if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
@@ -308,13 +314,14 @@ void RenderD3D12::RenderGeometry(Rml::CompiledGeometryHandle handle, Rml::Vector
     if (!g || !cmd_ || g->index_count == 0) return;   // an empty element owns no buffer
     Texture* t = texture ? reinterpret_cast<Texture*>(texture) : white_;
     if (!t->uploaded) record_upload(t);
-    float c[20];
+    float c[21];
     std::memcpy(c, transform_, sizeof transform_);
     c[16] = translation.x;
     c[17] = translation.y;
     c[18] = 1.0f / float(width_);
     c[19] = 1.0f / float(height_);
-    cmd_->SetGraphicsRoot32BitConstants(0, 20, c, 0);
+    c[20] = t->repeat ? 1.0f : 0.0f;
+    cmd_->SetGraphicsRoot32BitConstants(0, 21, c, 0);
     D3D12_GPU_DESCRIPTOR_HANDLE gh = heap_->GetGPUDescriptorHandleForHeapStart();
     gh.ptr += UINT64(t->slot) * heap_stride_;
     cmd_->SetGraphicsRootDescriptorTable(1, gh);
@@ -339,7 +346,13 @@ Rml::TextureHandle RenderD3D12::LoadTexture(Rml::Vector2i& dimensions, const Rml
         if (image_source_(source.substr(at + 5), rgba, w, h) && w > 0 && h > 0 &&
             rgba.size() >= size_t(w) * size_t(h) * 4) {
             dimensions = Rml::Vector2i(w, h);
-            return reinterpret_cast<Rml::TextureHandle>(make_texture(rgba.data(), w, h));
+            Texture* t = make_texture(rgba.data(), w, h);
+            // An ornament is painted at twice the size it lays out at, and may tile.
+            if (t && source.compare(at + 5, 4, "orn.") == 0) {
+                dimensions = Rml::Vector2i(w / kOrnamentScale, h / kOrnamentScale);
+                t->repeat = true;
+            }
+            return reinterpret_cast<Rml::TextureHandle>(t);
         }
     }
     // No image decoder yet: the menus are text and boxes.

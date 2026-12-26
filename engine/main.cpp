@@ -62,6 +62,7 @@
 #include "engine/physics/physics_world.h"
 #include "engine/trees/felling.h"
 #include "engine/rocks/mining.h"
+#include "engine/ui/ornaments.h"
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
 #include "engine/player/icons.h"
@@ -1352,9 +1353,14 @@ struct TestTunnel { bool dug = false; float x0 = 0, z0 = 0, fx = 0, fz = 1, floo
 // Time of day running on its own (H): an hour every ten seconds.
 bool g_time_lapse = false;
 
+// The pointer is wherever a menu or another window left it, not the player's
+// look: the next frame puts it back to the middle and turns nothing.
+bool g_look_stale = true;
+
 void set_capture(HWND hwnd, bool on) {
     if (on == g_captured) return;
     g_captured = on;
+    g_look_stale = true;
     ShowCursor(on ? FALSE : TRUE);
     if (on) {
         SetCapture(hwnd);
@@ -11546,6 +11552,13 @@ void setup_ui(HWND hwnd) {
             return v;
         };
         g_host.image = [](const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h) {
+            // "orn.<name>": a painted ornament of the UI's own.
+            if (name.compare(0, 4, "orn.") == 0) {
+                std::string why;
+                if (engine::ui::paint_ornament("game/data/ornaments.json", name.substr(4), rgba, w, h, why)) return true;
+                std::fprintf(stderr, "ornament: %s\n", why.c_str());
+                return false;
+            }
             // "map.<kind>": a mark's icon, from map.json (ADR-016 phase 4).
             if (name.compare(0, 4, "map.") == 0) {
                 ensure_explored();   // loads map.json
@@ -11706,6 +11719,7 @@ void watch_data_files() {
     watch_glob("ui", "game/scripts", "*.lua");
     watch_glob("ui", "game/ui", "*.rml");
     watch_glob("ui", "game/ui", "*.rcss");
+    g_watch.watch("ui", "game/data/ornaments.json");
     watch_glob("minds", "game/scripts", "*.lua");
     watch_glob("minds", "game/scripts/creatures", "*.lua");
 }
@@ -26633,6 +26647,182 @@ int run_map_test(HWND hwnd) {
                 for (int k = 0; k < 32; ++k) g_ui.update(0.5f);
                 const int c4 = cyan("build/map_ping_gone.bmp", ahead.sx * W, ahead.sy * H, 0.03f * H);
                 check(c4 >= 0 && c4 < c1 / 10, num("and it goes after its %.0f s in view (%.0f px left)", g_map_tuning.ping_s, double(c4)));
+            }
+
+            // --- G. the inventory's mouse and keys, by the window's own messages ---
+            std::fprintf(f, "\nG. the inventory (real mouse and keyboard messages)\n");
+            {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                const float kx = float(cr.right - cr.left) / float((std::max)(1u, g_renderer.width()));
+                const float ky = float(cr.bottom - cr.top) / float((std::max)(1u, g_renderer.height()));
+                auto tick = [&] { for (int k = 0; k < 2; ++k) g_ui.update(0.02f); };
+                auto is_open = [&] { return g_ui.run("assert(inventory.is_open())"); };
+                auto press = [&](UINT down, UINT up, float sx, float sy) {
+                    const LPARAM at = MAKELPARAM(WORD(int(sx * kx + 0.5f)), WORD(int(sy * ky + 0.5f)));
+                    g_ui.on_message(hwnd, WM_MOUSEMOVE, 0, at, false);
+                    const bool took = g_ui.on_message(hwnd, down, 0, at, false);
+                    g_ui.on_message(hwnd, up, 0, at, false);
+                    tick();
+                    return took;
+                };
+                auto key = [&](WPARAM vk, bool repeat) {
+                    const bool took = g_ui.on_message(hwnd, WM_KEYDOWN, vk, repeat ? (1 << 30) : 0, g_captured);
+                    tick();
+                    return took;
+                };
+                const int axe = g_items.find("stone_axe");
+                check(g_surv_ok && axe >= 0, "there is a bag, and an axe to put in it");
+                if (g_surv_ok && axe >= 0) {
+                    g_surv.give(axe, 1);
+                    int slot = -1;
+                    for (int k = 0; k < 32 && slot < 0; ++k)
+                        if (g_surv.inventory().at(k).item == axe) slot = k;
+                    if (g_surv.equipped() == slot) g_surv.use_slot(slot);
+                    set_capture(hwnd, false);
+                    g_ui.run("inventory.open()");
+                    tick();
+                    float x = 0, y = 0;
+                    const std::string id = "is" + std::to_string(slot + 1);
+                    const bool found = g_ui.centre_of(id.c_str(), x, y);
+                    const bool took = found && press(WM_RBUTTONDOWN, WM_RBUTTONUP, x, y);
+                    check(took && g_surv.equipped() == slot && is_open() && !g_captured,
+                          "right click on the axe equips it, the bag stays open and the mouse stays free");
+                    const bool again = press(WM_RBUTTONDOWN, WM_RBUTTONUP, x, y);
+                    check(again && g_surv.equipped() != slot && is_open(), "again, without moving, puts it away; still open");
+                    check(!key('E', false) && is_open(), "opened by hand, E does not close it");
+                    {
+                        engine::player::Inventory& bag = g_surv.inventory();
+                        auto over = [&](int k) {
+                            float hx = 0, hy = 0;
+                            g_ui.centre_of(("is" + std::to_string(k + 1)).c_str(), hx, hy);
+                            press(WM_NULL, WM_NULL, hx, hy);
+                        };
+                        const int wood = g_items.find("wood");
+                        for (int k = 0; k < 32; ++k) bag.at(k) = engine::player::Slot();
+                        bag.add_at(12, axe, 1);
+                        bag.add_at(4, wood, 7);
+                        tick();
+                        over(12);
+                        key('5', false);
+                        check(bag.at(4).item == axe && bag.at(12).item == wood && bag.at(12).count == 7 && is_open(),
+                              "5 over an axe in the bag puts it in slot 5, the wood there taking its place");
+                        over(20);
+                        const int hand0 = g_surv.equipped();
+                        key('5', false);
+                        check(bag.at(4).item == axe && hand0 != 4 && g_surv.equipped() == 4, "over an empty slot, 5 equips it as in play");
+                        over(12);
+                        press(WM_NULL, WM_NULL, 6.0f, 6.0f);   // off the panel: the wood was only the LAST thing hovered
+                        key('3', false);
+                        check(bag.at(12).item == wood && bag.at(2).empty(), "with the mouse off the slots, 3 moves nothing");
+                        g_surv.use_slot(4);   // 3 was an empty slot, which empties the hand
+                        over(4);
+                        key('1', false);
+                        check(bag.at(0).item == axe && g_surv.equipped() == 0, "the axe in hand moves to slot 1 and stays in hand");
+                        g_surv.use_slot(0);
+
+                        // DRAGGING: press, move, let go, each a message of its own.
+                        const float mid_y = 0.5f * float(g_renderer.height());
+                        auto at = [&](const char* id) {
+                            std::array<float, 2> c = {0.0f, 0.0f};
+                            g_ui.centre_of(id, c[0], c[1]);
+                            return c;
+                        };
+                        auto drag = [&](std::array<float, 2> a, std::array<float, 2> b, WPARAM vk = 0) {
+                            auto send = [&](UINT m, const std::array<float, 2>& c) {
+                                g_ui.on_message(hwnd, m, 0, MAKELPARAM(WORD(int(c[0] * kx + 0.5f)), WORD(int(c[1] * ky + 0.5f))), false);
+                            };
+                            BYTE ks[256];
+                            GetKeyboardState(ks);
+                            const BYTE was = ks[vk];
+                            send(WM_MOUSEMOVE, a);
+                            send(WM_LBUTTONDOWN, a);   // and moved before a frame is drawn
+                            send(WM_MOUSEMOVE, {0.5f * (a[0] + b[0]), 0.5f * (a[1] + b[1])});
+                            tick();
+                            send(WM_MOUSEMOVE, b);
+                            if (vk) { ks[vk] = 0x80; SetKeyboardState(ks); }
+                            send(WM_LBUTTONUP, b);
+                            if (vk) { ks[vk] = was; SetKeyboardState(ks); }
+                            tick();
+                        };
+                        drag(at("is13"), at("is21"));
+                        check(bag.at(20).item == wood && bag.at(20).count == 7 && bag.at(12).empty(), "dragged to an empty slot, the wood is there");
+                        drag(at("is21"), at("is1"));
+                        check(bag.at(0).item == wood && bag.at(20).item == axe, "dragged onto the axe, they change places");
+                        drag(at("is1"), at("is10"), VK_SHIFT);
+                        check(bag.at(0).count == 3 && bag.at(9).count == 4 && bag.at(9).item == wood, "with Shift, half of it goes");
+                        drag(at("is1"), at("is10"));
+                        check(bag.at(9).count == 7 && bag.at(0).empty(), "and onto its own kind, it joins them");
+                        drag(at("is10"), {6.0f, mid_y});
+                        check(bag.at(9).count == 7 && is_open(), "let go beside the panel, it goes back and the bag stays open");
+                        g_ui.run("inventory.assign(3)");
+                        check(bag.at(9).count == 7, "... with nothing left in the hand");
+                        // A shaky click is a click: taken, and the next one places it.
+                        const std::array<float, 2> c10 = at("is10"), c13 = at("is13");
+                        drag(c10, {c10[0] + 3.0f, c10[1]});
+                        check(bag.at(9).count == 7, "a press that shakes by 3 pixels moves nothing");
+                        press(WM_LBUTTONDOWN, WM_LBUTTONUP, c13[0], c13[1]);
+                        check(bag.at(12).item == wood && bag.at(9).empty(), "... it took the stack, and the next click puts it down");
+                        // Clothes, on and off.
+                        const int tunic = g_items.find("wool_tunic"), cap = g_items.find("leather_cap"), other = g_items.find("leather_tunic");
+                        bag.add_at(8, tunic, 1);
+                        bag.add_at(9, other, 1);
+                        tick();
+                        drag(at("is9"), at("wp1"));
+                        check(g_surv.worn(engine::player::kWearChest) == tunic && bag.at(8).empty(), "a tunic dragged onto the body, by any of its slots, is worn");
+                        drag(at("wp2"), at("is10"));
+                        check(g_surv.worn(engine::player::kWearChest) == other && bag.at(9).item == tunic, "dragged onto another tunic, the two change places");
+                        drag(at("wp2"), at("is31"));
+                        check(g_surv.worn(engine::player::kWearChest) < 0 && bag.at(30).item == other, "dragged into the bag, it comes off into that slot");
+                        drag(at("is13"), at("wp1"));
+                        check(bag.at(12).item == wood && bag.at(12).count == 7, "wood is not worn");
+                        bag.add_at(8, cap, 1);
+                        g_surv.use_slot(8);
+                        tick();
+                        const std::array<float, 2> head = at("wp1");
+                        press(WM_LBUTTONDOWN, WM_LBUTTONUP, head[0], head[1]);
+                        check(cap >= 0 && g_surv.worn(engine::player::kWearHead) < 0 && g_surv.inventory().count_of(cap) == 1, "a plain click on a worn cap takes it off");
+                        const std::array<float, 2> c1 = at("is13");
+                        x = c1[0];
+                        y = c1[1];
+                    }
+                    press(WM_LBUTTONDOWN, WM_LBUTTONUP, x, y);
+                    press(WM_LBUTTONDOWN, WM_LBUTTONUP, 6.0f, 0.5f * float(g_renderer.height()));
+                    check(is_open(), "a click outside with a stack taken puts it back, no more");
+                    press(WM_LBUTTONDOWN, WM_LBUTTONUP, 6.0f, 0.5f * float(g_renderer.height()));
+                    check(!is_open() && g_captured, "and with nothing taken closes the bag");
+                    set_capture(hwnd, false);
+                    g_surv.set_at_station("workbench");
+                    g_ui.run("inventory.open_station()");
+                    tick();
+                    // WHAT IS LISTED: the learned recipes of the place in use alone.
+                    {
+                        auto lists = [&](const char* recipe) {
+                            return g_ui.run(std::string("local s for _, d in ipairs(rmlui.contexts['main'].documents) do "
+                                                        "local e = d:GetElementById('craftlist') if e then s = e.inner_rml end end "
+                                                        "assert(s and s:find('craft%.hover%([^%a]*") + recipe + "[^%a_]'))");
+                        };
+                        for (const char* id : {"wood", "stone", "skin"}) g_surv.give(g_items.find(id), 1);
+                        tick();
+                        check(lists("stone_axe") && !lists("leather") && !lists("hammer"),
+                              "the workbench lists the stone axe, not the rack's leather nor what the hands make");
+                        check(!lists("horn_pick") && g_recipes.find("horn_pick") >= 0 && !g_surv.known(g_recipes.find("horn_pick")),
+                              "nor a pick whose horns were never held");
+                        g_surv.set_at_station("tanning_rack");
+                        tick();
+                        check(lists("leather") && !lists("stone_axe"), "the tanning rack lists leather and no axe");
+                        g_surv.set_at_station("");
+                        tick();
+                        check(lists("hammer") && !lists("stone_axe") && !lists("leather"), "by hand, only what the hands make");
+                        g_surv.set_at_station("workbench");
+                        tick();
+                    }
+                    check(key('E', false) && !is_open() && g_captured && g_surv.at_station().empty(),
+                          "at a station, E closes it and gives the mouse back");
+                    check(key('E', true), "... and held, E does not go on to use the station again");
+                    check(!key('E', false), "pressed afresh, it is the game's");
+                    set_capture(hwnd, false);
+                }
             }
             g_renderer.flush();
             g_renderer.set_overlay(nullptr);
@@ -50179,7 +50369,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             ScreenToClient(hwnd, &p);
             const float dx = static_cast<float>(p.x - c.x);
             const float dy = static_cast<float>(p.y - c.y);
-            const bool look = !loading_blocks();   // still recentred, or the view would jump when it ends
+            const bool look = !loading_blocks() && !g_look_stale;   // still recentred, or the view would jump when it ends
             if (dx != 0.0f || dy != 0.0f) {
                 // Minus dx: increasing yaw turns forward toward +x, and the
                 // view's right vector at yaw 0 is -x (Camera::basis), so +yaw
@@ -50189,7 +50379,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 ClientToScreen(hwnd, &back);
                 SetCursorPos(back.x, back.y);
             }
+            g_look_stale = false;
             if (!g_walk && look) g_camera.update(static_cast<float>(dt));
+        } else {
+            g_look_stale = true;
         }
         survival_frame(float(dt), walk_moving, walk_sprinting);
         sleep_frame(float(wall_dt));   // a night in a claimed bed: the game is paused, so on the wall clock

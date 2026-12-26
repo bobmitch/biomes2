@@ -8,10 +8,12 @@ cbuffer UiConstants : register(b0) {
     float4x4 ui_transform;   // RmlUi's, column-major; identity when unset
     float2   ui_translate;   // pixels
     float2   ui_inv_size;    // 1 / target size
+    float    ui_repeat;      // 1: the texture tiles (an ornament)
 };
 
 Texture2D    ui_tex : register(t0);
 SamplerState ui_smp : register(s0);
+SamplerState ui_smp_wrap : register(s1);
 
 struct UiIn {
     float2 pos : POSITION;
@@ -36,5 +38,6 @@ UiOut vs_ui(UiIn i) {
 }
 
 float4 ps_ui(UiOut i) : SV_Target {
+    if (ui_repeat > 0.5) return i.col * ui_tex.Sample(ui_smp_wrap, i.uv);
     return i.col * ui_tex.Sample(ui_smp, i.uv);
 }

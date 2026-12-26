@@ -20,27 +20,25 @@
 		#panel {
 			display: flex;
 			flex-direction: column;
-			width: 760dp;
+			width: 790dp;
 			margin-bottom: 70dp;
-			padding: 14dp 16dp;
-			background-color: #0c1016e8;
-			border: 1dp #ffffff30;
-			border-radius: 6dp;
+			padding: 24dp 26dp;
+			background-color: #17100be8;
 		}
 		#head { display: flex; flex-direction: row; align-items: center; margin-bottom: 10dp; }
-		h1 { font-size: 22dp; flex: 1; }
+		h1 { font-size: 25dp; letter-spacing: 1dp; text-align: left; flex: 1; margin-bottom: 0; }
 		#tabs { display: flex; flex-direction: row; }
 		.tab {
+			font-family: "Marcellus SC";
 			font-size: 14dp;
-			color: #c0c6ce;
-			padding: 4dp 10dp;
+			color: #cbbd9f;
+			padding: 4dp 8dp;
 			margin-left: 4dp;
-			background-color: #ffffff0c;
-			border: 1dp #ffffff20;
-			border-radius: 3dp;
+			background-color: #e8c98c0c;
+			border: 1dp #e8c98c20;
 		}
-		.tab:hover { border-color: #ffffff70; }
-		.tab.on { color: #10141a; background-color: #f0c860; border-color: #f0c860; }
+		.tab:hover { border-color: #f6ecd870; }
+		.tab.on { color: #17100b; background-color: #dca94f; border-color: #dca94f; }
 		#grid {
 			display: flex;
 			flex-direction: row;
@@ -49,7 +47,7 @@
 			overflow-y: auto;
 			padding-right: 6dp;
 		}
-		#grid .none { font-size: 15dp; color: #ffffff80; padding: 10dp 2dp; }
+		#grid .none { font-size: 18dp; color: #f6ecd880; padding: 10dp 2dp; }
 		.tile {
 			display: flex;
 			flex-direction: column;
@@ -57,32 +55,32 @@
 			width: 108dp;
 			padding: 8dp 4dp;
 			margin: 0 6dp 6dp 0;
-			background-color: #ffffff08;
-			border: 1dp #ffffff20;
-			border-radius: 4dp;
+			background-color: #e8c98c08;
+			border: 1dp #e8c98c20;
 		}
-		.tile:hover { background-color: #ffffff16; border-color: #ffffff70; }
-		.tile.on { border-color: #f0c860; background-color: #f0c86018; }
-		.tile.off { color: #ffffff70; }
-		.tile.off img { image-color: #ffffff70; }
+		.tile:hover { background-color: #e8c98c16; border-color: #f6ecd870; }
+		.tile.on { border-color: #dca94f; background-color: #dca94f18; }
+		.tile.off { color: #f6ecd870; }
+		.tile.off img { image-color: #f6ecd870; }
 		.tile img { width: 40dp; height: 40dp; margin-bottom: 4dp; }
-		.tile .nm { font-size: 13dp; color: #e4e8ee; text-align: center; }
-		.tile.off .nm { color: #ffffff80; }
-		.tile .cost { font-size: 12dp; margin-top: 3dp; }
+		.tile .nm { font-size: 16dp; color: #efe4cf; text-align: center; }
+		.tile.off .nm { color: #f6ecd880; }
+		.tile .cost { font-size: 15dp; margin-top: 3dp; }
+		.tile .cost span { display: inline-block; white-space: nowrap; }
 		.tile .cost .ok { color: #a8d8a0; }
 		.tile .cost .short { color: #ff9a7a; }
 		#foot {
 			margin-top: 8dp;
 			padding-top: 8dp;
-			border-top: 1dp #ffffff20;
-			font-size: 13dp;
-			color: #ffffff90;
+			border-top: 1dp #e8c98c20;
+			font-size: 16dp;
+			color: #f6ecd890;
 		}
 		#foot .warn { color: #ffcf8a; }
 	</style>
 </head>
-<body>
-	<div id="panel">
+<body onmousedown="build.outside(event)">
+	<div id="panel" class="frame">
 		<div id="head">
 			<h1>Build</h1>
 			<div id="tabs"></div>

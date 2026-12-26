@@ -1704,7 +1704,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   tab renders, and `engine.set` from Lua reaches the renderer, but the
   mouse and keyboard paths (clicks, slider drags, Esc, F1, recapture on a
   click past the panel) and switching to borderless and back had not been
-  exercised by hand when the layer landed. [UI and scripting]
+  exercised by hand when the layer landed. (The bag's clicks and E, and the
+  map's editor, are driven by real window messages in `--map-test` F and G;
+  the camera not jumping as the mouse is taken back is not tested.)
+  [UI and scripting]
 - The UI renderer draws no clip masks, layers, filters or shaders:
   `transform`, `filter`, `mask-image`, `box-shadow` and gradients either do
   nothing or, for `transform`, stop overflow boxes clipping. No image

@@ -1991,8 +1991,27 @@ and validate do not see them.
 - Script errors and RmlUi warnings go to `build/ui_log.txt` (no console). A
   UI that fails to start leaves the engine as before (Esc releases the mouse,
   then quits) and says why in `build/engine_error.txt`.
-- Fonts are RmlUi's sample Lato and Roboto Mono (OFL), read from the
-  submodule; the family is `LatoLatin`, not `Lato`.
+- **A press belongs to what it was over BEFORE its handler ran** (`Ui::on_message`):
+  a handler that redraws its own slot removes the element under the mouse, and the
+  click then read as one on nothing, took the mouse and shut the bag. A key the
+  script consumed is SPENT until let go (`spent_key_`). Taking the mouse back turns
+  nothing (`g_look_stale`). E closes a panel E opened; a press beside a panel closes
+  it. A stack is clicked OR dragged (a press that moved a tenth of a slot), the worn
+  slots too; a slot is rebuilt only for its CONTENT, or the picture under a press is
+  gone and the button up reaches nothing. 1-8 with the bag open send what is under the mouse to that hotbar
+  slot (`inventory.assign`), else use it. `--map-test` G drives them by window messages; a test finds an element with
+  `Ui::centre_of(id)`.
+- **THE LOOK IS PAINTED GREEK POTTERY** (2026-12-26): black glaze, terracotta,
+  bronze, marble, square corners. The palette and its rules head
+  `game/ui/common.rcss` (RCSS has no variables). `"Marcellus SC"` for titles,
+  buttons and names (small capitals: write "Like This", never bold), `"GFS
+  Neohellenic"` for the rest (small for its size: 15dp or more); both OFL, in
+  `game/ui/fonts/`. The F2 profile keeps RmlUi's Lato (`LatoLatin`) and Roboto Mono.
+- **Ornaments** (Greek key, panel frame, rule, wreath, palmette) are images
+  `icon:orn.<name>`: rows of `game/data/ornaments.json`, WRITTEN BY
+  `tools/ui/build_ornaments.py`, painted white at twice their dp and tinted by
+  `image-color`. They alone may tile (`repeat-x`). Classes `.frame`, `.meander`,
+  `.rule`; `.cap` is a key, which `widgets.keys` makes of "[E]".
 
 ### The frame profile (F2)
 
@@ -4947,9 +4966,9 @@ nearest the crosshair and the way to pick another is to point at it.
   there -- in reach and not in use is `CraftResult::AtStation`, "Made at a
   workbench: use it with E" -- so the stone axe and the torch are made AT
   the bench. Tab opens it with the hands (`engine.leave_station()`), and the
-  column lists what the hands make first, then each station's recipes under
-  "... -- at a workbench", greyed with the reason; at a station its own come
-  first under the title "At the workbench". Walking more than
+  column lists the learned recipes made in THAT place alone (craft.lua's
+  `made_at`): a station's own while it is in use, by hand the hands' own.
+  Nothing says where the rest are made: this is a game of discovery. Walking more than
   `kStationLeaveM` (4 m) off it, or it coming down, leaves it
   (`station_frame`) and closes the panel. A BUILD recipe is unchanged: the
   hammer only needs the station in reach. `Survival::craft_why` names the

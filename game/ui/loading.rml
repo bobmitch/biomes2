@@ -17,10 +17,12 @@
 			align-items: center;
 			background-color: #000000;
 		}
-		#what { font-size: 24dp; letter-spacing: 4dp; color: #9aa3b0; }
+		#what { font-family: "Marcellus SC"; font-size: 26dp; letter-spacing: 4dp; color: #cbbd9f; }
+		.orn { width: 96dp; height: 96dp; margin-bottom: 18dp; decorator: image( "icon:orn.wreath" fill ); image-color: #b98a45; }
 	</style>
 </head>
 <body>
+	<div class="orn"></div>
 	<div id="what">Loading</div>
 </body>
 </rml>

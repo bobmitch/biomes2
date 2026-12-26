@@ -9,6 +9,9 @@
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
+local widgets = require("widgets")
+local prose = widgets.prose
+
 journal = {}
 
 local doc
@@ -115,6 +118,11 @@ function journal.close(recapture)
 	if recapture ~= false then engine.capture_mouse(true) end
 end
 
+-- A press beside the panel closes it.
+function journal.outside(event)
+	if widgets.on_body(event) then journal.close() end
+end
+
 function journal.toggle()
 	if open then journal.close() else journal.open() end
 end
@@ -171,7 +179,7 @@ function journal.refresh()
 			end
 			rows[#rows + 1] = string.format(
 				'<div class="entry %s%s"><div class="when">%02d:%02d</div>%s<div class="what">%s</div></div>',
-				esc(e.cat), e.toast and " toast" or "", h, m, icon, esc(e.text))
+				esc(e.cat), e.toast and " toast" or "", h, m, icon, prose(e.text))
 		end
 	end
 	if n == 0 then

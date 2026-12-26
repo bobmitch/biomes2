@@ -24,9 +24,8 @@
 		#cross {
 			width: 4dp;
 			height: 4dp;
-			background-color: #ffffffd0;
+			background-color: #f6ecd8d0;
 			border: 1dp #000000a0;
-			border-radius: 3dp;
 		}
 		#prompt {
 			position: absolute;
@@ -34,14 +33,13 @@
 			right: 0;
 			top: 54%;
 			text-align: center;
-			font-size: 19dp;
-			color: #fff4d8;
+			font-size: 22dp;
+			color: #f3e2bd;
 		}
-		#prompt span {
+		#prompt .line {
 			display: inline-block;
 			padding: 3dp 10dp;
 			background-color: #00000070;
-			border-radius: 3dp;
 		}
 		#dig {
 			position: absolute;
@@ -49,9 +47,9 @@
 			right: 0;
 			bottom: 10dp;
 			text-align: center;
-			font-family: "Roboto Mono";
-			font-size: 13dp;
-			color: #ffffffa0;
+			
+			font-size: 16dp;
+			color: #f6ecd8a0;
 		}
 
 		/* ---- the hotbar ---- */
@@ -68,32 +66,31 @@
 			width: 58dp;
 			height: 58dp;
 			margin-right: 5dp;
-			background-color: #10141ab0;
-			border: 2dp #ffffff22;
-			border-radius: 5dp;
+			background-color: #17100bb0;
+			border: 2dp #b98a4570;
 		}
-		.slot.equipped { border-color: #f0c860; background-color: #3a3018c0; }
+		.slot.equipped { border-color: #dca94f; background-color: #4a2c14c0; }
 		.slot img { position: absolute; left: 5dp; top: 5dp; width: 44dp; height: 44dp; }
 		.slot .key {
 			position: absolute;
 			left: 4dp;
 			top: 1dp;
-			font-size: 13dp;
-			color: #ffffffa0;
+			font-size: 16dp;
+			color: #f6ecd8a0;
 		}
 		.slot .count {
 			position: absolute;
 			right: 4dp;
 			bottom: 1dp;
-			font-size: 14dp;
+			font-size: 17dp;
 			font-weight: bold;
-			color: #ffffff;
+			color: #f6ecd8;
 		}
 
 		/* how worn a thing is (hud.condition_rml) */
-		.cond { position: absolute; left: 6dp; bottom: 3dp; width: 42dp; height: 4dp; background-color: #000000b0; border-radius: 2dp; }
-		.cond div { height: 4dp; border-radius: 2dp; }
-		.broke { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #c0201870; border-radius: 3dp; }
+		.cond { position: absolute; left: 6dp; bottom: 3dp; width: 42dp; height: 4dp; background-color: #000000b0; }
+		.cond div { height: 4dp; }
+		.broke { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #c0201870; }
 
 		/* ---- health and food ---- */
 		#vitals {
@@ -109,9 +106,8 @@
 			width: 52dp;
 			height: 60dp;
 			margin-right: 6dp;
-			background-color: #10141ab0;
-			border: 2dp #ffffff22;
-			border-radius: 5dp;
+			background-color: #17100bb0;
+			border: 2dp #b98a4570;
 		}
 		.food.hungry { border-color: #ffb040; }
 		.food img { position: absolute; left: 6dp; top: 2dp; width: 36dp; height: 36dp; }
@@ -121,45 +117,44 @@
 			right: 0;
 			bottom: 9dp;
 			text-align: center;
-			font-size: 12dp;
-			color: #ffffffd0;
+			font-size: 15dp;
+			color: #f6ecd8d0;
 		}
 		.food .left {
 			position: absolute;
 			left: 4dp;
 			bottom: 3dp;
 			height: 4dp;
-			background-color: #ffd070;
-			border-radius: 2dp;
+			background-color: #e8b860;
 		}
 		.bar {
 			position: relative;
 			height: 20dp;
-			background-color: #10141ac0;
-			border: 1dp #ffffff30;
-			border-radius: 4dp;
+			background-color: #17100bc0;
+			border: 1dp #b98a45b0;
 		}
-		.bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3dp; }
+		.bar .fill { position: absolute; left: 0; top: 0; bottom: 0; }
 		.bar .text {
 			position: absolute;
 			left: 0;
 			right: 0;
 			top: 0;
 			text-align: center;
-			font-size: 14dp;
+			font-size: 17dp;
 			line-height: 20dp;
-			color: #ffffff;
+			font-effect: outline(1dp #17100bb0);
+			color: #f6ecd8;
 		}
-		#health .fill { background-color: #c8343c; }
+		#health .fill { background-color: #b8392c; }
 		#conds { display: flex; flex-direction: row; }
-		.cnd { position: relative; width: 34dp; height: 38dp; margin: 0 5dp 5dp 0; background-color: #10141ab0; border: 1dp #ffffff22; border-radius: 4dp; opacity: 0.55; }
+		.cnd { position: relative; width: 34dp; height: 38dp; margin: 0 5dp 5dp 0; background-color: #17100bb0; border: 1dp #b98a4570; opacity: 0.55; }
 		.cnd img { position: absolute; left: 4dp; top: 3dp; width: 26dp; height: 26dp; }
-		.cnd .time { position: absolute; left: 2dp; bottom: 2dp; height: 4dp; background-color: #ffffffb0; border-radius: 2dp; }
+		.cnd .time { position: absolute; left: 2dp; bottom: 2dp; height: 4dp; background-color: #f6ecd8b0; }
 		.cnd.on { opacity: 1; }
 		.cnd.bleed { border-color: #d23a2a; }
 		.cnd.burn { border-color: #ff9a30; }
-		#poise { position: relative; height: 5dp; margin-top: 3dp; background-color: #10141ac0; border-radius: 2dp; opacity: 0; }
-		#poise-fill { position: absolute; left: 0; top: 0; bottom: 0; background-color: #e8dcb0; border-radius: 2dp; }
+		#poise { position: relative; height: 5dp; margin-top: 3dp; background-color: #17100bc0; opacity: 0; }
+		#poise-fill { position: absolute; left: 0; top: 0; bottom: 0; background-color: #e8dcb0; }
 		#poise.broken { background-color: #d86a30; }
 		#poise.broken #poise-fill { background-color: #d86a30; }
 		#stamina-box {
@@ -169,7 +164,7 @@
 			width: 320dp;
 			bottom: 34dp;
 		}
-		#stamina .fill { background-color: #e8c440; }
+		#stamina .fill { background-color: #dca94f; }
 		#stamina.empty { border-color: #ff6040; }
 		/* Breath: over the stamina, only while the head is under or it is coming back. */
 		#breath-box {
@@ -179,7 +174,7 @@
 			width: 240dp;
 			bottom: 62dp;
 		}
-		#breath .fill { background-color: #6cc8f0; }
+		#breath .fill { background-color: #5fa9bd; }
 		#breath.empty { border-color: #ff6040; }
 
 		/* ---- stealth: how loud and how visible the player is ---- */
@@ -189,33 +184,31 @@
 			bottom: 22dp;
 			width: 190dp;
 			padding: 5dp 8dp 7dp 8dp;
-			background-color: #10141a90;
-			border-radius: 4dp;
-			font-size: 13dp;
-			color: #ffffffc0;
+			background-color: #17100b90;
+			font-size: 16dp;
+			color: #f6ecd8c0;
 		}
 		#stealth-state { text-align: center; margin-bottom: 3dp; }
-		#stealth.crouched #stealth-state { color: #a8e0ff; }
+		#stealth.crouched #stealth-state { color: #8fd0dc; }
 		.sbar {
 			position: relative;
 			height: 7dp;
 			margin-top: 3dp;
-			background-color: #ffffff18;
-			border-radius: 3dp;
+			background-color: #e8c98c18;
 		}
-		.sbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3dp; }
+		.sbar .fill { position: absolute; left: 0; top: 0; bottom: 0; }
 		#noise-fill { background-color: #e0a050; }
-		#seen-fill { background-color: #70c0ff; }
+		#seen-fill { background-color: #6fb6c8; }
 
 		/* ---- the clock and the message line ---- */
 		#clock {
 			position: absolute;
 			right: 18dp;
 			top: 18dp;
+			font-family: "Marcellus SC";
 			font-size: 18dp;
-			padding: 4dp 10dp;
-			background-color: #10141a90;
-			border-radius: 4dp;
+			padding: 4dp 12dp;
+			background-color: #17100b90;
 		}
 		#msgs {
 			position: absolute;
@@ -224,14 +217,13 @@
 			width: 520dp;
 		}
 		#msgs div {
-			font-size: 17dp;
-			color: #ffffff;
+			font-size: 20dp;
+			color: #f6ecd8;
 			margin-bottom: 3dp;
 		}
-		#msgs div span {
+		#msgs div .line {
 			padding: 2dp 8dp;
 			background-color: #00000070;
-			border-radius: 3dp;
 		}
 		/* ---- toasts: what announced itself (ADR-009) ---- */
 		#toasts {
@@ -243,19 +235,20 @@
 			flex-direction: column;
 			align-items: flex-end;
 		}
+		#toasts.aside { right: 230dp; }
+		#toasts.up { right: 18dp; top: 56dp; }
 		.toast {
 			display: flex;
 			flex-direction: row;
 			align-items: center;
 			margin-bottom: 6dp;
 			padding: 7dp 12dp 7dp 8dp;
-			background-color: #15202ce8;
-			border: 1dp #f0c86070;
-			border-left: 3dp #f0c860;
-			border-radius: 4dp;
+			background-color: #1f150ee8;
+			border: 1dp #dca94f70;
+			border-left: 3dp #dca94f;
 		}
 		.toast img { width: 30dp; height: 30dp; margin-right: 8dp; }
-		.toast span { font-size: 16dp; color: #fff4d8; }
+		.toast span { font-size: 19dp; color: #f3e2bd; }
 		/* a blow landing: the screen reddens for a moment (hud.lua) */
 		#hurt {
 			position: absolute;
@@ -291,8 +284,9 @@
 			text-align: center;
 		}
 		.plate .pname {
-			font-size: 14dp;
-			color: #f4ecdc;
+			font-family: "Marcellus SC";
+			font-size: 15dp;
+			color: #f3e6cc;
 			font-effect: outline(1dp #000000c0);
 		}
 		.plate .pstars img { width: 13dp; height: 13dp; margin: 0 1dp; }

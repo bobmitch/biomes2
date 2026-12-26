@@ -8,6 +8,7 @@
 -- environment.
 
 local esc = require("widgets").escape
+local prose = require("widgets").prose
 
 death = {}
 
@@ -38,7 +39,7 @@ function death.show(grave, bed)
 	local where = bed and "You wake in your bed." or "You wake where you began."
 	local what = grave and "Everything you carried lies in a grave where you fell -- it is on your map."
 		or "You carried nothing."
-	doc:GetElementById("what").inner_rml = esc(what) .. "<br/>" .. esc(where)
+	doc:GetElementById("what").inner_rml = prose(what) .. "<br/>" .. esc(where)
 	open = true
 	left = kHold
 	engine.set_paused(true)

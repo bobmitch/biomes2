@@ -69,6 +69,7 @@ private:
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
         UINT slot = 0;                    // in heap_
         bool uploaded = false;
+        bool repeat = false;              // sampled past its edge, it tiles
     };
 
     Texture* make_texture(const uint8_t* rgba, int w, int h);

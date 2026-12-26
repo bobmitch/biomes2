@@ -18,6 +18,8 @@
 -- Global, because the document's inline handlers run in the global
 -- environment.
 
+local widgets = require("widgets")
+
 build = {}
 
 local doc
@@ -75,6 +77,11 @@ function build.close(recapture)
 	if recapture ~= false then engine.capture_mouse(true) end
 end
 
+-- A press beside the panel closes it.
+function build.outside(event)
+	if widgets.on_body(event) then build.close() end
+end
+
 function build.toggle()
 	if open then build.close() else build.open() end
 end
@@ -107,7 +114,7 @@ local function cost_rml(r)
 	end
 	-- A piece that costs nothing says so, rather than showing an empty line.
 	if #parts == 0 then return '<span class="ok">Free</span>' end
-	return table.concat(parts, " ")
+	return table.concat(parts, "&nbsp; ")
 end
 
 function build.refresh()
@@ -178,14 +185,15 @@ function build.refresh()
 		if not show.can_make and show.blocked ~= "" then
 			out[#out + 1] = '<span class="warn">' .. esc(show.blocked) .. "</span>"
 		elseif show.station ~= "" then
-			out[#out + 1] = "Goes up within reach of a " .. esc(show.station) .. "."
+			out[#out + 1] = "Goes up within reach of a " .. esc((show.station:gsub("_", " "))) .. "."
 		end
 		foot = table.concat(out, " &nbsp; ")
 	else
-		foot = "Right mouse or Esc: close"
+		foot = "Nothing in hand yet."
 	end
 	foot = foot .. "<br/>[click] choose &nbsp; [right] close &nbsp;&nbsp; out there: " ..
 		"[wheel] turn &nbsp; [shift+wheel] change &nbsp; [Q] snap mode &nbsp; [middle] take one back"
+	foot = widgets.keys(foot)
 	if foot ~= shown_foot then
 		shown_foot = foot
 		doc:GetElementById("foot").inner_rml = foot
