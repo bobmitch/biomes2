@@ -12,6 +12,7 @@
 #define ENGINE_PLAYER_PLAYER_H
 
 #include "engine/conditions.h"
+#include "engine/player/guard.h"
 #include "engine/player/stealth.h"
 #include "engine/player/survival.h"
 #include "engine/player/swing.h"
@@ -93,6 +94,7 @@ struct Player {
     Poise    poise;
     bool     stagger_strike = false;    // a swing asked for as a stagger ends
     DodgeRun dodge;
+    Guard    guard;                      // docs/adr-037
     ThrowAim aim;
     ThrowArm arm;
     float    throw_wait = 0.0f;

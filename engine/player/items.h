@@ -172,6 +172,9 @@ struct ToolStats {
     float poise = 0.0f;        // what a blow wears off a creature's poise (engine/poise.h)
     DamageMix types;           // `types`: how a blow hurts, swung or thrown (engine/damage.h)
     float builds[kConditions] = {0, 0};   // what a blow builds of each condition (engine/conditions.h)
+    // `guard` (docs/adr-037): the share of a blow's damage and poise that comes
+    // through it held up, and the poise a parry with it takes off the attacker.
+    struct GuardStats { float damage = 0.4f, poise = 0.6f, parry = 30.0f; } guard;
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the
@@ -372,6 +375,14 @@ struct PlayerTuning {
         float base = 10.0f, back_s = 5.0f, stagger_s = 0.5f, immune_s = 1.0f, dodge_cut_s = 0.2f, step_m = 0.5f;
         std::string moves[2] = {"stagger", "stagger_fore"};
     } poise;
+    // THE GUARD (docs/adr-037): it covers arc_deg ahead; raised no more than
+    // parry_s before the blow it is a parry, not again until again_s after it was
+    // last down. Up, `poise` is added to the body's own; a blow met costs `stamina`
+    // a point of its damage and `wear` points of the weapon. `move`: moves.json.
+    struct GuardTuning {
+        float arc_deg = 120.0f, parry_s = 0.2f, again_s = 0.4f, poise = 15.0f, stamina = 0.8f, wear = 2.0f;
+        std::string move = "guard";
+    } guard;
     // Shoving a felled log out of the way. Walking into one pushes with
     // push_newtons, a nudge; keep at it and it builds to heave_newtons over
     // heave_ramp_s -- setting your shoulder to it -- which costs heave_cost

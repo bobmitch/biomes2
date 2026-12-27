@@ -348,6 +348,13 @@ bool  move_faces();
 // swing_yaw and swing_pitch are where it was aimed, or the look with none.
 bool  swing_locked();
 bool  swing_holds_feet();
+// THE GUARD (docs/adr-037): the right button holds up what is in the hand, if it
+// is a weapon and not one that is thrown.
+engine::player::Guard& g_guard = g_me.guard;
+const engine::player::ToolStats* guard_tool(const engine::player::Player& p);
+enum class Met { Body, Guard, Parry };   // what a blow found
+Met meet_guard(engine::player::Player& p, engine::mobs::Combat::Blow& b);
+uint64_t g_blocks = 0, g_parries = 0;    // this session, for the tests
 // THE DODGE (docs/adr-032): crouch at a jog or a sprint rolls the way the
 // player is going. Once begun it is as committed as a swing.
 engine::player::DodgeRun& g_dodge = g_me.dodge;
@@ -392,7 +399,7 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_yaw = g_dodge.yaw;
     } else if (swing_locked()) {
         g_char_yaw = swing_yaw();      // where it was aimed, wherever the camera has gone
-    } else if (first_person() || g_throw.aiming() || move_faces()) {
+    } else if (first_person() || g_throw.aiming() || g_guard.up || move_faces()) {
         g_char_yaw = g_camera.yaw;
     } else if (vx * vx + vz * vz > 0.01f) {
         // Turn towards the way we are going, the short way round, quickly.
@@ -8133,7 +8140,7 @@ int apply_creature_blows() {
     return n;
 }
 
-bool wear_player(engine::player::Player& p, float poise, float dx, float dz);
+bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
 // Everyone as a creature's blow finds them.
 std::vector<engine::mobs::Combat::Target> blow_targets() {
     std::vector<engine::mobs::Combat::Target> out;
@@ -8192,24 +8199,50 @@ void combat_frame(float dt) {
     // In a dodge's safe part no blow finds them at all.
     std::vector<engine::mobs::Combat::Target> marks = blow_targets();
     for (engine::mobs::Combat::Target& t : marks) t.present = t.present && g_surv_run && !dodge_safe(*player_of(t.player));
-    g_combat.update(dt, g_creatures.live(), marks, [](const engine::mobs::Combat::Blow& b) {
-        engine::player::Player* p = player_of(b.player);
+    // Thrown off balance by a parry, once nothing is walking the swings.
+    struct Parried { uint32_t id; float poise, dx, dz; };
+    std::vector<Parried> parried;
+    g_combat.update(dt, g_creatures.live(), marks, [&parried](const engine::mobs::Combat::Blow& struck) {
+        engine::player::Player* p = player_of(struck.player);
         if (!g_surv_run || !p) return;
+        engine::mobs::Combat::Blow b = struck;
+        const auto& G = p->surv.tuning().guard;
+        const Met met = meet_guard(*p, b);
+        const float builds = met == Met::Guard ? guard_tool(*p)->guard.damage : 1.0f;
+        if (met != Met::Body) {
+            p->guard.knock = 0.0f;
+            const float at[3] = {p->feet[0] + 0.5f * std::sin(p->yaw), p->feet[1] + 1.3f, p->feet[2] + 0.5f * std::cos(p->yaw)};
+            const float out[3] = {std::sin(p->yaw), 0.6f, std::cos(p->yaw)};
+            g_renderer.emit_particles(met == Met::Parry ? "spark" : "wood_chip", at, out);
+            sound(met == Met::Parry ? "parry" : "block", at);
+            if (met == Met::Parry) {
+                ++g_parries;
+                parried.push_back({b.id, guard_tool(*p)->guard.parry, b.from[0] - p->feet[0], b.from[2] - p->feet[2]});
+                return;
+            }
+            ++g_blocks;
+            p->surv.wear_hand(G.wear);
+        }
         // Through what they are wearing (Survival::hit). A falling tree is
         // NOT: its blow arrives a frame's growth at a time (felling.h), and
         // armour's curve taken off each slice would cancel a crushing weight.
         p->surv.hit(b.damage, b.types);
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
-        afflict_player(*p, K.attack.builds, engine::damage_through(b.types, p->surv.takes()));
+        afflict_player(*p, K.attack.builds, builds * engine::damage_through(b.types, p->surv.takes()));
         // Poise holds, or it does not; only then is their wind knocked out too.
-        const bool down = !p->surv.dead() && wear_player(*p, b.poise, p->feet[0] - b.from[0], p->feet[2] - b.from[2]);
+        const bool down = !p->surv.dead() && wear_player(*p, b.poise, p->feet[0] - b.from[0], p->feet[2] - b.from[2],
+                                                          met == Met::Guard ? G.poise : 0.0f);
         if (down) p->surv.drain(b.stamina);
+        const bool held = met == Met::Guard && !down;      // its own sound has been made
         const char* cue = down ? "player_stagger" : "player_hurt";
-        if (p != &g_me) { sound(cue, p->feet); return; }
-        g_hurt = 1.0f;
+        if (p != &g_me) { if (!held) sound(cue, p->feet); return; }
+        g_hurt = (std::max)(g_hurt, held ? 0.35f : 1.0f);
+        if (held) return;
         sound(cue, nullptr);
-        hud_say(K.name + (down ? " staggers you" : " hits you"));
+        hud_say(K.name + (!down ? " hits you" : met == Met::Guard ? " breaks your guard" : " staggers you"));
     });
+    for (const Parried& q : parried)
+        if (engine::mobs::Mob* m = g_creatures.find_live(q.id)) wear_creature(*m, q.poise, q.dx, q.dz);
     apply_creature_blows();
     // A leap comes down, on somebody or not.
     for (const engine::mobs::Combat::Slam& s : g_combat.take_slams()) {
@@ -8659,6 +8692,11 @@ const engine::Move* move_now(float& u) {
         return g_moves.find(g_surv.tuning().poise.moves[g_poise.fore ? 1 : 0]);
     }
     if (g_dodge.on) return nullptr;
+    if (g_guard.up) {        // knocked back in a twentieth of a second, and up again over a quarter
+        const float k = g_guard.knock;
+        u = k < 0.05f ? 0.4f * k / 0.05f : (std::max)(0.0f, 0.4f * (1.0f - (k - 0.05f) / 0.25f));
+        return g_moves.find(g_surv.tuning().guard.move);
+    }
     if (g_arm.on && g_items.valid(g_arm.item)) {
         const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
         const engine::Move* m = g_moves.find(t.move);
@@ -8734,11 +8772,50 @@ bool swing_holds_feet() {
 
 bool feet_held() { return swing_holds_feet() || g_dodge.on || g_poise.staggered(); }
 
+// What somebody would guard with: null for bare hands, the hammer and the
+// jackhammer, and for what the right button aims (the spear, the torch).
+const engine::player::ToolStats* guard_tool(const engine::player::Player& p) {
+    if (!g_surv_ok) return nullptr;
+    const int slot = p.surv.equipped();
+    if (!engine::player::Inventory::valid(slot)) return nullptr;
+    const engine::player::Slot& s = p.surv.inventory().at(slot);
+    if (s.empty() || !g_items.valid(s.item)) return nullptr;
+    const engine::player::ItemDef& d = g_items[s.item];
+    return engine::player::swings(d.use) && !d.thrown.has ? &d.tool : nullptr;
+}
+// Can this machine's player have one up? Never through anything the body is
+// committed to; `running`: a sprint drops it.
+bool guard_ready(bool running) {
+    return g_walk && g_captured && !g_paused && g_surv_run && !g_surv.dead() && !running && !body_locked() && !throw_arm_busy() &&
+           !talk_open() && !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming &&
+           guard_tool(g_me) != nullptr;
+}
+void guard_frame(float dt, bool running) {
+    if (!g_captured) g_guard.release();      // the button went up over a panel
+    if (g_guard.update(dt, guard_ready(running), g_surv.tuning().guard.again_s))
+        g_anim.set_action_time(-1.0f);       // out of what is left of a swing's clip
+}
+
+// A CREATURE'S BLOW MEETS A GUARD, anybody's: what is left of it, in `b`, and how.
+// The player struck is who judges it (docs/adr-036 decision 4), so all this asks
+// is what they are doing and where the blow came from.
+Met meet_guard(engine::player::Player& p, engine::mobs::Combat::Blow& b) {
+    const engine::player::ToolStats* w = p.guard.up ? guard_tool(p) : nullptr;
+    const auto& G = p.surv.tuning().guard;
+    if (!w || !engine::player::Guard::covers(p.yaw, b.from[0] - p.feet[0], b.from[2] - p.feet[2], G.arc_deg)) return Met::Body;
+    if (p.guard.parries(G.parry_s)) return Met::Parry;
+    if (!p.surv.spend(G.stamina * b.damage)) return Met::Body;      // no strength left to hold it
+    b.damage *= w->guard.damage;
+    b.poise *= w->guard.poise;
+    return Met::Guard;
+}
+
 // A creature's blow on the player's poise (docs/adr-033), going the way
 // (dx, dz). Broken: a swing not yet landed, a throw drawn or a dodge ending is
 // lost, and commit_frame carries the body its step. True if it staggered them.
-// Not afloat, in the air or at a helm: there is no footing to lose.
-bool wear_player(engine::player::Player& p, float poise, float dx, float dz) {
+// Not afloat, in the air or at a helm: there is no footing to lose. `more`: poise
+// on top of the body's, a guard's.
+bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more) {
     // What this machine's physics and animator know, they know of its own player.
     const bool here = &p == &g_me;
     if (!p.on_foot) return false;
@@ -8746,14 +8823,15 @@ bool wear_player(engine::player::Player& p, float poise, float dx, float dz) {
                  g_physics.character_held() || raft_aboard()))
         return false;
     const auto& P = p.surv.tuning().poise;
-    if (!p.poise.blow(poise, p.surv.poise_max(), P.stagger_s, P.immune_s)) {
-        if (here && !body_locked() && !g_swing.busy() && !throw_arm_busy() && !g_throw.aiming()) g_anim.trigger_action("Hit_Chest", 0.0f);
+    if (!p.poise.blow(poise, p.surv.poise_max() + more, P.stagger_s, P.immune_s)) {
+        if (here && !p.guard.up && !body_locked() && !g_swing.busy() && !throw_arm_busy() && !g_throw.aiming()) g_anim.trigger_action("Hit_Chest", 0.0f);
         return false;
     }
     const float l = std::sqrt(dx * dx + dz * dz);
     p.poise.struck(l > 1e-4f ? dx / l : -std::sin(p.yaw), l > 1e-4f ? dz / l : -std::cos(p.yaw),
                    std::sin(p.yaw), std::cos(p.yaw));
     p.swing.clear();
+    p.guard.lower();
     if (here) g_anim.set_action_time(-1.0f);
     p.aim.cancel();
     p.arm = ThrowArm();
@@ -8880,6 +8958,7 @@ void dodge_frame(float dt, float wx, float wz, float speed) {
 // The player's swing begun: its clock, its aim, and its clip or its move.
 void start_swing(const engine::player::ToolStats& tool) {
     if (!g_swing.begin(tool) || !g_walk) return;
+    g_guard.lower();
     g_swing.aim(g_camera.yaw, g_camera.pitch);
     g_commit_v[0] = g_walk_v[0];
     g_commit_v[1] = g_walk_v[1];
@@ -9204,6 +9283,7 @@ void others_frame(float dt) {
             p->swing.clear();
             p->arm = ThrowArm();
             p->dodge = DodgeRun();
+            p->guard = engine::player::Guard();
             p->poise = engine::Poise();
             clear_player_afflictions(*p);
             tell(*p, bed ? "You wake in your bed" : "You wake where you began");
@@ -9252,6 +9332,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         g_swing.clear();          // a swing in flight dies with them
         g_arm = ThrowArm();
         g_dodge = DodgeRun();
+        g_guard = engine::player::Guard();
         g_poise = engine::Poise();
         clear_player_afflictions();
         drain_survival_messages();
@@ -9342,8 +9423,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (hammer_in_hand()) g_want_unbuild = true;
             // A thing that can be thrown is AIMED while this is held.
             else if (throw_ready() && !body_locked()) g_throw.begin();
+            // ... and any other weapon is held up in the way (docs/adr-037).
+            else if (guard_tool(g_me)) g_guard.press();
             return 0;
         case WM_RBUTTONUP:
+            g_guard.release();
             g_throw.cancel();
             g_want_throw = false;
             if (g_dig_fill || !g_surv_ok) g_dig_held = false;
@@ -16340,6 +16424,8 @@ bool fall_clear(const std::vector<worldgen::TreeInstance>& all, size_t self, flo
     return true;
 }
 #include "engine/player/players_test.inl"
+
+#include "engine/player/block_test.inl"
 
 // --poise-test (docs/adr-033): poise worn and broken on both sides, through the
 // window's own blows. `--poise-stills <kind|player> [behind]` instead draws eight
@@ -30097,6 +30183,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool commit_mode = hl.find("--commit-test") != std::string::npos;
     const bool dodge_mode = hl.find("--dodge-test") != std::string::npos;
     const bool players_mode = hl.find("--players-test") != std::string::npos;
+    const bool block_mode = hl.find("--block-test") != std::string::npos;
     const bool poise_mode = hl.find("--poise-test") != std::string::npos || hl.find("--poise-stills") != std::string::npos;
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
@@ -30127,7 +30214,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || satyr_mode ||
-                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -35053,7 +35140,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || smoke_mode ||
+        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || smoke_mode ||
         progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
@@ -37408,6 +37495,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (block_mode) {
+        const int r = run_block_test(hwnd, hl);
+        g_loco.clear();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -50829,6 +50923,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float dl = (std::max)(1.0f, std::sqrt(mx * mx + mz * mz));
                 dodge_frame(float(dt), (sy * mz - cy * mx) / dl, (cy * mz + sy * mx) / dl, sp);
             }
+            guard_frame(float(dt), sprinting);
+            if (g_guard.up) sp = (std::min)(sp, kWalkSpeed);
             if (feet_held()) { mx = mz = 0.0f; walk_moving = walk_sprinting = false; }
             const float ml = std::sqrt(mx * mx + mz * mz);
             if (ml > 1.0f) { mx /= ml; mz /= ml; }

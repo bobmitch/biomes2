@@ -1693,6 +1693,9 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   about the shoulders.
 - **The feet are placed on level ground**: a lunge along a steep slope floats or
   buries one (no foot IK anywhere).
+- **The guard has been seen only in stills** (docs/adr-037): how the raise, the recoil and
+  a parry feel at speed, and whether 0.2 s is the right window, want playing. In first
+  person nothing shows that it is up.
 - **The off arm belongs to the move.** A shield needs a layer that takes it back.
 - **Only the spear and the torch use it.** The picks still swing the sword slash;
   a two-handed one needs the left hand held to the haft.

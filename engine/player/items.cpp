@@ -11,6 +11,7 @@ namespace player {
 
 namespace {
 
+void held_keys(const jsonlite::Value& v, const std::string& who, std::initializer_list<const char*> ok);
 // A tool's `tool` block: what it does to a creature, and when (items.h).
 void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStats& out) {
     if (t.has("damage")) out.damage = float(t.number("damage"));
@@ -22,6 +23,15 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (out.poise < 0.0f) throw std::runtime_error(who + ": tool poise >= 0");
     if (t.has("types")) parse_damage_mix(t.at("types"), who + ": tool types", out.types);
     if (t.has("builds")) parse_condition_row(t.at("builds"), who + ": tool builds", out.builds);
+    if (t.has("guard")) {
+        const jsonlite::Value& g = t.at("guard");
+        held_keys(g, who + ": tool guard", {"damage", "poise", "parry"});
+        if (g.has("damage")) out.guard.damage = float(g.number("damage"));
+        if (g.has("poise")) out.guard.poise = float(g.number("poise"));
+        if (g.has("parry")) out.guard.parry = float(g.number("parry"));
+        if (out.guard.damage < 0.0f || out.guard.damage > 1.0f || out.guard.poise < 0.0f || out.guard.poise > 1.0f || out.guard.parry < 0.0f)
+            throw std::runtime_error(who + ": tool guard damage and poise are shares, 0 to 1, and parry >= 0");
+    }
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
     if (t.has("tier")) out.tier = int(t.number("tier"));
     if (t.has("arc_deg")) out.arc_deg = float(t.number("arc_deg"));
@@ -441,6 +451,22 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (o.base <= 0.0f || o.back_s <= 0.0f || o.stagger_s <= 0.0f || o.stagger_s > 5.0f || o.immune_s < 0.0f ||
                     o.dodge_cut_s < 0.0f || o.dodge_cut_s > o.stagger_s || o.step_m < 0.0f || o.step_m > 3.0f)
                     throw std::runtime_error("player.poise: base, back_s and stagger_s > 0, immune_s >= 0, dodge_cut_s within stagger_s, step_m 0 to 3");
+            }
+            if (p.has("guard")) {
+                const jsonlite::Value& d = p.at("guard");
+                held_keys(d, "player.guard", {"_note", "arc_deg", "parry_s", "again_s", "poise", "stamina", "wear", "move"});
+                PlayerTuning::GuardTuning& o = t.guard;
+                auto dn = [&](const char* k, float& f) { if (d.has(k)) f = float(d.number(k)); };
+                dn("arc_deg", o.arc_deg);
+                dn("parry_s", o.parry_s);
+                dn("again_s", o.again_s);
+                dn("poise", o.poise);
+                dn("stamina", o.stamina);
+                dn("wear", o.wear);
+                if (d.has("move")) o.move = d.string("move");
+                if (o.arc_deg < 10.0f || o.arc_deg > 360.0f || o.parry_s < 0.0f || o.parry_s > 1.0f || o.again_s < 0.0f || o.poise < 0.0f ||
+                    o.stamina < 0.0f || o.wear < 0.0f)
+                    throw std::runtime_error("player.guard: arc_deg 10 to 360, parry_s 0 to 1, the rest >= 0");
             }
             num("push_newtons", t.push_newtons);
             num("heave_newtons", t.heave_newtons);
