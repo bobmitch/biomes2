@@ -340,7 +340,7 @@
   "biomes": [
     {
       "climate": {"clear": 0.70, "rain": 0.10, "thunder": 0.02},
-      "name": "meadows", "tier": 1, "title": "Meadows", "map_colour": [0.56, 0.70, 0.36],
+      "name": "meadows", "tier": 1, "title": "Arcadia", "map_colour": [0.56, 0.70, 0.36],
       "area_fraction": 0.11, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.65,
@@ -356,7 +356,7 @@
     },
     {
       "climate": {"clear": 0.55, "rain": 0.18, "thunder": 0.04},
-      "name": "forest", "tier": 2, "title": "Dark Forest", "map_colour": [0.24, 0.45, 0.22],
+      "name": "forest", "tier": 2, "title": "Erymanthus", "map_colour": [0.24, 0.45, 0.22],
       "area_fraction": 0.18, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,

@@ -27,6 +27,11 @@ local confirm                  -- "world:<name>" / "character:<name>": the secon
 -- handler that replaces the list holding the element being clicked tears it
 -- out from under the event being dispatched.
 local dirty = false
+-- What a click on Play asked for, until the loading screen is on the monitor.
+-- Entering a world blocks for as long as its files take, so it waits a few
+-- frames: asked for inside the click, the menu stood there frozen instead.
+local pending
+local kLoadingFrames = 4   -- the swap chain's three buffers, and one
 
 local function find_world(name)
 	for _, w in ipairs(saves.worlds) do
@@ -161,7 +166,7 @@ end
 function mainmenu.is_open() return open end
 
 function mainmenu.show(name)
-	for _, s in ipairs{"main", "play", "loading"} do
+	for _, s in ipairs{"main", "play"} do
 		doc:GetElementById("screen-" .. s):SetClass("hidden", s ~= name)
 	end
 	doc:GetElementById("panel"):SetClass("wide", name == "play")
@@ -188,6 +193,7 @@ end
 
 -- Esc: back out of the play screen; at the top there is nothing to resume.
 function mainmenu.back()
+	if pending then return end
 	-- Options, opened from here, is the pause menu's screen: its Back brings
 	-- this one back.
 	if menu.is_open() then menu.back() return end
@@ -202,8 +208,15 @@ end
 function mainmenu.pick_char(name) sel_char = name confirm = nil dirty = true end
 function mainmenu.pick_world(name) sel_world = name confirm = nil dirty = true end
 
+local enter_pending
+
 -- Every frame (game.on_update): what a click asked for.
 function mainmenu.update()
+	if pending then
+		pending.frames = pending.frames - 1
+		if pending.frames <= 0 then enter_pending() end
+		return
+	end
 	if open and dirty then
 		dirty = false
 		rebuild()
@@ -258,15 +271,24 @@ function mainmenu.regenerate(name)
 end
 
 local function play(world, character, create, seed)
+	if pending then return end
 	say("")
-	local r = engine.play{world = world, character = character, create = create, seed = seed or ""}
+	pending = {frames = kLoadingFrames,
+		ask = {world = world, character = character, create = create, seed = seed or ""}}
+	loading.hold(true)
+end
+
+-- "relaunch" leaves the loading screen up: this process is on its way out, and
+-- the next one's window opens on the same picture (engine/ui/splash.h).
+function enter_pending()
+	local ask = pending.ask
+	pending = nil
+	local r = engine.play(ask)
 	if r == "" then
 		new_char, new_world = nil, nil
 		close()
-	elseif r == "relaunch" then
-		doc:GetElementById("loading").inner_rml = esc("Loading " .. world .. "...")
-		mainmenu.show("loading")
-	else
+	elseif r ~= "relaunch" then
+		loading.hold(false)
 		say(r)
 	end
 end
