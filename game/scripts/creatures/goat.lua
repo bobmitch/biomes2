@@ -1,19 +1,20 @@
 -- The goat (game/data/creatures.json): a wild hill goat with heavy curled
 -- horns -- the mouflon until 2026-12-19. TERRITORIAL, not hostile: it lets
 -- the player be until they come within PROVOKE_M AND it sees or hears them
--- there (or strikes it), then it stamps, charges and butts. Out of that
+-- there (or strikes it), then it stamps, charges and rears. Out of that
 -- range it grazes on, whatever it sees. docs/adr-017-wildlife.md, decision 4.
 --
--- What else it goes for is its row's `hunts`: satyrs and any creature
--- native to another biome, on sight -- never its own herd or the sheep.
+-- What else it goes for is its row's `hunts`: any creature native to another
+-- biome, on sight -- never its own herd, the sheep or a satyr (unless struck).
 --
 --   IDLE    grazes, a short walk about home every so often
 --   ALERT   provoked: stops, faces it and stamps for ALERT_FOR seconds --
 --           the telegraph before the charge
 --   CHARGE  runs at it
---   ATTACK  within its reach: faces it and butts (a windup, a blow that
---           lands only if the target is still in reach and in front of it,
---           its recovery). The target steps clear and it charges again.
+--   ATTACK  within its reach: faces it, rears and comes down on it, a leap of a
+--           couple of metres (docs/adr-035): it turns after its target while
+--           it is up, but never past 90 degrees of the way it faced, so
+--           getting round it is safe. Then its recovery.
 --   SEARCH  lost it for LOSE_AFTER seconds: walks to where it last was
 --   RETURN  walks home, then grazes
 --
@@ -148,9 +149,13 @@ function M.on_think(c, dt)
 		if c:state() == ATTACK then
 			c:face(tx, tz)
 			if c:attacking() then
-				c:stop()   -- committed: no shuffling in the windup
+				c:stop()   -- the blow has its body
 			elseif dist <= reach then
 				c:stop()
+				-- It rears only at what is in front of it: round behind, it
+				-- has to turn first.
+				local yaw = c:yaw()
+				if (tx - px) * math.sin(yaw) + (tz - pz) * math.cos(yaw) < 0.7 * math.sqrt((tx - px) ^ 2 + (tz - pz) ^ 2) then return end
 				if tg.who == "player" then c:attack() else c:attack_creature(tg.who) end
 			elseif dist > reach + HOLD_GIVE then
 				c:set_state(CHARGE)

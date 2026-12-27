@@ -96,7 +96,25 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         float want[2] = {0.0f, 0.0f};
         float asked_speed = 0.0f;
         const bool held_now = held && held(m.id);
-        if (m.gait > 0 && nav_ && !held_now) {
+        float drive_yaw = 0.0f, drive_speed = 0.0f;
+        const bool driven = drive && drive(m, live, drive_yaw, drive_speed);
+        if (driven) {
+            float dx = std::sin(m.yaw), dz = std::cos(m.yaw);
+            // Along the mesh, not off its edge: a ledge or a wall stops it or slides it.
+            if (nav_ && drive_speed > 0.0f) {
+                const float to[3] = {m.pos[0] + dx, m.pos[1], m.pos[2] + dz};
+                float q[3];
+                if (nav_->move_along(m.pos, to, include, q)) {
+                    dx = q[0] - m.pos[0];
+                    dz = q[2] - m.pos[2];
+                    const float l = std::sqrt(dx * dx + dz * dz);
+                    if (l > 0.15f) { dx /= l; dz /= l; } else drive_speed = 0.0f;
+                }
+            }
+            want[0] = dx * drive_speed;
+            want[1] = dz * drive_speed;
+        }
+        if (m.gait > 0 && nav_ && !held_now && !driven) {
             const float gdx = m.goal[0] - b.path_goal[0], gdz = m.goal[2] - b.path_goal[2];
             if (gdx * gdx + gdz * gdz > 0.25f) b.detours = 0;
             b.repath -= dt;
@@ -297,9 +315,9 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         // Only a creature asked to move turns to its travel: a body settling
         // on a slope slid fast enough to swing a standing satyr 8 degrees.
         const bool travelling = asked && v > 0.2f;
-        if (!held_now && (travelling || (b.facing && m.gait == 0))) {
-            const float want_yaw = travelling ? std::atan2(m.pos[0] - before[0], m.pos[2] - before[2]) : b.face_yaw;
-            if (travelling) b.facing = false;
+        if (driven || (!held_now && (travelling || (b.facing && m.gait == 0)))) {
+            const float want_yaw = driven ? drive_yaw : travelling ? std::atan2(m.pos[0] - before[0], m.pos[2] - before[2]) : b.face_yaw;
+            if (travelling && !driven) b.facing = false;
             float d = want_yaw - m.yaw;
             d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
             const float step = tuning_.turn_rate * table_->kinds[size_t(m.kind)].tempo * dt;

@@ -5484,7 +5484,8 @@ void publish_creatures(float dt, const float from[3]) {
         const auto q = g_mob_quad.find(id);
         if (q != g_mob_quad.end()) {
             const engine::mobs::Mob* m = g_creatures.find_live(id);
-            q->second.trigger_action(m ? g_creature_table.kinds[size_t(m->kind)].attack.windup_s : 0.6f);
+            const engine::mobs::CreatureKind* K = m ? &g_creature_table.kinds[size_t(m->kind)] : nullptr;
+            if (K) q->second.trigger_action(K->attack.windup_s, K->attack.leap_s);
         }
     }
     for (auto it = g_mob_anim.begin(); it != g_mob_anim.end();)
@@ -8087,6 +8088,14 @@ void combat_frame(float dt) {
         hud_say(K.name + (down ? " staggers you" : " hits you"));
     });
     apply_creature_blows();
+    // A leap comes down, on somebody or not.
+    for (const engine::mobs::Combat::Slam& s : g_combat.take_slams()) {
+        const float at[3] = {s.pos[0] + 0.55f * std::sin(s.yaw), s.pos[1] + 0.05f, s.pos[2] + 0.55f * std::cos(s.yaw)};
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        g_renderer.emit_particles("dirt", at, up);
+        g_renderer.emit_particles("dig_dust", at, up);
+        sound("stomp", at);
+    }
     conditions_frame(dt);
     if (g_hurt > 0.0f) g_hurt = (std::max)(0.0f, g_hurt - dt / kHurtFade);
 }
@@ -16260,7 +16269,7 @@ int run_poise_test(const std::string& cl) {
         Mob* m = g_creatures.find_live(id);
         const float hp = g_surv.health();
         if (m) g_combat.begin(*m);
-        for (int i = 0; i < 120 && g_combat.windup_left(id) > 0.2f; ++i) step(0.0f, 0.0f, 0.0f);
+        for (int i = 0; i < 120 && g_combat.windup_left(id) > 0.1f; ++i) step(0.0f, 0.0f, 0.0f);
         const bool committed = g_combat.committed(id);
         if (m) wear_creature(*m, 1000.0f, 0.0f, 1.0f);
         const float yaw0 = m ? m->yaw : 0.0f, x0 = m ? m->pos[0] : 0.0f, z0 = m ? m->pos[2] : 0.0f;
@@ -16280,7 +16289,7 @@ int run_poise_test(const std::string& cl) {
         }
         m = g_creatures.find_live(id);
         const float moved = m ? std::sqrt((m->pos[0] - x0) * (m->pos[0] - x0) + (m->pos[2] - z0) * (m->pos[2] - z0)) : 9.0f;
-        std::snprintf(buf, sizeof buf, "staggered 0.2 s before its blow (committed %d): the player lost %.0f, it stood %.2f s, moved %.2f m, turned %.2f",
+        std::snprintf(buf, sizeof buf, "staggered 0.1 s before its blow (committed %d): the player lost %.0f, it stood %.2f s, moved %.2f m, turned %.2f",
                       int(committed), hp - g_surv.health(), held, moved, turned);
         check(committed && hp == g_surv.health() && !began && std::fabs(held - 1.0f) < 0.05f && moved < 0.25f && m && turned < 0.02f, buf);
     }
@@ -17194,75 +17203,89 @@ int run_combat_test() {
         }
     }
 
-    // ---- C4. every creature commits (docs/adr-031) -------------------------
-    // Told to face the player every frame, as its script tells it. A player who
-    // stands is hit; one who jogs round it from the moment it commits is not --
-    // and is, when nothing holds the creature (the control).
+    // ---- C4. every creature presses its blow (docs/adr-035) -----------------
+    // A player who stands, backs off, runs for it or goes round it, the creature
+    // driven as the window drives it. The control: the same with nothing driving
+    // it, which backing off at a jog beats.
     {
-        std::fprintf(f, "\nC4. stepping round a blow\n");
-        const auto keep = g_loco.held;
+        std::fprintf(f, "\nC4. pressing a blow\n");
+        const auto keep = g_loco.drive;
         g_walk = true;
         g_swing.clear();
+        enum { kStand, kBack, kSprintOff, kRound, kSprintRound, kLate, kControl, kCases };
+        static const char* const kSay[kCases] = {"standing", "backing off at a jog", "sprinting off after 0.25 s", "jogging round",
+                                                 "sprinting round", "a jog aside once it is set", "backing off, nothing driving it"};
         for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) {
             const engine::mobs::CreatureKind& K = g_creature_table.kinds[k];
             if (K.npc || K.attack.damage <= 0.0f) continue;
-            // Standing, stepping round, the control; then stepping round as slowly
-            // as a load and a tool in hand make a jog.
-            const auto& tn = g_surv.tuning();
-            const auto& hs = tn.hands_speed;
-            const float lo = tn.loads.back().speed, mid = tn.load_for(8.0f).speed;
-            const struct { const char* what; float share; } slow[] = {
-                {"one hand", hs[1]}, {"leather, one hand", mid * hs[1]}, {"heavy", lo}, {"heavy, one hand", lo * hs[1]},
-                {"two hands", hs[2]}, {"heavy, two hands", lo * hs[2]}};
-            float hurt[9] = {}, off[9] = {}, went = 0.0f;
-            for (int c = 0; c < 9; ++c) {
+            const bool leaps = K.attack.leap_m > 0.0f, runs = K.attack.advance == 2;
+            // 1 it must be hit, 0 it must not, -1 only reported.
+            const int want[kCases] = {1, runs ? 1 : -1, 0, 1, leaps ? 0 : 1, k == size_t(g_creature_table.find("satyr")) ? 0 : -1, 0};
+            std::fprintf(f, "  %s: arc %.0f, set for its last %.2f s, planted %.2f s\n", K.id.c_str(), K.attack.arc_deg, K.attack.commit_s, K.attack.follow_s);
+            for (int c = 0; c < kCases; ++c) {
                 C.clear();
                 g_combat.clear();
                 g_loco.clear();
-                if (c == 2) g_loco.held = nullptr; else g_loco.held = keep;
+                g_loco.drive = nullptr;
+                if (c != kControl) g_loco.drive = keep;
                 g_physics.place_character(player[0], player[1] + 0.3f, player[2]);
                 for (int i = 0; i < 30; ++i) step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
-                const float reach = K.attack.reach_m * 0.8f;
+                g_physics.character_position(g_feet);
+                const float reach = K.attack.reach_m - 0.3f;
                 const float dx = M[0] - player[0], dz = M[2] - player[2], l = std::sqrt(dx * dx + dz * dz);
                 const float x = player[0] + dx / l * reach, z = player[2] + dz / l * reach;
                 const float at[3] = {x, g_renderer.ground_below(x, z, player[1] + 2.0f) + 0.05f, z};
                 const uint32_t id = C.spawn_at(int(k), at, std::atan2(-dx, -dz), 0.0, 0);
-                float dealt = 0.0f;
+                float dealt = 0.0f, went = 0.0f, t = 0.0f;
                 for (int i = 0; i < 10; ++i) { g_loco.update(1.0f / 60.0f, C.live(), g_feet); tsim += 1.0f / 60.0f; }
                 if (const Mob* m = C.find_live(id)) g_combat.begin(*m);
-                for (int i = 0; i < 240 && g_combat.winding_up(id); ++i) {
-                    const Mob* m = C.find_live(id);
-                    if (!m) break;
-                    float vx = 0.0f, vz = 0.0f;
-                    const float rx = g_feet[0] - m->pos[0], rz = g_feet[2] - m->pos[2], r = std::sqrt(rx * rx + rz * rz);
-                    if (c > 0 && g_combat.windup_left(id) <= K.attack.commit_s) {
-                        vx = rz / r * kJogSpeed * (c >= 3 ? slow[c - 3].share : 1.0f);
-                        vz = -rx / r * kJogSpeed * (c >= 3 ? slow[c - 3].share : 1.0f);
-                    }
+                auto frame = [&](float vx, float vz) {
                     step_window_physics(1.0f / 60.0f, tsim, vx, vz, false, 0.0f);
-                    g_loco.face(*m, g_feet[0], g_feet[2]);
-                    g_loco.update(1.0f / 60.0f, C.live(), g_feet);
-                    tsim += 1.0f / 60.0f;
-                    m = C.find_live(id);
-                    float d = std::atan2(g_feet[0] - m->pos[0], g_feet[2] - m->pos[2]) - m->yaw;
-                    d -= 6.2831853f * std::floor((d + 3.14159265f) / 6.2831853f);
-                    off[c] = std::fabs(d) * 57.29578f;
                     Combat::Target tg;
                     tg.present = true;
                     std::memcpy(tg.feet, g_feet, sizeof tg.feet);
                     g_combat.update(1.0f / 60.0f, C.live(), tg, [&](const Combat::Blow& b) { dealt += b.damage; });
+                    g_loco.update(1.0f / 60.0f, C.live(), g_feet);
+                    tsim += 1.0f / 60.0f;
+                    t += 1.0f / 60.0f;
+                };
+                for (int i = 0; i < 240 && g_combat.winding_up(id); ++i) {
+                    const Mob* m = C.find_live(id);
+                    if (!m) break;
+                    const float rx = g_feet[0] - m->pos[0], rz = g_feet[2] - m->pos[2], r = (std::max)(0.01f, std::sqrt(rx * rx + rz * rz));
+                    float out = 0.0f, round = 0.0f;
+                    if (c == kBack || c == kControl) out = kJogSpeed;
+                    if (c == kSprintOff && t >= 0.25f) out = kSprintSpeed;
+                    if (c == kRound && t >= (leaps ? K.attack.windup_s - 0.4f : 0.2f)) round = kJogSpeed;
+                    if (c == kSprintRound) round = kSprintSpeed;
+                    if (c == kLate && g_combat.committed(id)) round = kJogSpeed;
+                    frame((rx * out + rz * round) / r, (rz * out - rx * round) / r);
                 }
-                hurt[c] = dealt;
-                if (c == 1) went = std::hypot(g_feet[0] - player[0], g_feet[2] - player[2]);
+                const Mob* m = C.find_live(id);
+                if (m) went = std::hypot(m->pos[0] - at[0], m->pos[2] - at[2]);
+                std::snprintf(buf, sizeof buf, "%s, %s: %s (it went %.1f m, %.1f m from them)", K.id.c_str(), kSay[c], dealt > 0.0f ? "HIT" : "clear", went,
+                              m ? std::hypot(g_feet[0] - m->pos[0], g_feet[2] - m->pos[2]) : -1.0f);
+                if (want[c] < 0) std::fprintf(f, "      %s\n", buf);
+                else check(m && (dealt > 0.0f) == (want[c] == 1), buf);
+                if (c != kStand || !m) continue;
+                // Planted after it, whatever its script asks, and then not.
+                Mob* w = C.find_live(id);
+                const float x0 = w->pos[0], z0 = w->pos[2], y0 = w->yaw;
+                float still = 0.0f, turned = 0.0f, after = 0.0f;
+                for (int i = 0; i < 90; ++i) {
+                    w = C.find_live(id);
+                    w->gait = 2;
+                    w->goal[0] = M[0] + dx; w->goal[1] = M[1]; w->goal[2] = M[2] + dz;
+                    frame(0.0f, 0.0f);
+                    w = C.find_live(id);
+                    after = std::hypot(w->pos[0] - x0, w->pos[2] - z0);
+                    if (float(i) / 60.0f < K.attack.follow_s - 0.05f) { still = after; turned = std::fabs(w->yaw - y0); }
+                }
+                std::snprintf(buf, sizeof buf, "%s, told to go on after its blow: %.2f m and %.2f rad while planted, %.1f m by 1.5 s", K.id.c_str(), still, turned, after);
+                check(still < 0.2f && turned < 0.02f && after > 0.5f, buf);
             }
-            std::snprintf(buf, sizeof buf, "%-14s arc %.0f, set for its last %.2f s: standing takes %.0f, stepping %.1f m round takes %.0f (%.0f degrees off its face); "
-                          "the control, nothing set, %.0f (%.0f degrees)", K.id.c_str(), K.attack.arc_deg, K.attack.commit_s, hurt[0], went, hurt[1], off[1], hurt[2], off[2]);
-            check(hurt[0] > 0.0f && hurt[1] == 0.0f && hurt[2] > 0.0f, buf);
-            // Known, not asserted (docs/adr-033): the slow may have to dodge or hold.
-            for (int c = 3; c < 9; ++c)
-                std::fprintf(f, "      %-18s %.2f m/s: %s (%.0f degrees)\n", slow[c - 3].what, kJogSpeed * slow[c - 3].share, hurt[c] > 0.0f ? "HIT  " : "clear", off[c]);
         }
-        g_loco.held = keep;
+        g_loco.drive = keep;
         C.clear();
         g_combat.clear();
         g_loco.clear();
@@ -18026,9 +18049,9 @@ int run_wildlife_test() {
               T.kinds[size_t(lord)].home < 0, buf);
     check(T.fears(sheep, mouf) && T.fears(sheep, satyr) && !T.fears(sheep, sheep) && T.kinds[size_t(sheep)].fears.player,
           "W1 the amalthea fears the player, the goat and the satyr, and not its own");
-    check(T.hunts(mouf, satyr) && !T.hunts(mouf, sheep) && !T.hunts(mouf, mouf) && T.kinds[size_t(mouf)].hunts.player &&
+    check(!T.hunts(mouf, satyr) && !T.hunts(mouf, sheep) && !T.hunts(mouf, mouf) && T.kinds[size_t(mouf)].hunts.player &&
               !T.hunts(mouf, lord),
-          "W1 the goat hunts the player and the satyr; not the sheep, its own, or a boss with no home");
+          "W1 the goat hunts the player; not a satyr, the sheep, its own, or a boss with no home");
     {
         engine::mobs::CreatureTable T2 = T;
         int other = -1;
@@ -18264,13 +18287,26 @@ int run_wildlife_test() {
             const uint32_t mf = C.spawn_at(mouf, a, facing(a, b), noon);
             const uint32_t mm = C.spawn_at(satyr, b, facing(b, a), noon);
             const uint64_t kills0 = g_creature_kills_by_creatures;
+            // They leave each other alone, until one is struck.
+            run(8.0f, nullptr);
+            {
+                Mob* x = C.find_live(mm);
+                Mob* y = C.find_live(mf);
+                std::snprintf(buf, sizeof buf, "W5 eight seconds in sight of each other: the goat's state %d (0 grazing), health %.0f and %.0f",
+                              y ? y->state : -1, y ? y->health : -1.0f, x ? x->health : -1.0f);
+                check(x && y && y->state == 0 && x->health == T.kinds[size_t(satyr)].health && y->health == T.kinds[size_t(mouf)].health, buf);
+                if (x && y) {
+                    g_minds.hurt(*y, 1.0f, x->pos, mm);
+                    g_minds.hurt(*x, 1.0f, y->pos, mf);
+                }
+            }
             float satyr_low = T.kinds[size_t(satyr)].health, mouf_low = T.kinds[size_t(mouf)].health;
             const float took = run(40.0f, [&] {
                 if (const Mob* x = C.find_live(mm)) satyr_low = (std::min)(satyr_low, x->health);
                 if (const Mob* x = C.find_live(mf)) mouf_low = (std::min)(mouf_low, x->health);
                 return !C.find_live(mm) || !C.find_live(mf);
             });
-            std::snprintf(buf, sizeof buf, "W5 they fought for %.1f s: the satyr down to %.0f, the goat to %.0f",
+            std::snprintf(buf, sizeof buf, "W5 struck, they fought for %.1f s: the satyr down to %.0f, the goat to %.0f",
                           took, satyr_low, mouf_low);
             check(satyr_low < T.kinds[size_t(satyr)].health && mouf_low < T.kinds[size_t(mouf)].health, buf);
             std::snprintf(buf, sizeof buf, "W5 one killed the other (%s left), through creature_died (%llu kills by creatures)",
@@ -29894,6 +29930,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::string nerr;
             g_nav_ok = g_nav.init(&wg.world(), &wg.params(), &wg.table(), g_creature_table.zones.size_m, 3, nerr);
             g_loco.held = [](uint32_t id) { return g_combat.committed(id) || g_combat.staggered(id); };   // a blow commits (docs/adr-031), a stagger holds
+            // One that presses its blow (docs/adr-035) turns and goes at whoever it is for.
+            g_loco.drive = [](const engine::mobs::Mob& m, const std::vector<engine::mobs::Mob>& live, float& yaw, float& speed) {
+                engine::mobs::Combat::Target t;
+                t.present = g_walk && !(g_surv_run && g_surv.dead());
+                for (int k = 0; k < 3; ++k) t.feet[k] = g_feet[k];
+                return g_combat.drive(m, live, t, yaw, speed);
+            };
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
             if (g_creatures_ok) {
                 std::string merr;
@@ -31067,12 +31110,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // still of a body, or of its nameplate with --ui, needs (ADR-017). A
         // share under 1 marks it struck a moment ago, so its plate shows at
         // any distance. `speed` animates its gait in place, `pose` is 0 idle,
-        // 1 grazing, 2 alert, 3 butting, 4 dead, and `turn` turns it from
+        // 1 grazing, 2 alert, 3 to 4 its blow (3.5 landing), 4 dead, and `turn` turns it from
         // facing the camera (90: side on). Its animator is run 3 s first.
         if (g_creatures_ok) {
             const std::string cm(cmdline ? cmdline : "");
             bool any = false;
             std::vector<std::pair<uint32_t, int> > still_actions;
+            std::map<uint32_t, int> still_rear;      // a quadruped's blow: the frame it begins, to stand where asked at the last
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
@@ -31096,7 +31140,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     m->anim = int(pose) <= 2 ? int(pose) : 0;
                     // 3 to 4 is how far through the blow's move it stands, 3.5 landing.
                     if (int(pose) == 3) g_mob_move_u[id] = (pose - 3.0f) * 2.0f - 1.0f;
-                    if (int(pose) >= 3) still_actions.push_back(std::make_pair(id, int(pose)));
+                    if (int(pose) == 3 && g_creature_table.kinds[size_t(k)].quadruped()) {
+                        const float u = (pose - 3.0f) * 2.0f - 1.0f;
+                        const float t = g_creature_table.kinds[size_t(k)].attack.windup_s + u * (u < 0.0f ? g_creature_table.kinds[size_t(k)].attack.windup_s : 0.6f);
+                        still_rear[id] = 90 - int(t * 30.0f + 0.5f);
+                    } else if (int(pose) >= 3) still_actions.push_back(std::make_pair(id, int(pose)));
                     if (share < 1.0f) {
                         m->health = engine::mobs::mob_max_health(g_creature_table, *m) * share;
                         g_creature_hurt_at[id] = wall_s();
@@ -31115,6 +31163,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // grazer has its head down; a butt or a death is begun part
                 // way through so the still catches it.
                 for (int f = 0; f < 90; ++f) {
+                    for (const auto& sr : still_rear) {
+                        const auto q = g_mob_quad.find(sr.first);
+                        const engine::mobs::Mob* sm = g_creatures.find_live(sr.first);
+                        if (f != sr.second || q == g_mob_quad.end() || !sm) continue;
+                        const auto& A = g_creature_table.kinds[size_t(sm->kind)].attack;
+                        q->second.trigger_action(A.windup_s, A.leap_s);
+                    }
                     if (f == 72)
                         for (const auto& sa : still_actions) {
                             const auto q = g_mob_quad.find(sa.first);
@@ -31122,10 +31177,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             const engine::mobs::Mob* sm = g_creatures.find_live(sa.first);
                             if (sm && !g_creature_table.kinds[size_t(sm->kind)].attack.move.empty()) continue;
                             if (h != g_mob_anim.end() && sa.second == 3) h->second.trigger_action(nullptr, 0.78f);
-                            if (q != g_mob_quad.end()) {
-                                if (sa.second == 3) q->second.trigger_action(0.6f);
-                                else q->second.die();
-                            }
+                            if (q != g_mob_quad.end()) q->second.die();
                         }
                     publish_creatures(1.0f / 30.0f, from);
                 }

@@ -385,9 +385,15 @@ built, not yet played: a blow lands where the look was on the PRESS, and until
 `free_s` (items.json, a tool's own) after it the body is the swing's -- no walking,
 turning, jumping or changing hands (`swing_locked`, `commit_frame`; the aim is
 `Swing::aim`). Start a swing with `start_swing`, never `g_swing.begin` alone.
-Creatures commit as well: no turning or walking for the last `commit_s` of a windup
-(creatures.json), so a sidestep is a miss. `--commit-test` and `--combat-test` C4 are
-the guards. No block or stagger yet.
+`--commit-test` is the guard. The PLAYER's alone since ADR-035. No block yet.
+
+**ADR-035 (`docs/adr-035-pressed-attacks.md`, 2026-12-26) is CREATURES PRESSING THEIR
+ATTACKS**, built, not yet played: they turn to the player all through the windup but its
+last 0.15 s (`commit_s`), aiming where they will be, and come on at them meanwhile
+(creatures.json `advance`: satyrs run, cyclopes walk), then stand planted `follow_s`
+(0.6) -- the opening. The goat rears from a standstill and stomps 2.2 m forward
+(`leap_m`, `track_deg` 180: behind it is safe). `Combat::drive` moves the body, over its
+path and its script. `--combat-test` C4 is the guard.
 
 **ADR-032 (`docs/adr-032-dodge.md`, 2026-12-24) is the DODGE**, built, not yet
 played: the crouch key at a jog or a sprint rolls the way the player is going

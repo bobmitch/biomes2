@@ -76,10 +76,11 @@ public:
     bool ready() const { return model_ != nullptr; }
     void set_scale(float s) { scale_ = s > 0.05f ? s : 1.0f; }
     float scale() const { return scale_; }
-    // The butt of the head: a windup of `windup` seconds, then the strike.
-    void trigger_action(float windup = 0.6f);
+    // Its blow (docs/adr-035): up on its hind legs over a windup of `windup`
+    // seconds, and over the last `leap` of them down, horns and hooves together.
+    void trigger_action(float windup = 0.6f, float leap = 0.22f);
     // STAGGERED (docs/adr-033), 0 as it begins to 1 as it ends; under 0 it is
-    // not. `fore`: struck from behind. The butt it was making is dropped.
+    // not. `fore`: struck from behind. The blow it was making is dropped.
     void set_stagger(float u, bool fore) { stagger_ = u; stagger_fore_ = fore; if (u >= 0.0f) action_t_ = -1.0f; }
     // Rolls onto its side and stays there.
     void die();
@@ -118,7 +119,7 @@ private:
     int gait_ = 0;
     float clock_ = 0.0f, still_t_ = 0.0f;
     float neck_now_ = 0.0f, head_now_ = 0.0f;
-    float action_t_ = -1.0f, action_windup_ = 0.6f;
+    float action_t_ = -1.0f, action_windup_ = 0.6f, action_leap_ = 0.22f;
     float dead_t_ = -1.0f;
     float bob_ = 0.0f;
     float stagger_ = -1.0f;

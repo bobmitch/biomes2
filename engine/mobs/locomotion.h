@@ -92,6 +92,9 @@ public:
     // A creature that may neither turn nor walk this frame: committed to a
     // blow (Combat::committed). What its script asked waits.
     std::function<bool(uint32_t)> held;
+    // A creature its own blow is driving (Combat::drive): the way to turn to and
+    // the speed along its facing. Over its path, its script and `held`.
+    std::function<bool(const Mob&, const std::vector<Mob>&, float& yaw, float& speed)> drive;
     // Every body back to physics (a load, a new world).
     void clear();
 
