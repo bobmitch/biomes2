@@ -1696,7 +1696,10 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **The guard has been seen only in stills** (docs/adr-037): how the raise, the recoil and
   a parry feel at speed, and whether 0.2 s is the right window, want playing. In first
   person nothing shows that it is up.
-- **The off arm belongs to the move.** A shield needs a layer that takes it back.
+- **The off arm belongs to the move**: with a shield on it, a thrust or a throw still
+  waves it about as if it were empty.
+- **Only the player is drawn with a shield**: a creature, and later another player, has
+  one held thing.
 - **Only the spear and the torch use it.** The picks still swing the sword slash;
   a two-handed one needs the left hand held to the haft.
 - **Creatures cannot make one**: their blows name no move.

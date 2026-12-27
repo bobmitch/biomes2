@@ -1,10 +1,12 @@
 // --block-test (docs/adr-037): the guard and the parry, through the window's own
 // frames and its own right button. build/block_test.txt, exit code = failures.
-// --block-stills <item>: how one looks held up and struck, build/move_guard_<item>_*.
+// --block-stills <item> [garment, ...]: how one looks held up and struck, build/move_guard_<item>_*.
 int run_block_test(HWND hwnd, const std::string& cl) {
-    char look[64] = {};
+    // The second word is what is worn for it, `rest` a third: the button not pressed.
+    char look[64] = {}, with[64] = {}, rest[16] = {};
     const size_t sat = cl.find("--block-stills");
-    if (sat != std::string::npos) std::sscanf(cl.c_str() + sat + 14, " %63s", look);
+    if (sat != std::string::npos) std::sscanf(cl.c_str() + sat + 14, " %63s %63s %15s", look, with, rest);
+    const bool wears = with[0] && with[0] != '-', idle = std::string(rest) == "rest";
     FILE* f = std::fopen(look[0] ? (std::string("build/block_stills_") + look + ".txt").c_str() : "build/block_test.txt", "w");
     if (!f) return 1;
     int fails = 0;
@@ -75,16 +77,25 @@ int run_block_test(HWND hwnd, const std::string& cl) {
     };
     auto worn = [&]() { const int s = g_surv.equipped(); return s < 0 ? 0.0f : g_surv.inventory().at(s).wear * g_items[g_surv.inventory().at(s).item].durability; };
 
+    auto put_on = [&](const char* id) {
+        const int it = g_items.find(id);
+        g_surv.give(it, 1);
+        for (int k = 0; k < engine::player::Inventory::kSlots; ++k)
+            if (!g_surv.inventory().at(k).empty() && g_surv.inventory().at(k).item == it) { use_hotbar_slot(k); break; }
+    };
+
     if (look[0]) {
         const struct { const char* name; float yaw, pitch, dist, up; } views[] = {
             {"side", 1.5707963f, -0.05f, 2.7f, 0.95f}, {"front", 2.7f, -0.08f, 2.7f, 0.95f}, {"play", 0.0f, -0.22f, 4.5f, 1.45f}};
         for (const auto& w : views) {
             ready(look);
-            g_guard.press();
+            if (wears) put_on(with);
+            for (int i = 0; i < 20; ++i) step();
+            if (!idle) g_guard.press();
             for (int k = 0; k < 8; ++k) {
                 // 0 to 3 raised, 4 to 7 struck and back up.
                 if (k == 4) g_guard.knock = 0.0f;
-                for (int i = 0; i < (k < 3 ? 2 : k == 3 ? 20 : 3); ++i) step(0.0f, 1.0f, k == 7 ? kJogSpeed : 0.0f);
+                for (int i = 0; i < (k < 3 ? 2 : k == 3 ? 20 : 3); ++i) step(0.0f, 1.0f, idle ? (k < 3 ? 0.0f : kJogSpeed) : k == 7 ? kJogSpeed : 0.0f);
                 publish_character();
                 engine::Camera c = g_camera;
                 c.yaw = w.yaw;
@@ -97,7 +108,7 @@ int run_block_test(HWND hwnd, const std::string& cl) {
                 engine::ViewConstants v = {};
                 fill_view(c, g_res_w, g_res_h, 0.0f, v);
                 char path[160];
-                std::snprintf(path, sizeof path, "build/move_guard_%s_%s_%02d.bmp", look, w.name, k);
+                std::snprintf(path, sizeof path, "build/move_guard_%s%s%s_%s_%02d.bmp", look, wears ? "_shield" : "", idle ? "_rest" : "", w.name, k);
                 std::string err;
                 g_renderer.capture(v, path, err);
                 const engine::MoveReport& m = g_anim.move_report();
@@ -169,12 +180,7 @@ int run_block_test(HWND hwnd, const std::string& cl) {
         blow(put("cyclops", 2.6f), -1.0f);
         check(g_poise.staggered() && g_surv.health() < 25.0f, "a cyclops's blow goes through the poise of one in no armour");
         ready("club");
-        for (const char* it : {"leather_cap", "leather_tunic", "leather_trousers", "leather_boots"}) {
-            const int i = g_items.find(it);
-            g_surv.give(i, 1);
-            for (int k = 0; k < engine::player::Inventory::kSlots; ++k)
-                if (!g_surv.inventory().at(k).empty() && g_surv.inventory().at(k).item == i) { use_hotbar_slot(k); break; }
-        }
+        for (const char* it : {"leather_cap", "leather_tunic", "leather_trousers", "leather_boots"}) put_on(it);
         blow(put("cyclops", 2.6f), -1.0f);
         std::snprintf(buf, sizeof buf, "... and one in leather holds it (%.0f of poise and %.0f of the guard's)", g_surv.poise_max(), G.poise);
         check(!g_poise.staggered() && g_guard.up, buf);
@@ -315,6 +321,83 @@ int run_block_test(HWND hwnd, const std::string& cl) {
                   two.surv.stamina() < 50.0f && g_surv.stamina() == mine,
               "judged by what THEY are doing: open, held up, and raised just now; and their own stamina pays");
         leave_world(two);
+    }
+
+    std::fprintf(f, "\nF. the shield\n");
+    {
+        using engine::player::kWearShield;
+        const int sh = g_items.find("wooden_shield");
+        check(sh >= 0 && g_items[sh].wear.shield.has && g_recipes.find("wooden_shield") >= 0 && g_items.wear.body[kWearShield] == 0.0f,
+              "there is one, a recipe for it, and no blow ever lands on it unasked");
+        ready("club");
+        const float kg0 = g_surv.worn_kg(), h0 = g_surv.health();
+        put_on("wooden_shield");
+        std::snprintf(buf, sizeof buf, "put on it has a slot of its own and weighs in the load (%.1f kg)", g_surv.worn_kg());
+        check(g_surv.worn(kWearShield) == sh && g_surv.worn_kg() - kg0 == g_items[sh].wear.weight_kg && shield_on_arm(g_me) == sh && g_surv.hand() == engine::player::ToolUse::Weapon, buf);
+        const uint32_t id = put("satyr", 1.8f);
+        const float s0 = g_surv.stamina(), w0 = worn();
+        blow(id, -1.0f);
+        const float took = h0 - g_surv.health(), spent = s0 - g_surv.stamina(), pts = g_surv.worn_wear(kWearShield) * g_items[sh].durability;
+        std::snprintf(buf, sizeof buf, "a satyr's blow of 8 on it: %.2f, %.2f stamina, %.1f points off the shield and none off the club", took, spent, pts);
+        check(std::fabs(took - 0.8f) < 0.01f && std::fabs(spent - 3.84f) < 0.01f && std::fabs(pts - 8.0f) < 0.01f && worn() == w0, buf);
+        blow(id, -1.0f);
+        blow(id, -1.0f);
+        check(!g_poise.staggered() && g_guard.up, "it holds three in a row, where a club does two");
+        ready("club");
+        put_on("wooden_shield");
+        blow(put("cyclops", 2.6f), -1.0f);
+        check(!g_poise.staggered(), "and a cyclops's, in no armour");
+        ready("club");
+        put_on("wooden_shield");
+        const uint32_t big = put("cyclops", 2.6f);
+        int need = 0;
+        while (need < 6 && !g_combat.staggered(big)) {
+            g_guard.release();
+            for (int i = 0; i < 40; ++i) step();
+            blow(big, 0.1f);
+            ++need;
+        }
+        check(need == 3 && g_surv.health() == h0, "parries with it stagger a cyclops in " + std::to_string(need));
+
+        // Which hands leave it on the arm, and what the right button then does.
+        const struct { const char* id; bool arm, guards, aims; } rows[] = {
+            {"", true, true, false}, {"club", true, true, false}, {"hunting_knife", true, true, false}, {"stone_axe", true, true, false},
+            {"spear", true, true, false}, {"torch", true, true, false}, {"hammer", true, false, false}, {"horn_pick", false, true, false}};
+        for (const auto& r : rows) {
+            ready(r.id);
+            put_on("wooden_shield");
+            SendMessageA(hwnd, WM_RBUTTONDOWN, 0, 0);
+            step();
+            std::snprintf(buf, sizeof buf, "with %s: on the %s, the right button %s", r.id[0] ? r.id : "bare hands", shield_on_arm(g_me) >= 0 ? "arm" : "back",
+                          g_guard.up ? "guards" : g_throw.aiming() ? "aims" : "does neither");
+            check((shield_on_arm(g_me) >= 0) == r.arm && g_guard.up == r.guards && g_throw.aiming() == r.aims, buf);
+            SendMessageA(hwnd, WM_RBUTTONUP, 0, 0);
+        }
+        ready("spear");
+        put_on("wooden_shield");
+        check(throw_quick_ready(), "the spear keeps its quick throw");
+
+        // Worn through: off the arm, and mended at a workbench.
+        ready("club");
+        put_on("wooden_shield");
+        g_surv.wear_garment(kWearShield, 249.0f);
+        blow(put("satyr", 1.8f), -1.0f);
+        check(shield_on_arm(g_me) < 0 && g_surv.worn(kWearShield) < 0 && g_surv.inventory().count_of(sh) == 1, "worn through it is off the arm and in the bag, broken");
+        std::string err;
+        ready("club");
+        put_on("wooden_shield");
+        g_surv.wear_garment(kWearShield, 50.0f);
+        g_surv.save("build/block_test_char.txt", err);
+        engine::player::Survival back;
+        back.init(&g_items);
+        back.set_recipes(&g_recipes);
+        const bool ok = back.load("build/block_test_char.txt", err);
+        check(ok && back.worn(kWearShield) == sh && std::fabs(back.worn_wear(kWearShield) - 0.2f) < 1e-3f, "a save keeps it on, as worn as it was");
+        std::remove("build/block_test_char.txt");
+        const auto grave = g_surv.strip_inventory();
+        bool in = false;
+        for (const auto& c : grave) in = in || c.item == "wooden_shield";
+        check(in && g_surv.worn(kWearShield) < 0, "and a grave takes it");
     }
     g_guard = Guard();
     g_creatures.clear();

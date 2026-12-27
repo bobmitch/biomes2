@@ -21,17 +21,17 @@ inventory = {}
 local doc
 local open = false
 local held = nil        -- the slot taken, 1..32
-local held_part = nil   -- a worn part being pressed or dragged, 1..4
+local held_part = nil   -- a worn part being pressed or dragged, 1..5
 local press = nil       -- where the left button went down to take it; .drag once it has moved
 local kDragShare = 0.1  -- of a slot's width: a hand's shake on a click is no drag
 local at_x, at_y = 0, 0 -- the mouse, in pixels
 local ghost             -- what the picture at the mouse shows
 local hover = nil       -- the slot last under the mouse, whose item the panel describes
 local under = nil       -- the slot under it NOW, or nil
-local hover_part = nil  -- a worn slot last under the mouse, 1..4
+local hover_part = nil  -- a worn slot last under the mouse, 1..5
 local under_part = nil  -- the one under it NOW
 local shown = {}        -- each slot's last content, and its classes
-local PARTS = {"Head", "Chest", "Legs", "Feet"}
+local PARTS = {"Head", "Chest", "Legs", "Feet", "Shield"}
 
 local function let_go() held, held_part, press = nil, nil, nil end
 local last_info
@@ -290,13 +290,18 @@ local function info_rml(s)
 				r[#r + 1] = string.format('<div class="stat">Breaks poise by <span>%g</span></div>', it.poise)
 			end
 		end
+		if it.guard >= 0 then r[#r + 1] = string.format('<div class="stat">Guard stops <span>%d%%</span></div>', math.floor(100 * (1 - it.guard) + 0.5)) end
 		local slow = (1 - it.hand_speed) * 100
 		if slow > 0.05 then r[#r + 1] = string.format('<div class="stat">Run speed in hand <span>-%.3g%%</span></div>', slow) end
 		r[#r + 1] = '<p>Right click (or its number on the hotbar) to equip.</p>'
 	elseif it.kind == "wear" then
-		r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
-		r[#r + 1] = string.format('<div class="stat">Armour <span>+%.3g</span></div>', it.armor)
-		r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
+		if it.wear_slot == "shield" then
+			r[#r + 1] = string.format('<div class="stat">Guard stops <span>%d%%</span></div>', math.floor(100 * (1 - it.guard) + 0.5))
+		else
+			r[#r + 1] = string.format('<div class="stat">Worn on the <span>%s</span></div>', esc(it.wear_slot))
+			r[#r + 1] = string.format('<div class="stat">Armour <span>+%.3g</span></div>', it.armor)
+			r[#r + 1] = string.format('<div class="stat">Poise <span>+%g</span></div>', it.poise)
+		end
 		if it.takes ~= "" then r[#r + 1] = string.format('<div class="stat">Damage taken <span>%s</span></div>', esc(it.takes)) end
 		r[#r + 1] = string.format('<div class="stat">Weight <span>%.1f kg</span></div>', it.weight)
 		if it.noise > 0 then r[#r + 1] = string.format('<div class="stat">Noise <span>+%g dB</span></div>', it.noise) end

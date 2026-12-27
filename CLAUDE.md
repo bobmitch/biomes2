@@ -403,13 +403,16 @@ crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 swing's or a dodge's. `--dodge-test` is the guard.
 
 **ADR-037 (`docs/adr-037-block-shield-bow.md`, 2026-12-27) is the GUARD and the PARRY**
-(part 1, built, not yet played; the shield and the bow are planned there). Hold the right
+and the SHIELD (built, not yet played; the bow is planned there). Hold the right
 button with a weapon that is not thrown: less damage and poise from the front 120 degrees,
 for stamina; raised within 0.2 s of the blow, a parry, 30 off the attacker's poise.
 `engine/player/guard.h` is the timing, `meet_guard` (main.cpp) what a creature's blow finds,
 for ANY player; items.json `player.guard` and a tool's `guard` the numbers. Whatever takes
 the body over must drop it (`g_guard.lower()`, or `guard_ready` saying no). `--block-test`
-is the guard.
+is the guard. **A shield is WORN**, a fifth slot (`kWearShield`), so weight, saves, graves
+and mending are the garments'; ask `shield_on_arm(p)` whether it is on the arm (not the
+back, not broken) and `guard_with(p, g)` what somebody would hold up. It is not cloth:
+`place_shield` draws it, never `outfit_of`.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
 STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built and played 2026-12-26; no hands slot).

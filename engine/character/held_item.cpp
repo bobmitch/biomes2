@@ -38,8 +38,7 @@ struct Section {
 // binding's turns); `lump` pushes the surface about by value noise (a knob's
 // grain, a torch's bundle).
 void loft(Builder& b, const std::vector<Section>& ss, int sides, const HeldPart& part, float u_scale, float lump,
-          bool cap0 = true, bool cap1 = true) {
-    const int hb = int(CharacterRenderer::kHeldBone);
+          bool cap0 = true, bool cap1 = true, int hb = int(CharacterRenderer::kHeldBone)) {
     std::vector<Builder::Ring> rings;
     std::vector<float> along;
     float s = 0.0f;
@@ -290,6 +289,87 @@ void build_held(const HeldShape& h, CharacterModel& m) {
     }
     for (const HeldShape::Wrap& w : h.wraps) wrap(b, h, w);
     m.height = h.length_m;
+}
+
+void build_shield(const player::ShieldShape& s, CharacterModel& m) {
+    m = CharacterModel();
+    CharacterJoint j;
+    j.name = "shield";
+    const float ib[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    std::memcpy(j.inv_bind, ib, sizeof ib);
+    m.joints.push_back(j);
+    Builder b(m);
+    const int bone = int(CharacterRenderer::kOffBone);
+    const float R = s.radius_m, T = s.thick_m;
+    auto part = [](const float c[3], int mat, float k) {
+        HeldPart p;
+        p.material = mat;
+        for (int i = 0; i < 3; ++i) p.colour[i] = clamp01(c[i] * k);
+        return p;
+    };
+    auto section = [](V3 c, V3 d, V3 a, float ra, float rb) {
+        Section x;
+        x.c = c; x.d = d; x.a = a; x.ra = ra; x.rb = rb;
+        return x;
+    };
+    // The planks, upright, each its own tone; their edges round over into a groove.
+    const int planks = 5;
+    const float w = 2.0f * R / float(planks);
+    for (int i = 0; i < planks; ++i) {
+        const float x = -R + w * (float(i) + 0.5f), far_x = (std::max)(std::fabs(x) - 0.5f * w, 0.0f);
+        const float tone = 0.86f + 0.28f * vnoise(v3(float(i) * 3.7f, 1.3f, 0.4f));
+        std::vector<Section> ss;
+        const int n = 14;
+        const float tall = std::sqrt((std::max)(R * R - far_x * far_x, 0.0f)) * 0.985f;
+        for (int k = 0; k <= n; ++k) {
+            // Cut to the round: narrowed on its outer side as the circle comes in.
+            const float y = tall * (2.0f * float(k) / float(n) - 1.0f);
+            const float edge = std::sqrt((std::max)(R * R * 0.97f - y * y, 1e-6f));
+            const float x0 = (std::max)(x - 0.52f * w, -edge), x1 = (std::min)(x + 0.52f * w, edge);
+            const float hw = (std::max)(0.5f * (x1 - x0), 0.002f);
+            // A shallow dish: the middle stands out by a seventh of the radius.
+            const float cx = 0.5f * (x0 + x1), q = (cx * cx + y * y) / (R * R);
+            ss.push_back(section(v3(cx, y, 0.14f * R * (1.0f - q)), kY, kX, hw, T * 0.5f));
+        }
+        loft(b, ss, 12, part(s.wood, player::kMatWood, tone), 0.0f, 0.0f, true, true, bone);
+    }
+    // A skin behind them, so no light comes between two planks or in at the rim.
+    {
+        std::vector<Section> ss;
+        for (const float r : {1.0f, 0.85f, 0.65f, 0.4f, 0.15f, 0.02f})
+            ss.push_back(section(v3(0, 0, 0.14f * R * (1.0f - r * r) - T * 0.2f), kZ, kX, R * r, R * r));
+        loft(b, ss, 32, part(s.wood, player::kMatWood, 0.55f), 0.0f, 0.0f, false, false, bone);
+    }
+    // The rim, bound round with hide.
+    {
+        std::vector<Section> ss;
+        const int n = 40;
+        for (int k = 0; k <= n; ++k) {
+            const float a = 6.2831853f * float(k) / float(n);
+            const V3 at = v3(std::cos(a) * R, std::sin(a) * R, 0.0f), way = v3(-std::sin(a), std::cos(a), 0.0f);
+            ss.push_back(section(at, way, kZ, T * 0.95f, T * 0.75f));
+        }
+        loft(b, ss, 8, part(s.rim, player::kMatLeather, 1.0f), 1.0f / 0.02f, 0.0f, false, false, bone);
+    }
+    // The boss, turned out of one block.
+    {
+        const float z = 0.13f * R, r = 0.26f * R;
+        const float prof[][2] = {{0.0f, 1.0f}, {0.010f, 1.0f}, {0.018f, 0.86f}, {0.036f, 0.62f}, {0.046f, 0.3f}, {0.048f, 0.05f}};
+        std::vector<Section> ss;
+        for (const auto& p : prof) ss.push_back(section(v3(0, 0, z + p[0]), kZ, kX, r * p[1], r * p[1]));
+        loft(b, ss, 20, part(s.boss, player::kMatWood, 1.0f), 0.0f, 0.0f, true, true, bone);
+    }
+    // Behind: two battens across the planks and the strap the arm goes through.
+    for (int i = 0; i < 2; ++i) {
+        const float y = (i ? 0.42f : -0.42f) * R, half = std::sqrt(R * R - y * y) * 0.88f;
+        std::vector<Section> ss;
+        for (int k = 0; k <= 8; ++k) {
+            const float x = half * (float(k) / 4.0f - 1.0f), q = (x * x + y * y) / (R * R);
+            ss.push_back(section(v3(x, y, 0.14f * R * (1.0f - q) - T * 0.7f), kX, kY, 0.018f, 0.008f));
+        }
+        loft(b, ss, 8, part(s.boss, player::kMatWood, 0.85f), 0.0f, 0.0f, true, true, bone);
+    }
+    m.height = R;
 }
 
 void held_flame_point(const HeldShape& h, float out[3]) {

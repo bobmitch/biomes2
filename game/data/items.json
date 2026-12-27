@@ -473,6 +473,22 @@
        {"p": [0.28, 0.62, 0.58, 0.52, 0.62, 0.57, 0.30, 0.69], "c": "#8a7f6a"},
        {"p": [0.50, 0.86, 0.72, 0.60, 0.77, 0.63, 0.57, 0.88], "c": "#8a7f6a"}
      ]},
+    {"id": "wooden_shield", "name": "Wooden shield", "kind": "wear", "durability": 250,
+     "description": "Round, planked and bound in hide, strapped to the left arm. With both hands busy it goes on the back.",
+     "_note": "docs/adr-037 part 2: its own slot, its weight in the load. guard: what comes THROUGH it held up (damage, poise), the poise a parry takes off, and its share of the guard's stamina. It wears by the damage of what it stops.",
+     "wear": {"slot": "shield", "weight_kg": 4.0,
+       "shield": {"guard": {"damage": 0.1, "poise": 0.35, "parry": 40, "stamina": 0.6}, "radius_m": 0.33, "thick_m": 0.018,
+                  "wood": "#8a6238", "rim": "#4a2f1b", "boss": "#6b4a2a", "move": "shield_guard"}},
+     "drop_colour": "#8a6238", "drop_shape": "fleece",
+     "icon": [
+       {"e": [0.5, 0.5, 0.42, 0.42], "c": "#4a2f1b"},
+       {"e": [0.5, 0.5, 0.37, 0.37], "c": "#8a6238"},
+       {"r": [0.34, 0.16, 0.355, 0.84], "c": "#5f4224"},
+       {"r": [0.49, 0.13, 0.505, 0.87], "c": "#5f4224"},
+       {"r": [0.64, 0.16, 0.655, 0.84], "c": "#5f4224"},
+       {"e": [0.5, 0.5, 0.12, 0.12], "c": "#4a2f1b"},
+       {"e": [0.48, 0.47, 0.08, 0.08], "c": "#9c7446"}
+     ]},
     {"id": "leather_boots", "name": "Leather boots", "kind": "wear", "durability": 160,
      "description": "Thick-soled and laced at the ankle, with the trousers tucked into them.",
      "wear": {"takes": {"fire": 0.8, "slash": 0.8, "pierce": 0.95}, "slot": "feet", "armor": 0.9, "poise": 2.4, "weight_kg": 1.5, "noise_db": 0.3,

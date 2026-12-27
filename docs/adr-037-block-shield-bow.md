@@ -1,7 +1,7 @@
 # ADR-037: the guard, the shield and the bow
 
-2026-12-27. ADR-036 phase 2, agreed as a plan. **Part 1, the guard and the parry, is
-built, not yet played.** Parts 2 and 3 are the plan.
+2026-12-27. ADR-036 phase 2, agreed as a plan. **Parts 1 and 2, the
+guard and the shield, are built, not yet played.** Part 3 is the plan.
 
 ## 1. The guard and the parry
 
@@ -35,14 +35,34 @@ built, not yet played.** Parts 2 and 3 are the plan.
 Numbers: items.json `player.guard`, and a tool's own `guard`. Timing:
 `engine/player/guard.h`. Look: moves.json `guard`, whose u runs 0 (held) to 0.4 (knocked
 back). Guard: `--block-test`; `--block-test --block-stills <item>` with
-`tools/profile/move_strip.py guard_<item>` to look at it.
+`tools/profile/move_strip.py guard_<item>` to look at it (a second word is worn for it,
+`wooden_shield`; a third, `rest`, is not guarding).
 
-## 2. The shield (next)
+## 2. The shield
 
-A wooden shield on the left arm beside any one-handed weapon, stopping far more; it wears,
-is mended and counts in the load. Two-handed tools and the bow put it on the back. **With
-one, the right button always guards**, so the spear and torch give up the aimed throw and
-the spear keeps its quick one. The off arm needs a layer of its own (docs/gaps.md).
+1. **A slot of its own** (`kWearShield`, the fifth thing worn), on the left arm beside
+   whatever the right hand holds. So its weight (4 kg) is in the load, and saving, graves
+   and mending came with it. No blow lands on it by chance: it stops what it is held up to.
+2. **With one on the arm the right button always guards**: the spear and the torch give up
+   the aimed throw, and the spear keeps its quick one. Bare hands can guard with it; the
+   hammer cannot.
+3. **On the back with both hands busy** (a pick, later the bow) and in the water. A pick
+   then guards as it does without one.
+4. **It stops 90%** of the damage and 65% of the poise, for 60% of a weapon's stamina, and
+   a parry with it takes 40 off the attacker:
+
+   | | nothing worn (10 + 15) | leather (26 + 15) |
+   | --- | --- | --- |
+   | satyr, 20 | the fourth within 5 s | the sixth |
+   | cyclops, 45 | the second | the third |
+
+5. **It wears by what it stops**, 8 points a satyr's blow of its 250. Worn through it comes
+   off the arm into the bag, broken. 8 wood and 2 leather at a workbench.
+6. **Drawn from a row** (`wear.shield`, `build_shield`), rigid, and placed by the forearm
+   (`CharacterAnimator::shield_matrix`): square to it, as near as that goes to facing out
+   from the side, or straight ahead while it is up. The renderer holds two things a body
+   now, `kHeldBone` and `kOffBone`. The guard's pose is moves.json `shield_guard`; in every
+   other clip the arm carries it as it swings.
 
 ## 3. The bow (after it)
 

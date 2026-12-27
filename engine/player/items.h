@@ -31,7 +31,21 @@ enum class ItemKind { Resource, Food, Tool, Wear };
 // garment a part. `armor` takes the edge off a physical blow (Survival::hit,
 // Valheim's curve); `weight_kg`, summed over what is worn, picks the LOAD
 // (PlayerTuning::Load): how fast they run, get their wind back and dodge.
-enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearFeet = 3, kWearSlots = 4 };   // a save's numbers: only ever added to
+enum WearSlot { kWearHead = 0, kWearChest = 1, kWearLegs = 2, kWearFeet = 3, kWearShield = 4, kWearSlots = 5 };   // a save's numbers: only ever added to
+const int kWearCloth = kWearShield;    // the slots before it are clothes, a set of each cloth
+// What a thing held up in the way does (docs/adr-037): the share of a blow's damage,
+// poise and stamina that comes through to whoever holds it, and the poise a parry
+// with it takes off the attacker.
+struct GuardStats { float damage = 0.4f, poise = 0.6f, parry = 30.0f, stamina = 1.0f; };
+// A SHIELD (a wear item's `shield`): how it guards, and the numbers its mesh is
+// made from (held_item.cpp). On the left arm, beside whatever the right holds.
+struct ShieldShape {
+    bool has = false;
+    GuardStats guard;
+    float radius_m = 0.34f, thick_m = 0.016f;
+    float wood[3] = {0.5f, 0.35f, 0.2f}, rim[3] = {0.3f, 0.18f, 0.1f}, boss[3] = {0.4f, 0.3f, 0.2f};   // sRGB
+    std::string move = "shield_guard";   // moves.json: how it is held up
+};
 struct WearStats {
     int   slot = kWearChest;
     float armor = 0.0f;
@@ -40,8 +54,9 @@ struct WearStats {
     float noise_db = 0.0f;      // added to every gait on foot
     DamageTakes takes;          // what gets through it of each type, before armour (Survival::takes)
     GarmentShape look;          // `garment`: how it is drawn on the wearer; none, and it is not
+    ShieldShape shield;
 };
-const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet"
+const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet", "shield"
 // What a tool does in the hands. Digging is one of these rather than a
 // mouse button (ADR-009 decision 13): what the hands do is the equipped
 // tool's business, and digging was the one verb bolted to the mouse.
@@ -69,7 +84,7 @@ struct WearTuning {
     float warn_at = 0.2f;          // the condition at which the player is told
     // Which part of the body a blow lands on, by WearSlot; the garment there
     // loses the blow's damage in points.
-    float body[kWearSlots] = {0.2f, 0.4f, 0.25f, 0.15f};
+    float body[kWearSlots] = {0.2f, 0.4f, 0.25f, 0.15f, 0.0f};   // never a shield: it is what the guard is for
     // Repair from broken takes this many of the main material (never more than
     // the thing took to make), at `station` for what is made by hand.
     int   repair_units = 2;
@@ -172,9 +187,7 @@ struct ToolStats {
     float poise = 0.0f;        // what a blow wears off a creature's poise (engine/poise.h)
     DamageMix types;           // `types`: how a blow hurts, swung or thrown (engine/damage.h)
     float builds[kConditions] = {0, 0};   // what a blow builds of each condition (engine/conditions.h)
-    // `guard` (docs/adr-037): the share of a blow's damage and poise that comes
-    // through it held up, and the poise a parry with it takes off the attacker.
-    struct GuardStats { float damage = 0.4f, poise = 0.6f, parry = 30.0f; } guard;
+    GuardStats guard;          // `guard`: held up in the way itself (docs/adr-037)
 };
 
 // HOW AN ITEM IS DRAWN IN THE HAND (items.json `held`, docs/adr-025): the

@@ -26,6 +26,11 @@ uint32_t held_material_class(int material);
 // The mesh for one item's `held` block.
 void build_held(const player::HeldShape& h, CharacterModel& m);
 
+// A shield's: planks in a round, a bound rim, a boss, and battens behind. Its own
+// middle at the origin, its face along +Z, its planks along +Y; every vertex on
+// CharacterRenderer::kOffBone (CharacterAnimator::shield_matrix places it).
+void build_shield(const player::ShieldShape& s, CharacterModel& m);
+
 // Where a TORCH's flame sits on its own mesh, in the socket's frame: the
 // middle of the top of its head (the top of the handle for any other head).
 void held_flame_point(const player::HeldShape& h, float out[3]);
