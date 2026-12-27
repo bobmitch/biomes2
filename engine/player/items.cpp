@@ -347,7 +347,7 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     const std::string who = id + ": throw";
     held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "poise", "stamina", "mass_kg",
                        "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
-                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s", "stays_s"});
+                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s", "stays_s", "trail_s", "trail_m"});
     t.has = true;
     auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
     if (v.has("speed_ms")) {
@@ -375,6 +375,10 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     if (t.draw_s < 0.0f || t.draw_s > 2.0f || t.release_s < 0.0f || t.release_s > 1.0f)
         throw std::runtime_error(who + ": draw_s is 0 to 2 seconds, release_s 0 to 1");
     num("stays_s", t.stays_s);
+    num("trail_s", t.trail_s);
+    num("trail_m", t.trail_m);
+    if (t.trail_s < 0.0f || t.trail_s > 3.0f || t.trail_m <= 0.0f || t.trail_m > 0.5f)
+        throw std::runtime_error(who + ": trail_s is 0 to 3 seconds, trail_m over 0 to 0.5 m");
     if (t.stays_s < 0.0f || (t.stays_s > 0.0f && (!v.has("flight") || v.string("flight") != "point" || v.has("auto_pickup"))))
         throw std::runtime_error(who + ": stays_s is seconds, for what flies point first and is not picked up");
     if (v.has("auto_pickup")) t.auto_pickup = v.boolean("auto_pickup");

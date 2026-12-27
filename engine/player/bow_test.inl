@@ -91,9 +91,12 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
     };
 
     if (look) {
+        float hour = 12.0f;     // BIOMES_BOW_HOUR: the streak's stills, alone
+        if (const char* e = std::getenv("BIOMES_BOW_HOUR")) hour = float(std::atof(e));
         const struct { const char* name; float yaw, pitch, dist, up; } views[] = {
             {"side", 1.5707963f, -0.05f, 2.7f, 0.95f}, {"front", 2.7f, -0.08f, 2.7f, 0.95f}, {"play", 0.0f, -0.12f, 3.0f, 1.5f}};
         for (const auto& w : views) {
+            if (hour != 12.0f) break;
             ready(5);
             for (int k = 0; k < 8; ++k) {
                 // At rest, three of the draw, held, loosed, recovering, running.
@@ -124,6 +127,31 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
                 std::fprintf(f, "%s: draw %.2f, weight %.2f, hand short %.3f, elbow %.0f, wrist off the line %.0f %s\n", path, g_archer.draw, m.weight,
                              m.reach_short, m.elbow_deg, m.tilt_deg, err.c_str());
             }
+        }
+        // The streak, six frames out: from the player's eye and from the side.
+        ready(5);
+        g_clock.set(double(hour) * 3600.0);
+        g_renderer.set_time_of_day(hour);
+        g_camera.pitch = 0.03f;
+        down();
+        steps(60);
+        const engine::Camera eye = g_camera;
+        up();
+        steps(7);
+        publish_character();
+        for (int k = 0; k < 2; ++k) {
+            engine::Camera c = eye;
+            if (k) {
+                c.yaw = 1.5707963f;
+                c.pitch = -0.05f;
+                c.x = g_feet[0] - 7.0f;
+                c.y = g_feet[1] + 2.0f;
+                c.z = g_feet[2] + 4.0f;
+            }
+            engine::ViewConstants v = {};
+            fill_view(c, g_res_w, g_res_h, 0.0f, v);
+            std::string err;
+            for (int n = 0; n < 2; ++n) g_renderer.capture(v, k ? "build/bow_trail_side.bmp" : "build/bow_trail_eye.bmp", err);
         }
         std::fclose(f);
         return 0;
@@ -195,9 +223,22 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
 
     std::fprintf(f, "\nB. the flight\n");
     ready(5);
-    g_camera.pitch = 0.4f;
+    g_camera.pitch = 0.06f;
     steps(2);
     check(shoot(1.2f) && bag() == 4, "fully drawn it flies, one out of the bag");
+    steps(20);
+    {
+        const Drops::Drop* d = flying();
+        const bool one = d && g_trails.size() == 1 && g_trails[0].at.size() > 15;
+        const auto& q = one ? g_trails[0].at.back() : std::array<float, 4>{{0, 0, 0, 0}};
+        check(one && std::hypot(q[0] - d->pos[0], q[2] - d->pos[2]) < 0.01f, "a streak follows it");
+        steps(150);
+        check(g_trails.empty(), "and fades");
+    }
+    ready(5);
+    g_camera.pitch = 0.4f;
+    steps(2);
+    shoot(1.2f);
     {
         const Drops::Drop* d = flying();
         float p0[3], v0[3], fall[2] = {0, 0}, dist[2] = {15.0f, 30.0f};

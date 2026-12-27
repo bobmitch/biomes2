@@ -2229,6 +2229,7 @@ bool Renderer::create_fog(std::string& error) {
     if (!lightning_.load("worldgen/data/archetypes.json", error)) return false;
     lightning_.set_seed(world_.field_id());
     if (!lightning_.init(device_.Get(), kSceneFormat, error)) return false;
+    if (!trails_.init(device_.Get(), kSceneFormat, error)) return false;
     weather_.set_seed(world_.field_id());
     update_weather(0.0);
 
@@ -5825,8 +5826,8 @@ void Renderer::record_lightning() {
     f.far_plane = kFarPlane;
     f.pixel_angle = 2.0f * cur_tan_ / float(rh_ ? rh_ : 1);
     f.channel = strike_.channel;
-    f.width = width_;
-    f.height = height_;
+    f.width = rw_;
+    f.height = rh_;
     const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += SIZE_T(2) * rinc;
@@ -5835,6 +5836,27 @@ void Renderer::record_lightning() {
     table.ptr += UINT64(3) * inc;   // the scene depth
     bind_shader_heaps(cmd_.Get());
     lightning_.record(cmd_.Get(), UINT(frame_), f, rtv, table);
+}
+
+// The streaks behind arrows (trails.h), in the same place.
+void Renderer::record_trails() {
+    Trails::Frame f = {};
+    std::memcpy(f.view_proj, view_proj_, sizeof f.view_proj);
+    for (int k = 0; k < 3; ++k) f.cam_pos[k] = cur_cam_[k];
+    f.near_plane = kNearPlane;
+    f.far_plane = kFarPlane;
+    f.pixel_angle = 2.0f * cur_tan_ / float(rh_ ? rh_ : 1);
+    f.grey = live_expo_[1] > 0.0f ? 0.18f / live_expo_[1] : 1000.0f;
+    f.width = rw_;
+    f.height = rh_;
+    const UINT rinc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = post_rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(2) * rinc;
+    const UINT inc = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_GPU_DESCRIPTOR_HANDLE table = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += UINT64(3) * inc;   // the scene depth
+    bind_shader_heaps(cmd_.Get());
+    trails_.record(cmd_.Get(), UINT(frame_), f, rtv, table);
 }
 
 // The haze's terrain shadow (haze.hlsli's hfog_shadow_loss): what share of
@@ -6175,6 +6197,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     const bool rain = !cam_under_ && rain_.ready() && (rain_intensity() > 0.001f || drips() > 0.001f);
     const bool bolt = !cam_under_ && lightning_.ready() && strike_.active && strike_.ground &&
                       strike_.channel > 0.001f && !wire;
+    const bool trail = !wire && trails_.any();
     // ADR-013 phase 1: only when a ROW asks for the pass. With no
     // translucent kind in the table the pass is never recorded at all, so
     // the shipping world pays nothing for a pool walk nobody can see.
@@ -6193,7 +6216,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     if (water_pending_) {
         record_water();
         prof_.mark(cmd_.Get(), "sea");
-    } else if (rain || bolt || trans || hair) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    } else if (rain || bolt || trail || trans || hair) tr(scene_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (hair && !hair_last) {
         record_hair(hair_wet ? 2 : 0);
         prof_.mark(cmd_.Get(), "hair: resolve");
@@ -6202,7 +6225,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // is drawn OVER it -- smoke and dust, rain, the bolt -- so cs_fsr_masks
     // can tell what those changed.
     if (fsr_masks_now_) {
-        const D3D12_RESOURCE_STATES st = (water_pending_ || rain || bolt || trans || hair)
+        const D3D12_RESOURCE_STATES st = (water_pending_ || rain || bolt || trail || trans || hair)
                                              ? D3D12_RESOURCE_STATE_RENDER_TARGET
                                              : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         tr(scene_.Get(), st, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -6220,7 +6243,11 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
         record_lightning();
         prof_.mark(cmd_.Get(), "lightning bolt");
     }
-    if (water_pending_ || rain || bolt || trans || hair) {
+    if (trail) {
+        record_trails();
+        prof_.mark(cmd_.Get(), "arrow streaks");
+    }
+    if (water_pending_ || rain || bolt || trail || trans || hair) {
         // Back to the post chain's bindings, which TAA and the meter use.
         bind_shader_heaps(cmd_.Get());
         cmd_->SetComputeRootSignature(post_root_.Get());

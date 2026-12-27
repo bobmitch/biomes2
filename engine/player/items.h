@@ -272,6 +272,9 @@ struct ThrowStats {
     // An ARROW'S: once it has hit, it stays there this long and fades, and is never
     // taken back (docs/adr-037). 0: it lies there till somebody comes for it.
     float stays_s = 0.0f;
+    // The STREAK behind it in the air (engine/render/trails.h): how long it lasts, and
+    // how wide it is where it is new. 0 s: none.
+    float trail_s = 0.0f, trail_m = 0.04f;
 };
 
 // A BOW (items.json `bow`, docs/adr-037 part 3): what it looses, and how. The

@@ -418,7 +418,8 @@ back, not broken) and `guard_with(p, g)` what somebody would hold up. It is not 
 the SHIP'S spray), `archer_frame`, an item's `bow` block. Its arrow is a RESOURCE with `held`
 and `throw` blocks, so nothing may assume a `Shape::Held` drop is a tool or goes back into
 the hand. An arrow is never taken back: it stands where it hit for `stays_s`, or in the
-creature it hit, on a joint (`g_body_arrows`). `held_item_now` is the arrow while drawing; the bow is in the left hand
+creature it hit, on a joint (`g_body_arrows`). The streak behind it is `Trails`
+(`engine/render/trails.h`, fed by `trails_frame`). `held_item_now` is the arrow while drawing; the bow is in the left hand
 (`place_bow`). `--bow-test` is the guard.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND

@@ -81,6 +81,10 @@ back). Guard: `--block-test`; `--block-test --block-stills <item>` with
 - **One that hits a creature stays in it** (`body_arrow_in`, main.cpp): the flight is met
   with the skin as posed that frame, and the arrow fixed to the joint it went in at, so it
   moves with the creature, falls with its body and goes when that bursts.
+- **A STREAK follows it** (`engine/render/trails.h`; the row's `trail_s` 0.4 and `trail_m`):
+  a pale ribbon along where it has been, never under 3 pixels wide, tapering and fading, as
+  it could not be seen in flight. Its own pass, beside the lightning's; its brightness goes
+  by the eye's exposure, and less at night. The spear has none; any `throw` row may.
 - 28 damage fully drawn, by the speed it hits at; three times that on a creature that has
   not noticed. `bows` is its skill. The bow wears a point an arrow.
 - **Two-handed**, so a shield is on the back, and a bow blocks nothing.

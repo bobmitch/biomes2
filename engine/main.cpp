@@ -9445,6 +9445,58 @@ void place_bow(bool show) {
 
 // A frame of what has been thrown, after the drops' own: what it hits, the
 // knock of it landing, the water putting a torch out, and its light.
+// THE STREAK behind what flies point first (docs/adr-037, engine/render/trails.h): the
+// places it has been, each with its age, drawn till the last of them has faded.
+struct Trail {
+    uint32_t id = 0;
+    float life = 0.4f, width = 0.04f;
+    bool  done = false;                          // it has landed
+    std::vector<std::array<float, 4> > at;       // where, and how long ago
+};
+std::vector<Trail> g_trails;
+void trail_to(uint32_t id, const float p[3], bool done) {
+    for (Trail& t : g_trails)
+        if (t.id == id && !t.done) { t.at.push_back({{p[0], p[1], p[2], 0.0f}}); t.done = done; return; }
+}
+void trails_frame(float dt) {
+    static std::vector<engine::TrailSegment> out;
+    out.clear();
+    for (Trail& t : g_trails) for (auto& p : t.at) p[3] += dt;
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (!d.point || !d.flying) { if (d.stuck) trail_to(d.id, d.tip, true); continue; }
+        const int it = g_items.find(d.item);
+        if (it < 0 || g_items[it].thrown.trail_s <= 0.0f || !d.swept) continue;
+        bool had = false;
+        for (const Trail& t : g_trails) had = had || (t.id == d.id && !t.done);
+        if (!had) {
+            Trail t;
+            t.id = d.id;
+            t.life = g_items[it].thrown.trail_s;
+            t.width = g_items[it].thrown.trail_m;
+            t.at.push_back({{d.pos[0] - d.fly_v[0] * dt, d.pos[1] - d.fly_v[1] * dt, d.pos[2] - d.fly_v[2] * dt, dt}});
+            g_trails.push_back(t);
+        }
+        trail_to(d.id, d.pos, false);
+    }
+    for (size_t i = 0; i < g_trails.size();) {
+        Trail& t = g_trails[i];
+        // Its last place is as old as can be: over, wherever it went.
+        if (t.at.back()[3] >= t.life) { g_trails.erase(g_trails.begin() + std::ptrdiff_t(i)); continue; }
+        for (size_t k = 1; k < t.at.size(); ++k) {
+            const auto &a = t.at[k - 1], &b = t.at[k];
+            if (b[3] >= t.life) continue;
+            engine::TrailSegment s = {};
+            for (int c = 0; c < 3; ++c) { s.a[c] = a[size_t(c)]; s.b[c] = b[size_t(c)]; }
+            s.ka = (std::max)(0.0f, 1.0f - a[3] / t.life);
+            s.kb = 1.0f - b[3] / t.life;
+            s.width = t.width;
+            out.push_back(s);
+        }
+        ++i;
+    }
+    g_renderer.set_trails(out);
+}
+
 void thrown_frame(float dt) {
     engine::Drops& D = g_renderer.drops();
     if (!D.ready() || !g_surv_ok) return;
@@ -9524,6 +9576,7 @@ void thrown_frame(float dt) {
             blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
                           named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
             const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
+            trail_to(d.id, at, true);
             // An arrow stays in it, and goes where it goes (before the blow: a kill
             // makes a body of it, which keeps its id).
             if (t.stays_s > 0.0f && body_arrow_in(who, it, d)) D.take(d.id, 0);
@@ -9565,6 +9618,7 @@ void thrown_frame(float dt) {
     }
     for (engine::player::Player* p : g_players) thrown_reach(*p);
     thrown_lights();
+    trails_frame(dt);
 }
 
 void die_and_wake();
