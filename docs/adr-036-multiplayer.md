@@ -158,7 +158,8 @@ Each phase leaves the game playable and every existing test passing.
      (seen by the local player alone), rafts, a friend's explored map.
    - Known until phase 3: there is no ground for a player over 90 m from the host's, so
      creatures by them go along the mesh with no body, and see through hills.
-2. **Block and the bow**, on that struct and by rule 4.
+2. **Block and the bow**, on that struct and by rule 4 (docs/adr-037). The guard and the
+   parry are built.
 3. **Split server and client**, with the queue in memory. Single player runs on it. No
    frame may cost more than it does now by over 0.5 ms.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.

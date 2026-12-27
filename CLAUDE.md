@@ -385,7 +385,7 @@ built, not yet played: a blow lands where the look was on the PRESS, and until
 `free_s` (items.json, a tool's own) after it the body is the swing's -- no walking,
 turning, jumping or changing hands (`swing_locked`, `commit_frame`; the aim is
 `Swing::aim`). Start a swing with `start_swing`, never `g_swing.begin` alone.
-`--commit-test` is the guard. The PLAYER's alone since ADR-035. No block yet.
+`--commit-test` is the guard. The PLAYER's alone since ADR-035.
 
 **ADR-035 (`docs/adr-035-pressed-attacks.md`, 2026-12-26) is CREATURES PRESSING THEIR
 ATTACKS**, built, not yet played: they turn to the player all through the windup but its
@@ -401,6 +401,15 @@ played: the crouch key at a jog or a sprint rolls the way the player is going
 crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 (`dodge_safe`; how far, how long and how safe is the LOAD's since ADR-033 phase 3). What asks whether the body is the player's asks `body_locked`, a
 swing's or a dodge's. `--dodge-test` is the guard.
+
+**ADR-037 (`docs/adr-037-block-shield-bow.md`, 2026-12-27) is the GUARD and the PARRY**
+(part 1, built, not yet played; the shield and the bow are planned there). Hold the right
+button with a weapon that is not thrown: less damage and poise from the front 120 degrees,
+for stamina; raised within 0.2 s of the blow, a parry, 30 off the attacker's poise.
+`engine/player/guard.h` is the timing, `meet_guard` (main.cpp) what a creature's blow finds,
+for ANY player; items.json `player.guard` and a tool's `guard` the numbers. Whatever takes
+the body over must drop it (`g_guard.lower()`, or `guard_ready` saying no). `--block-test`
+is the guard.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
 STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built and played 2026-12-26; no hands slot).

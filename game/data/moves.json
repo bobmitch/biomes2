@@ -56,6 +56,20 @@
        "foot_l":   [[-1, 0, 0, 0], [-0.5, 0, 0.12, 0.12], [-0.08, 0, 0, 0.26], [0.5, 0, 0, 0.26], [0.78, 0, 0.04, 0.12], [1, 0, 0, 0]],
        "heel_r":   [[-1, 0], [-0.34, 10], [0, 26], [0.2, 38], [1, 0]]
      }},
+    {"id": "guard", "_note": "A weapon held up in the way (docs/adr-037): u 0 the guard, 0.4 knocked back by a blow it met. Hilt low on the right, the thing across the face to the left, the other hand up behind it.",
+     "tracks": {
+      "hand": [[0, 0.18, -0.02, 0.42], [0.4, 0.16, 0.03, 0.27]],
+      "elbow": [[0, 0.7, -1, -0.3], [0.4, 0.9, -0.8, -0.5]],
+      "point": [[0, -0.8, 0.6, 0.12], [0.4, -0.8, 0.55, -0.1]],
+      "shoulder": [[0, 6, 4], [0.4, -4, 8]],
+      "twist": [[0, 8], [0.4, -2]],
+      "lean": [[0, 6], [0.4, -7]],
+      "off_hand": [[0, -0.2, 0.13, 0.4], [0.4, -0.2, 0.16, 0.27]],
+      "off_elbow": [[0, -0.8, -1, -0.2], [0.4, -0.9, -0.8, -0.5]],
+      "pelvis": [[0, 0, -0.05, 0], [0.4, 0, -0.07, -0.06]],
+      "foot_l": [[0, 0, 0, 0.12], [0.4, 0, 0, 0.12]],
+      "foot_r": [[0, 0.04, 0, -0.14], [0.4, 0.04, 0, -0.14]]
+     }},
     {"id": "stagger",
      "_note": "Knocked back (docs/adr-033), u 0 the blow to 1 the end: the chest caves and is thrown back over the hips, the arms fly out, the right foot goes back to catch it and the weight comes forward over it again.",
      "tracks": {

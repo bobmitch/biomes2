@@ -20,6 +20,8 @@
     "hands_speed": {"one": 0.9, "two": 0.8},
     "_note_poise": "docs/adr-033: a blow wears poise; when it is gone, a stagger. base is the body's own, what is worn adds its `poise`; whole again back_s after the last blow. moves (moves.json): struck from ahead, from behind.",
     "poise": {"base": 10, "back_s": 5.0, "stagger_s": 0.5, "immune_s": 1.0, "dodge_cut_s": 0.2, "step_m": 0.5, "moves": ["stagger", "stagger_fore"]},
+    "_note_guard": "docs/adr-037: the right button holds up a weapon that is not thrown. arc_deg ahead is covered; raised within parry_s of the blow it is a parry, none for again_s after it was last down. poise: added to the body's while it is up; stamina: a point of the blow's damage; wear: points off the weapon a blow. A tool's own `guard` is what comes through it (shares of damage and poise; 0.4 and 0.6 if not said) and the poise a parry takes off the attacker (30).",
+    "guard": {"arc_deg": 120, "parry_s": 0.2, "again_s": 0.4, "poise": 15, "stamina": 0.8, "wear": 2, "move": "guard"},
     "push_newtons": 400, "heave_newtons": 1300, "heave_ramp_s": 0.9, "heave_cost": 7,
     "bump_transfer": 1.0,
     "drown_damage": 5,
@@ -376,7 +378,7 @@
     {"id": "hunting_knife", "name": "Hunting knife", "kind": "tool", "durability": 150, "contacts": {"wood_hard": 10, "ore_hard": 20, "piece": 10}, "hands": "light", "use": "weapon", "held": {"haft": {"length_m": 0.06, "butt_m": 0.05, "radius_m": 0.014, "taper": 1.05, "colour": "#6b4428"}, "head": {"kind": "blade", "at_m": 0.06, "length_m": 0.16, "width_m": 0.035, "thick_m": 0.006, "material": "horn", "colour": "#e3d6b4"}, "wraps": [{"at_m": 0.0, "length_m": 0.1, "colour": "#4e3624"}]},
      "description": "A goat horn ground to an edge and set in a wooden grip. Quick, short and light -- and deadly from behind: a creature that has not noticed you takes six times the blow.",
      "_note": "A STAB on the punch's own clip (Punch_Jab, landing at 0.22 s): little damage, short reach, a narrow wedge, and almost no recovery. sneak_mult multiplies a blow on a creature that has not seen, heard or been struck by the player for the last few seconds (Minds::unaware_s).",
-     "tool": {"builds": {"bleed": 22}, "types": {"slash": 0.5, "pierce": 0.5}, "skill": "knives", "use_skill": "one_handed", "damage": 10, "poise": 5, "reach_m": 2.2, "arc_deg": 60, "arc_v_deg": 40, "impact_s": 0.22, "recover_s": 0.12, "free_s": 0.04,
+     "tool": {"guard": {"damage": 0.65, "poise": 0.8}, "builds": {"bleed": 22}, "types": {"slash": 0.5, "pierce": 0.5}, "skill": "knives", "use_skill": "one_handed", "damage": 10, "poise": 5, "reach_m": 2.2, "arc_deg": 60, "arc_v_deg": 40, "impact_s": 0.22, "recover_s": 0.12, "free_s": 0.04,
               "sneak_mult": 6.0,
               "anim": "Punch_Jab", "anim_s": 0},
      "icon": [
