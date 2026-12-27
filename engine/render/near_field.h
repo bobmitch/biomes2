@@ -45,6 +45,7 @@ namespace engine {
 class BrickStore;
 class GpuProfiler;
 class WorldGpu;
+class SeedGround;
 
 class NearField {
 public:
@@ -131,7 +132,9 @@ public:
     bool have_origin() const { return have_origin_; }
     // The world whose underground air the sky-access flood labels
     // (sky_access.h). Without it no air is ever marked sealed.
-    void set_world(const WorldGpu* world, const BrickStore* edits) { sky_.init(world, edits, sky_reach_); }
+    void set_world(const SeedGround* world, const BrickStore* edits, std::shared_mutex* lock) {
+        sky_.init(world, edits, lock, sky_reach_);
+    }
     // WHAT THE PLAYER HAS BUILT IS NOT HERE, and that is a decision rather
     // than an omission (ADR-009 phase 3, second attempt). Phase 3
     // scattered a cell inside a piece into this volume as solid, and the
@@ -145,9 +148,6 @@ public:
     // archetypes.json's `underground` block: sky_falloff_m, sky_reach_m.
     // Before set_world (the reach is the flood's).
     bool load_config(const char* path, std::string& error);
-    // Whoever writes the edit store holds this for the write (the flood's
-    // worker reads it).
-    std::unique_lock<std::shared_mutex> sky_edit_lock() { return sky_.edit_lock(); }
     // Stops the flood's worker; before the world it reads goes away.
     void shutdown() { sky_.shutdown(); }
     const SkyAccess& sky_access() const { return sky_; }

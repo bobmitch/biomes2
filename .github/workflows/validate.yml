@@ -3,12 +3,12 @@ name: validate
 # Path-filtered, as the design doc asks: a change to the generator runs the
 # 200-seed gate, and a change to tools/mapview does not.
 #
-# Two jobs, because they answer different questions and must be able to fail
+# Three jobs, because they answer different questions and must be able to fail
 # independently. `gate` is the determinism authority and never checks out the
 # Jolt submodule -- it does not link the engine, and keeping it that way is
 # what makes it cheap and what makes a submodule outage unable to touch it.
-# `engine` compiles Track B, which needs the submodule and only exists on
-# Windows.
+# `engine` compiles Track B, which needs the submodules and only exists on
+# Windows. `server` compiles the world without graphics on Linux, and runs it.
 #
 # That separation is not theoretical. The commit that added Jolt made
 # CMakeLists fail to CONFIGURE without the submodule, and since
@@ -24,6 +24,7 @@ on:
       - 'worldgen/**'
       - 'tools/validate/**'
       - 'tools/view/**'
+      - 'tools/server/**'
       - 'engine/**'
       - 'CMakeLists.txt'
       - '.github/workflows/validate.yml'
@@ -32,6 +33,7 @@ on:
       - 'worldgen/**'
       - 'tools/validate/**'
       - 'tools/view/**'
+      - 'tools/server/**'
       - 'engine/**'
       - 'CMakeLists.txt'
       - '.github/workflows/validate.yml'
@@ -85,6 +87,26 @@ jobs:
             build/contact_sheet.bmp
             build/relief.bmp
           if-no-files-found: warn
+
+  # The windowless server (ADR-036 phase 3), on Linux: no windows.h and no
+  # D3D12 here, so this is what keeps the world's code out of the renderer's.
+  # It needs one submodule and no GPU, so unlike the engine it also RUNS.
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch Jolt
+        run: git submodule update --init --depth 1 third_party/JoltPhysics
+
+      - name: Configure
+        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build the server
+        run: cmake --build build/cmake --target server --parallel
+
+      - name: A world made, saved and opened again
+        run: ./build/server --self-test
 
   # Track B. Compile only: the runners have no GPU, so nothing here can run
   # the engine -- but nothing was checking that engine/ even builds anywhere

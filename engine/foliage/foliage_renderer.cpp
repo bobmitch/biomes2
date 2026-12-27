@@ -146,11 +146,12 @@ void frustum_planes(const float m[16], float out[6][4]) {
 
 }  // namespace
 
-bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const char* archetypes_path,
+bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const SeedGround* seed, const char* archetypes_path,
                            std::string& error) {
     device_ = device;
     world_ = world;
-    const worldgen::ArchetypeTable& table = world->table();
+    seed_ = seed;
+    const worldgen::ArchetypeTable& table = seed->table();
 
     // --- per-biome ground cover, 4 float4 per biome ---
     std::vector<float> ground(table.size() * 16, 0.0f);
@@ -178,7 +179,7 @@ bool FoliageRenderer::init(ID3D12Device* device, const WorldGpu* world, const ch
         return false;
     }
     ground_cpu_ = ground;
-    s_tree_patch_ = world->world().s_tree_patch;
+    s_tree_patch_ = seed->world().s_tree_patch;
     // The grass patch noise's own seed: presentation, so derived rather than
     // a new worldgen feature id.
     s_grass_ = s_tree_patch_ ^ 0x6A09E667u;
@@ -685,8 +686,8 @@ void FoliageRenderer::grass_at(float x, float z, float& height_m, float& density
     height_m = 0.0f;
     density = 0.0f;
     if (!world_ || ground_cpu_.empty()) return;
-    const worldgen::SeedWorld& w = world_->world();
-    const worldgen::WorldParams& wp = world_->params();
+    const worldgen::SeedWorld& w = seed_->world();
+    const worldgen::WorldParams& wp = seed_->params();
     int bio[4];
     float bw[4];
     const int n = worldgen::biome_mix(w, wp, x, z, bio, bw);
@@ -703,16 +704,16 @@ void FoliageRenderer::grass_at(float x, float z, float& height_m, float& density
     }
     if (wl <= 0.0f || grass <= 0.0f) return;
     canopy = (std::min)(1.0f, canopy / 0.45f);
-    const float h = world_->height(x, z);
+    const float h = seed_->height(x, z);
     if (h < sea_level_ + 0.25f) return;
-    const float keep = 1.0f - world_->beach_sand(x, z, h) / 0.94f;   // the bake's own thinning over the beach
+    const float keep = 1.0f - seed_->beach_sand(x, z, h) / 0.94f;   // the bake's own thinning over the beach
     grass *= keep * keep;
     hlo *= 0.45f + 0.55f * keep;
     hhi *= 0.45f + 0.55f * keep;
     // No channel test since v48: layer 5's channels are dry valleys and the
     // bake grows grass in them (foliage.hlsl), so this expectation does too.
-    const float hx = world_->height(x + 0.5f, z) - world_->height(x - 0.5f, z);
-    const float hz = world_->height(x, z + 0.5f) - world_->height(x, z - 0.5f);
+    const float hx = seed_->height(x + 0.5f, z) - seed_->height(x - 0.5f, z);
+    const float hz = seed_->height(x, z + 0.5f) - seed_->height(x, z - 0.5f);
     const float slope = std::sqrt(hx * hx + hz * hz);
     grass *= (std::max)(0.0f, (std::min)(1.0f, (0.95f - slope) / 0.35f));
     // The tufts, read at the cell's middle as cs_emit reads them.

@@ -79,7 +79,7 @@ struct BrickLease {
 // generator change moves that terrain out from under them.
 static const uint32_t kSaveMagic = 0x44453242u;   // "B2ED"
 static const uint32_t kSaveFormat = 1;
-// M1 replaced this with WorldGpu::field_id(), which is the generator
+// M1 replaced this with SeedGround::field_id(), which is the generator
 // version and the seed together. Kept only so an old save is recognised
 // as a MISMATCH rather than silently read as the current world.
 static const uint32_t kTrivialFieldId = 0;
@@ -101,7 +101,7 @@ public:
     //
     // `air_above`, when given, bounds the unedited field from above: for the
     // world box [x0, x1) x [z0, z1) it returns a height over which nothing
-    // the generator makes is rock (WorldGpu::column_band's top). A DIG then
+    // the generator makes is rock (SeedGround::column_band's top). A DIG then
     // skips every point it does not already own that lies kEditBand over
     // that: air before, air after, and with all its lattice neighbours air
     // too, so no surface can cross an edge it ends. Without it a crater's
@@ -117,7 +117,7 @@ public:
     // thread. `plan_sphere` only reads the store -- what each point is now,
     // the field where it matters, the roof test -- and lists what to write;
     // `apply` writes it. Nothing may write the store between the two (the
-    // plan's "what is there now" would be stale): Renderer::dig_async holds
+    // plan's "what is there now" would be stale): GameWorld::dig_async holds
     // every other dig back until its plan is applied.
     struct SpherePlan {
         std::vector<int>   xyz;       // lattice points to write, x fastest

@@ -23,6 +23,7 @@
 #include "engine/svdag/brick_store.h"
 #include "engine/svdag/brick_pager.h"
 #include "engine/field/world_gpu.h"
+#include "engine/world/game_world.h"
 #include "engine/trees/tree_field.h"
 #include "engine/trees/tree_renderer.h"
 #include "engine/foliage/foliage_renderer.h"
@@ -31,7 +32,6 @@
 #include "engine/render/sky.h"
 #include "engine/render/local_lights.h"
 #include "engine/render/fog.h"
-#include "engine/render/weather.h"
 #include "engine/render/ocean_detail.h"
 #include "engine/render/whitecaps.h"
 #include "engine/render/wakes.h"
@@ -56,10 +56,10 @@
 #include "engine/particles/sixway.h"
 #include "engine/particles/ambient.h"
 #include "engine/props/glow_mushrooms.h"
-#include "engine/props/drops.h"
+#include "engine/props/drop_renderer.h"
 #include "engine/render/splats.h"
 #include "engine/build/build_renderer.h"
-#include "engine/props/forage.h"
+#include "engine/props/forage_renderer.h"
 #include "engine/character/character_renderer.h"
 
 #include <functional>
@@ -159,11 +159,6 @@ struct FrameStats {
     UINT   mesh_budget = 0;        // what this frame was allowed
     double mesh_ms = 0.0;
 };
-
-// How far Renderer::original_depth will search: its table of lattice
-// offsets is built out to this. Equal to player::kDigDepthMax, the most a
-// tool's `dig.depth_m` may be (main.cpp asserts it).
-constexpr float kOriginalDepthMax = 16.0f;
 
 class Renderer {
 public:
@@ -275,23 +270,18 @@ public:
 
     const FrameStats& stats() const { return stats_; }
 
-    const WorldGpu& world() const { return world_; }
+    // THE WORLD IT DRAWS (engine/world/game_world.h), before init, and open.
+    // The renderer owns none of it: it reads it, streams it round the camera
+    // and is told when the ground changes.
+    void set_world(GameWorld* w) { world_ = w; }
 
-    // The weather (weather.h): the wind every swaying thing shares and the sea
-    // it raises. Automatic unless overridden; --sea-state and [ ] set the
-    // storm dial (0 calm, 1 gale), --wind a speed. update_weather(t) is
-    // called by record_scene with the frame's clock, and by anything (the
-    // physics sync) that needs this frame's sea before the frame is drawn.
-    void  set_sea_state(float s) { weather_.set_storm(s < 0.0f ? 0.0f : (s > 1.0f ? 1.0f : s)); }
-    float sea_state() const { return weather_now_.storm; }
     // Whether the last frame's eye was under the water (below the surface over
     // it: water is everything under sea level), and how far under it.
     bool  camera_underwater() const { return cam_under_; }
     float camera_water_depth() const { return cam_under_depth_; }
-    Weather& weather() { return weather_; }
-    const WeatherState& weather_state() const { return weather_now_; }
-    const WwSea& sea() const { return sea_; }
-    const WwSwash& swash() const { return swash_; }
+    // The world's weather at the frame's clock, and the wind as the leaves and
+    // the grass are drawn in it. Called by record_scene, and by anything (the
+    // physics sync) that needs this frame's sea before the frame is drawn.
     void  update_weather(double t);
     void  set_water(bool on) { water_ = on; }
     // Screen-space reflections on the sea (F7, --no-ssr).
@@ -330,19 +320,11 @@ public:
     float cloud_quality() const { return float(clouds_.quality()); }
     bool  clouds() const { return clouds_on_; }
     const Clouds& cloud_layer() const { return clouds_; }
-    // Rain (ADR-005 C3): from the clouds' precipitation, or fixed with
-    // --rain <0..1> (negative: automatic). Shift+F3 / --no-rain.
-    void  set_rain(float k) { rain_override_ = k; }
-    float rain_override() const { return rain_override_; }
+    // Rain (ADR-005 C3), drawn: from the clouds' precipitation, or the
+    // world's fixed --rain. Shift+F3 / --no-rain.
     void  set_rain_on(bool on) { rain_on_ = on; }
     bool  rain_on() const { return rain_on_; }
     float rain_intensity() const;
-    // The rain that is FALLING, drawn or not: what the game's rules ask, so
-    // turning the clouds or the drops off does not keep a fire dry.
-    float rain_falling() const {
-        const float k = rain_override_ >= 0.0f ? rain_override_ : weather_now_.rain;
-        return k > 1.0f ? 1.0f : k;
-    }
     // The wet world (ADR-005 C4): the surfaces' wetness and the puddles, from
     // the weather's rain history; fixed with --wet <0..1> (both at once).
     void  set_wet(float k) { wet_override_ = k; }
@@ -369,25 +351,24 @@ public:
     // Its extinction at an altitude now (1/m), for the shot report.
     float height_fog_sigma(float y) const {
         if (!hfog_on_ || !fog_on_ || !fog_map_.built()) return 0.0f;
-        return fog_map_.height_sigma(y, world_.params().sea_level,
-                                     fog_map_.valley_factor(time_hours_, weather_now_.wind_speed)) *
+        return fog_map_.height_sigma(y, ground().params().sea_level,
+                                     fog_map_.valley_factor(time_hours_, wx().wind_speed)) *
                fog_density_ * (1.0f + 1.5f * rain_intensity()) * hfog_scale_ * height_fog_low_sun();
     }
     // Its density scale for the sun's elevation now: thinner at dawn and dusk
     // (archetypes.json fog.layers.low_sun).
     float height_fog_low_sun() const { return fog_map_.low_sun_factor(sky_frame().sun_elevation_deg); }
-    float height_fog_valley() const { return fog_map_.valley_factor(time_hours_, weather_now_.wind_speed); }
+    float height_fog_valley() const { return fog_map_.valley_factor(time_hours_, wx().wind_speed); }
     // Strikes seen since start (distinct), ground strikes among them, and
     // frames drawn with a flash lit -- the schedule's instrument.
     unsigned strikes_seen() const { return strikes_seen_; }
-    double weather_time() const { return weather_t_; }
     unsigned ground_strikes_seen() const { return ground_strikes_seen_; }
     unsigned long long flash_frames() const { return flash_frames_; }
     Lightning& lightning() { return lightning_; }
     // A bolt the GAME calls down at (x, z), from the next frame: Lightning::
     // summon on the frame clock. Returns the strike's life in seconds.
     float summon_strike(float x, float z, float brightness = 1.0f) {
-        lightning_.summon(x, z, weather_t_ + 1.0e-4, brightness);
+        lightning_.summon(x, z, world_->weather_time() + 1.0e-4, brightness);
         return 1.2f;
     }
     void set_lightning(bool on) { lightning_on_ = on; }
@@ -466,27 +447,15 @@ public:
     // every stored normal against the CPU gradient taken at a SMALL arm.
     void normal_check(const char* path);
 
-    // The edit overlay. Digging goes through here, and the renderer takes care
-    // of uploading what changed and re-meshing what it touched.
-    BrickStore& edits() { return edits_; }
-
-    // Trees. The field is the authority on which trees stand (CPU, layer 8);
-    // the caller adds what has been felled as extra instances -- logs and
-    // stumps, posed by physics -- every frame they move.
-    TreeField&             tree_field() { return tree_field_; }
-    // Layer 9's rocks: placement, drawing, colliders (--no-rocks).
-    RockField&             rock_field() { return rock_field_; }
+    // Layer 9's rocks as they are drawn, and their colliders.
     RockRenderer&          rocks() { return rocks_; }
-    void set_rocks(bool on) { rocks_on_ = on; }
-    bool rocks_on() const { return rocks_on_; }
     // Glowing mushrooms in the caves (engine/props/glow_mushrooms.h;
     // --no-mushrooms): populated near the camera, a light per cluster.
     GlowMushrooms&         mushrooms() { return mushrooms_; }
     // Items lying on the ground (engine/props/drops.h, ADR-009 decision
     // 12b; --no-drops): what a billeted log leaves, and later what a
     // destroyed building piece refunds.
-    Drops&                 drops() { return drops_; }
-    const Drops&           drops() const { return drops_; }
+    DropRenderer&          drop_draw() { return drop_draw_; }
     void set_drops(bool on) { drops_on_ = on; }
     // Blood on the ground (docs/adr-018 phase 4): splats.h.
     Splats&                splats() { return splats_; }
@@ -777,21 +746,8 @@ public:
     // Picks the mushroom nearest along the camera's ray within `reach` of
     // `hand` and in front of the terrain the ray meets: true if one was.
     bool pick_mushroom(const float eye[3], const float dir[3], const float hand[3], float reach);
-    // Layer 10's plants to pick (engine/props/forage.h; --no-forage):
-    // streamed round the camera, ripe by the game clock below.
-    Forage&                forage() { return forage_; }
-    void set_forage(bool on) { forage_on_ = on; }
-    bool forage_on() const { return forage_on_; }
-    // The game's clock, game seconds since day 1 at 00:00 (the window loop's,
-    // engine/player/survival.h): what the plants ripen by.
-    void   set_game_time(double s) { game_time_ = s; }
-    double game_time() const { return game_time_; }
-    // The ripe plant the camera's ray is on, within `reach` of `hand`, in
-    // front of whatever terrain the ray meets.
-    bool aim_forage(const float eye[3], const float dir[3], const float hand[3], float reach, Forage::Hit& out);
-    // The STRUCK kind (a sapling) the ray meets, in front of the terrain.
-    bool aim_forage_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
-                           Forage::Hit& out);
+    // Layer 10's plants to pick, drawn (engine/props/forage_renderer.h).
+    ForageRenderer&        forage_draw() { return forage_draw_; }
     // The player's character (engine/character/): the pack is chosen before
     // init (--character), and the caller poses it every frame.
     void set_character_pack(const std::string& path) { character_pack_ = path; }
@@ -1279,103 +1235,6 @@ public:
         wait_for_gpu();
         return trees_.read_counts(queue_.Get(), per_draw, overflow, error);
     }
-    bool dig(float x, float y, float z, float radius, float strength,
-             unsigned char material);
-    // A dig worked out on a WORKER: the plan (the gather, the field, the
-    // roof test -- 0.2 s for a 90 m crater) off the main thread, and the
-    // write, which is the cheap half, on it. False if one is in flight.
-    // `finish_async_dig` applies it once it is ready (or waits for it, with
-    // `wait`) and returns true on the frame it lands -- the caller then tells
-    // whatever lives outside the renderer (the navmesh) from last_dig_box.
-    // Every other write of the store waits for a plan in flight: dig() and
-    // load_edits() finish it first, so edits stay in order.
-    bool dig_async(float x, float y, float z, float radius, float strength, unsigned char material);
-    bool finish_async_dig(bool wait = false);
-    bool dig_in_flight() const { return async_dig_.joinable(); }
-    // A crater PLANNED BEFORE IT IS NEEDED (ADR-015 decision 7: the breach is
-    // prepared when the boss is summoned and committed when it dies, so the
-    // kill only pays the write). `prepare_dig` is dig_async with the plan
-    // HELD: finish_async_dig(false) will not apply it. `commit_prepared_dig`
-    // releases it, and it lands on the next finish_async_dig. The plan is a
-    // CACHE and never a promise: anything that writes the store meanwhile --
-    // dig(), load_edits() -- makes it stale, so they DISCARD a held plan
-    // rather than land it (a crater arriving because the player swung a
-    // pick would be worse than a slow one), and commit then returns false
-    // and the caller digs afresh. False from prepare if a dig is in flight.
-    bool prepare_dig(float x, float y, float z, float radius, float strength, unsigned char material);
-    bool commit_prepared_dig();
-    bool dig_prepared() const { return async_hold_; }
-    uint64_t prepared_discarded() const { return held_discarded_; }
-    double async_dig_ms() const { return async_ms_; }         // the plan, on its worker
-    double async_apply_ms() const { return async_apply_ms_; } // the write, on the main thread
-    // Bumped by every dig that wrote anything, sync or not.
-    uint64_t dig_serial() const { return dig_serial_; }
-    // The world box the last dig that wrote anything actually changed:
-    // what was written plus a voxel, not the sphere (a crater's sphere is
-    // mostly sky). The navmesh and anything else told after a dig wants it.
-    void last_dig_box(float lo[3], float hi[3]) const {
-        for (int k = 0; k < 3; ++k) { lo[k] = last_dig_lo_[k]; hi[k] = last_dig_hi_[k]; }
-    }
-
-    // The terrain as LOD 0 meshes it, on the CPU: the player's value at each
-    // lattice corner where one is stored, else the field at the 0.5 m voxel,
-    // trilinear between. Away from any edit it is the field itself.
-    float edited_density(float x, float y, float z) const;
-    // Where a ray first enters the terrain (edits included), within `reach`
-    // metres. False if it starts inside rock or meets nothing.
-    bool aim_terrain(const float from[3], const float dir[3], float reach,
-                     float hit[3], float& dist) const;
-    // A dig aimed along a ray: carve a sphere of `radius` centred on the
-    // nearest SOLID lattice point half a voxel past where the ray enters the
-    // ground, so even the smallest dig always removes rock. `voxels` is how
-    // many lattice points it wrote.
-    struct AimedDig {
-        bool  hit = false, dug = false;
-        float dist = 0.0f;
-        float hit_pos[3] = {0, 0, 0};
-        float centre[3] = {0, 0, 0};
-        size_t voxels = 0;
-        double ms = 0.0;      // the CPU time the aim and the edit took
-    };
-    // `fill` is the same aim the other way: the sphere becomes rock rather
-    // than air, centred on the nearest AIR lattice point just short of the
-    // surface, so a hole can be put back. `edit_sphere` has always written
-    // both (min(old, d - r) for a dig, the reverse for a fill); until the
-    // jackhammer (ADR-009 decision 13) nothing called the fill.
-    AimedDig dig_aimed(const float from[3], const float dir[3], float reach, float radius,
-                       bool fill = false);
-    // dig_aimed's AIM alone: the hit and the lattice point it would centre
-    // on (`centre`), with nothing written -- so a caller can refuse first.
-    AimedDig dig_target(const float from[3], const float dir[3], float reach, bool fill = false) const;
-    // How far the lattice point at `centre` is from the nearest ORIGINAL
-    // air -- a lattice point the GENERATED field calls air, edits ignored --
-    // in any direction, searched out to `limit` metres (at most
-    // kOriginalDepthMax). Returns a value over `limit` if there is none
-    // within it. A point the field already calls air is 0. The depth limit
-    // a pick digs to (ToolStats::dig_depth_m): the player's own digging
-    // never moves it, so a tunnel cannot extend its own reach. EXACT
-    // within 2 m and on a coarsening grid beyond (1 m, then 2 m), leaning
-    // towards the shorter answer: about half a metre either way at depth.
-    // Remembered by lattice point.
-    float original_depth(const float centre[3], float limit) const;
-private:
-    float original_depth_search(int cx, int cy, int cz, float limit) const;
-    // What original_depth has found, by lattice point: a depth (found), or
-    // that there was none within `depth` (not found).
-    struct DepthMemo { float depth = 0.0f; bool found = false; };
-    mutable std::unordered_map<uint64_t, DepthMemo> depth_memo_;
-public:
-    // The first ground at or below `from_y` on the vertical through (x, z),
-    // edits included; `from_y` itself if there is none within 200 m.
-    float ground_below(float x, float z, float from_y, bool with_edits = true) const;
-
-
-    // Persistence. Saving writes only the voxels the player actually edited;
-    // loading throws away every resident chunk, because the terrain they were
-    // meshed from has just changed underneath them.
-    bool save_edits(const char* path, std::string& error) const;
-    bool load_edits(const char* path, std::string& error, bool& field_mismatch);
-
     // Height patches that arrived through the readback ring this frame, and
     // the chunks whose patches are no longer valid. Drained by the caller and
     // handed to physics; the renderer keeps no collision state of its own.
@@ -1410,18 +1269,6 @@ public:
     bool check_against_field(float& max_err, float& mean_err, UINT& checked);
 
 private:
-    float last_dig_lo_[3] = {0.0f, 0.0f, 0.0f}, last_dig_hi_[3] = {0.0f, 0.0f, 0.0f};
-    uint64_t dig_serial_ = 0;
-    std::thread async_dig_;
-    std::atomic<bool> async_ready_{false};
-    bool async_hold_ = false;          // prepare_dig: planned, not to be applied yet
-    uint64_t held_discarded_ = 0;      // held plans a write made stale
-    bool async_ok_ = false;
-    double async_ms_ = 0.0, async_apply_ms_ = 0.0;
-    BrickStore::SpherePlan async_plan_;
-    std::function<void(const int*, size_t, float*)> edit_base(bool background = false) const;
-    std::function<float(float, float, float, float)> edit_air_above() const;
-    void dig_done(const float lo[3], const float hi[3]);
     bool create_device(std::string& error, bool debug_layer);
     bool create_swapchain(HWND hwnd, std::string& error);
     bool create_rtvs(std::string& error);
@@ -1476,15 +1323,6 @@ private:
     bool create_water_pipeline(std::string& error);
     // Advance the tree field and rebuild the instance list if anything moved.
     void update_trees(const ViewConstants& view, bool settle);
-    // Trees the player dug out from under drop straight down to the new
-    // ground under their trunk -- not physics, they stay upright and
-    // choppable. `settle` lands them at once (a still).
-    void settle_trees(float time, bool settle);
-    // Rocks the same way, from the support under their whole footprint: a
-    // rock drops by the LEAST ground lost under its middle and eight points
-    // round it, so an outcrop undercut on one side stays where it is.
-    void settle_rocks(float dt, bool settle);
-
 
     // --- sun shadows ---
     // Four cascades: the fourth reaches 1.6 km, where shadows used to stop
@@ -1582,7 +1420,6 @@ private:
     void record_lightning();
     void record_trails();
     bool rain_on_ = true;
-    float rain_override_ = -1.0f;
     float wet_override_ = -1.0f;
     void record_rain();
     // The particles' TRANSLUCENT pass (docs/adr-013 phase 1), onto the lit
@@ -1698,11 +1535,6 @@ public:
 private:
     float canopy_origin_[3] = {0.0f, 0.0f, 0.0f};
     FogMap fog_map_;
-    Weather      weather_;
-    WeatherState weather_now_;
-    WwSea        sea_ = {};
-    WwSwash      swash_ = {};
-    double       weather_t_ = -1.0;
     PostTimes post_times_;
     ComPtr<ID3D12QueryHeap> post_queries_;
     ComPtr<ID3D12Resource>  post_query_rb_;
@@ -1857,12 +1689,9 @@ private:
     SkyCheck sky_check_;
     CloudShadowReport cloud_shadow_report_;
     std::vector<float> cloud_map_;   // the last capture's cloud-shadow map, row by row
-    TreeField        tree_field_;
-    RockField        rock_field_;
     RockRenderer     rocks_;
-    bool             rocks_on_ = true;
     GlowMushrooms    mushrooms_;
-    Drops            drops_;
+    DropRenderer     drop_draw_;
     Splats           splats_;
     bool             splats_on_ = true;
     build::BuildRenderer builds_;
@@ -1930,9 +1759,7 @@ private:
     bool             mushrooms_on_ = true;
     bool             drops_on_ = true;
     bool             build_on_ = true;
-    Forage           forage_;
-    bool             forage_on_ = true;
-    double           game_time_ = 14.0 * 3600.0;
+    ForageRenderer   forage_draw_;
     CharacterRenderer character_;
     HairSystem       hair_;
     hair::HairTable  hair_table_;
@@ -1973,31 +1800,16 @@ private:
     bool tree_extras_moving_ = false;
     std::unordered_map<uint32_t, float> tree_hits_;
     unsigned long long tree_field_seen_ = 0;
-    struct TreeSink {
-        float orig = 0.0f;     // the generated base
-        float target = 0.0f;   // the ground under the trunk now
-        float y = 0.0f, v = 0.0f;
-        float x = 0.0f, z = 0.0f;
-        uint64_t gen = 0;      // the edit generation `target` was found for
-    };
-    std::unordered_map<uint32_t, TreeSink> tree_sink_;
-    uint64_t sink_gen_seen_ = ~0ull;
-    unsigned long long sink_field_seen_ = ~0ull;
-    float sink_time_ = -1.0f;
-    struct RockSink {
-        float target = 0.0f;   // metres it must drop
-        float drop = 0.0f, v = 0.0f;
-        uint64_t gen = 0;
-    };
-    std::unordered_map<uint64_t, RockSink> rock_sink_;
-    std::unordered_set<uint64_t> rock_still_;   // asked at rock_gen_seen_, and standing
-    uint64_t rock_gen_seen_ = ~0ull;
-    unsigned long long rock_field_seen_ = ~0ull;
     bool tree_dirty_ = true;
     bool trees_on_ = true;
     ComPtr<ID3D12CommandSignature> cmd_sig_;
 
-    WorldGpu    world_;
+    GameWorld*  world_ = nullptr;
+    const SeedGround& ground() const { return world_->ground(); }
+    const WeatherState& wx() const { return world_->weather_state(); }   // this frame's
+    void ground_edited(const float lo[3], const float hi[3]);   // GameWorld::on_edit
+    void ground_reloaded();                                     // GameWorld::on_edits_loaded
+    WorldGpu    world_gpu_;
     ChunkMesher mesher_;
     Streamer    streamer_;
     UINT        mesh_budget_ = kMeshBudgetPerFrame;
@@ -2006,7 +1818,6 @@ private:
     // 27 ms, with the GPU's meshing time unchanged -- a CPU cost that grows
     // with chunks per frame, not yet found. --adaptive-budget turns it on.
     bool        adaptive_budget_ = false;
-    BrickStore  edits_;
     BrickPager  pager_;
     std::vector<BrickKey> dirty_bricks_;
     std::vector<BrickKey> brick_uploads_;

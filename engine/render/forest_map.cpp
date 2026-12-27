@@ -4,7 +4,7 @@
 #define NOMINMAX
 #endif
 #include "engine/render/forest_map.h"
-#include "engine/field/world_gpu.h"
+#include "engine/world/seed_ground.h"
 #include "engine/trees/tree_mesh.h"
 #include "worldgen/world.h"
 
@@ -35,7 +35,7 @@ std::string hr_text(const char* what, HRESULT hr) {
 
 }  // namespace
 
-bool ForestMap::build(const WorldGpu& world, const std::vector<TreeLook>& looks, ID3D12Device* device,
+bool ForestMap::build(const SeedGround& world, const std::vector<TreeLook>& looks, ID3D12Device* device,
                       ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, std::string& error) {
     const auto t0 = std::chrono::steady_clock::now();
     const worldgen::SeedWorld& w = world.world();

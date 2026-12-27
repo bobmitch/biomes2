@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// The wind at a point, for everything that bends in it (engine/render/weather.h).
+// The wind at a point, for everything that bends in it (engine/world/weather.h).
 //
 // `wv` is (direction x, direction z, mean speed m/s, gustiness 0..1) and
 // `drift` the metres the air has moved since t = 0. The field itself is

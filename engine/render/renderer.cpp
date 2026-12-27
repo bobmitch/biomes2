@@ -1747,11 +1747,11 @@ void Renderer::record_shadows(const ViewConstants& view) {
     if (sc.far_map[3] > 0.5f && std::getenv("BIOMES_FAR_DBG")) sc.far_map[3] = 2.0f;   // the far map in place of the cascades, to judge it
     // The swash, for the wet sand (mesh.hlsl): the same water the sea draws.
     for (int k = 0; k < 4; ++k) {
-        sc.swash_a[k] = swash_.amp[k];
-        sc.swash_b[k] = swash_.amp[4 + k];
+        sc.swash_a[k] = world_->swash().amp[k];
+        sc.swash_b[k] = world_->swash().amp[4 + k];
     }
-    sc.swash[0] = world_.params().sea_level;
-    sc.swash[1] = swash_.runup;
+    sc.swash[0] = ground().params().sea_level;
+    sc.swash[1] = world_->swash().runup;
     sc.swash[2] = view.time;
     sc.swash[3] = water_ ? 1.0f : 0.0f;
     // The wet world (C4). The ripples' clock wraps every 1000 s: their phase
@@ -1838,7 +1838,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
     {
         const Wakes::Tuning& wt = wakes_.tuning();
         const bool on = caustics_on_ && water_ && mode_ != Mode::Wireframe && wt.caustics > 0.0f;
-        sc.caus[0] = world_.params().sea_level;
+        sc.caus[0] = ground().params().sea_level;
         sc.caus[1] = wt.caustics;
         // The wind's ripples, as the sea's shader weighs them: no capillary
         // ripples under ~1.2 m/s of mean wind, grown by ~3.8.
@@ -1953,7 +1953,7 @@ void Renderer::record_shadows(const ViewConstants& view) {
         cmd_->IASetIndexBuffer(&ibv);
         cmd_->ExecuteIndirect(cmd_sig_.Get(), kSlots, mesher_.draw_args(), 0, nullptr, 0);
         // Rocks: the same root and constants, their own casters.
-        if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
+        if (world_->rocks_on() && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
         if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         if (mode_ != Mode::Wireframe) character_.record_shadow(cmd_.Get(), UINT(frame_));
         // The hair casts into the two cascades fine enough to hold a head.
@@ -2081,7 +2081,7 @@ void Renderer::record_hfgi(const float vp[16]) {
     cmd_->IASetIndexBuffer(&ibv);
     cmd_->ExecuteIndirect(cmd_sig_.Get(), kSlots, mesher_.draw_args(), 0, nullptr, 0);
     // Rocks on the map too: an outcrop shades and bounces like terrain.
-    if (rocks_on_ && rocks_.ready()) rocks_.record_top(cmd_.Get(), UINT(frame_));
+    if (world_->rocks_on() && rocks_.ready()) rocks_.record_top(cmd_.Get(), UINT(frame_));
     float cloud[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (clouds_on_ && clouds_.ready() && clouds_.shadow_ready()) clouds_.shadow_params(cloud);
     // The first map lit under clouds: what was built before there was a
@@ -2192,8 +2192,7 @@ bool Renderer::load_water_optics(const char* archetypes_path, std::string& error
 }
 
 bool Renderer::create_fog(std::string& error) {
-    if (!fog_map_.build(world_, "worldgen/data/archetypes.json", error)) return false;
-    if (!weather_.load("worldgen/data/archetypes.json", error)) return false;
+    if (!fog_map_.build(ground(), "worldgen/data/archetypes.json", error)) return false;
     if (!load_water_optics("worldgen/data/archetypes.json", error)) return false;
     if (!ocean_.init(device_.Get(), srv_heap_.Get(), error)) return false;
     if (!whitecaps_.init(device_.Get(), srv_heap_.Get(), kWhiteSrv, kWhiteUav, error)) return false;
@@ -2227,10 +2226,9 @@ bool Renderer::create_fog(std::string& error) {
     if (!rain_.init(device_.Get(), kSceneFormat, CanopyMap::kSrvSlot - 3, HeightGi::kSrvScene + 4 - 3, error))
         return false;
     if (!lightning_.load("worldgen/data/archetypes.json", error)) return false;
-    lightning_.set_seed(world_.field_id());
+    lightning_.set_seed(ground().field_id());
     if (!lightning_.init(device_.Get(), kSceneFormat, error)) return false;
     if (!trails_.init(device_.Get(), kSceneFormat, error)) return false;
-    weather_.set_seed(world_.field_id());
     update_weather(0.0);
 
     // Timestamps for the post chain: five a frame per frame in flight.
@@ -2539,13 +2537,13 @@ void Renderer::record_fog() {
     const FogSettings& fs = fog_map_.settings();
     fc.map_extent = fog_map_.extent();
     fc.haze = fs.haze;
-    fc.sea_level = world_.params().sea_level;
+    fc.sea_level = ground().params().sea_level;
     fc.patch = fs.patch;
     fc.mist_top[0] = hfog_on_ ? fs.mist_top[0] : 0.0f;
     fc.mist_top[1] = hfog_on_ ? fs.mist_top[1] : 0.0f;
     // The mist drifts at a share of the wind (weather.h's drift integral).
-    fc.drift[0] = weather_now_.drift[0] * weather_.settings().mist_drift;
-    fc.drift[1] = weather_now_.drift[1] * weather_.settings().mist_drift;
+    fc.drift[0] = wx().drift[0] * world_->weather().settings().mist_drift;
+    fc.drift[1] = wx().drift[1] * world_->weather().settings().mist_drift;
     fc.phase_g = fs.phase_g;
     fc.albedo = fs.albedo;
     fc.screen_w = float(rw_);
@@ -2929,11 +2927,11 @@ int Renderer::flame_walls(const float p[3], float dist[4]) const {
 }
 
 float Renderer::flame_draught(const float p[3], uint32_t id) const {
-    if (flame_draught_ <= 0.0f || weather_now_.wind_speed <= 0.0f) return 1.0f;
-    float u = weather_now_.wind_speed *
-              wind_gust_at(p[0], p[2], weather_now_.wind_dir[0], weather_now_.wind_dir[1],
-                           weather_now_.gust, weather_now_.drift[0], weather_now_.drift[1],
-                           float(weather_t_));
+    if (flame_draught_ <= 0.0f || wx().wind_speed <= 0.0f) return 1.0f;
+    float u = wx().wind_speed *
+              wind_gust_at(p[0], p[2], wx().wind_dir[0], wx().wind_dir[1],
+                           wx().gust, wx().drift[0], wx().drift[1],
+                           float(world_->weather_time()));
     u *= flame_shelter(id, p);
     const float k = u * kFlameWind * flame_draught_;
     return 1.0f + (k > kFlameWindMax ? kFlameWindMax : k);
@@ -2955,8 +2953,8 @@ std::vector<Particles::FlameCard> Renderer::build_flame_cards(const ViewConstant
     // The lean is the light's, so a cluster leans as one.
     auto lean_of = [&](const LocalLight& L, const float vel[3], float lean[3]) {
         const float dr = flame_draught(L.pos, L.id);
-        float lx = weather_now_.wind_dir[0] * (dr - 1.0f) * 0.6f - vel[0] * 0.1f;
-        float lz = weather_now_.wind_dir[1] * (dr - 1.0f) * 0.6f - vel[2] * 0.1f;
+        float lx = wx().wind_dir[0] * (dr - 1.0f) * 0.6f - vel[0] * 0.1f;
+        float lz = wx().wind_dir[1] * (dr - 1.0f) * 0.6f - vel[2] * 0.1f;
         const float ll = std::sqrt(lx * lx + lz * lz);
         if (ll > 1.1f) { lx *= 1.1f / ll; lz *= 1.1f / ll; }
         lean[0] = lx; lean[1] = 0.0f; lean[2] = lz;
@@ -3077,7 +3075,7 @@ std::vector<Particles::FlameCard> Renderer::build_flame_cards(const ViewConstant
 float Renderer::flame_offset(const LocalLight& L, float t, float out[3]) const {
     const float dr = L.flicker > 0.0f ? flame_draught(L.pos, L.id) : 1.0f;
     flame_wander(t, L.id * 2654435761u + 29u, L.flicker, L.lumens, dr,
-                 weather_now_.wind_dir[0], weather_now_.wind_dir[1], flame_wander_, out);
+                 wx().wind_dir[0], wx().wind_dir[1], flame_wander_, out);
     return dr;
 }
 
@@ -3156,7 +3154,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         float at[3] = {cam[0], cam[1], cam[2]};
         // No physics hit (a still has no terrain bodies): the generated
         // ground if it lies below the eye, else (under rock) standing height.
-        const float gen = world_.height(cam[0], cam[2]);
+        const float gen = ground().height(cam[0], cam[2]);
         at[1] = gen < cam[1] ? gen + 0.5f : cam[1] - 1.6f;
         if (ray_query_) {
             const float down[3] = {0.0f, -1.0f, 0.0f};
@@ -3293,7 +3291,7 @@ void Renderer::record_lights(const ViewConstants& view) {
             draught[i] = flame_draught(L.pos, L.id);
             float wob[3];
             flame_wander(view.time, L.id * 2654435761u + 29u, L.flicker, L.lumens, draught[i],
-                         weather_now_.wind_dir[0], weather_now_.wind_dir[1], flame_wander_, wob);
+                         wx().wind_dir[0], wx().wind_dir[1], flame_wander_, wob);
             if (wob[0] == 0.0f && wob[1] == 0.0f && wob[2] == 0.0f) continue;
             if (slot_of[i] < 0) {
                 // No shadow to keep in step: it wanders for its light alone.
@@ -3349,13 +3347,13 @@ void Renderer::record_lights(const ViewConstants& view) {
         unsigned long long g = 1469598103934665603ull;
         auto mix = [&](unsigned long long v) { g ^= v; g *= 1099511628211ull; };
         meshed_total_ += stats_.meshed_this_frame;
-        mix(edits_.generation());
+        mix(world_->edits().generation());
         mix(structures_ ? structures_->generation() : 0ull);
         mix(meshed_total_);
         mix(static_cast<unsigned long long>(stats_.resident));
-        mix(static_cast<unsigned long long>(tree_field_.tiles_resident()));
-        mix(static_cast<unsigned long long>(rock_field_.rocks().size()));
-        mix(static_cast<unsigned long long>(rock_field_.tiles_resident()));
+        mix(static_cast<unsigned long long>(world_->tree_field().tiles_resident()));
+        mix(static_cast<unsigned long long>(world_->rock_field().rocks().size()));
+        mix(static_cast<unsigned long long>(world_->rock_field().tiles_resident()));
         world_gen_ = g;
     }
     std::vector<size_t> redraw;
@@ -3667,7 +3665,7 @@ void Renderer::record_lights(const ViewConstants& view) {
                                   UINT64(slots[k]) * sizeof(D3D12_DRAW_INDEXED_ARGUMENTS), nullptr, 0);
         light_stats_.chunk_draws += UINT(slots.size());
         // Rocks: the sun's list, culled by the face's own frustum on the GPU.
-        if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
+        if (world_->rocks_on() && rocks_.ready() && mode_ != Mode::Wireframe) rocks_.record_shadow(cmd_.Get(), UINT(frame_));
         if (build_on_ && builds_.ready() && mode_ != Mode::Wireframe) builds_.record_shadow(cmd_.Get(), UINT(frame_));
         // The player's body, last on the terrain's root: it overwrites the
         // constants' cam_pos and far_plane, which nothing after it reads.
@@ -3832,14 +3830,14 @@ void Renderer::height_fog_constants(float out[3][4], bool on) const {
     if (!on || !hfog_on_ || !fog_on_ || !fog_map_.built()) return;
     const FogSettings& fs = fog_map_.settings();
     const float wet = fog_density_ * (1.0f + 1.5f * rain_intensity()) * height_fog_low_sun();
-    const float valley = fog_map_.valley_factor(time_hours_, weather_now_.wind_speed);
+    const float valley = fog_map_.valley_factor(time_hours_, wx().wind_speed);
     out[0][0] = fs.ground[0] * wet * hfog_scale_;
     out[0][1] = fs.ground[1];
     out[0][2] = fs.valley[0] * valley * wet * hfog_scale_;
     out[0][3] = fs.valley[1];
     out[1][0] = fs.deep[0] * wet * hfog_scale_;
     out[1][1] = fs.deep[1];
-    out[1][2] = world_.params().sea_level;
+    out[1][2] = ground().params().sea_level;
     out[1][3] = fs.glow_from > 1.0f ? fs.glow_from : 1.0f;   // > 0.5: on
     const float cov = clouds_on_ && clouds_.ready() ? clouds_.coverage() : 0.0f;
     out[2][0] = cov * cov * 0.9f;
@@ -4310,6 +4308,7 @@ bool Renderer::reload_builds(const build::PieceTable* table, std::string& missin
 }
 
 bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
+    if (!world_) { error = "the renderer was given no world to draw"; return false; }
     double t0 = startup_now_ms();
     if (!create_device(error, debug_layer)) return false;
     startup_log().push_back(std::make_pair(std::string("phase: device"), startup_now_ms() - t0));
@@ -4356,19 +4355,19 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     streamer_.init();
     pager_.init(kMaxBricks);
 
-    // M1: build the seed and upload it before anything is meshed. The world
-    // is static for the run, so this is the only place it happens.
+    // M1: upload the seed before anything is meshed. The world is static for
+    // the run, so this is the only place it happens.
     allocators_[frame_]->Reset();
     cmd_->Reset(allocators_[frame_].Get(), nullptr);
     t0 = startup_now_ms();
-    if (!world_.build(device_.Get(), cmd_.Get(), WorldGpu::world_seed, error)) return false;
-    startup_log().push_back(std::make_pair(std::string("phase: world build (CPU seed + upload)"), startup_now_ms() - t0));
-    mesher_.set_world(&world_);
+    if (!world_gpu_.build(device_.Get(), cmd_.Get(), ground(), error)) return false;
+    startup_log().push_back(std::make_pair(std::string("phase: world upload"), startup_now_ms() - t0));
+    mesher_.set_world(&world_gpu_);
     {
         float lo = 0.0f, hi = 0.0f;
-        world_.band(lo, hi);
+        ground().band(lo, hi);
         streamer_.set_band(lo, hi);
-        streamer_.set_bounds(&world_);
+        streamer_.set_bounds(&ground());
     }
 
     // Every slot starts retired, so a slot that has never been meshed draws
@@ -4385,29 +4384,29 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     ID3D12CommandList* lists[] = {cmd_.Get()};
     queue_->ExecuteCommandLists(1, lists);
     wait_for_gpu();
-    world_.release_staging();
+    world_gpu_.release_staging();
 
     // Trees: models, the impostor bake, and the CPU placement workers.
     t0 = startup_now_ms();
     {
         std::vector<TreeLook> looks;
-        if (!load_tree_looks(world_.table(), "worldgen/data/archetypes.json", looks, error)) return false;
+        if (!load_tree_looks(ground().table(), "worldgen/data/archetypes.json", looks, error)) return false;
         // The CC0 scans: the terrain's materials and the species' bark.
         // Missing packs are not an error: the terrain keeps its noise detail,
         // the bark its procedural fissures, and startup.txt says what to run.
         {
             const double ts = startup_now_ms();
             std::vector<uint32_t> mids;
-            for (const auto& b : world_.table().biomes) mids.push_back(b.material_id);
+            for (const auto& b : ground().table().biomes) mids.push_back(b.material_id);
             std::vector<std::string> bark;
             for (const TreeLook& l : looks) if (!l.bark_scan.empty()) bark.push_back(l.bark_scan);
             // ...and what the built pieces wear, named before init by
             // whoever read the piece table (set_extra_scans).
             for (const std::string& n : extra_scans_) bark.push_back(n);
             // ...and what a bundle of firewood wears (drops.h set_scanned).
-            bark.push_back(Drops::kBarkScan);
-            bark.push_back(Drops::kGrainScan);
-            bark.push_back(Forage::kBarkScan);   // a sapling's, a fallen branch's
+            bark.push_back(DropRenderer::kBarkScan);
+            bark.push_back(DropRenderer::kGrainScan);
+            bark.push_back(ForageRenderer::kBarkScan);   // a sapling's, a fallen branch's
             if (!scans_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), mids, bark, error)) return false;
             ground_look_ = scans_.ground_look();
             rock_look_ = scans_.rock_look();
@@ -4417,7 +4416,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         }
         // The forest map for the canopy shell, from layer 8's own terms.
         {
-            if (!forest_.build(world_, looks, device_.Get(), queue_.Get(), srv_heap_.Get(), error)) return false;
+            if (!forest_.build(ground(), looks, device_.Get(), queue_.Get(), srv_heap_.Get(), error)) return false;
             char line[160];
             std::snprintf(line, sizeof line, "phase: forest map %dx%d, %.0f%% of land forested", ForestMap::kSize,
                           ForestMap::kSize, 100.0f * forest_.forested_share());
@@ -4436,7 +4435,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         // The near field: the light under it.
         if (!near_.init(device_.Get(), srv_heap_.Get(), Clouds::kShadowSrv, error)) return false;
         if (!near_.load_config("worldgen/data/archetypes.json", error)) return false;
-        near_.set_world(&world_, &edits_);   // the sky-access flood reads its field and the edits (sky_access.h)
+        near_.set_world(&ground(), &world_->edits(), &world_->edits_lock());   // the sky-access flood reads its field and the edits (sky_access.h)
         if (!foam_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kFoamSrv, error)) return false;
         {
             char line[160];
@@ -4447,28 +4446,23 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
         // The key light's shadow past the cascades.
         if (!far_.init(device_.Get(), srv_heap_.Get(), error)) return false;
         canopy_.set_models(trees_.models(), trees_.looks());
-        // Three workers: the first fill of a 500 m radius is ~300 tiles, and
-        // the frame loop never waits on them.
-        tree_field_.init(&world_, 3);
-        // Layer 9's rocks: the meshes, on the terrain's root signature, and
-        // two placement workers.
+        // Layer 9's rocks: the meshes, on the terrain's root signature.
         if (!rocks_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
         {
             // What each KIND looks like and gives: the half of a layer 9 row
             // worldgen never reads (rock_look.h), parsed from the same file.
             std::vector<RockKindLook> looks;
-            if (!load_rock_looks("worldgen/data/archetypes.json", world_.table().rocks, looks, error))
+            if (!load_rock_looks("worldgen/data/archetypes.json", ground().table().rocks, looks, error))
                 return false;
             rocks_.set_looks(looks);
         }
-        rock_field_.init(&world_, 2);
         if (!mushrooms_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
             return false;
-        mushrooms_.set_world(&world_.world());
+        mushrooms_.set_world(&ground().world());
         // Items lying on the ground (ADR-009 decision 12b), on the same
         // root signature right after the mushrooms. No world of its own:
         // a drop exists only because something put it there.
-        if (!drops_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
+        if (!drop_draw_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), error)) return false;
         if (!splats_.init(device_.Get(), error)) return false;
 
     // Particles (ADR-008 phase 2). A table that will not load is not fatal:
@@ -4552,15 +4546,14 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             }
         }
     }
-        // Layer 10's plants: their meshes, and one placement worker.
-        if (!forage_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), "worldgen/data/archetypes.json", error))
+        // Layer 10's plants: their meshes.
+        if (!forage_draw_.init(device_.Get(), queue_.Get(), mesh_root_.Get(), world_->forage(), error))
             return false;
-        forage_.set_world(&world_.world(), &world_.params(), &world_.table());
     }
     startup_log().push_back(std::make_pair(std::string("phase: tree models + impostor bake"), startup_now_ms() - t0));
     t0 = startup_now_ms();
-    if (!foliage_.init(device_.Get(), &world_, "worldgen/data/archetypes.json", error)) return false;
-    foliage_.set_edits(&edits_);
+    if (!foliage_.init(device_.Get(), &world_gpu_, &ground(), "worldgen/data/archetypes.json", error)) return false;
+    foliage_.set_edits(&world_->edits());
     if (!trample_.init(device_.Get(), srv_heap_.Get(), kTrampleSrv, kTrampleUav, error)) return false;
     // The building's surface cache is built in init_builds, with the piece
     // table the host loads -- so its slot gets a NULL descriptor here. The
@@ -4581,7 +4574,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     foliage_settings_.trample_m = TrampleMap::kMapMetres;
     // No grass grows up through a forage plant: the bake bares its foot.
     foliage_.set_bare_fn([this](int sx0, int sz0, float* tops) {
-        if (forage_on_) forage_.clear_tops(sx0, sz0, tops);
+        if (world_->forage_on()) world_->forage().clear_tops(sx0, sz0, tops);
         if (undergrowth_on_) undergrowth_.clear_tops(sx0, sz0, tops);
         build_clear_tops(sx0, sz0, tops);
     });
@@ -4591,7 +4584,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
                            "worldgen/data/archetypes.json", error))
         return false;
     undergrowth_.set_blocked_fn([this](float x, float y, float z) { return undergrowth_blocked(x, y, z); });
-    undergrowth_.set_world(&world_.world(), &world_.params(), &world_.table());
+    undergrowth_.set_world(&ground().world(), &ground().params(), &ground().table());
     startup_log().push_back(std::make_pair("phase: " + undergrowth_.note(), startup_now_ms() - t0));
     t0 = startup_now_ms();
     if (!create_fog(error)) return false;
@@ -4648,6 +4641,9 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
             startup_now_ms() - t0));
     }
 
+    // From here a dig is redrawn. Everything these tell is up.
+    world_->on_edit([this](const float lo[3], const float hi[3]) { ground_edited(lo, hi); });
+    world_->on_edits_loaded([this] { ground_reloaded(); });
     ready_ = true;
     return true;
 }
@@ -4659,48 +4655,36 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
     const float radius = tree_settings_.max_dist + 64.0f;
     // The rocks stream beside the trees, out to their own draw distance.
     const float rock_radius = RockRenderer::kDrawDist + 64.0f;
-    if (rocks_on_) {
-        rock_field_.update(view.cam_pos[0], view.cam_pos[2], rock_radius);
-        for (int i = 0; settle && i < 4000 && !rock_field_.settled(); ++i) {
-            Sleep(2);
-            rock_field_.update(view.cam_pos[0], view.cam_pos[2], rock_radius);
-        }
-    }
+    world_->stream_rocks(view.cam_pos[0], view.cam_pos[2], rock_radius, settle);
     cpu_profile().lap("streaming: rocks");
-    tree_field_.update(view.cam_pos[0], view.cam_pos[2], radius);
+    world_->stream_trees(view.cam_pos[0], view.cam_pos[2], radius, false);
     cpu_profile().lap("streaming: tree tiles");
     // The caves the camera has come near grow their mushrooms: one cave a
     // frame in play (a few ms of field evaluations each), all of them for a still.
     if (mushrooms_on_)
         mushrooms_.update(view.cam_pos,
-                          [this](float x, float z, float from_y) { return ground_below(x, z, from_y, true); },
+                          [this](float x, float z, float from_y) { return world_->ground_below(x, z, from_y, true); },
                           settle ? 1 << 20 : 1);
     // The plants to pick round the camera; the grass under a new one re-bakes.
-    if (forage_on_)
-        forage_.update(view.cam_pos[0], view.cam_pos[2], settle,
-                       [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
+    world_->stream_forage(view.cam_pos[0], view.cam_pos[2], settle,
+                          [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
     cpu_profile().lap("streaming: mushrooms, forage");
     if (undergrowth_on_)
         undergrowth_.update(view.cam_pos[0], view.cam_pos[2], foliage_settings_.range(), settle,
                             [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
     cpu_profile().lap("streaming: bushes, ferns, flowers");
-    if (settle) {
-        // A still waits for every tile, the way it waits for every chunk.
-        for (int i = 0; i < 4000 && !tree_field_.settled(); ++i) {
-            Sleep(2);
-            tree_field_.update(view.cam_pos[0], view.cam_pos[2], radius);
-        }
-    }
-    settle_trees(view.time, settle);
+    // A still waits for every tile, the way it waits for every chunk.
+    if (settle) world_->stream_trees(view.cam_pos[0], view.cam_pos[2], radius, true);
+    world_->settle_on_ground(view.time, settle);
     cpu_profile().lap("streaming: trees on dug ground");
     // A felled thing that moved at the last rebuild is rebuilt once more
     // even if nothing new arrived, so its last-frame transform catches up
     // with it and its motion vectors go back to zero once it lies still.
-    const bool standing_moved = tree_field_.version() != tree_field_seen_;
+    const bool standing_moved = world_->tree_field().version() != tree_field_seen_;
     if (!standing_moved && !tree_dirty_ && !tree_extras_moving_) return;
-    tree_field_seen_ = tree_field_.version();
+    tree_field_seen_ = world_->tree_field().version();
     tree_dirty_ = false;
-    const std::vector<worldgen::TreeInstance>& st = tree_field_.standing();
+    const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     std::vector<TreeGpuInstance>& list = trees_.edit_instances();
     // What felling owns FIRST -- stumps, logs, pieces, a tree on its way
     // down, the crown's clumps -- in a BLOCK of its own with room to spare, so
@@ -4772,8 +4756,8 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         const char* e = std::getenv("BIOMES_TREE_SPECIES");
         return e ? std::atoi(e) : -1;
     }();
-    const std::vector<float>& slope = tree_field_.standing_slope();
-    const std::vector<float>& rot = tree_field_.standing_rot();
+    const std::vector<float>& slope = world_->tree_field().standing_slope();
+    const std::vector<float>& rot = world_->tree_field().standing_rot();
     const bool bend = !no_flare_bend();
     list.resize(tree_extra_room_ + st.size());
     for (size_t i = 0; i < st.size(); ++i) {
@@ -5422,17 +5406,17 @@ void Renderer::record_water() {
     whitecaps_.record(cmd_.Get(), UINT(frame_));
     {
         ID3D12Resource* wbw[10] = {
-            world_.cells(), world_.cell_offsets(), world_.cell_items(),
-            world_.archetypes(), world_.rivers(), world_.river_offsets(),
-            world_.river_items(), world_.entrances(), world_.entrance_offsets(),
-            world_.entrance_items()};
+            world_gpu_.cells(), world_gpu_.cell_offsets(), world_gpu_.cell_items(),
+            world_gpu_.archetypes(), world_gpu_.rivers(), world_gpu_.river_offsets(),
+            world_gpu_.river_items(), world_gpu_.entrances(), world_gpu_.entrance_offsets(),
+            world_gpu_.entrance_items()};
         if (wakes_.live()) {
             prof_.mark(cmd_.Get(), "sea: copies, ripples");
-            wakes_.record(cmd_.Get(), UINT(frame_), world_.world_cb()->GetGPUVirtualAddress(), wbw);
+            wakes_.record(cmd_.Get(), UINT(frame_), world_gpu_.world_cb()->GetGPUVirtualAddress(), wbw);
             prof_.mark(cmd_.Get(), "sea: wakes");
         }
         if (wakes_fine_.live()) {
-            wakes_fine_.record(cmd_.Get(), UINT(frame_), world_.world_cb()->GetGPUVirtualAddress(), wbw);
+            wakes_fine_.record(cmd_.Get(), UINT(frame_), world_gpu_.world_cb()->GetGPUVirtualAddress(), wbw);
             prof_.mark(cmd_.Get(), "sea: fine wakes");
         }
         far_wakes_.record(cmd_.Get(), UINT(frame_));
@@ -5441,12 +5425,12 @@ void Renderer::record_water() {
     cmd_->SetPipelineState(water_pso_.Get());
     cmd_->SetGraphicsRootSignature(water_root_.Get());
     cmd_->SetGraphicsRootConstantBufferView(0, water_cb_[frame_]->GetGPUVirtualAddress());
-    cmd_->SetGraphicsRootConstantBufferView(1, world_.world_cb()->GetGPUVirtualAddress());
+    cmd_->SetGraphicsRootConstantBufferView(1, world_gpu_.world_cb()->GetGPUVirtualAddress());
     ID3D12Resource* wb[10] = {
-        world_.cells(), world_.cell_offsets(), world_.cell_items(),
-        world_.archetypes(), world_.rivers(), world_.river_offsets(),
-        world_.river_items(), world_.entrances(), world_.entrance_offsets(),
-        world_.entrance_items()};
+        world_gpu_.cells(), world_gpu_.cell_offsets(), world_gpu_.cell_items(),
+        world_gpu_.archetypes(), world_gpu_.rivers(), world_gpu_.river_offsets(),
+        world_gpu_.river_items(), world_gpu_.entrances(), world_gpu_.entrance_offsets(),
+        world_gpu_.entrance_items()};
     for (UINT i = 0; i < 10; ++i) {
         cmd_->SetGraphicsRootUnorderedAccessView(2 + i, wb[i]->GetGPUVirtualAddress());
     }
@@ -5464,8 +5448,8 @@ void Renderer::record_water() {
 
 float Renderer::rain_intensity() const {
     if (!rain_on_ || mode_ == Mode::Wireframe) return 0.0f;
-    if (rain_override_ >= 0.0f) return rain_override_ > 1.0f ? 1.0f : rain_override_;
-    return clouds_on_ && clouds_.ready() ? weather_now_.rain : 0.0f;
+    if (world_->rain_override() >= 0.0f) return world_->rain_override() > 1.0f ? 1.0f : world_->rain_override();
+    return clouds_on_ && clouds_.ready() ? wx().rain : 0.0f;
 }
 
 float Renderer::drips() const {
@@ -5473,9 +5457,9 @@ float Renderer::drips() const {
     // not: they are drawn by the same pass.
     if (mode_ == Mode::Wireframe || !rain_on_) return 0.0f;
     if (wet_override_ >= 0.0f) return wet_override_ > 1.0f ? 1.0f : wet_override_;
-    if (rain_override_ >= 0.0f)
-        return weather_.drip_for(weather_.steady_leaf_soak(rain_override_ > 1.0f ? 1.0f : rain_override_));
-    return clouds_on_ && clouds_.ready() ? weather_now_.drip : 0.0f;
+    if (world_->rain_override() >= 0.0f)
+        return world_->weather().drip_for(world_->weather().steady_leaf_soak(world_->rain_override() > 1.0f ? 1.0f : world_->rain_override()));
+    return clouds_on_ && clouds_.ready() ? wx().drip : 0.0f;
 }
 
 void Renderer::wetness(float& wet, float& puddle) const {
@@ -5487,13 +5471,13 @@ void Renderer::wetness(float& wet, float& puddle) const {
     }
     if (!rain_on_) return;
     // A fixed rain has always been falling: its steady state.
-    if (rain_override_ >= 0.0f) {
-        weather_.wet_for(weather_.steady_soak(rain_override_ > 1.0f ? 1.0f : rain_override_), wet, puddle);
+    if (world_->rain_override() >= 0.0f) {
+        world_->weather().wet_for(world_->weather().steady_soak(world_->rain_override() > 1.0f ? 1.0f : world_->rain_override()), wet, puddle);
         return;
     }
     if (!clouds_on_ || !clouds_.ready()) return;
-    wet = weather_now_.wet;
-    puddle = weather_now_.puddle;
+    wet = wx().wet;
+    puddle = wx().puddle;
 }
 
 // THE PARTICLES' TRANSLUCENT PASS (docs/adr-013 phase 1), onto the lit scene
@@ -5729,12 +5713,12 @@ void Renderer::prepare_hair(const ViewConstants& view) {
     if (post_dt_override_ >= 0.0f) f.dt = post_dt_override_;
     f.still = exposure_snap_ && post_dt_override_ < 0.0f;
     f.time = view.time;
-    f.wind_dir[0] = weather_now_.wind_dir[0];
-    f.wind_dir[1] = weather_now_.wind_dir[1];
-    f.wind_speed = weather_now_.wind_speed;
-    f.gust = weather_now_.gust;
-    f.drift[0] = weather_now_.drift[0];
-    f.drift[1] = weather_now_.drift[1];
+    f.wind_dir[0] = wx().wind_dir[0];
+    f.wind_dir[1] = wx().wind_dir[1];
+    f.wind_speed = wx().wind_speed;
+    f.gust = wx().gust;
+    f.drift[0] = wx().drift[0];
+    f.drift[1] = wx().drift[1];
     // What a cave leaves of the wind; a building's share is each body's own.
     const float open = hfgi_on_ ? hfgi_.camera_open() : 1.0f;
     f.shelter = (std::min)(1.0f, 0.05f + 1.6f * open);
@@ -5743,8 +5727,8 @@ void Renderer::prepare_hair(const ViewConstants& view) {
     if (!(clouds_on_ && clouds_.ready())) f.cloud[2] = 0.0f;
     if (water_)
         f.water_at = [this, &view](float x, float z) {
-            const float sl = world_.params().sea_level, g = world_.height(x, z);
-            return sl + ww_sea_at(x, z, view.time, sea_, swash_, sl - g, g - (sl - 2.0f));
+            const float sl = ground().params().sea_level, g = ground().height(x, z);
+            return sl + ww_sea_at(x, z, view.time, world_->sea(), world_->swash(), sl - g, g - (sl - 2.0f));
         };
     hair_.prepare(f);
     character_.strands_on(hair_, hair_rgb_);
@@ -5784,8 +5768,8 @@ void Renderer::record_rain() {
     f.time = cur_time_;
     f.intensity = rain_intensity();
     f.drip = drips();
-    f.wind[0] = weather_now_.wind_dir[0] * weather_now_.wind_speed;
-    f.wind[1] = weather_now_.wind_dir[1] * weather_now_.wind_speed;
+    f.wind[0] = wx().wind_dir[0] * wx().wind_speed;
+    f.wind[1] = wx().wind_dir[1] * wx().wind_speed;
     // A drop refracts the sky above it into the eye and reflects the sky
     // round it: grey, and brighter than the sky's MEAN -- it gathers the
     // bright zenith of an overcast and a highlight off its surface. At the
@@ -5893,11 +5877,11 @@ void Renderer::record_clouds() {
     }
     f.time = cur_time_;
     f.cam_alt_km = sky_frame_.cam_alt_km;
-    f.storm = weather_now_.storm;
-    f.wind_dir[0] = weather_now_.aloft_dir[0];
-    f.wind_dir[1] = weather_now_.aloft_dir[1];
-    f.drift[0] = weather_now_.drift[0];
-    f.drift[1] = weather_now_.drift[1];
+    f.storm = wx().storm;
+    f.wind_dir[0] = wx().aloft_dir[0];
+    f.wind_dir[1] = wx().aloft_dir[1];
+    f.drift[0] = wx().drift[0];
+    f.drift[1] = wx().drift[1];
     // A camera that jumped (Tab, a teleport, the first frame) starts over.
     f.history_valid = jump < 400.0f;
     if (strike_.active) {
@@ -6057,7 +6041,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
     // surface (water.hlsl's deep_in), split so the shader can put the
     // clouds' shadow on the sun's part.
     {
-        const float rough = Weather::roughness(weather_now_);
+        const float rough = Weather::roughness(wx());
         const float turb = 1.0f + water_optics_.storm_turbidity * rough * rough;
         float lt[7][4];
         fill_light(lt);
@@ -6069,7 +6053,7 @@ void Renderer::record_post(D3D12_CPU_DESCRIPTOR_HANDLE backbuffer) {
             pc.water[2][k] = water_optics_.deep_colour[k] * lt[2][k];
         }
         pc.water[0][3] = cam_under_ ? 1.0f : 0.0f;
-        pc.water[1][3] = world_.params().sea_level;
+        pc.water[1][3] = ground().params().sea_level;
     }
     haze_shade(pc.haze_shade);
     pc.ev_comp = ev_comp_;
@@ -6512,25 +6496,37 @@ void Renderer::live_profile_tick(double wall_dt) {
     live_window_ = 0.0;
 }
 
+// The ground changed in this box (GameWorld::on_edit): everything drawn from
+// it is made again.
+void Renderer::ground_edited(const float lo[3], const float hi[3]) {
+    streamer_.invalidate_box(lo, hi);
+    undergrowth_.invalidate_box(lo, hi);
+    foliage_.invalidate_box(lo, hi);
+    near_.invalidate_box(lo, hi);
+    shadows_changed(lo, hi);
+    stats_.chunks_invalidated = streamer_.last_invalidated();
+}
+
+// Another save's edits came in (GameWorld::on_edits_loaded).
+void Renderer::ground_reloaded() {
+    // Everything resident was meshed from terrain that has just changed, and
+    // every lease points at pool contents that are now wrong.
+    pager_.init(kMaxBricks);
+    const float lo[3] = {-1.0e9f, -1.0e9f, -1.0e9f};
+    const float hi[3] = {1.0e9f, 1.0e9f, 1.0e9f};
+    streamer_.invalidate_box(lo, hi);
+    foliage_.invalidate_all();
+    undergrowth_.invalidate_all();
+    near_.invalidate_all();
+}
+
 void Renderer::update_weather(double t) {
-    weather_now_ = weather_.at(t);
+    world_->update_weather(t);
     // A frame after the weather has moved on: no strike until record_scene
     // asks for this frame's.
     strike_ = Strike();
-    sea_ = weather_.sea(weather_now_);
-    // The swash (water_wave.h): how far up the beach the uprush runs. Stockdon
-    // et al.'s fit for gentle (dissipative) beaches, 0.043 sqrt(H L) over the
-    // sea's significant height and a ~100 m wave: 0.25 m at Hs 0.3, 0.75 at 3.
-    // 0.7 Hs, a steep beach's run-up, put a 2 m sheet up a meadow coast in a
-    // storm. Never less than a 12 cm lap nor more than 1.2 m.
-    for (int k = 0; k < WW_SWASH_TRAINS; ++k) swash_.amp[k] = sea_.amp[k];
-    {
-        const float r = 0.043f * std::sqrt(ww_significant_height(sea_) * 100.0f);
-        swash_.runup = r < 0.12f ? 0.12f : (r > 1.2f ? 1.2f : r);
-    }
-    weather_t_ = t;
-    const float wv[4] = {weather_now_.wind_dir[0], weather_now_.wind_dir[1],
-                         weather_now_.wind_speed, weather_now_.gust};
+    const float wv[4] = {wx().wind_dir[0], wx().wind_dir[1],
+                         wx().wind_speed, wx().gust};
     // What the wind was LAST frame, for the sway's motion vectors (trees.hlsl,
     // foliage.hlsl): this runs once a frame, so what is in the settings now
     // is last frame's.
@@ -6547,8 +6543,8 @@ void Renderer::update_weather(double t) {
         foliage_settings_.wind_v[k] = wv[k];
     }
     for (int k = 0; k < 2; ++k) {
-        tree_settings_.wind_drift[k] = weather_now_.drift[k];
-        foliage_settings_.wind_drift[k] = weather_now_.drift[k];
+        tree_settings_.wind_drift[k] = wx().drift[k];
+        foliage_settings_.wind_drift[k] = wx().drift[k];
     }
 }
 
@@ -6593,8 +6589,8 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         ((clouds_on_ && clouds_.ready()) || lightning_.summoned_active(view.time))) {
         lightning_.set_view_basis(view.cam_fwd, view.cam_right);
         strike_ = lightning_.at(view.time, view.cam_pos, clouds_.settings().base_alt,
-                                [this](double t) { return weather_.storm_at(t); },
-                                [this](float x, float z) { return world_.height(x, z); });
+                                [this](double t) { return world_->weather().storm_at(t); },
+                                [this](float x, float z) { return ground().height(x, z); });
         if (strike_.active) {
             ++flash_frames_;
             if (strike_.id != last_strike_id_) {
@@ -6608,19 +6604,19 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     {
         const float dt = ocean_t_ < 0.0f ? 0.0f : view.time - ocean_t_;
         ocean_t_ = view.time;
-        ocean_.update(view.time, dt, weather_now_.sea_wind, weather_now_.wind_dir, sea_);
+        ocean_.update(view.time, dt, wx().sea_wind, wx().wind_dir, world_->sea());
     }
     // ... and the wakes (ADR-026 phase 1): the window follows the camera, and
     // what the game says is pressing on the water this frame presses on it.
     {
         const float dt = wakes_t_ < 0.0f ? 0.0f : view.time - wakes_t_;
         wakes_t_ = view.time;
-        wakes_.update(view.cam_pos[0], view.cam_pos[2], dt, world_.params().sea_level, wake_sources_);
+        wakes_.update(view.cam_pos[0], view.cam_pos[2], dt, ground().params().sea_level, wake_sources_);
         // The fine window round the PLAYER (phase 3): the third-person camera
         // is metres behind them, and their own ripples are what it is for.
         const float fx = wake_focus_set_ ? wake_focus_[0] : view.cam_pos[0];
         const float fz = wake_focus_set_ ? wake_focus_[1] : view.cam_pos[2];
-        wakes_fine_.update(fx, fz, dt, world_.params().sea_level, wake_sources_);
+        wakes_fine_.update(fx, fz, dt, ground().params().sea_level, wake_sources_);
         far_wakes_.update(dt, wake_sources_, wakes_.tuning().far_age_s);
         float cover[3] = {0.0f, 0.0f, 0.0f};
         if (wakes_.live()) {
@@ -6643,26 +6639,26 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     if (ambient_on_ && ambient_.ready() && ambient_.any() && mode_ != Mode::Wireframe) {
         AmbientField::Frame af;
         af.index = UINT(frame_);
-        af.time = float(weather_t_);
+        af.time = float(world_->weather_time());
         for (int i = 0; i < 3; ++i) af.cam[i] = view.cam_pos[i];
         // Radians a pixel: what the sub-pixel rule needs to know to stop a
         // mote being drawn thinner than it can be seen.
         af.pixel_angle = rh_ > 0 ? 2.0f * view.tan_half_fov / float(rh_) : 0.001f;
-        af.wind_dir[0] = weather_now_.wind_dir[0];
-        af.wind_dir[1] = weather_now_.wind_dir[1];
-        af.wind_speed = weather_now_.wind_speed;
-        af.gust = weather_now_.gust;
-        af.drift[0] = weather_now_.drift[0];
-        af.drift[1] = weather_now_.drift[1];
+        af.wind_dir[0] = wx().wind_dir[0];
+        af.wind_dir[1] = wx().wind_dir[1];
+        af.wind_speed = wx().wind_speed;
+        af.gust = wx().gust;
+        af.drift[0] = wx().drift[0];
+        af.drift[1] = wx().drift[1];
         af.hour = time_hours_;
         af.rain = rain_intensity();
         // The blend at the camera's own column, the same weights layer 4
         // mixes heights with -- so a field fades across a biome boundary
         // exactly as the ground under it does.
-        ambient_weight_.assign(world_.table().size(), 0.0f);
+        ambient_weight_.assign(ground().table().size(), 0.0f);
         int bi[4];
         float bw[4];
-        const int n = worldgen::biome_mix(world_.world(), world_.params(),
+        const int n = worldgen::biome_mix(ground().world(), ground().params(),
                                           view.cam_pos[0], view.cam_pos[2], bi, bw);
         for (int i = 0; i < n; ++i)
             if (bi[i] >= 0 && size_t(bi[i]) < ambient_weight_.size()) ambient_weight_[size_t(bi[i])] += bw[i];
@@ -6712,25 +6708,25 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     }
     // The rocks' lists for this frame: the sun's list is drawn by the light
     // faces, the heightfield's top-down pass and the cascades, all below.
-    if (rocks_on_ && rocks_.ready() && mode_ != Mode::Wireframe) {
+    if (world_->rocks_on() && rocks_.ready() && mode_ != Mode::Wireframe) {
         float rvp[16];
         build_view_proj(view, rvp);
-        rocks_.prepare(UINT(frame_), rock_field_.rocks(), view.cam_pos, rvp);
+        rocks_.prepare(UINT(frame_), world_->rock_field().rocks(), view.cam_pos, rvp);
     }
     if (mushrooms_on_ && mushrooms_.ready() && mode_ != Mode::Wireframe) {
         float mvp[16];
         build_view_proj(view, mvp);
         mushrooms_.prepare(UINT(frame_), view.cam_pos, mvp);
     }
-    if (forage_on_ && forage_.ready() && mode_ != Mode::Wireframe) {
+    if (world_->forage_on() && forage_draw_.ready() && mode_ != Mode::Wireframe) {
         float fvp[16];
         build_view_proj(view, fvp);
         {
-            const float wv[4] = {weather_now_.wind_dir[0], weather_now_.wind_dir[1],
-                                 weather_now_.wind_speed, weather_now_.gust};
-            forage_.set_wind(wv, weather_now_.drift, float(cur_time_));
+            const float wv[4] = {wx().wind_dir[0], wx().wind_dir[1],
+                                 wx().wind_speed, wx().gust};
+            forage_draw_.set_wind(world_->forage(), wv, wx().drift, float(cur_time_));
         }
-        forage_.prepare(UINT(frame_), view.cam_pos, fvp, game_time_);
+        forage_draw_.prepare(UINT(frame_), world_->forage(), view.cam_pos, fvp, world_->game_time());
     }
     if (undergrowth_drawn()) {
         UndergrowthFrameInputs ui = {};
@@ -6754,10 +6750,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         ui.heap = srv_heap_->GetGPUDescriptorHandleForHeapStart();
         undergrowth_.prepare(UINT(frame_), ui);
     }
-    if (drops_on_ && drops_.ready() && mode_ != Mode::Wireframe) {
+    if (drops_on_ && drop_draw_.ready() && mode_ != Mode::Wireframe) {
         float dvp[16];
         build_view_proj(view, dvp);
-        drops_.prepare(UINT(frame_), view.cam_pos, dvp);
+        drop_draw_.prepare(UINT(frame_), world_->drops(), view.cam_pos, dvp);
     }
     if (build_on_ && builds_.ready() && structures_ && mode_ != Mode::Wireframe) {
         float bvp[16];
@@ -6805,7 +6801,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     if (near_live) {
         const bool play = nf_play_env && near_.ready();
         const float dt = play && nf_play_fps > 1.0f ? 1.0f / nf_play_fps : post_dt_override_;
-        near_.plan(view.cam_pos, &edits_, exposure_snap_ && !play, dt);
+        near_.plan(view.cam_pos, &world_->edits(), exposure_snap_ && !play, dt);
     }
     record_shadows(view);
     prof_.mark(cmd_.Get(), "shadows (rest)");
@@ -6832,7 +6828,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         };
         tr(shadow_map_.Get(), ps, ps | nps);
         tr(light_atlas_.Get(), ps, ps | nps);
-        near_.record(cmd_.Get(), UINT(frame_), world_, shadow_cb_[frame_]->GetGPUVirtualAddress(), cloud, &prof_);
+        near_.record(cmd_.Get(), UINT(frame_), world_gpu_, shadow_cb_[frame_]->GetGPUVirtualAddress(), cloud, &prof_);
         // Particles simulate against the near field's own volumes, so they
         // go straight after it: the occupancy and the top surface are at
         // NearField::kSrvOcc and kSrvTop, which are adjacent, so the two
@@ -6846,18 +6842,18 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             particles_t_ = view.time;
             if (post_dt_override_ >= 0.0f) pdt = post_dt_override_;
             pf.dt = pdt < 0.0f ? 0.0f : (pdt > 0.1f ? 0.1f : pdt);
-            pf.time = float(weather_t_);
-            pf.wind_dir[0] = weather_now_.wind_dir[0];
-            pf.wind_dir[1] = weather_now_.wind_dir[1];
-            pf.drift[0] = weather_now_.drift[0];
-            pf.drift[1] = weather_now_.drift[1];
-            pf.wind_speed = weather_now_.wind_speed;
-            pf.gust = weather_now_.gust;
+            pf.time = float(world_->weather_time());
+            pf.wind_dir[0] = wx().wind_dir[0];
+            pf.wind_dir[1] = wx().wind_dir[1];
+            pf.drift[0] = wx().drift[0];
+            pf.drift[1] = wx().drift[1];
+            pf.wind_speed = wx().wind_speed;
+            pf.gust = wx().gust;
             pf.nf_dims[0] = NearField::kNx;
             pf.nf_dims[1] = NearField::kNy;
             pf.nf_dims[2] = NearField::kNz;
             pf.bound = near_.have_origin() ? 1 : 0;
-            pf.sea_level = world_.params().sea_level;
+            pf.sea_level = ground().params().sea_level;
             // BIOMES_NO_PARTICLE_SEA=1: particles fall through the sea, as
             // before ADR-026 phase 2 (the A/B --float-test's check bites on).
             static const bool no_sea = std::getenv("BIOMES_NO_PARTICLE_SEA") != nullptr;
@@ -7080,10 +7076,10 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         prof_.stat_end(cmd_.Get());
         prof_.mark(cmd_.Get(), "terrain");
         // Rocks right after the ground, on its root signature and constants.
-        if (rocks_on_ && rocks_.ready() && !wire) rocks_.record(cmd_.Get(), UINT(frame_));
+        if (world_->rocks_on() && rocks_.ready() && !wire) rocks_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "rocks");
         if (mushrooms_on_ && mushrooms_.ready() && !wire) mushrooms_.record(cmd_.Get(), UINT(frame_));
-        if (drops_on_ && drops_.ready() && !wire) drops_.record(cmd_.Get(), UINT(frame_));
+        if (drops_on_ && drop_draw_.ready() && !wire) drop_draw_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "props (mushrooms, drops)");
         if (build_on_ && builds_.ready() && !wire) builds_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "built pieces");
@@ -7101,7 +7097,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             prof_.stat_end(cmd_.Get());
             prof_.mark(cmd_.Get(), "ambient field");
         }
-        if (forage_on_ && forage_.ready() && !wire) forage_.record(cmd_.Get(), UINT(frame_));
+        if (world_->forage_on() && forage_draw_.ready() && !wire) forage_draw_.record(cmd_.Get(), UINT(frame_));
         prof_.mark(cmd_.Get(), "forage plants");
         // The player's character, on the same root.
         if (!wire) character_.record(cmd_.Get(), UINT(frame_));
@@ -7252,11 +7248,11 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         }
         wc.aspect = view.aspect;
         wc.tan_half_fov = view.tan_half_fov;
-        wc.sea_level = world_.params().sea_level;
+        wc.sea_level = ground().params().sea_level;
         // The weather's roughness: the highlight's spread and the whitecaps.
-        wc.sea_state = Weather::roughness(weather_now_);
-        for (int k = 0; k < WW_WAVES; ++k) wc.wave_amp[k] = sea_.amp[k];
-        wc.wave_steep = sea_.steep;
+        wc.sea_state = Weather::roughness(wx());
+        for (int k = 0; k < WW_WAVES; ++k) wc.wave_amp[k] = world_->sea().amp[k];
+        wc.wave_steep = world_->sea().steep;
         wc.grid_cells = static_cast<float>(kWaterCells);
         wc.extent = kFarPlane;
         wc.debug_mode = water_debug_;
@@ -7268,8 +7264,8 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         // depth, so still in a pit, a tunnel or a cave inland.
         {
             const float cx = view.cam_pos[0], cy = view.cam_pos[1], cz = view.cam_pos[2];
-            const float ground = world_.height(cx, cz);
-            wc.cam_water = wc.sea_level + ww_sea_at(cx, cz, view.time, sea_, swash_, wc.sea_level - ground, ground - cy);
+            const float bed = ground().height(cx, cz);
+            wc.cam_water = wc.sea_level + ww_sea_at(cx, cz, view.time, world_->sea(), world_->swash(), wc.sea_level - bed, bed - cy);
             cam_under_ = cy < wc.cam_water;
             wc.foam_mean = foam_.mean();
             wc.shore_foam = FoamPattern::shore_gain;
@@ -7304,7 +7300,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         for (int k = 0; k < 4; ++k) wc.wind_v[k] = tree_settings_.wind_v[k];
         wc.wind_drift[0] = tree_settings_.wind_drift[0];
         wc.wind_drift[1] = tree_settings_.wind_drift[1];
-        wc.swash_runup = swash_.runup;
+        wc.swash_runup = world_->swash().runup;
         // The clouds' shadow; record_clouds runs before the sea draws.
         wc.clouds_on = (clouds_on_ && clouds_.ready()) ? 1.0f : 0.0f;
         wc.sky_env = wc.clouds_on;   // the sky panorama, made in record_clouds
@@ -7329,7 +7325,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
             wc.wake_f[3] = 1.0f;
         }
         far_wakes_.window(wc.far_w);   // the far wakes' texture (phase 5)
-        whitecaps_.update(view.cam_pos[0], view.cam_pos[2], view.time, sea_, wc.sea_state, wc.wind_v, wc.wind_drift);
+        whitecaps_.update(view.cam_pos[0], view.cam_pos[2], view.time, world_->sea(), wc.sea_state, wc.wind_v, wc.wind_drift);
         whitecaps_.window(wc.white_w);
         for (size_t h = 0; h < hull_masks_.size() && h < size_t(kHullMasks); ++h) {
             const HullMask& m = hull_masks_[h];
@@ -7435,7 +7431,7 @@ void Renderer::consume_heights() {
                 if (y > 1.0e29f) continue;          // no surface in this column
                 const float x = r.origin[p][0] + float(i) * v;
                 const float z = r.origin[p][2] + float(k) * v;
-                const float d = world_.density(x, y, z, v);
+                const float d = ground().density(x, y, z, v);
                 const float a = d < 0.0f ? -d : d;
                 if (a > stats_.height_residual_max) {
                     stats_.height_residual_max = a;
@@ -7601,12 +7597,12 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     // there, which looks correct for any brick that happened to be resident
     // already and so fails only for new edits.
     mesher_.begin_frame_bricks(UINT(frame_));
-    edits_.take_dirty(dirty_bricks_);
+    world_->edits().take_dirty(dirty_bricks_);
     for (size_t i = 0; i < dirty_bricks_.size(); ++i) pager_.invalidate(dirty_bricks_[i]);
 
     brick_uploads_.clear();
     Streamer::EditContext ctx;
-    ctx.store = &edits_;
+    ctx.store = &world_->edits();
     ctx.pager = &pager_;
     ctx.frame = frame_index_;
     ctx.uploads = &brick_uploads_;
@@ -7614,7 +7610,7 @@ void Renderer::record_frame(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     stats_.meshed_this_frame = streamer_.plan_work(mesher_, mesh_budget_, ctx);
 
     for (size_t i = 0; i < brick_uploads_.size(); ++i) {
-        const Brick* b = edits_.find(brick_uploads_[i]);
+        const Brick* b = world_->edits().find(brick_uploads_[i]);
         if (!b) continue;
         std::vector<BrickKey> one(1, brick_uploads_[i]);
         std::vector<uint32_t> slots;
@@ -7689,8 +7685,8 @@ void Renderer::render(const ViewConstants& view) {
     consume_heights();
     consume_meshes();
     stats_.mesh_backlog = mesh_wanted_.size();
-    stats_.edit_bricks = edits_.brick_count();
-    stats_.edit_bytes = edits_.bytes();
+    stats_.edit_bricks = world_->edits().brick_count();
+    stats_.edit_bytes = world_->edits().bytes();
     stats_.bricks_resident = pager_.resident();
     stats_.brick_evictions = pager_.evictions();
     stats_.brick_misses = pager_.misses();
@@ -7822,13 +7818,13 @@ bool Renderer::capture(const ViewConstants& view, const char* path, std::string&
         {
             brick_uploads_.clear();
             Streamer::EditContext cctx;
-            cctx.store = &edits_;
+            cctx.store = &world_->edits();
             cctx.pager = &pager_;
             cctx.frame = frame_index_;
             cctx.uploads = &brick_uploads_;
             streamer_.plan_work(mesher_, 64, cctx);
             for (size_t i = 0; i < brick_uploads_.size(); ++i) {
-                const Brick* b = edits_.find(brick_uploads_[i]);
+                const Brick* b = world_->edits().find(brick_uploads_[i]);
                 if (!b) continue;
                 std::vector<BrickKey> one(1, brick_uploads_[i]);
                 std::vector<uint32_t> slots;
@@ -8384,7 +8380,7 @@ bool Renderer::check_against_field(float& max_err, float& mean_err, UINT& checke
         // The skirt is off the isosurface on purpose; measuring it here would
         // report the skirt depth and hide everything smaller.
         if (is_skirt_vertex(verts[i].nrm)) continue;
-        const float d = world_.density(verts[i].pos[0], verts[i].pos[1],
+        const float d = ground().density(verts[i].pos[0], verts[i].pos[1],
                                        verts[i].pos[2]);
         const float a = d < 0.0f ? -d : d;
         if (a > max_err) max_err = a;
@@ -8470,14 +8466,14 @@ void Renderer::band_report(const char* path) const {
                 const float x1 = x0 + S, z1 = z0 + S;
 
                 float lo = 0.0f, hi = 0.0f;
-                world_.column_band(x0, z0, x1, z1, lo, hi);
+                ground().column_band(x0, z0, x1, z1, lo, hi);
 
                 float tmn = 1.0e9f, tmx = -1.0e9f;
                 for (int j = 0; j <= 16; ++j) {
                     for (int i = 0; i <= 16; ++i) {
                         const float x = x0 + (x1 - x0) * float(i) / 16.0f;
                         const float z = z0 + (z1 - z0) * float(j) / 16.0f;
-                        const float h = world_.height(x, z);
+                        const float h = ground().height(x, z);
                         if (h < tmn) tmn = h;
                         if (h > tmx) tmx = h;
                     }
@@ -8542,14 +8538,14 @@ void Renderer::band_report(const char* path) const {
                 const float x1 = x0 + S, z1 = z0 + S;
 
                 float lo = 0.0f, hi = 0.0f;
-                world_.column_band(x0, z0, x1, z1, lo, hi);
+                ground().column_band(x0, z0, x1, z1, lo, hi);
 
                 float tmn = 1.0e9f, tmx = -1.0e9f;
                 for (int j = 0; j <= 16; ++j) {
                     for (int i = 0; i <= 16; ++i) {
                         const float x = x0 + (x1 - x0) * float(i) / 16.0f;
                         const float z = z0 + (z1 - z0) * float(j) / 16.0f;
-                        const float h = world_.height(x, z);
+                        const float h = ground().height(x, z);
                         if (h < tmn) tmn = h;
                         if (h > tmx) tmx = h;
                     }
@@ -8595,7 +8591,7 @@ namespace {
 
 // -grad, normalised. The sign is the one invariant 2's note is about: density
 // grows into the rock, so the outward normal is MINUS the gradient.
-void cpu_normal(const WorldGpu& w, float x, float y, float z, float voxel,
+void cpu_normal(const SeedGround& w, float x, float y, float z, float voxel,
                 float arm, float out[3]) {
     const float dx = w.density(x + arm, y, z, voxel) - w.density(x - arm, y, z, voxel);
     const float dy = w.density(x, y + arm, z, voxel) - w.density(x, y - arm, z, voxel);
@@ -8633,7 +8629,7 @@ void Renderer::normal_check(const char* path) {
                  "mean err", "worst", "facing away", "vs control");
 
     static const float kVoxels[] = {0.5f, 2.0f, 8.0f, 32.0f, 64.0f};
-    const float surface = world_.height(0.0f, 0.0f);
+    const float surface = ground().height(0.0f, 0.0f);
 
     for (int vi = 0; vi < 5; ++vi) {
         const float voxel = kVoxels[vi];
@@ -8671,8 +8667,8 @@ void Renderer::normal_check(const char* path) {
             if (is_skirt_vertex(v.nrm)) continue;
 
             float truth[3], control[3];
-            cpu_normal(world_, v.pos[0], v.pos[1], v.pos[2], voxel, 0.25f, truth);
-            cpu_normal(world_, v.pos[0], v.pos[1], v.pos[2], voxel, 0.5f * voxel, control);
+            cpu_normal(ground(), v.pos[0], v.pos[1], v.pos[2], voxel, 0.25f, truth);
+            cpu_normal(ground(), v.pos[0], v.pos[1], v.pos[2], voxel, 0.5f * voxel, control);
 
             const double err = angle_between(v.nrm, truth);
             const double ctl = angle_between(v.nrm, control);
@@ -8709,8 +8705,8 @@ bool Renderer::probe_field(const float origin[3], float voxel, const char* path,
     // Written BEFORE any GPU work: a hung device takes the process with it,
     // and the numbers that caused the hang are the ones worth having.
     {
-        const WorldConstants& c = world_.constants();
-        const worldgen::SeedWorld& sw = world_.world();
+        const WorldConstants& c = world_gpu_.constants();
+        const worldgen::SeedWorld& sw = ground().world();
         if (FILE* f = std::fopen(path, "w")) {
             std::fprintf(f, "cells %d over %d x %d buckets of %.1f m\n",
                          c.cell_count, c.cell_buckets, c.cell_buckets,
@@ -8727,9 +8723,9 @@ bool Renderer::probe_field(const float origin[3], float voxel, const char* path,
                     worst = sw.lookup.buckets[i].size();
             std::fprintf(f, "fullest bucket holds %zu cells\n", worst);
             int maxoct = 0;
-            for (size_t i = 0; i < world_.table().size(); ++i)
-                if (world_.table()[i].octaves > maxoct)
-                    maxoct = world_.table()[i].octaves;
+            for (size_t i = 0; i < ground().table().size(); ++i)
+                if (ground().table()[i].octaves > maxoct)
+                    maxoct = ground().table()[i].octaves;
             std::fprintf(f, "largest biome octave count %d\n\n", maxoct);
             std::fclose(f);
         }
@@ -8760,9 +8756,9 @@ bool Renderer::probe_field(const float origin[3], float voxel, const char* path,
         return false;
     }
 
-    const worldgen::SeedWorld& w = world_.world();
-    const worldgen::WorldParams& wp = world_.params();
-    const worldgen::ArchetypeTable& tbl = world_.table();
+    const worldgen::SeedWorld& w = ground().world();
+    const worldgen::WorldParams& wp = ground().params();
+    const worldgen::ArchetypeTable& tbl = ground().table();
 
     double worst = 0.0, sum = 0.0;
     int n = 0, gpu_rock = 0, gpu_air = 0, cpu_rock = 0, cpu_air = 0;
@@ -8818,152 +8814,6 @@ bool Renderer::probe_field(const float origin[3], float voxel, const char* path,
     return true;
 }
 
-bool Renderer::save_edits(const char* path, std::string& error) const {
-    return edits_.save(path, world_.field_id(), error);
-}
-
-bool Renderer::load_edits(const char* path, std::string& error, bool& field_mismatch) {
-    finish_async_dig(true);   // a crater in flight lands first, and is then replaced
-    {
-        auto lock = near_.sky_edit_lock();   // the flood's worker reads the edits
-        if (!edits_.load(path, world_.field_id(), error, field_mismatch)) return false;
-    }
-    // Everything resident was meshed from terrain that has just changed, and
-    // every lease points at pool contents that are now wrong.
-    pager_.init(kMaxBricks);
-    const float lo[3] = {-1.0e9f, -1.0e9f, -1.0e9f};
-    const float hi[3] = {1.0e9f, 1.0e9f, 1.0e9f};
-    streamer_.invalidate_box(lo, hi);
-    foliage_.invalidate_all();
-    undergrowth_.invalidate_all();
-    near_.invalidate_all();
-    return true;
-}
-
-// The field at the lattice points an edit asks about: on every core for a
-// big dig (an 8 m one asks ~13 thousand), in place for a small one, where
-// starting threads would cost more than it saves. Safe off the main thread:
-// the field is a pure function of the world, which never changes.
-std::function<void(const int*, size_t, float*)> Renderer::edit_base(bool background) const {
-    return [this, background](const int* xyz, size_t n, float* out) {
-        auto run = [this, xyz, out](size_t a, size_t b) {
-            for (size_t k = a; k < b; ++k)
-                out[k] = world_.density(float(xyz[3 * k]) * kEditVoxel, float(xyz[3 * k + 1]) * kEditVoxel,
-                                        float(xyz[3 * k + 2]) * kEditVoxel, kEditVoxel);
-        };
-        unsigned nt = std::thread::hardware_concurrency();
-        nt = nt ? nt : 4;
-        // In the background, a quarter of the cores: on every one of them
-        // the plan starved the frame it ran beside -- 50-63 ms where the
-        // frames round it took 8 (--crater-test) -- and on half it still did,
-        // one run in two. The render thread, the driver and the navmesh's,
-        // trees' and flood's workers want the rest, and the plan has the
-        // whole of the bolt's flash (1.2 s) to land in.
-        if (background) nt = (std::max)(1u, nt / 4u);
-        if (n < 256 || nt < 2) {
-            run(0, n);
-            return;
-        }
-        std::vector<std::thread> pool;
-        const size_t per = (n + nt - 1) / nt;
-        for (unsigned t = 0; t < nt; ++t) {
-            const size_t a = size_t(t) * per, b = (std::min)(n, a + per);
-            if (a < b) pool.emplace_back(run, a, b);
-        }
-        for (std::thread& t : pool) t.join();
-    };
-}
-
-// Over this nothing the generator makes is rock, so a dig need not write the
-// sky it passes through (edit_sphere, WorldGpu::air_above). BIOMES_DIG_SKY=1
-// writes the sky as before: the A/B for the skip.
-std::function<float(float, float, float, float)> Renderer::edit_air_above() const {
-    static const bool write_sky = std::getenv("BIOMES_DIG_SKY") != nullptr;
-    if (write_sky) return nullptr;
-    return [this](float x0, float z0, float x1, float z1) { return world_.air_above(x0, z0, x1, z1); };
-}
-
-void Renderer::dig_done(const float lo[3], const float hi[3]) {
-    for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
-    ++dig_serial_;
-    streamer_.invalidate_box(lo, hi);
-    undergrowth_.invalidate_box(lo, hi);
-    foliage_.invalidate_box(lo, hi);
-    near_.invalidate_box(lo, hi);
-    shadows_changed(lo, hi);
-    stats_.chunks_invalidated = streamer_.last_invalidated();
-}
-
-bool Renderer::dig(float x, float y, float z, float radius, float strength,
-                   unsigned char material) {
-    // A plan worked out against the store as it was must land before anything
-    // else writes it, or its "what is there now" is stale.
-    finish_async_dig(true);
-    float lo[3], hi[3];
-    {
-        auto lock = near_.sky_edit_lock();   // the flood's worker reads the edits
-        if (!edits_.edit_sphere(x, y, z, radius, strength, material, edit_base(), lo, hi, edit_air_above()))
-            return false;
-    }
-    dig_done(lo, hi);
-    return true;
-}
-
-bool Renderer::dig_async(float x, float y, float z, float radius, float strength, unsigned char material) {
-    if (async_dig_.joinable()) return false;   // one at a time
-    async_ready_ = false;
-    async_ok_ = false;
-    async_ms_ = 0.0;
-    async_dig_ = std::thread([this, x, y, z, radius, strength, material]() {
-        const auto t0 = std::chrono::steady_clock::now();
-        // Reads only: the main thread writes nothing while this runs (dig()
-        // and load_edits() wait for it), and the flood's worker only reads.
-        async_ok_ = edits_.plan_sphere(x, y, z, radius, strength, material, edit_base(true), edit_air_above(),
-                                       async_plan_);
-        async_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        async_ready_ = true;
-    });
-    return true;
-}
-
-bool Renderer::prepare_dig(float x, float y, float z, float radius, float strength, unsigned char material) {
-    if (!dig_async(x, y, z, radius, strength, material)) return false;
-    async_hold_ = true;
-    return true;
-}
-
-bool Renderer::commit_prepared_dig() {
-    if (!async_hold_ || !async_dig_.joinable()) return false;
-    async_hold_ = false;   // lands on the next finish_async_dig
-    return true;
-}
-
-bool Renderer::finish_async_dig(bool wait) {
-    if (!async_dig_.joinable()) return false;
-    if (async_hold_) {
-        if (!wait) return false;
-        // A write is about to happen under a HELD plan: the plan describes
-        // the store as it was, so it is thrown away, not landed (renderer.h).
-        async_dig_.join();
-        async_hold_ = false;
-        async_plan_ = BrickStore::SpherePlan();
-        ++held_discarded_;
-        return false;
-    }
-    if (!wait && !async_ready_.load()) return false;
-    async_dig_.join();
-    if (!async_ok_) return false;
-    const auto t0 = std::chrono::steady_clock::now();
-    {
-        auto lock = near_.sky_edit_lock();
-        edits_.apply(async_plan_);
-    }
-    async_apply_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    dig_done(async_plan_.lo, async_plan_.hi);
-    async_plan_ = BrickStore::SpherePlan();
-    return true;
-}
-
 // NO GRASS THROUGH A FLOOR (ADR-009 decision 8, phase 3). The bake's
 // `bare` mask is already how the player's edits and the forage plants
 // keep a column clear; a building is the third thing standing on the
@@ -8987,7 +8837,7 @@ void Renderer::build_clear_tops(int sx0, int sz0, float* tops) {
     for (int i = 0; i < 32 * 32; ++i) {
         if (blo[i] > 1.0e29f) continue;
         const float x = x0 + (float(i % 32) + 0.5f) * 0.5f, z = z0 + (float(i / 32) + 0.5f) * 0.5f;
-        if (blo[i] <= world_.height(x, z) + 1.0f) tops[i] = (std::max)(tops[i], bhi[i]);
+        if (blo[i] <= ground().height(x, z) + 1.0f) tops[i] = (std::max)(tops[i], bhi[i]);
     }
 }
 
@@ -8999,8 +8849,8 @@ bool Renderer::undergrowth_drawn() const {
 // within a metre of it, or something built standing on it. grass_at's rules.
 bool Renderer::undergrowth_blocked(float x, float y, float z) const {
     float top = 0.0f;
-    if (edits_.brick_count() > 0 &&
-        edits_.column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= y - 1.0f)
+    if (world_->edits().brick_count() > 0 &&
+        world_->edits().column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= y - 1.0f)
         return true;
     if (!structures_) return false;
     const float lo[3] = {x - 0.25f, -1.0e5f, z - 0.25f}, hi[3] = {x + 0.25f, 1.0e5f, z + 0.25f};
@@ -9026,11 +8876,11 @@ void Renderer::grass_at(float x, float z, float feet_y, float& height_m, float& 
     height_m = 0.0f;
     density = 0.0f;
     if (!foliage_.ready()) return;
-    const float h = world_.height(x, z);
+    const float h = ground().height(x, z);
     if (std::fabs(feet_y - h) > 0.5f) return;      // on a deck, in a pit, on a ledge, swimming
     float top = 0.0f;
-    if (edits_.brick_count() > 0 &&
-        edits_.column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= h - 1.0f)
+    if (world_->edits().brick_count() > 0 &&
+        world_->edits().column_top(int(std::floor(x / kEditVoxel)), int(std::floor(z / kEditVoxel)), top) && top >= h - 1.0f)
         return;                                       // dug or filled to the surface: bare
     if (structures_) {
         const float lo[3] = {x - 0.25f, -1.0e5f, z - 0.25f}, hi[3] = {x + 0.25f, 1.0e5f, z + 0.25f};
@@ -9097,65 +8947,6 @@ void Renderer::build_changed(const float lo[3], const float hi[3]) {
     foliage_.invalidate_box(lo, hi);
 }
 
-namespace {
-// The field at one lattice corner, as the LOD 0 mesher evaluates it there.
-float lattice_density(const BrickStore& e, const WorldGpu& w, int vx, int vy, int vz) {
-    float d = 0.0f;
-    if (e.edited_at(vx, vy, vz, d)) return d;
-    return w.density(float(vx) * kEditVoxel, float(vy) * kEditVoxel, float(vz) * kEditVoxel, kEditVoxel);
-}
-}  // namespace
-
-float Renderer::edited_density(float x, float y, float z) const {
-    const float fx = x / kEditVoxel, fy = y / kEditVoxel, fz = z / kEditVoxel;
-    const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy)), z0 = int(std::floor(fz));
-    // Most of the world has no edit within a voxel: one field call, not eight.
-    bool any = false;
-    float tmp;
-    for (int c = 0; c < 8 && !any; ++c)
-        any = edits_.edited_at(x0 + (c & 1), y0 + ((c >> 1) & 1), z0 + ((c >> 2) & 1), tmp);
-    if (!any) return world_.density(x, y, z, kEditVoxel);
-    const float tx = fx - float(x0), ty = fy - float(y0), tz = fz - float(z0);
-    float acc = 0.0f;
-    for (int c = 0; c < 8; ++c) {
-        const int ox = c & 1, oy = (c >> 1) & 1, oz = (c >> 2) & 1;
-        const float wgt = (ox ? tx : 1.0f - tx) * (oy ? ty : 1.0f - ty) * (oz ? tz : 1.0f - tz);
-        acc += wgt * lattice_density(edits_, world_, x0 + ox, y0 + oy, z0 + oz);
-    }
-    return acc;
-}
-
-bool Renderer::aim_terrain(const float from[3], const float dir[3], float reach,
-                           float hit[3], float& dist) const {
-    auto at = [&](float t) {
-        return edited_density(from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t);
-    };
-    float t0 = 0.0f;
-    float d = at(0.0f);
-    if (d > 0.0f) return false;   // the eye is in rock
-    // Density is roughly metres to the surface in air, but layer 6's
-    // overhangs make it no strict bound: half of it, capped at a metre and
-    // never under 10 cm, so a 0.5 m feature is not stepped over.
-    float t1 = -1.0f;
-    for (float t = 0.0f; t < reach;) {
-        const float step = (std::min)(1.0f, (std::max)(0.1f, -0.5f * d));
-        t += step;
-        if (t > reach) t = reach;
-        d = at(t);
-        if (d > 0.0f) { t1 = t; break; }
-        t0 = t;
-        if (t >= reach) break;
-    }
-    if (t1 < 0.0f) return false;
-    for (int it = 0; it < 16; ++it) {
-        const float tm = 0.5f * (t0 + t1);
-        if (at(tm) > 0.0f) t1 = tm; else t0 = tm;
-    }
-    dist = t1;
-    for (int k = 0; k < 3; ++k) hit[k] = from[k] + dir[k] * t1;
-    return true;
-}
-
 bool Renderer::particle_stats(int& live, float& lo_y, float& hi_y, float& mean_speed) {
     live = 0; lo_y = 1e30f; hi_y = -1e30f; mean_speed = 0.0f;
     if (!particles_on_ || !particles_.ready()) return false;
@@ -9213,351 +9004,8 @@ bool Renderer::pick_mushroom(const float eye[3], const float dir[3], const float
     if (!mushrooms_on_) return false;
     // Whatever the camera's ray meets first hides what is behind it.
     float hit[3], occ = 1e30f;
-    if (!aim_terrain(eye, dir, 60.0f, hit, occ)) occ = 1e30f;
+    if (!world_->aim_terrain(eye, dir, 60.0f, hit, occ)) occ = 1e30f;
     return mushrooms_.pick(eye, dir, hand, reach, occ);
-}
-
-bool Renderer::aim_forage(const float eye[3], const float dir[3], const float hand[3], float reach,
-                          Forage::Hit& out) {
-    if (!forage_on_) return false;
-    float hit[3], occ = 1e30f;
-    if (!aim_terrain(eye, dir, 60.0f, hit, occ)) occ = 1e30f;
-    return forage_.aim(eye, dir, hand, reach, occ, game_time_, out);
-}
-
-bool Renderer::aim_forage_strike(const float eye[3], const float dir[3], const float hand[3], float reach,
-                                 Forage::Hit& out) {
-    if (!forage_on_) return false;
-    float hit[3], occ = 1e30f;
-    if (!aim_terrain(eye, dir, 60.0f, hit, occ)) occ = 1e30f;
-    return forage_.aim_strike(eye, dir, hand, reach, occ, game_time_, out);
-}
-
-float Renderer::ground_below(float x, float z, float from_y, bool with_edits) const {
-    // The edited field, or the generated one alone (what stood there first).
-    auto dens = [&](float y) {
-        return with_edits ? edited_density(x, y, z) : world_.density(x, y, z, kEditVoxel);
-    };
-    // From half a metre over the base: air there unless something overhangs.
-    float ya = from_y + 0.5f;
-    float d = dens(ya);
-    if (d > 0.0f) return from_y;
-    const float floor_y = from_y - 200.0f;
-    for (float y = ya; y > floor_y;) {
-        const float step = (std::min)(1.0f, (std::max)(0.05f, -0.5f * d));
-        y -= step;
-        d = dens(y);
-        if (d > 0.0f) {
-            float yr = y;
-            for (int it = 0; it < 12; ++it) {
-                const float ym = 0.5f * (ya + yr);
-                if (dens(ym) > 0.0f) yr = ym; else ya = ym;
-            }
-            return (std::min)(from_y, 0.5f * (ya + yr));
-        }
-        ya = y;
-    }
-    return from_y;
-}
-
-void Renderer::settle_trees(float time, bool settle) {
-    const float dt = (sink_time_ < 0.0f || settle) ? 0.0f : (std::min)(0.1f, (std::max)(0.0f, time - sink_time_));
-    sink_time_ = time;
-    if (edits_.brick_count() == 0 && tree_sink_.empty() && rock_sink_.empty()) { tree_field_.clear_fresh(); return; }
-
-    // Which trees stand on dug ground, and where that ground is now: on an
-    // edit, and when tiles arrive (a tree streamed in over an old hole).
-    // Only a tree whose trunk column an edit reaches within 1.5 m of its
-    // base is marched, and only once per edit generation.
-    const uint64_t gen = edits_.generation();
-    if (gen != sink_gen_seen_ || tree_field_.version() != sink_field_seen_) {
-        // Every tree after an edit; after a tile has landed, that tile's: the
-        // rest were asked at this generation already. And of those, only in the
-        // 64 m squares with an edit or a settled tree in them.
-        const bool all = gen != sink_gen_seen_;
-        sink_gen_seen_ = gen;
-        const std::vector<worldgen::TreeInstance>& st = all ? tree_field_.standing() : tree_field_.fresh();
-        std::unordered_set<uint64_t> sunk;
-        auto square = [](float x, float z, int& a, int& b) { a = int(std::floor(x / 64.0f)); b = int(std::floor(z / 64.0f)); };
-        for (const auto& k : tree_sink_) {
-            int a, b;
-            square(k.second.x, k.second.z, a, b);
-            sunk.insert((uint64_t(uint32_t(a)) << 32) | uint32_t(b));
-        }
-        int la = INT32_MIN, lb = INT32_MIN;
-        bool look = false;
-        for (size_t i = 0; i < st.size(); ++i) {
-            const worldgen::TreeInstance& t = st[i];
-            int a, b;
-            square(t.x, t.z, a, b);
-            if (a != la || b != lb) {
-                la = a; lb = b;
-                look = edits_.edited_near(t.x, t.z) || sunk.count((uint64_t(uint32_t(a)) << 32) | uint32_t(b)) != 0;
-            }
-            if (!look) continue;
-            std::unordered_map<uint32_t, TreeSink>::iterator e = tree_sink_.find(t.id);
-            if (e != tree_sink_.end() && e->second.gen == gen) continue;
-            const float orig = e != tree_sink_.end() ? e->second.orig : t.y;
-            float top = -1e30f;
-            const bool touched =
-                edits_.column_top(int(std::floor(t.x / kEditVoxel)), int(std::floor(t.z / kEditVoxel)), top) &&
-                top >= orig - 1.5f;
-            if (!touched && e == tree_sink_.end()) continue;
-            float target = touched ? ground_below(t.x, t.z, orig) : orig;
-            if (target > orig - 0.1f) target = orig;   // the field at 0.5 m against layer 8's: centimetres
-            if (e == tree_sink_.end()) {
-                if (target >= orig) continue;
-                TreeSink k;
-                k.orig = orig; k.y = orig;
-                k.x = t.x; k.z = t.z;
-                e = tree_sink_.insert(std::make_pair(t.id, k)).first;
-            }
-            e->second.target = target;
-            e->second.gen = gen;
-            // Ground that came back (a load) lifts the tree at once.
-            if (target > e->second.y) { e->second.y = target; e->second.v = 0.0f; tree_field_.set_base(t.id, target); }
-        }
-    }
-
-    // Fall: from rest, under gravity, straight down.
-    for (std::unordered_map<uint32_t, TreeSink>::iterator it = tree_sink_.begin(); it != tree_sink_.end();) {
-        TreeSink& k = it->second;
-        if (k.y > k.target) {
-            if (settle) k.y = k.target;
-            else {
-                k.v += 9.81f * dt;
-                k.y -= k.v * dt;
-            }
-            if (k.y <= k.target) { k.y = k.target; k.v = 0.0f; }
-            tree_field_.set_base(it->first, k.y);
-        }
-        if (k.target >= k.orig && k.y >= k.orig) {
-            tree_field_.clear_base(it->first);
-            it = tree_sink_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    tree_field_.clear_fresh();
-    tree_field_.commit_bases();
-    sink_field_seen_ = tree_field_.version();
-    if (rocks_on_) settle_rocks(dt, settle);
-}
-
-void Renderer::settle_rocks(float dt, bool settle) {
-    if (edits_.brick_count() == 0 && rock_sink_.empty()) return;
-    const uint64_t gen = edits_.generation();
-    if (gen != rock_gen_seen_ || rock_field_.version() != rock_field_seen_) {
-        if (gen != rock_gen_seen_) rock_still_.clear();
-        rock_gen_seen_ = gen;
-        for (const worldgen::RockInstance& r : rock_field_.rocks()) {
-            std::unordered_map<uint64_t, RockSink>::iterator e = rock_sink_.find(r.id);
-            if (e != rock_sink_.end() && e->second.gen == gen) continue;
-            const float drop_now = e != rock_sink_.end() ? e->second.drop : 0.0f;
-            const float g0 = r.ground + drop_now;   // the generated ground at its middle
-            // Its footprint: the middle and eight points on a ring at a third
-            // of its size. Touched if an edit reaches any of them near the ground.
-            const float ring = 0.33f * r.size;
-            if (e == rock_sink_.end()) {
-                // No edit in the squares its footprint reaches, or asked at this
-                // generation and found to stand: 18 marches of the field not made
-                // again for every tile that lands anywhere.
-                if (!edits_.edited_near(r.x - ring, r.z - ring) && !edits_.edited_near(r.x + ring, r.z - ring) &&
-                    !edits_.edited_near(r.x - ring, r.z + ring) && !edits_.edited_near(r.x + ring, r.z + ring))
-                    continue;
-                if (rock_still_.count(r.id)) continue;
-            }
-            float px[9], pz[9];
-            px[0] = r.x; pz[0] = r.z;
-            for (int k = 0; k < 8; ++k) {
-                const float a = 0.785398f * float(k);
-                px[1 + k] = r.x + ring * std::cos(a);
-                pz[1 + k] = r.z + ring * std::sin(a);
-            }
-            bool touched = false;
-            for (int k = 0; k < 9 && !touched; ++k) {
-                float top;
-                touched = edits_.column_top(int(std::floor(px[k] / kEditVoxel)), int(std::floor(pz[k] / kEditVoxel)), top) &&
-                          top >= g0 - 1.5f - r.size;
-            }
-            if (!touched && e == rock_sink_.end()) { rock_still_.insert(r.id); continue; }
-            float target = 0.0f;
-            if (touched) {
-                target = 1e30f;
-                const float from = g0 + r.size + 1.0f;
-                for (int k = 0; k < 9 && target > 0.0f; ++k) {
-                    const float before = ground_below(px[k], pz[k], from, false);
-                    const float after = ground_below(px[k], pz[k], from, true);
-                    target = (std::min)(target, (std::max)(0.0f, before - after));
-                }
-                if (target < 0.1f) target = 0.0f;
-            }
-            if (e == rock_sink_.end()) {
-                if (target <= 0.0f) { rock_still_.insert(r.id); continue; }
-                e = rock_sink_.insert(std::make_pair(r.id, RockSink())).first;
-            }
-            e->second.target = target;
-            e->second.gen = gen;
-            if (target < e->second.drop) {   // ground came back (a load): up at once
-                e->second.drop = target; e->second.v = 0.0f;
-                rock_field_.set_drop(r.id, target);
-            }
-        }
-    }
-    for (std::unordered_map<uint64_t, RockSink>::iterator it = rock_sink_.begin(); it != rock_sink_.end();) {
-        RockSink& k = it->second;
-        if (k.drop < k.target) {
-            if (settle) k.drop = k.target;
-            else { k.v += 9.81f * dt; k.drop += k.v * dt; }
-            if (k.drop >= k.target) { k.drop = k.target; k.v = 0.0f; }
-            rock_field_.set_drop(it->first, k.drop);
-        }
-        if (k.target <= 0.0f && k.drop <= 0.0f) {
-            rock_field_.clear_drop(it->first);
-            it = rock_sink_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    rock_field_.commit_drops();
-    rock_field_seen_ = rock_field_.version();
-}
-
-Renderer::AimedDig Renderer::dig_aimed(const float from[3], const float dir[3], float reach, float radius,
-                                       bool fill) {
-    const auto start = std::chrono::steady_clock::now();
-    AimedDig r = dig_target(from, dir, reach, fill);
-    if (r.hit) {
-        const size_t before = edits_.edited_voxels();
-        r.dug = dig(r.centre[0], r.centre[1], r.centre[2], radius, fill ? 4.0f : -4.0f, 1);
-        // Newly owned points only: a re-dig of the same spot writes none.
-        r.voxels = edits_.edited_voxels() - before;
-    }
-    r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    return r;
-}
-
-namespace {
-// THE DEPTH SEARCH'S OFFSETS, on a grid that coarsens with distance, which
-// is the "spirit" of a depth limit and not a survey: every 0.5 m lattice
-// point within 2 m of the dug point (exact, where a hole meets the
-// surface), every other one (1 m) out to 4 m, every third (1.5 m) beyond.
-// A coarse grid finds air up to a stride minus a lattice step further
-// off than it is, so each coarse offset counts as its distance less HALF
-// that -- 0.25 m on the 1 m grid, 0.5 m on the 1.5 m one -- which centres
-// the error: a floor lands within half a metre of a pick's limit, either
-// way. (Less a whole half-stride let the copper pick's floor 0.92 m past
-// its 8 m.) Sorted by that count, nearest first, so a point beside the
-// original surface stops on the first ring. ~1,000 field samples to
-// refuse at 8 m on one core, where every 0.5 m point out to 7.5 m was ~14
-// thousand.
-struct DepthOffset { int8_t x, y, z; float d; };
-const std::vector<DepthOffset>& depth_offsets() {
-    static const std::vector<DepthOffset> table = [] {
-        std::vector<DepthOffset> t;
-        const int n = int(std::ceil(kOriginalDepthMax / kEditVoxel));
-        for (int z = -n; z <= n; ++z)
-            for (int y = -n; y <= n; ++y)
-                for (int x = -n; x <= n; ++x) {
-                    const float r = std::sqrt(float(x * x + y * y + z * z)) * kEditVoxel;
-                    if (r > kOriginalDepthMax + 1e-4f) continue;
-                    // The tier this distance is in, its stride in lattice
-                    // units, and the shell it starts at.
-                    int stride = 1;
-                    float lo = 0.0f;
-                    if (r > 4.0f + 1e-4f) { stride = 3; lo = 4.0f; }
-                    else if (r > 2.0f + 1e-4f) { stride = 2; lo = 2.0f; }
-                    if (x % stride || y % stride || z % stride) continue;
-                    const float d = (std::max)(r - 0.5f * float(stride - 1) * kEditVoxel, lo);
-                    t.push_back(DepthOffset{int8_t(x), int8_t(y), int8_t(z), d});
-                }
-        std::stable_sort(t.begin(), t.end(), [](const DepthOffset& a, const DepthOffset& b) { return a.d < b.d; });
-        return t;
-    }();
-    return table;
-}
-}  // namespace
-
-float Renderer::original_depth(const float centre[3], float limit) const {
-    const int cx = int(std::lround(centre[0] / kEditVoxel));
-    const int cy = int(std::lround(centre[1] / kEditVoxel));
-    const int cz = int(std::lround(centre[2] / kEditVoxel));
-    limit = (std::min)(limit, kOriginalDepthMax);
-    // REMEMBERED by lattice point: the generated field never changes, so a
-    // depth found is found for good, and a point refused within one limit
-    // is refused within any smaller one. A player swinging at the floor of
-    // a finished pit asks the same few points again and again.
-    const uint64_t key = (uint64_t(uint32_t(cx)) & 0x1FFFFFull) | ((uint64_t(uint32_t(cy)) & 0x1FFFFFull) << 21) |
-                         ((uint64_t(uint32_t(cz)) & 0x1FFFFFull) << 42);
-    {
-        const auto it = depth_memo_.find(key);
-        if (it != depth_memo_.end()) {
-            if (it->second.found) {
-                if (it->second.depth <= limit + 1e-4f) return it->second.depth;
-                return limit + kEditVoxel;
-            }
-            if (it->second.depth >= limit - 1e-4f) return limit + kEditVoxel;
-        }
-    }
-    if (depth_memo_.size() > 8192) depth_memo_.clear();
-    const float got = original_depth_search(cx, cy, cz, limit);
-    DepthMemo m;
-    m.found = got <= limit + 1e-4f;
-    m.depth = m.found ? got : limit;
-    depth_memo_[key] = m;
-    return got;
-}
-
-float Renderer::original_depth_search(int cx, int cy, int cz, float limit) const {
-    for (const DepthOffset& o : depth_offsets()) {
-        if (o.d > limit + 1e-4f) break;
-        const float d = world_.density(float(cx + o.x) * kEditVoxel, float(cy + o.y) * kEditVoxel,
-                                       float(cz + o.z) * kEditVoxel, kEditVoxel);
-        if (d <= 0.0f) return o.d;
-    }
-    return limit + kEditVoxel;
-}
-
-Renderer::AimedDig Renderer::dig_target(const float from[3], const float dir[3], float reach, bool fill) const {
-    AimedDig r;
-    if (aim_terrain(from, dir, reach, r.hit_pos, r.dist)) {
-        r.hit = true;
-        // Half a voxel past the surface along the ray, then the nearest of
-        // that cell's eight corners which is rock. Centring on the hit itself
-        // put the smallest dig's one lattice point in the air above about
-        // half the time, and it removed nothing. A FILL steps the other way,
-        // half a voxel SHORT of the surface, and wants the nearest air
-        // corner: rock laid on the face rather than inside it.
-        const float step = fill ? -0.5f * kEditVoxel : 0.5f * kEditVoxel;
-        float p[3];
-        for (int k = 0; k < 3; ++k) p[k] = r.hit_pos[k] + dir[k] * step;
-        const int x0 = int(std::floor(p[0] / kEditVoxel));
-        const int y0 = int(std::floor(p[1] / kEditVoxel));
-        const int z0 = int(std::floor(p[2] / kEditVoxel));
-        float best = 1e30f, any_best = 1e30f;
-        int bx = x0, by = y0, bz = z0, ax = x0, ay = y0, az = z0;
-        for (int c = 0; c < 8; ++c) {
-            const int vx = x0 + (c & 1), vy = y0 + ((c >> 1) & 1), vz = z0 + ((c >> 2) & 1);
-            const float dx = float(vx) * kEditVoxel - p[0], dy = float(vy) * kEditVoxel - p[1],
-                        dz = float(vz) * kEditVoxel - p[2];
-            const float q = dx * dx + dy * dy + dz * dz;
-            if (q < any_best) { any_best = q; ax = vx; ay = vy; az = vz; }
-            const float d = lattice_density(edits_, world_, vx, vy, vz);
-            // A point at EXACTLY zero is ON the surface, and counts as rock
-            // to a dig: a dig writes its neighbours along an axis as d - r =
-            // 0, so the floor of every hole sits on such a point, and a
-            // re-dig that wanted d > 0 skipped it and took the one past --
-            // a metre a swing down a shaft, never half a metre.
-            if (q < best && (fill ? d <= 0.0f : d >= 0.0f)) {
-                best = q; bx = vx; by = vy; bz = vz;
-            }
-        }
-        if (best > 1e29f) { bx = ax; by = ay; bz = az; }
-        r.centre[0] = float(bx) * kEditVoxel;
-        r.centre[1] = float(by) * kEditVoxel;
-        r.centre[2] = float(bz) * kEditVoxel;
-    }
-    return r;
 }
 
 int Renderer::hair_surface_over(const std::vector<const CharacterModel*>& worn, std::string& error) {
@@ -9582,12 +9030,12 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     // would be written over by the first piece type after a reload.
     {
         const float white[3] = {1.0f, 1.0f, 1.0f};
-        drops_.set_scan_row(scans_.add_row(Drops::kBarkScan, white, Drops::kGrainScan, white));
+        drop_draw_.set_scan_row(scans_.add_row(DropRenderer::kBarkScan, white, DropRenderer::kGrainScan, white));
         // ...and a sapling's or a fallen branch's bark (forage.h), white so
         // the vertex's own bark colour does the retint.
         leather_row_ = scans_.add_row("Leather030", white, "Leather030", white);
         wool_row_ = scans_.add_row("Fabric001", white, "Fabric001", white);
-        forage_.set_scan_row(scans_.add_row(Forage::kBarkScan, white, Forage::kBarkScan, white));
+        forage_draw_.set_scan_row(scans_.add_row(ForageRenderer::kBarkScan, white, ForageRenderer::kBarkScan, white));
     }
     {
         std::vector<int> rows(size_t(table->size()), -1);
@@ -9646,7 +9094,7 @@ bool Renderer::init_builds(const build::PieceTable* table, std::string& error) {
     // The surface cache (docs/adr-012 phase 0): the atlas and the tile
     // allocator, both derived from the same table the meshes came from.
     // The ground under a piece, so a downward ray is not counted as sky.
-    build_lm_.set_ground_fn([this](float x, float z) { return world_.height(x, z); });
+    build_lm_.set_ground_fn([this](float x, float z) { return ground().height(x, z); });
     return build_lm_.init(device_.Get(), srv_heap_.Get(), kBuildLmSrv, kBuildLmUav, table, error);
 }
 
@@ -9704,13 +9152,12 @@ void Renderer::slot_report(const char* path) {
 }
 
 void Renderer::shutdown() {
-    if (async_dig_.joinable()) async_dig_.join();
+    if (world_) { world_->on_edit(nullptr); world_->on_edits_loaded(nullptr); }
     if (ready_) wait_for_gpu();
     fsr_.drop();        // FSR's context, while the device is still here
     near_.shutdown();   // the flood's worker, before the world it reads
-    forage_.shutdown();
     undergrowth_.shutdown();
-    tree_field_.shutdown();
+    if (world_) world_->shutdown();   // its placement workers and a dig in flight
     trees_.shutdown();
     ready_ = false;
     if (fence_event_) {

@@ -203,10 +203,10 @@ int hair_test(const std::string& cl) {
     g_walk = true;
     g_cam_dist = g_cam_dist_now = 4.5f;
     const float sx = g_spawn.x, sz = g_spawn.z;
-    g_physics.place_character(sx, g_renderer.world().height(sx, sz) + 2.0f, sz);
+    g_physics.place_character(sx, g_world.ground().height(sx, sz) + 2.0f, sz);
     g_physics.character_position(g_feet);
     g_char_yaw = 0.0f;
-    engine::Weather& W = g_renderer.weather();
+    engine::Weather& W = g_world.weather();
     if (cl.find("--wind ") == std::string::npos) W.set_wind(0.5f);
     W.set_heading(0.0f);
     HairRig rig;
@@ -239,12 +239,12 @@ int hair_test(const std::string& cl) {
 
     // Into the nearest water of three to six metres; gives the sea's level.
     auto to_sea = [&]() {
-        const float sl = g_renderer.world().params().sea_level;
+        const float sl = g_world.ground().params().sea_level;
         float best = 1e9f, at[2] = {home[0], home[2]};
         for (int i = 0; i < 40000; ++i) {
             const float r = 6.0f * std::sqrt(float(i)), a = 2.399963f * float(i);
             const float x = home[0] + r * std::cos(a), z = home[2] + r * std::sin(a);
-            const float d = sl - g_renderer.world().height(x, z);
+            const float d = sl - g_world.ground().height(x, z);
             if (d > 3.0f && d < 6.0f && r < best) { best = r; at[0] = x; at[1] = z; break; }
         }
         g_feet[0] = at[0]; g_feet[2] = at[1];
@@ -503,11 +503,11 @@ int hair_test(const std::string& cl) {
 
         // Rain on it, then the table again under it (F12).
         reset();
-        g_renderer.set_rain(1.0f);
+        g_world.set_rain(1.0f);
         still(3.0f);
         float wet = 0.0f;
         for (const engine::HairSystem::Report& q : H.report()) if (q.id == me) wet = q.wet;
-        g_renderer.set_rain(-1.0f);
+        g_world.set_rain(-1.0f);
         check(wet > 0.05f && wet < 0.4f, "three seconds of downpour wet it %.2f", wet);
         std::string rerr;
         const bool again = g_renderer.reload_hair(rerr);
@@ -646,7 +646,7 @@ int hair_test(const std::string& cl) {
                 reset();
                 g_renderer.set_trees(q.trees);
                 g_renderer.set_time_of_day(q.hour);
-                g_renderer.set_rain(0.0f);
+                g_world.set_rain(0.0f);
                 H.settings().wet = q.wet;
                 H.settings().sim = false;
                 W.set_storm(q.storm);
@@ -662,7 +662,7 @@ int hair_test(const std::string& cl) {
                 H.settings().sheen = was;
             }
             H.settings().sim = true;
-            g_renderer.set_rain(-1.0f);
+            g_world.set_rain(-1.0f);
             g_renderer.set_trees(false);
             g_renderer.set_time_of_day(hour);
         }
@@ -744,7 +744,7 @@ int hair_test(const std::string& cl) {
                     engine::LocalLight l;
                     l.pos[0] = g_feet[0] + 0.5f;
                     l.pos[2] = g_feet[2] + (k == 2 ? -1.8f : 1.8f);
-                    l.pos[1] = g_renderer.ground_below(l.pos[0], l.pos[2], g_feet[1] + 2.0f) + 0.62f;
+                    l.pos[1] = g_world.ground_below(l.pos[0], l.pos[2], g_feet[1] + 2.0f) + 0.62f;
                     l.color[0] = 1.0f; l.color[1] = 0.58f; l.color[2] = 0.25f;
                     l.lumens = 1500.0f; l.range = 30.0f; l.flicker = 0.0f;
                     g_renderer.add_light(l);
@@ -826,7 +826,7 @@ int hair_test(const std::string& cl) {
             if (K.hair.empty() || !(only.empty() || K.id.find(only) != std::string::npos)) continue;
             reset();
             const float s = K.scale;
-            const float at[3] = {home[0] + 4.0f, g_renderer.ground_below(home[0] + 4.0f, home[2], home[1] + 3.0f), home[2]};
+            const float at[3] = {home[0] + 4.0f, g_world.ground_below(home[0] + 4.0f, home[2], home[1] + 3.0f), home[2]};
             const uint32_t id = g_creatures.spawn_at(int(k), at, 0.0f, 12.0 * 3600.0, 0);
             const float keep[3] = {g_feet[0], g_feet[1], g_feet[2]};
             const float head = K.quadruped() ? K.body.height + 0.1f : 1.60f * s;

@@ -17,7 +17,7 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
     using engine::mobs::Mob;
     const float dt = 1.0f / 60.0f;
     float tsim = 0.0f;
-    Drops& D = g_renderer.drops();
+    Drops& D = g_world.drops();
     const int bow = g_surv_ok ? g_items.find("bow") : -1, arrow = g_surv_ok ? g_items.find("arrow") : -1;
     check(bow >= 0 && arrow >= 0 && g_items[bow].bow.has && D.ready(), "items.json has a bow and what it looses");
     if (fails) { std::fclose(f); return fails; }
@@ -280,7 +280,7 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
     auto put = [&](const char* kind, float d) {
         // On the ground it finds there, and clear to be seen.
         const float x = g_feet[0], z = g_feet[2] + d;
-        const float p[3] = {x, g_renderer.ground_below(x, z, g_feet[1] + 8.0f), z};
+        const float p[3] = {x, g_world.ground_below(x, z, g_feet[1] + 8.0f), z};
         return g_creatures.spawn_at(g_creature_table.find(kind), p, 0.0f, g_clock.seconds());
     };
     auto health = [&](uint32_t id) { const Mob* m = g_creatures.find_live(id); return m ? m->health : 0.0f; };

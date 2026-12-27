@@ -30,7 +30,7 @@
 
 namespace engine {
 
-class WorldGpu;
+class SeedGround;
 
 // What one instance draws of its model. A standing tree, the stump left
 // behind, the whole felled log -- and a PIECE, a band of the trunk between
@@ -89,7 +89,7 @@ public:
     TreeField();
     ~TreeField();
 
-    void init(const WorldGpu* world, int threads);
+    void init(const SeedGround* world, int threads);
     void shutdown();
 
     // Keep tiles out to `radius` metres resident around (x, z); queue what is
@@ -122,7 +122,7 @@ public:
 
     // A standing tree's base moved off the generated ground: the player dug
     // it out from under it, and it drops to the new ground (Renderer's
-    // settle_trees). Stored by id, so a tile streamed in again comes back
+    // settle_on_ground). Stored by id, so a tile streamed in again comes back
     // where its tree came to rest; standing() carries it, so drawing,
     // shadows and trunk colliders all follow. set_base only records;
     // commit_bases applies every change since in one pass.
@@ -157,7 +157,7 @@ private:
     void worker();
     void rebuild();
 
-    const WorldGpu* world_ = nullptr;
+    const SeedGround* world_ = nullptr;
     std::unordered_map<TileKey, Tile, TileKeyHash> tiles_;
     std::unordered_set<uint32_t> felled_;
     std::unordered_map<uint32_t, float> bases_;

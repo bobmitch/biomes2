@@ -250,7 +250,7 @@ void PhysicsWorld::set_chunk(const ChunkKey& key, const float origin[3], float v
     // replaced the hand-written height query.
     std::vector<float> samples(kHeightSamples);
     bool any = false;
-    for (UINT i = 0; i < kHeightSamples; ++i) {
+    for (unsigned i = 0; i < kHeightSamples; ++i) {
         if (heights[i] >= 1.0e29f) {
             samples[i] = JPH::HeightFieldShapeConstants::cNoCollisionValue;
         } else {

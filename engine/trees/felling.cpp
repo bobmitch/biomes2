@@ -1,4 +1,5 @@
 #include "engine/trees/felling.h"
+#include "engine/trees/felled_save.h"
 #include "engine/physics/physics_world.h"
 #include "engine/render/renderer.h"
 
@@ -114,8 +115,7 @@ bool topple_lean(const float rot[4], float out[3]) {
     return true;
 }
 
-const uint32_t kMagic = 0x45455254u;   // "TREE"
-const uint32_t kFormat = 3u;           // 1: logs. 2: unused. 3: stumps and pieces.
+const uint32_t kMagic = kTreeSaveMagic, kFormat = kTreeSaveFormat;
 
 // WHAT A FALLING THING HAS STRUCK, in `Piece::struck`: one map for every kind of
 // target, so each kind has 32 bits of its own. A tree's key is its id; a log's
@@ -196,11 +196,11 @@ void TreeFelling::update(float x, float z, float dt) {
     // Rocks (layer 9) near the player get their colliders here too: every
     // mode that has a player already calls this, and a rock is a prop like
     // a trunk -- static, diffed by id.
-    renderer_->rocks().sync_colliders(physics_, renderer_->rock_field().rocks(),
-                                      renderer_->rock_field().version(), x, z);
+    renderer_->rocks().sync_colliders(physics_, world_->rock_field().rocks(),
+                                      world_->rock_field().version(), x, z);
     const TreeRenderer& tr = renderer_->trees();
     if (!tr.ready()) return;
-    TreeField& field = renderer_->tree_field();
+    TreeField& field = world_->tree_field();
 
     // Trunk colliders: rebuilt when the player has moved a few metres or the
     // standing set changed. A diff by id, so a tree keeps its body.
@@ -743,7 +743,7 @@ TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, 
     const float r = m.trunk_radius * s * 0.85f;
 
     // The tree stops standing: out of the field's list, its collider gone.
-    renderer_->tree_field().set_felled(id, true);
+    world_->tree_field().set_felled(id, true);
     damage_.erase(id);
     std::unordered_map<uint32_t, uint32_t>::iterator c = colliders_.find(id);
     if (c != colliders_.end()) { physics_->remove_body(c->second); colliders_.erase(c); }
@@ -759,7 +759,7 @@ TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, 
     st.top = kCutHeight * s;
     // The stump keeps the standing tree's bent flare, or it would jump the
     // moment the tree came down.
-    if (!no_flare_bend()) renderer_->tree_field().ground_slope(id, base[0], base[2], st.slope);
+    if (!no_flare_bend()) world_->tree_field().ground_slope(id, base[0], base[2], st.slope);
     // Uprooted (a blast): nothing is left standing in the ground, which is
     // about to be dug out from under where a stump would be.
     if (!uprooted && !stumps_.count(id)) {
@@ -839,7 +839,7 @@ TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, fl
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return out;
     const TreeRenderer& tr = renderer_->trees();
     // A copy: felling takes each tree out of the field's standing list.
-    const std::vector<worldgen::TreeInstance> st = renderer_->tree_field().standing();
+    const std::vector<worldgen::TreeInstance> st = world_->tree_field().standing();
     for (const worldgen::TreeInstance& t : st) {
         const float dx = t.x - c[0], dz = t.z - c[2];
         const float d = std::sqrt(dx * dx + dz * dz);
@@ -876,7 +876,7 @@ TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, fl
 bool TreeFelling::fell_toward(uint32_t id, const float dir[3], bool knocked) {
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return false;
     const TreeRenderer& tr = renderer_->trees();
-    const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
+    const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (size_t i = 0; i < st.size(); ++i) {
         if (st[i].id != id) continue;
         const worldgen::TreeInstance t = st[i];
@@ -918,7 +918,7 @@ bool TreeFelling::fell_toward(uint32_t id, const float dir[3], bool knocked) {
 void TreeFelling::impacts_frame() {
     if (pieces_.empty()) return;
     const TreeRenderer& tr = renderer_->trees();
-    const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
+    const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     struct Knock { uint32_t id = 0, by = 0; float away[3] = {0, 0, 0}; };
     std::vector<Knock> knocked;
     struct Hurt { uint64_t key = 0; float damage = 0.0f; };
@@ -1296,7 +1296,7 @@ void TreeFelling::impacts_frame() {
     }
     for (size_t i = 0; i < knocked.size(); ++i) {
         const TreeRenderer& trr = renderer_->trees();
-        const std::vector<worldgen::TreeInstance>& now = renderer_->tree_field().standing();
+        const std::vector<worldgen::TreeInstance>& now = world_->tree_field().standing();
         for (size_t j = 0; j < now.size(); ++j) {
             if (now[j].id != knocked[i].id) continue;
             const worldgen::TreeInstance t = now[j];
@@ -1321,7 +1321,7 @@ bool TreeFelling::target(const float eye[3], const float dir[3], const worldgen:
     *piece = 0;
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return false;
     const TreeRenderer& tr = renderer_->trees();
-    const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
+    const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
 
     // Nearest trunk the ray meets within reach: a vertical cylinder per tree,
     // from the ground to where its crown begins.
@@ -1406,7 +1406,7 @@ int TreeFelling::chop(const float eye[3], const float dir[3], float time, float 
 void TreeFelling::wood_near(const float p[3], float radius, std::vector<WoodShape>& out) const {
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return;
     const TreeRenderer& tr = renderer_->trees();
-    const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
+    const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (const worldgen::TreeInstance& t : st) {
         const TreeModel& m = tr.model(t.species, t.variant);
         const float s = t.height / tr.look(t.species).nominal_height;
@@ -1445,7 +1445,7 @@ int TreeFelling::chop_wood(const WoodShape& w, float time, float damage, Blow* o
     if (out) *out = Blow();
     if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
     if (w.piece) return chop_piece(w.key, time, damage, out, tier);
-    for (const worldgen::TreeInstance& t : renderer_->tree_field().standing())
+    for (const worldgen::TreeInstance& t : world_->tree_field().standing())
         if (t.id == uint32_t(w.key)) {
             const worldgen::TreeInstance copy = t;   // standing() changes if it falls
             return chop_tree(copy, time, damage, out, tier);
@@ -1741,7 +1741,7 @@ bool TreeFelling::tree_damage(uint32_t id, float& taken, float& health) const {
 }
 
 bool TreeFelling::tree_info(uint32_t id, float base[3], float& height, float& trunk_r, int& hits) const {
-    const std::vector<worldgen::TreeInstance>& st = renderer_->tree_field().standing();
+    const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (size_t i = 0; i < st.size(); ++i) {
         if (st[i].id != id) continue;
         const TreeRenderer& tr = renderer_->trees();
@@ -1825,8 +1825,8 @@ bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, 
         const TreeModel& m = tr.model(s.model / kTreeVariants, s.model % kTreeVariants);
         s.r = m.trunk_radius * s.scale * 0.85f;
         s.top = kCutHeight * s.scale;
-        if (!no_flare_bend()) renderer_->tree_field().ground_slope(s.id, s.base[0], s.base[2], s.slope);
-        renderer_->tree_field().set_felled(s.id, true);
+        if (!no_flare_bend()) world_->tree_field().ground_slope(s.id, s.base[0], s.base[2], s.slope);
+        world_->tree_field().set_felled(s.id, true);
         damage_.erase(s.id);
         std::unordered_map<uint32_t, uint32_t>::iterator c = colliders_.find(s.id);
         if (c != colliders_.end()) { physics_->remove_body(c->second); colliders_.erase(c); }

@@ -127,7 +127,7 @@ int run_players_test() {
     bool found = false;
     for (int k = 0; k < 48 && !found; ++k) {
         const float a = float(k) * 0.1308997f, d = 16.0f;
-        const float q[3] = {home[0] + d * std::sin(a), g_renderer.world().height(home[0] + d * std::sin(a), home[2] + d * std::cos(a)),
+        const float q[3] = {home[0] + d * std::sin(a), g_world.ground().height(home[0] + d * std::sin(a), home[2] + d * std::cos(a)),
                             home[2] + d * std::cos(a)}, ext[3] = {1.0f, 3.0f, 1.0f};
         if (!g_nav.nearest(q, ext, engine::nav::kFlagWalk, there) || std::fabs(there[1] - home[1]) > 2.0f) continue;
         const float e0[3] = {home[0], home[1] + 1.6f, home[2]}, e1[3] = {there[0], there[1] + 1.2f, there[2]};
@@ -220,7 +220,7 @@ int run_players_test() {
     // ---- C. apart -------------------------------------------------------------------
     std::fprintf(f, "\nC. two kilometres apart, a day of the world\n");
     {
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const engine::mobs::SpawnRule& R = g_creature_table.spawns[0];
         float far_at[3] = {0, 0, 0};
         bool ok = false;
@@ -304,18 +304,18 @@ int run_players_test() {
     // ---- D. the rest of the world ---------------------------------------------------
     std::fprintf(f, "\nD. loot, trees, stations, dying and the story\n");
     {
-        engine::Drops& D = g_renderer.drops();
+        engine::Drops& D = g_world.drops();
         const int wood = g_items.find("wood"), spear = g_items.find("spear");
-        const uint32_t fid = g_renderer.world().field_id();
+        const uint32_t fid = g_world.ground().field_id();
         const int trains = g_deaths;
         auto bag = [&](engine::player::Player& p, int item) { return p.surv.inventory().count_of(item); };
         auto put_two = [&](float dx, float dz) {
             two.feet[0] = home[0] + dx;
             two.feet[2] = home[2] + dz;
-            two.feet[1] = g_renderer.ground_below(two.feet[0], two.feet[2], home[1] + 6.0f);
+            two.feet[1] = g_world.ground_below(two.feet[0], two.feet[2], home[1] + 6.0f);
         };
         auto lay = [&](float dx, float dz, int n) {
-            const float p[3] = {home[0] + dx, g_renderer.ground_below(home[0] + dx, home[2] + dz, home[1] + 6.0f) + 0.1f, home[2] + dz};
+            const float p[3] = {home[0] + dx, g_world.ground_below(home[0] + dx, home[2] + dz, home[1] + 6.0f) + 0.1f, home[2] + dz};
             D.add("wood", n, p, g_clock.seconds());
         };
         auto run = [&](float s) {
@@ -364,7 +364,7 @@ int run_players_test() {
         {
             fresh();
             D.clear();
-            const std::vector<worldgen::TreeInstance> now = g_renderer.tree_field().standing();
+            const std::vector<worldgen::TreeInstance> now = g_world.tree_field().standing();
             const worldgen::TreeInstance* vic = nullptr;
             float dir[3] = {0, 0, 0}, best = 1e30f;
             for (size_t i = 0; i < now.size(); ++i) {
@@ -374,14 +374,14 @@ int run_players_test() {
                 if (d2 > 90.0f * 90.0f || d2 < 100.0f || d2 >= best || !g_felling.tree_info(now[i].id, b, h, r, n) || h < 10.0f || r < 0.15f) continue;
                 if (!tree_lean(now[i], ux, uz)) continue;
                 const float sx = now[i].x + ux * 0.62f * h, sz = now[i].z + uz * 0.62f * h;
-                if (std::fabs(g_renderer.world().height(sx, sz) - b[1]) > 2.0f || std::hypot(sx - home[0], sz - home[2]) < 14.0f ||
+                if (std::fabs(g_world.ground().height(sx, sz) - b[1]) > 2.0f || std::hypot(sx - home[0], sz - home[2]) < 14.0f ||
                     !fall_clear(now, i, ux, uz, h, 3.0f)) continue;
                 best = d2;
                 vic = &now[i];
                 dir[0] = ux;
                 dir[2] = uz;
                 two.feet[0] = sx;
-                two.feet[1] = g_renderer.world().height(sx, sz);
+                two.feet[1] = g_world.ground().height(sx, sz);
                 two.feet[2] = sz;
             }
             check(vic != nullptr, "D3 a tree near the start with a clear way to fall");
@@ -435,7 +435,7 @@ int run_players_test() {
             fresh();
             D.clear();
             put_two(40.0f, 0.0f);
-            const float at[3] = {two.feet[0] + 2.0f, g_renderer.ground_below(two.feet[0] + 2.0f, two.feet[2], two.feet[1] + 4.0f), two.feet[2]}, q[4] = {0, 0, 0, 1};
+            const float at[3] = {two.feet[0] + 2.0f, g_world.ground_below(two.feet[0] + 2.0f, two.feet[2], two.feet[1] + 4.0f), two.feet[2]}, q[4] = {0, 0, 0, 1};
             const uint32_t bench = g_structures.place(g_pieces.find("workbench"), at, q, 0.0);
             build_frame(dt);
             check(bench && two.surv.station_level("workbench") > 0 && g_surv.station_level("workbench") == 0,

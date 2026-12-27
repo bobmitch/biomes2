@@ -23,6 +23,7 @@
 #define ENGINE_CHUNK_MESHER_H
 
 #include "engine/field/world_gpu.h"
+#include "engine/streaming/chunk_key.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -52,7 +53,6 @@ static const UINT kChunkOwnedCells = 32;
 // than written twice.
 static const float kSkirtVoxels = 2.0f;
 static const UINT kChunkCells      = 33;
-static const UINT kChunkCorners    = 34;
 
 // A dense LOD-0 terrain chunk measured 1797 vertices and 10,056 indices at B2.
 // A slot is sized at roughly 1.7x that, not at the theoretical worst case of
@@ -102,12 +102,6 @@ static const UINT kMaxBrickHeaders = 4096;
 // still real, so record_brick_upload reports when it is hit rather than
 // pretending the copy happened.
 static const UINT kBrickUploadsPerFrame = 64;
-
-// One height sample per corner of the chunk, ghost layer included, so
-// neighbouring shapes overlap by a cell instead of leaving a seam a character
-// could fall through.
-static const UINT kHeightGrid = kChunkCorners;          // 34
-static const UINT kHeightSamples = kHeightGrid * kHeightGrid;
 
 // Three staging buffers, the design's figure. Written in frame N, read at the
 // start of frame N+2: with two frames in flight the CPU has already waited on

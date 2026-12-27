@@ -1,7 +1,8 @@
 # ADR-036: multiplayer
 
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
-the `Player` struct, creatures minding several, and the rest of the world with them. Nothing else is built.
+the `Player` struct, creatures minding several, and the rest of the world with them. Phase 3 is begun:
+the world is out of the renderer, and a windowless server opens a save. Nothing else is built.
 
 ## Goal
 
@@ -160,7 +161,19 @@ Each phase leaves the game playable and every existing test passing.
      creatures by them go along the mesh with no body, and see through hills.
 2. **Block and the bow**, on that struct and by rule 4 (docs/adr-037). Built.
 3. **Split server and client**, with the queue in memory. Single player runs on it. No
-   frame may cost more than it does now by over 0.5 ms.
+   frame may cost more than it does now by over 0.5 ms. In steps:
+   - **Built:** the world out of the renderer. `GameWorld` (`engine/world/`) owns the
+     generated ground, the digs, the trees and rocks, the plants, what lies on the ground
+     and the weather, and compiles with no graphics. The renderer reads it and is told when
+     the ground changes. `server` (`tools/server`) opens a world's save and runs it at
+     60 Hz, never writing it; CI builds it and runs its `--self-test` on Linux.
+     Cost: none found. At 4K on a player's own save, old build and new by turns, three runs
+     each: 13.05 to 13.10 ms a frame in the median against 13.00 to 13.17 standing still
+     with the camera going round, 11.20 to 11.30 against 11.22 to 11.27 flying.
+   - Not in the server yet: players, creatures, buildings, logs, collision, the story. The
+     bushes a swing breaks and the caves' mushrooms are still the renderer's, and a felled
+     tree is measured by the model it is drawn with.
+   - To come: the simulation in `server` at a fixed step, and the queue between the halves.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.

@@ -1222,7 +1222,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   - **GROUND CONTACT GOES STALE and nothing notices.** The terrain is
     editable and a structure is never told about a dig (phase 3), so
     digging out from under a wall leaves it `grounded`. The trees and
-    rocks already solve this shape of problem (`settle_trees`,
+    rocks already solve this shape of problem (`settle_on_ground`,
     `settle_rocks`, driven by the edit store's generation); a
     structural rule would want the same hook.
   - **A save written before the rule** is the one genuinely awkward
@@ -3939,3 +3939,16 @@ are green on seed 0. What was wrong, since each kind will come back:
 Left: **a carcass wallows 2 to 3 m under in a storm** (`--float-test --sea-state 0.71`). At
 980 kg/m^3 it has almost nothing to rise with once a crest has gone over it. It bursts within
 seconds, so nobody has seen it.
+
+## Multiplayer: the world out of the renderer (ADR-036 phase 3, step 1, 2026-12-27)
+
+- **Bushes and the caves' mushrooms are still the renderer's.** Both hold state a rule
+  reads (what a swing broke, what E picked) beside what draws them: `Undergrowth` wants
+  the split `Forage` had. Mushroom picks are not saved at all.
+- **A felled tree is measured by its drawn model** (`TreeFelling` asks `TreeRenderer` for a
+  trunk's radius and axis), so the server knows which trees are down (`felled_save.h`) and
+  not where their logs lie.
+- **The renderer still decides what streams in**: trees out to its own draw distance, round
+  the camera. A host needs what is round every player, at a reach of its own.
+- **`server` has no players, creatures, buildings or collision**, and never saves. It names
+  the files of a save it does not read.

@@ -71,6 +71,77 @@ add_custom_command(
   VERBATIM)
 add_custom_target(golden_gate ALL DEPENDS ${GOLDEN_STAMP})
 
+# The world with no graphics (ADR-036 phase 3): what a server runs and what the
+# renderer reads. THE RULE IS THIS TARGET: it builds on Linux, in CI, where
+# there is no windows.h and no D3D12, so nothing in it can come to include the
+# renderer. Jolt is the only submodule it needs; without it, skipped, as the
+# engine is (the reason is below).
+set(BIOMES2_SERVER OFF)
+if(EXISTS ${PROJECT_SOURCE_DIR}/third_party/JoltPhysics/Build/CMakeLists.txt)
+  set(BIOMES2_SERVER ON)
+else()
+  message(STATUS "server: SKIPPED -- third_party/JoltPhysics not checked out.")
+endif()
+
+if(BIOMES2_SERVER)
+  # OVERRIDE_CXX_FLAGS is OFF deliberately. Jolt defaults it ON, which rewrites
+  # CMAKE_CXX_FLAGS_DEBUG and CMAKE_CXX_FLAGS_RELEASE. Those are the flags
+  # invariant 8 rests on, and a dependency quietly editing the global C++ flags
+  # is exactly how a project loses its determinism guarantee without noticing.
+  # The golden hashes are what proves it did not: validate.exe must still pass.
+  set(OVERRIDE_CXX_FLAGS OFF)
+  set(DOUBLE_PRECISION OFF)
+  # Jolt's own cross-platform determinism is not needed: physics never reaches
+  # the golden hash, and it costs performance.
+  set(CROSS_PLATFORM_DETERMINISTIC OFF)
+  set(INTERPROCEDURAL_OPTIMIZATION OFF)
+  set(ENABLE_ALL_WARNINGS OFF)
+  set(TARGET_UNIT_TESTS OFF)
+  set(TARGET_HELLO_WORLD OFF)
+  set(TARGET_PERFORMANCE_TEST OFF)
+  set(TARGET_SAMPLES OFF)
+  set(TARGET_VIEWER OFF)
+  add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
+
+  # Jolt builds against the STATIC MSVC runtime by default; everything else
+  # here uses the dynamic one, and mixing them is a link error. Jolt moves,
+  # not the rest: worldgen and validate are the determinism authority, and
+  # changing how they are built to suit a physics dependency is the wrong way
+  # round. Needs CMP0091, which cmake_minimum_required(3.20) already sets NEW.
+  set_property(TARGET Jolt PROPERTY MSVC_RUNTIME_LIBRARY
+               "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+  add_library(game_world STATIC
+    engine/world/seed_ground.cpp
+    engine/world/game_world.cpp
+    engine/world/weather.cpp
+    engine/svdag/brick_store.cpp
+    engine/trees/tree_field.cpp
+    engine/rocks/rock_field.cpp
+    engine/rocks/rock_look.cpp
+    engine/rocks/mining.cpp
+    engine/props/forage.cpp
+    engine/props/drops.cpp
+    engine/props/drop_mesh.cpp
+    engine/player/items.cpp
+    engine/physics/physics_world.cpp
+    engine/save/saves.cpp)
+  target_link_libraries(game_world PUBLIC worldgen Jolt)
+  if(MSVC)
+    target_compile_options(game_world PRIVATE /W3 /bigobj /D_CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(game_world PRIVATE -Wall -ffp-contract=off)
+  endif()
+
+  # The windowless server, which will be the dedicated one. Today it opens a
+  # world's save and keeps it running; `server --self-test` is CI's.
+  add_executable(server tools/server/server.cpp)
+  target_link_libraries(server PRIVATE game_world)
+  if(MSVC)
+    target_compile_options(server PRIVATE /W3 /D_CRT_SECURE_NO_WARNINGS)
+  endif()
+endif()
+
 # The native viewer (ADR-002). Windows-only by design: it is a debug tool, it
 # links the shipping generator directly, and CI is headless so determinism
 # coverage does not depend on it.
@@ -123,33 +194,6 @@ if(WIN32 AND EXISTS ${PROJECT_SOURCE_DIR}/engine/main.cpp)
 endif()
 
 if(BIOMES2_ENGINE)
-
-  # OVERRIDE_CXX_FLAGS is OFF deliberately. Jolt defaults it ON, which rewrites
-  # CMAKE_CXX_FLAGS_DEBUG and CMAKE_CXX_FLAGS_RELEASE. Those are the flags
-  # invariant 8 rests on, and a dependency quietly editing the global C++ flags
-  # is exactly how a project loses its determinism guarantee without noticing.
-  # The golden hashes are what proves it did not: validate.exe must still pass.
-  set(OVERRIDE_CXX_FLAGS OFF)
-  set(DOUBLE_PRECISION OFF)
-  # Jolt's own cross-platform determinism is not needed: physics never reaches
-  # the golden hash, and it costs performance.
-  set(CROSS_PLATFORM_DETERMINISTIC OFF)
-  set(INTERPROCEDURAL_OPTIMIZATION OFF)
-  set(ENABLE_ALL_WARNINGS OFF)
-  set(TARGET_UNIT_TESTS OFF)
-  set(TARGET_HELLO_WORLD OFF)
-  set(TARGET_PERFORMANCE_TEST OFF)
-  set(TARGET_SAMPLES OFF)
-  set(TARGET_VIEWER OFF)
-  add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
-
-  # Jolt builds against the STATIC MSVC runtime by default; everything else
-  # here uses the dynamic one, and mixing them is a link error. Jolt moves,
-  # not the rest: worldgen and validate are the determinism authority, and
-  # changing how they are built to suit a physics dependency is the wrong way
-  # round. Needs CMP0091, which cmake_minimum_required(3.20) already sets NEW.
-  set_property(TARGET Jolt PROPERTY MSVC_RUNTIME_LIBRARY
-               "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
   # --- Audio: miniaudio (docs/adr-020-audio.md) ---
   #
@@ -228,22 +272,18 @@ if(BIOMES2_ENGINE)
   add_executable(ground_bench
     tools/ground_bench/ground_bench.cpp
     engine/server/ground_tile.cpp
-    engine/nav/nav_tile.cpp
-    engine/svdag/brick_store.cpp)
+    engine/nav/nav_tile.cpp)
   target_include_directories(ground_bench PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(ground_bench PRIVATE biomes2_recast Jolt worldgen)
+  target_link_libraries(ground_bench PRIVATE biomes2_recast game_world)
   worldgen_strict_fp(ground_bench)
 
   add_executable(engine WIN32
     engine/main.cpp
     engine/render/renderer.cpp
     engine/meshing/chunk_mesher.cpp
-    engine/physics/physics_world.cpp
-    engine/svdag/brick_store.cpp
     engine/svdag/brick_pager.cpp
     engine/field/world_gpu.cpp
     engine/trees/tree_mesh.cpp
-    engine/trees/tree_field.cpp
     engine/trees/tree_renderer.cpp
     engine/trees/felling.cpp
     engine/foliage/foliage_renderer.cpp
@@ -252,7 +292,6 @@ if(BIOMES2_ENGINE)
     engine/foliage/undergrowth_mesh.cpp
     engine/render/sky.cpp
     engine/render/fog.cpp
-    engine/render/weather.cpp
     engine/render/ocean_detail.cpp
     engine/render/whitecaps.cpp
     engine/render/wakes.cpp
@@ -277,13 +316,10 @@ if(BIOMES2_ENGINE)
     engine/render/foam_pattern.cpp
     engine/particles/spray_cards.cpp
     engine/rocks/rock_mesh.cpp
-    engine/rocks/rock_look.cpp
-    engine/rocks/mining.cpp
-    engine/rocks/rock_field.cpp
     engine/rocks/rock_renderer.cpp
     engine/props/glow_mushrooms.cpp
-    engine/props/forage.cpp
-    engine/props/drops.cpp
+    engine/props/drop_renderer.cpp
+    engine/props/forage_renderer.cpp
     engine/render/splats.cpp
     engine/render/fsr.cpp
     engine/build/piece_table.cpp
@@ -297,7 +333,6 @@ if(BIOMES2_ENGINE)
     engine/build/bow_spray.cpp
     engine/build/build_renderer.cpp
     engine/build/build_lightmap.cpp
-    engine/player/items.cpp
     engine/player/inventory.cpp
     engine/player/recipes.cpp
     engine/player/journal.cpp
@@ -317,7 +352,6 @@ if(BIOMES2_ENGINE)
     engine/progress/site_meanings.cpp
     engine/progress/dialogue.cpp
     engine/progress/progression.cpp
-    engine/save/saves.cpp
     engine/nav/nav_tile.cpp
     engine/nav/nav_world.cpp
     engine/particles/env_probe.cpp
@@ -349,7 +383,7 @@ if(BIOMES2_ENGINE)
   # M1: the engine links the generator now. Track B was built against the
   # trivial field precisely so a pipeline bug could never be confused with a
   # worldgen bug; that separation ends here, which is what the milestone is.
-  target_link_libraries(engine PRIVATE d3d12 dxgi d3dcompiler Jolt worldgen)
+  target_link_libraries(engine PRIVATE d3d12 dxgi d3dcompiler game_world)
   if(MSVC)
     target_compile_options(engine PRIVATE /W3 /bigobj /D_CRT_SECURE_NO_WARNINGS)
   endif()

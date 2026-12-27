@@ -28,7 +28,7 @@
 
 namespace engine {
 
-class WorldGpu;
+class SeedGround;
 struct TreeLook;
 
 class ForestMap {
@@ -36,7 +36,7 @@ public:
     static const int kSize = 1024;
     static const UINT kSrvA = 70, kSrvB = 71;
 
-    bool build(const WorldGpu& world, const std::vector<TreeLook>& looks, ID3D12Device* device,
+    bool build(const SeedGround& world, const std::vector<TreeLook>& looks, ID3D12Device* device,
                ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, std::string& error);
     bool ready() const { return ready_; }
     float extent() const { return extent_; }   // spans [-extent/2, extent/2] in x and z

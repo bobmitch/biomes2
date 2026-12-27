@@ -45,7 +45,7 @@
 #include "engine/player/player.h"
 #include "engine/render/cpu_profile.h"
 #include "engine/render/water_wave.h"
-#include "engine/render/weather.h"
+#include "engine/world/weather.h"
 #include "engine/render/wind.h"
 #include "engine/render/shader_compile.h"
 #include "engine/render/sky.h"
@@ -122,6 +122,8 @@
 
 namespace {
 
+// The world, and what draws it: g_world outlives g_renderer, which reads it.
+engine::GameWorld g_world;
 engine::Renderer  g_renderer;
 engine::Camera    g_camera;
 engine::PhysicsWorld g_physics;
@@ -753,13 +755,13 @@ engine::SmokeField::Env smoke_env() {
     // The EDITED field: a tunnel the player dug is as real a ceiling as
     // a cave's, and the flood labels the edits too.
     env.solid = [](float x, float y, float z) {
-        return g_renderer.edited_density(x, y, z) > 0.0f;   // POSITIVE is rock
+        return g_world.edited_density(x, y, z) > 0.0f;   // POSITIVE is rock
     };
     env.wind = [](float x, float y, float z, float out[3]) {
-        const engine::WeatherState& w = g_renderer.weather_state();
+        const engine::WeatherState& w = g_world.weather_state();
         const float g = wind_gust_at(x, z, w.wind_dir[0], w.wind_dir[1], w.gust,
                                      w.drift[0], w.drift[1],
-                                     float(g_renderer.weather_time()));
+                                     float(g_world.weather_time()));
         // ...AND SHELTERED BY WHAT IS OVER IT, which `pt_wind` does with
         // `pt_cover` and this has to do for itself. Without it the open
         // sky's wind blows down a tunnel: drag pulls every element
@@ -1066,7 +1068,7 @@ void place_walk_camera(float dt) {
     if (hit >= 0.0f) allowed = (std::max)(0.0f, hit - margin);
     // The heightfield too: physics holds only what has streamed near the
     // player, and the ray can slip between two chunks' shapes.
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     for (int i = 0; i < 12 && allowed > 0.2f; ++i) {
         const float x = pivot[0] + back[0] * allowed, z = pivot[2] + back[2] * allowed;
         if (pivot[1] + back[1] * allowed >= wg.height(x, z) + 0.35f) break;
@@ -1104,7 +1106,7 @@ void write_rock_report(FILE* f, float x, float z, bool probe) {
     // --pick marches the terrain and never hits a trunk.
     {
         std::vector<std::pair<float, const worldgen::TreeInstance*> > close;
-        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
             const float dx = t.x - x, dz = t.z - z;
             close.push_back(std::make_pair(dx * dx + dz * dz, &t));
         }
@@ -1112,9 +1114,9 @@ void write_rock_report(FILE* f, float x, float z, bool probe) {
         std::partial_sort(close.begin(), close.begin() + k, close.end(),
                           [](const std::pair<float, const worldgen::TreeInstance*>& a,
                              const std::pair<float, const worldgen::TreeInstance*>& b) { return a.first < b.first; });
-        const std::vector<worldgen::TreeSpecies>& sp = g_renderer.world().table().trees.species;
-        const std::vector<worldgen::TreeInstance>& st = g_renderer.tree_field().standing();
-        const std::vector<float>& sl = g_renderer.tree_field().standing_slope();
+        const std::vector<worldgen::TreeSpecies>& sp = g_world.ground().table().trees.species;
+        const std::vector<worldgen::TreeInstance>& st = g_world.tree_field().standing();
+        const std::vector<float>& sl = g_world.tree_field().standing_slope();
         auto slope_of = [&](const worldgen::TreeInstance* t) {
             const size_t i = size_t(t - st.data());
             return i < st.size() && 2 * i + 1 < sl.size() ? std::sqrt(sl[2 * i] * sl[2 * i] + sl[2 * i + 1] * sl[2 * i + 1])
@@ -1145,8 +1147,8 @@ void write_rock_report(FILE* f, float x, float z, bool probe) {
                          best->x, best->y, best->z, best->height, best_s, sl[2 * bi], sl[2 * bi + 1]);
         }
     }
-    const std::vector<worldgen::RockInstance>& rs = g_renderer.rock_field().rocks();
-    const worldgen::RockTable& rt = g_renderer.world().table().rocks;
+    const std::vector<worldgen::RockInstance>& rs = g_world.rock_field().rocks();
+    const worldgen::RockTable& rt = g_world.ground().table().rocks;
     const size_t nk = rt.kinds.size();
     std::vector<size_t> per(nk, 0);
     double big = 0.0;
@@ -1186,7 +1188,7 @@ void write_rock_report(FILE* f, float x, float z, bool probe) {
                      rt.kinds[kind].name.c_str(), boulder ? " >2 m" : "",
                      best->x, best->y, best->z, best->size, std::sqrt(bd));
         if (!probe) continue;
-        g_renderer.rocks().sync_colliders(&g_physics, rs, g_renderer.rock_field().version() + 1000u + kind,
+        g_renderer.rocks().sync_colliders(&g_physics, rs, g_world.rock_field().version() + 1000u + kind,
                                           best->x, best->z);
         const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_family(best->kind), best->variant));
         const float top = best->y + rm.height * best->size;
@@ -1304,7 +1306,7 @@ void sync_physics_terrain() {
             if (vy > g_mesh_y_hi) g_mesh_y_hi = vy;
             // No skirt to exclude: the renderer leaves skirt vertices out of
             // the patch, so every vertex here is a surface vertex.
-            const float d = g_renderer.world().density(e.verts[k * 3 + 0], vy,
+            const float d = g_world.ground().density(e.verts[k * 3 + 0], vy,
                                                       e.verts[k * 3 + 2]);
             const double a = d < 0.0f ? -double(d) : double(d);
             if (a > g_mesh_resid_max) {
@@ -1333,13 +1335,13 @@ void sync_physics_terrain() {
 void sync_sea(float t) {
     engine::SeaParams s;
     s.on = g_renderer.water();
-    s.level = g_renderer.world().params().sea_level;
+    s.level = g_world.ground().params().sea_level;
     // The weather at this frame's clock, so the sea is the one about to be
     // drawn even before record_scene asks for it.
     g_renderer.update_weather(t);
-    s.state = g_renderer.sea_state();
-    s.sea = g_renderer.sea();
-    s.swash = g_renderer.swash();
+    s.state = g_world.sea_state();
+    s.sea = g_world.sea();
+    s.swash = g_world.swash();
     s.time = t;
     g_physics.set_sea(s);
 }
@@ -1424,7 +1426,7 @@ int   g_cave_at = -1;
 float g_cave_from[2] = {0.0f, 0.0f};
 
 void jump_to_cave(int step) {
-    const worldgen::SeedWorld& w = g_renderer.world().world();
+    const worldgen::SeedWorld& w = g_world.ground().world();
     if (w.caves.empty()) {
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "no caves in this world");
         return;
@@ -1457,7 +1459,7 @@ void jump_to_cave(int step) {
         // On the ground just outside the bowl, facing in.
         const float back = w.entrances[size_t(c.seg_begin)].ra * 1.8f + 2.0f;
         const float x = c.x - c.hx * back, z = c.z - c.hz * back;
-        g_physics.place_character(x, g_renderer.world().height(x, z) + 1.0f, z);
+        g_physics.place_character(x, g_world.ground().height(x, z) + 1.0f, z);
         g_char_yaw = yaw;
         g_camera.yaw = yaw;
         g_have_prev_feet = false;
@@ -1470,7 +1472,7 @@ void jump_to_cave(int step) {
     }
     const float dx = c.x - g_cave_from[0], dz = c.z - g_cave_from[1];
     std::snprintf(g_tree_msg, sizeof g_tree_msg, "cave %d/%d: %s, %.0f m tunnel, floor %.0f m down, %.0f m from start",
-                  g_cave_at + 1, int(w.caves.size()), g_renderer.world().table()[size_t(c.biome)].name.c_str(),
+                  g_cave_at + 1, int(w.caves.size()), g_world.ground().table()[size_t(c.biome)].name.c_str(),
                   c.length, c.y - c.floor_y, std::sqrt(dx * dx + dz * dz));
 }
 
@@ -1799,7 +1801,7 @@ bool sound_line_blocked(const float a[3], const float b[3]) {
     float n[3];
     if (g_physics.static_ray(a, dir, d - 0.5f, n) >= 0.0f) return true;
     if (d > 30.0f) {
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         for (int k = 1; k < 16; ++k) {
             const float t = float(k) / 16.0f;
             const float x = a[0] + dx * t, y = a[1] + dy * t, z = a[2] + dz * t;
@@ -1874,9 +1876,9 @@ AmbienceProbe ambience_probe(bool slow) {
     AmbienceProbe a = g_amb;
     float ear[3];
     ear_position(ear);
-    const engine::WeatherState& ws = g_renderer.weather_state();
+    const engine::WeatherState& ws = g_world.weather_state();
     const float gust = ::wind_gust_at(ear[0], ear[2], ws.wind_dir[0], ws.wind_dir[1], ws.gust, ws.drift[0],
-                                            ws.drift[1], float(g_renderer.weather_time()));
+                                            ws.drift[1], float(g_world.weather_time()));
     engine::audio::AmbienceInput& in = a.in;
     in.wind = ws.wind_speed * gust;
     in.gust = ws.gust;
@@ -1890,7 +1892,7 @@ AmbienceProbe ambience_probe(bool slow) {
         if (hi > ear[1] + 0.2f && hi < ear[1] + 10.0f) in.roof = 1.0f;
     }
     if (slow) {
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         // The nearest sea: rings out to 160 m, sixteen bearings each.
         a.shore_m = -1.0f;
         if (wg.height(ear[0], ear[2]) < 0.0f) a.shore_m = 0.0f;
@@ -1904,7 +1906,7 @@ AmbienceProbe ambience_probe(bool slow) {
         }
         // Trees round the ear.
         a.trees = 0;
-        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
             const float dx = t.x - ear[0], dz = t.z - ear[2];
             if (dx * dx + dz * dz < 18.0f * 18.0f) ++a.trees;
         }
@@ -2200,7 +2202,7 @@ void pull_target(const engine::player::Player& p, float t[3]) {
 }
 int room_past_pulls(int item, const engine::player::Player& p = g_me) {
     engine::player::Inventory bag = p.surv.inventory();
-    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+    for (const engine::Drops::Drop& d : g_world.drops().drops()) {
         if (!d.pulled || d.puller != p.id) continue;
         const int it = g_items.find(d.item);
         if (it >= 0) bag.add(it, d.count);
@@ -2211,7 +2213,7 @@ int room_past_pulls(int item, const engine::player::Player& p = g_me) {
 bool pull_drop(uint32_t id, int want, engine::Drops::PullBy by, const engine::player::Player& p = g_me) {
     float t[3];
     pull_target(p, t);
-    return g_renderer.drops().pull(id, want, t, by, p.id) != 0;
+    return g_world.drops().pull(id, want, t, by, p.id) != 0;
 }
 // The capsule a drop is measured from.
 void body_line(const engine::player::Player& p, float a[3], float b[3], float& r) {
@@ -2228,7 +2230,7 @@ void share_out(const std::vector<Within>& all, engine::Drops::PullBy by) {
     auto off = [](const engine::player::Player& p, uint32_t id) {
         float t[3];
         pull_target(p, t);
-        for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+        for (const engine::Drops::Drop& d : g_world.drops().drops())
             if (d.id == id)
                 return (d.pos[0] - t[0]) * (d.pos[0] - t[0]) + (d.pos[1] - t[1]) * (d.pos[1] - t[1]) + (d.pos[2] - t[2]) * (d.pos[2] - t[2]);
         return 1e30f;
@@ -2246,14 +2248,14 @@ void share_out(const std::vector<Within>& all, engine::Drops::PullBy by) {
         }
 }
 void drops_catch() {
-    if (!g_surv_ok || !g_renderer.drops().ready()) return;
+    if (!g_surv_ok || !g_world.drops().ready()) return;
     std::vector<Within> all;
     for (engine::player::Player* p : g_players) {
         if (!p->on_foot) continue;
         float a[3], b[3], r;
         body_line(*p, a, b, r);
         all.push_back({p, {}});
-        g_renderer.drops().catches(a, b, r, all.back().got);
+        g_world.drops().catches(a, b, r, all.back().got);
     }
     share_out(all, engine::Drops::PullBy::Catch);
 }
@@ -2264,7 +2266,7 @@ void hand_light_sync();
 // not run frames of its own. Seconds it took.
 float finish_pulls() {
     float s = 0.0f;
-    for (; g_renderer.drops().pulling() > 0 && s < 2.0f; s += 1.0f / 60.0f) drops_pulls(1.0f / 60.0f);
+    for (; g_world.drops().pulling() > 0 && s < 2.0f; s += 1.0f / 60.0f) drops_pulls(1.0f / 60.0f);
     return s;
 }
 
@@ -2294,12 +2296,12 @@ const float kCueReach = 40.0f;
 const size_t kCueMax = 48;
 uint64_t g_cue_emitted = 0;             // the reports
 void drops_cue_frame(float dt) {
-    if (!g_pickup_cue || dt <= 0.0f || !g_renderer.drops().ready()) return;
+    if (!g_pickup_cue || dt <= 0.0f || !g_world.drops().ready()) return;
     static unsigned tick = 0;
     ++tick;
     static std::vector<engine::Drops::Cue> cues;
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
-    g_renderer.drops().cues(eye, kCueReach, kCueMax, cues);
+    g_world.drops().cues(eye, kCueReach, kCueMax, cues);
     const float want = g_cue_rate * dt;
     const float up[3] = {0.0f, 1.0f, 0.0f};
     for (const engine::Drops::Cue& c : cues) {
@@ -2315,7 +2317,7 @@ void drops_cue_frame(float dt) {
     }
 }
 void drops_reach() {
-    if (!g_surv_ok || !g_skills_ok || !g_renderer.drops().ready()) return;
+    if (!g_surv_ok || !g_skills_ok || !g_world.drops().ready()) return;
     std::vector<Within> all;
     for (engine::player::Player* p : g_players) {
         if (!p->on_foot || p->surv.dead()) continue;
@@ -2324,7 +2326,7 @@ void drops_reach() {
         float a[3], b[3], r;
         body_line(*p, a, b, r);
         all.push_back({p, {}});
-        g_renderer.drops().within(a, b, r, radius, all.back().got);
+        g_world.drops().within(a, b, r, radius, all.back().got);
     }
     share_out(all, engine::Drops::PullBy::Reach);
 }
@@ -2332,7 +2334,7 @@ void drops_reach() {
 // A frame of everything on its way: moved, and what arrived put in the bag.
 void drops_pulls(float dt) {
     using By = engine::Drops::PullBy;
-    engine::Drops& D = g_renderer.drops();
+    engine::Drops& D = g_world.drops();
     if (!D.ready() || !g_surv_ok || D.pulling() == 0) return;
     std::vector<engine::Drops::Target> to(g_players.size());
     for (size_t i = 0; i < to.size(); ++i) { to[i].player = g_players[i]->id; pull_target(*g_players[i], to[i].at); }
@@ -2673,7 +2675,7 @@ void bow_frame(float dt) {
 
 void splash_frame(float dt) {
     if (!g_renderer.water()) return;
-    const float sea = g_renderer.world().params().sea_level;
+    const float sea = g_world.ground().params().sea_level;
     const float up[3] = {0.0f, 1.0f, 0.0f};
     for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
         if (!e.enter) continue;
@@ -2743,15 +2745,15 @@ void water_frame(float dt) {
 void drops_frame(float dt) {
     water_frame(dt);
     for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
-        g_renderer.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
-                               g_renderer.game_time());
+        g_world.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
+                               g_world.game_time());
         // The round coming apart is felling's own (firewood_burst: splinters
         // and bark round its axis, and sawdust over the fade), where the
         // round's axis and size are known; this used to throw a plain chip
         // puff straight up.
     }
     g_felling.clear_dropped();
-    g_renderer.drops().update(dt, g_renderer.game_time());
+    g_world.drops().update(dt, g_world.game_time());
     drops_pulls(dt);
     drops_catch();
     drops_reach();
@@ -2835,7 +2837,7 @@ void build_aim_from(engine::build::Aim& a) {
     float back = 0.0f;
     for (int k = 0; k < 3; ++k) back += (hand[k] - eye[k]) * (hand[k] - eye[k]);
     back = std::sqrt(back);
-    a.has_ground = g_renderer.aim_terrain(eye, fwd, back + kBuildReach + 1.0f, hit, dist);
+    a.has_ground = g_world.aim_terrain(eye, fwd, back + kBuildReach + 1.0f, hit, dist);
     if (a.has_ground) for (int k = 0; k < 3; ++k) a.ground[k] = hit[k];
 }
 
@@ -3043,7 +3045,7 @@ uint32_t raft_of_body(uint32_t body) {
     return 0;
 }
 
-float raft_sea_level() { return g_renderer.world().params().sea_level; }
+float raft_sea_level() { return g_world.ground().params().sea_level; }
 
 // WHAT THE WAKES ADD over a point (ADR-026 phase 4): the coarse window's
 // field two frames old (Wakes::sample) less the dent `self` pressed into it
@@ -3070,7 +3072,7 @@ float raft_water_y(float x, float z) {
     const float lvl = raft_sea_level();
     const engine::SeaParams& sp = g_physics.sea();
     if (!sp.on) return lvl;
-    const float ground = g_renderer.world().height(x, z);
+    const float ground = g_world.ground().height(x, z);
     const float depth = lvl - ground;
     const float bottom = lvl - 0.16f;
     float wh = 0.0f, wx, wz;
@@ -3091,14 +3093,14 @@ void rafts_setup() {
         [](float x, float z, float out[2]) {
             // The weather's wind times the GUST FIELD at the raft: the
             // function the grass bends in and the smoke drifts on.
-            const engine::WeatherState& w = g_renderer.weather_state();
+            const engine::WeatherState& w = g_world.weather_state();
             const float g = wind_gust_at(x, z, w.wind_dir[0], w.wind_dir[1], w.gust, w.drift[0],
-                                         w.drift[1], float(g_renderer.weather_time()));
+                                         w.drift[1], float(g_world.weather_time()));
             out[0] = w.wind_dir[0] * w.wind_speed * g;
             out[1] = w.wind_dir[1] * w.wind_speed * g;
         },
-        [](float x, float y, float z) { return g_renderer.edited_density(x, y, z) > 0.0f; },
-        [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); });
+        [](float x, float y, float z) { return g_world.edited_density(x, y, z) > 0.0f; },
+        [](float x, float z, float from_y) { return g_world.ground_below(x, z, from_y); });
 }
 
 // The recipe that makes a raft of this type, for the hammer's refund.
@@ -3177,9 +3179,9 @@ void raft_over_side(const engine::build::Raft& r, float p[3]) {
         const float x = r.pos[0] + offs[i][0] * cy + offs[i][1] * sy;
         const float z = r.pos[2] - offs[i][0] * sy + offs[i][1] * cy;
         const float water = raft_water_y(x, z);
-        const float gy = g_renderer.ground_below(x, z, water + 2.0f);
+        const float gy = g_world.ground_below(x, z, water + 2.0f);
         const float y = (std::max)(water, gy) + 0.05f;
-        if (g_renderer.edited_density(x, y + 0.3f, z) > 0.0f || g_renderer.edited_density(x, y + 1.3f, z) > 0.0f) continue;
+        if (g_world.edited_density(x, y + 0.3f, z) > 0.0f || g_world.edited_density(x, y + 1.3f, z) > 0.0f) continue;
         p[0] = x; p[1] = y; p[2] = z;
         return;
     }
@@ -3371,7 +3373,7 @@ void raft_shove() {
 void raft_frame(float dt) {
     if (!g_rafts.ready()) return;
     // The speed map's range of wind is the weather's own.
-    engine::build::Rafts::set_wind_range(g_renderer.weather().settings().wind_min, g_renderer.weather().settings().wind_max);
+    engine::build::Rafts::set_wind_range(g_world.weather().settings().wind_min, g_world.weather().settings().wind_max);
     {
         const engine::SeaParams& sp = g_physics.sea();
         g_rafts.set_dry_level(raft_sea_level() + (sp.on ? sp.swash.runup : 0.0f));
@@ -3566,7 +3568,7 @@ engine::ui::RaftView raft_view() {
     // mean before the first step.
     float w[2] = {r->wind[0], r->wind[1]};
     if (w[0] == 0.0f && w[1] == 0.0f) {
-        const engine::WeatherState& ws = g_renderer.weather_state();
+        const engine::WeatherState& ws = g_world.weather_state();
         w[0] = ws.wind_dir[0] * ws.wind_speed;
         w[1] = ws.wind_dir[1] * ws.wind_speed;
     }
@@ -3809,8 +3811,8 @@ bool aim_fire(uint32_t& id, const engine::build::PieceDef** def) {
 engine::build::CoverCheck g_cover;
 
 const engine::build::Cover& cover_of(const engine::build::Placed& q) {
-    g_cover.set_solid([](const float p[3]) { return g_renderer.edited_density(p[0], p[1], p[2]) > 0.0f; });
-    return g_cover.at(g_structures, q, g_renderer.edits().generation());
+    g_cover.set_solid([](const float p[3]) { return g_world.edited_density(p[0], p[1], p[2]) > 0.0f; });
+    return g_cover.at(g_structures, q, g_world.edits().generation());
 }
 
 // What a piece still wants to be under cover, or "" when it is.
@@ -3834,7 +3836,7 @@ const float kRainMin = 0.02f;   // less than this is no rain at all
 
 // Is this fire out in the rain?
 bool fire_in_rain(const engine::build::Placed& q) {
-    return !q.world && g_renderer.rain_falling() > kRainMin && !cover_of(q).ok();
+    return !q.world && g_world.rain_falling() > kRainMin && !cover_of(q).ok();
 }
 
 // RAIN PUTS OUT A FIRE WITH NO COVER, over douse_s of play in full rain. At
@@ -3842,8 +3844,8 @@ bool fire_in_rain(const engine::build::Placed& q) {
 // answer stale at once, and a fire can wait a frame to be rained on.
 void fires_rain_frame(float dt) {
     if (!g_build_ok || dt <= 0.0f) return;
-    const float rain = g_renderer.rain_falling();
-    const uint64_t ground = g_renderer.edits().generation();
+    const float rain = g_world.rain_falling();
+    const uint64_t ground = g_world.edits().generation();
     bool measured = false;
     std::vector<uint32_t> gone;
     for (const engine::build::Placed& q : g_structures.pieces()) {
@@ -3861,7 +3863,7 @@ void fires_rain_frame(float dt) {
     }
     for (uint32_t id : gone) {
         const engine::build::Placed* q = g_structures.find(id);
-        if (!q || !g_structures.douse(id, g_renderer.game_time())) continue;
+        if (!q || !g_structures.douse(id, g_world.game_time())) continue;
         const float dx = q->pos[0] - g_feet[0], dz = q->pos[2] - g_feet[2];
         if (dx * dx + dz * dz < 30.0f * 30.0f)
             hud_say("The rain puts out the " + lower_case(g_pieces[int(q->type)].name));
@@ -3895,7 +3897,7 @@ void test_unshelter(std::vector<uint32_t>& ids) {
 
 // What a fire says: how much is left and what E would do.
 std::string fire_prompt(uint32_t id, const engine::build::PieceDef& d) {
-    const float left = g_structures.fuel_left(id, g_renderer.game_time());
+    const float left = g_structures.fuel_left(id, g_world.game_time());
     const int item = g_items.find(d.fuel_item);
     const std::string fuel = lower_case(item >= 0 ? g_items[item].name : d.fuel_item);
     const engine::build::Placed* q = g_structures.find(id);
@@ -4051,8 +4053,8 @@ bool cook_use(uint32_t id, const engine::build::PieceDef& d) {
         if (left > 0) {
             // No room: it goes down beside the spit rather than vanishing.
             const engine::build::Placed* q = g_structures.find(id);
-            if (q && g_renderer.drops().ready())
-                g_renderer.drops().add(done, left, q->pos, g_surv_ok ? g_clock.seconds() : 0.0);
+            if (q && g_world.drops().ready())
+                g_world.drops().add(done, left, q->pos, g_surv_ok ? g_clock.seconds() : 0.0);
         }
         hud_say("+1 " + g_items[item].name + (left > 0 ? " (inventory full: set down)" : ""));
         return true;
@@ -4074,10 +4076,10 @@ bool cook_use(uint32_t id, const engine::build::PieceDef& d) {
 // now is (raw, cooked or burnt).
 void cook_spill_at(uint32_t id) {
     const engine::build::Placed* q = g_structures.find(id);
-    if (!q || !g_renderer.drops().ready()) return;
+    if (!q || !g_world.drops().ready()) return;
     const float at[3] = {q->pos[0], q->pos[1], q->pos[2]};
     for (const std::string& item : g_structures.cook_spill(id))
-        g_renderer.drops().add(item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0);
+        g_world.drops().add(item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0);
 }
 
 // ADR-017 decision 6: a spit's foods name items, and the tables load
@@ -4149,7 +4151,7 @@ void pick_up() {
     float hand[3];
     chop_origin(hand);
     engine::Drops::Pick dp;
-    if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+    if (g_world.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
         if (dp.grave) {
             if (g_surv_ok) take_grave(dp.id);
             return;
@@ -4197,7 +4199,7 @@ void pick_up() {
             const engine::build::Placed* q = g_structures.find(bed);
             if (bed_is_mine(bed)) try_sleep(bed);   // says why when it cannot
             else if (q) {
-                g_surv.set_bed(g_renderer.world().field_id(), q->pos);
+                g_surv.set_bed(g_world.ground().field_id(), q->pos);
                 hud_say("This bed is yours now: you will wake here");
             }
             return;
@@ -4211,7 +4213,7 @@ void pick_up() {
             hud_say("It will not light in the rain without a roof and walls");
             return;
         }
-        if (g_structures.relight(fire, g_renderer.game_time())) {   // the rain put it out: its wood is still in it
+        if (g_structures.relight(fire, g_world.game_time())) {   // the rain put it out: its wood is still in it
             hud_say("The " + lower_case(fdef->name) + " catches again");
             return;
         }
@@ -4220,8 +4222,8 @@ void pick_up() {
             hud_say("You have no " + lower_case(item >= 0 ? g_items[item].name : fdef->fuel_item) + " to add");
             return;
         }
-        const bool was_out = g_structures.fuel_left(fire, g_renderer.game_time()) <= 0.0f;
-        if (g_structures.add_fuel(fire, g_renderer.game_time(), 1) <= 0) {
+        const bool was_out = g_structures.fuel_left(fire, g_world.game_time()) <= 0.0f;
+        if (g_structures.add_fuel(fire, g_world.game_time(), 1) <= 0) {
             hud_say("The " + lower_case(fdef->name) + " is full");
             return;
         }
@@ -4231,12 +4233,12 @@ void pick_up() {
         return;
     }
     engine::Forage::Hit fh;
-    if (g_renderer.aim_forage(eye, fwd, hand, kPickReach, fh)) {
-        const engine::Forage::Species& sp = g_renderer.forage().species(fh.species);
+    if (g_world.aim_forage(eye, fwd, hand, kPickReach, fh)) {
+        const engine::Forage::Species& sp = g_world.forage().species(fh.species);
         const int item = g_items.find(sp.item);
         if (item < 0) { hud_say(sp.name + " gives " + sp.item + ", which items.json does not list"); return; }
         if (g_surv.inventory().room_for(item) <= 0) { hud_say("Your inventory is full"); return; }
-        const int n = g_renderer.forage().pick(fh.id, g_renderer.game_time());
+        const int n = g_world.forage().pick(fh.id, g_world.game_time());
         const int left = g_surv.give(item, n);
         hud_say("+" + std::to_string(n - left) + " " + g_items[item].name + (left > 0 ? " (inventory full)" : ""));
         train_pickup();
@@ -4322,7 +4324,7 @@ void update_prompt() {
     float hand[3];
     chop_origin(hand);
     engine::Drops::Pick dp;
-    if (g_renderer.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
+    if (g_world.drops().aim(eye, fwd, hand, kPickReach, 0.0f, dp)) {
         if (dp.grave) {
             g_prompt = "[E] Take back your things   (" +
                        (dp.owner.empty() ? std::string("a grave") : dp.owner + "'s grave") + ", " +
@@ -4377,8 +4379,8 @@ void update_prompt() {
     }
     // A sapling says NOTHING: that it gives wood is found by hitting it.
     engine::Forage::Hit fh;
-    if (g_renderer.aim_forage(eye, fwd, hand, kPickReach, fh)) {
-        const engine::Forage::Species& sp = g_renderer.forage().species(fh.species);
+    if (g_world.aim_forage(eye, fwd, hand, kPickReach, fh)) {
+        const engine::Forage::Species& sp = g_world.forage().species(fh.species);
         const int item = g_items.find(sp.item);
         g_prompt = "[E] Pick " + (sp.form == engine::Forage::Form::Branch  ? std::string("up a fallen branch")
                                   : sp.form == engine::Forage::Form::Stone ? std::string("up a stone")
@@ -4664,7 +4666,7 @@ bool aim_npc(uint32_t& id) {
 // which progression.lua sets when he gives it), or "".
 std::string npc_known_as(const std::string& kind) {
     if (!g_surv_ok) return std::string();
-    const engine::progress::WorldState::Value* v = g_surv.player_state(g_renderer.world().field_id()).get("name." + kind);
+    const engine::progress::WorldState::Value* v = g_surv.player_state(g_world.ground().field_id()).get("name." + kind);
     return v ? v->str : std::string();
 }
 
@@ -4729,7 +4731,7 @@ void gather_nav(engine::nav::TileInput& in) {
     auto inside = [&](float x, float z, float r) { return x + r >= x0 && x - r <= x1 && z + r >= z0 && z - r <= z1; };
     if (g_renderer.trees_on() && g_renderer.trees().ready()) {
         const engine::TreeRenderer& tr = g_renderer.trees();
-        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
             if (!inside(t.x, t.z, 3.0f)) continue;
             const engine::TreeLook& lk = tr.look(t.species);
             const float sc = t.height / lk.nominal_height;
@@ -4743,7 +4745,7 @@ void gather_nav(engine::nav::TileInput& in) {
             in.obstacles.push_back(o);
         }
     }
-    for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
+    for (const worldgen::RockInstance& rk : g_world.rock_field().rocks()) {
         if (!inside(rk.x, rk.z, rk.size)) continue;
         engine::nav::Obstacle o;
         o.a[0] = o.b[0] = rk.x;
@@ -4785,7 +4787,7 @@ void gather_nav(engine::nav::TileInput& in) {
         g_structures.hull_triangles(blo, bhi, in.build_verts, in.build_tris);
     }
     const float brick_m = float(engine::kBrickSide) * engine::kEditVoxel;
-    for (const auto& b : g_renderer.edits().all()) {
+    for (const auto& b : g_world.edits().all()) {
         const float bx = float(b.first.x) * brick_m, bz = float(b.first.z) * brick_m;
         if (bx + brick_m < x0 || bx > x1 || bz + brick_m < z0 || bz > z1) continue;
         in.bricks.push_back(std::make_pair(b.first, std::make_shared<engine::Brick>(b.second)));
@@ -4846,7 +4848,7 @@ void nav_frame() {
 
 // The blended weight of biome b at (x, z): layer 4's own weights.
 float biome_weight_at(float x, float z, int b) {
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     int bio[4];
     float bw[4];
     const int n = worldgen::biome_mix(wg.world(), wg.params(), x, z, bio, bw);
@@ -4861,7 +4863,7 @@ float biome_weight_at(float x, float z, int b) {
 // them (within 40 m of the player). The 2.5D generated height: phase 3's
 // navmesh, built from the edited field, replaces this.
 bool creature_ground(float x, float z, float& y) {
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     y = wg.height(x, z);
     // On the navmesh where it has a tile (walkable, dry): a creature spawns
     // where it can walk, edits, trunks, rocks and logs included.
@@ -4891,7 +4893,7 @@ bool creature_ground(float x, float z, float& y) {
 // The generated ground's gradient at (x, z), rise over run, over a metre
 // either way: what a spawn rule's `slope` reads (ADR-017 decision 7).
 float creature_slope(float x, float z) {
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const float e = 1.0f;
     const float gx = (wg.height(x + e, z) - wg.height(x - e, z)) / (2.0f * e);
     const float gz = (wg.height(x, z + e) - wg.height(x, z - e)) / (2.0f * e);
@@ -4904,7 +4906,7 @@ float creature_slope(float x, float z) {
 bool trees_within(float x, float z, float r) {
     if (!g_renderer.trees_on()) return false;
     const float r2 = r * r;
-    for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+    for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
         const float dx = t.x - x, dz = t.z - z;
         if (dx * dx + dz * dz < r2) return true;
     }
@@ -4975,7 +4977,7 @@ bool other_could_see(const engine::player::Player& p, const float head[3]) {
     const float d[3] = {head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]};
     const float flat = std::hypot(d[0], d[2]);
     if (flat > 1.0f && (d[0] * std::sin(p.yaw) + d[2] * std::cos(p.yaw)) / flat < 0.34f) return false;   // 70 degrees either side
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     for (float s = 4.0f; s < flat; s += 4.0f) {
         const float u = s / flat;
         if (wg.height(eye[0] + d[0] * u, eye[2] + d[2] * u) > eye[1] + d[1] * u) return false;
@@ -5099,8 +5101,8 @@ void stamp_trample() {
     // once it is picked up -- found by the clearing it makes, as a forage
     // plant is. Wider than the drop itself, or the blades at its edge lean
     // over it.
-    if (g_renderer.drops().ready()) {
-        const std::vector<engine::Drops::Drop>& dl = g_renderer.drops().drops();
+    if (g_world.drops().ready()) {
+        const std::vector<engine::Drops::Drop>& dl = g_world.drops().drops();
         const float* from = g_walk ? g_feet : nullptr;
         static std::vector<std::pair<float, size_t> > close_by;
         close_by.clear();
@@ -5138,7 +5140,7 @@ void stamp_trample() {
             }
             // Stuck in something: only if that is the ground, and there.
             if (d.stuck) {
-                if (d.tip[1] < g_renderer.ground_below(d.tip[0], d.tip[2], d.tip[1] + 0.5f) + 0.2f)
+                if (d.tip[1] < g_world.ground_below(d.tip[0], d.tip[2], d.tip[1] + 0.5f) + 0.2f)
                     tm.add(d.tip[0], d.tip[2], d.tip[0], d.tip[2], 0.3f, engine::TrampleMap::kMaxLean);
                 continue;
             }
@@ -5195,8 +5197,8 @@ void stamp_trample() {
             cand.push_back(Disc{d2, q.pos[0], q.pos[2], 0.5f * q.size + kGoreGrassReach, engine::TrampleMap::kMaxLean,
                                 int(i), q.pos[0], q.pos[2]});
         }
-        if (g_renderer.drops().ready())
-            for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (g_world.drops().ready())
+            for (const engine::Drops::Drop& d : g_world.drops().drops()) {
                 // Settled (no longer flying) or fading: lying still, so it
                 // presses nothing. In the air: nothing under it to press.
                 if (!d.gib || d.going || !d.flying) continue;
@@ -5258,7 +5260,7 @@ void guide_heard() { g_guide.heard(); }
 // a pit's roof) or a built piece within 40 m straight up.
 bool guide_covered(const float feet[3]) {
     const float head[3] = {feet[0], feet[1] + 1.6f, feet[2]};
-    const float top = g_renderer.ground_below(head[0], head[2], head[1] + 150.0f);
+    const float top = g_world.ground_below(head[0], head[2], head[1] + 150.0f);
     if (top > head[1] + 0.3f) return true;
     if (g_build_ok) {
         const float up[3] = {0.0f, 1.0f, 0.0f};
@@ -5294,7 +5296,7 @@ std::string guide_held_by() {
 // dry and above the sea, level, clear of trunks, rocks and pieces, with open
 // air over it. Rings of candidates ahead of the camera first.
 bool guide_landing_spot(const float feet[3], const float fwd[3], const engine::guide::Flight& f, float out[3]) {
-    const float sea = g_renderer.world().table().sea_level;
+    const float sea = g_world.ground().table().sea_level;
     const float base = std::atan2(fwd[0], fwd[2]);
     const float mid = 0.5f * (f.land_min + f.land_max);
     const float radii[5] = {mid, mid - 1.0f, mid + 1.0f, f.land_min + 0.3f, f.land_max - 0.3f};
@@ -5304,11 +5306,11 @@ bool guide_landing_spot(const float feet[3], const float fwd[3], const engine::g
     for (float a : angles)
         for (float r : radii) {
             const float x = feet[0] + std::sin(base + a) * r, z = feet[2] + std::cos(base + a) * r;
-            const float gy = g_renderer.ground_below(x, z, feet[1] + 25.0f);
+            const float gy = g_world.ground_below(x, z, feet[1] + 25.0f);
             if (std::fabs(gy - feet[1]) > 2.5f || gy < sea + 0.3f) continue;
             float lo = gy, hi = gy;
             for (int k = 0; k < 4; ++k) {
-                const float h = g_renderer.ground_below(x + (k & 1 ? 0.6f : -0.6f), z + (k & 2 ? 0.6f : -0.6f), gy + 3.0f);
+                const float h = g_world.ground_below(x + (k & 1 ? 0.6f : -0.6f), z + (k & 2 ? 0.6f : -0.6f), gy + 3.0f);
                 lo = (std::min)(lo, h);
                 hi = (std::max)(hi, h);
             }
@@ -5352,7 +5354,7 @@ engine::guide::World guide_world() {
     };
     w.can_come = [] { return guide_held_by().empty(); };
     w.daylight = [] { return g_renderer.sky_frame().sun_elevation_deg > -1.0f; };
-    w.ground = [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); };
+    w.ground = [](float x, float z, float from_y) { return g_world.ground_below(x, z, from_y); };
     w.landing_spot = [](const float feet[3], const float fwd[3], const engine::guide::Flight& f, float out[3]) {
         return guide_landing_spot(feet, fwd, f, out);
     };
@@ -5497,7 +5499,7 @@ bool body_arrow_in(uint32_t who, int item, const engine::Drops::Drop& d) {
     a.joint = int(v.joints[j]);
     a.stays_s = d.stays_s;
     float W[12];
-    const float reach = g_renderer.drops().held_reach(d.item);
+    const float reach = g_world.drops().held_reach(d.item);
     for (int c = 0; c < 3; ++c) {
         const float e[3] = {c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f};
         float w[3];
@@ -5716,7 +5718,7 @@ void publish_creatures(float dt, const float from[3]) {
     // THINGS THROWN FROM THE HAND (docs/adr-027), flying or lying there: the
     // item's own held mesh on its body's pose, so it is lit, shadowed and
     // given motion vectors as it was in the hand.
-    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+    for (const engine::Drops::Drop& d : g_world.drops().drops()) {
         if (d.shape != engine::Drops::Shape::Held) continue;
         if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
         const int it = g_items.find(d.item);
@@ -5896,7 +5898,7 @@ void build_creature_models() {
     // The humanoids share the player's pack, and so one ragdoll.
     if (cr.ready()) engine::ragdoll_def_humanoid(cr.model(), g_human_ragdef);
     // How many chunks may lie about at once (ADR-018 decision 6).
-    g_renderer.drops().set_max_gibs(g_creature_table.gore.max_chunks);
+    g_world.drops().set_max_gibs(g_creature_table.gore.max_chunks);
 }
 
 // The player as creatures perceive them (none while flying), and the ray
@@ -6039,9 +6041,9 @@ void build_thrown_models() {
             for (int k = 0; k < 3; ++k) v.pos[k] -= mid[k];
             for (int k = 0; k < 4; ++k) { v.joints[k] = 0; v.weights[k] = k == 0 ? 255 : 0; }
         }
-        g_renderer.drops().set_held_body(d.id, hulls, d.thrown.mass_kg, d.thrown.float_kg_m3, hi[1] - mid[1],
+        g_world.drops().set_held_body(d.id, hulls, d.thrown.mass_kg, d.thrown.float_kg_m3, hi[1] - mid[1],
                                          d.thrown.friction, d.thrown.bounce);
-        g_renderer.drops().set_held_stays(d.id, d.thrown.stays_s);
+        g_world.drops().set_held_stays(d.id, d.thrown.stays_s);
         if (!g_renderer.character().can_draw()) continue;
         std::string err;
         g_thrown_models[size_t(i)] = g_renderer.character().add_model(m, err);
@@ -6200,10 +6202,10 @@ void dress_player() {
 int g_sapling_leaves = 0;   // leaf particles the strikes threw, for --survival-test
 // A blow at one sapling the swing reached (swing_query's target).
 bool strike_sapling(uint32_t id, int species, const float dir[3]) {
-    // It shakes the way the blow drove it (Forage::prepare's sway).
-    const engine::Forage::Strike s = g_renderer.forage().strike(id, g_renderer.game_time(), dir[0], dir[2]);
+    // It shakes the way the blow drove it (ForageRenderer's sway).
+    const engine::Forage::Strike s = g_world.forage().strike(id, g_world.game_time(), dir[0], dir[2]);
     if (s.gives <= 0) return false;
-    const engine::Forage::Species& sp = g_renderer.forage().species(species);
+    const engine::Forage::Species& sp = g_world.forage().species(species);
     // Leaves shaken loose from the crown, falling -- the tree's own burst.
     {
         const float crown[3] = {s.pos[0], s.pos[1] + 0.75f * s.height, s.pos[2]};
@@ -6222,8 +6224,8 @@ bool strike_sapling(uint32_t id, int species, const float dir[3]) {
         const float ca = std::cos(a * 0.6f), sa = std::sin(a * 0.6f);
         const float ox = to[0] * ca - to[1] * sa, oz = to[0] * sa + to[1] * ca;
         const float at[3] = {s.pos[0] + ox * 0.7f, s.pos[1], s.pos[2] + oz * 0.7f};
-        if (g_renderer.drops().ready())
-            g_renderer.drops().add(sp.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0,
+        if (g_world.drops().ready())
+            g_world.drops().add(sp.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0,
                                    engine::Drops::Shape::Branch);
         else if (item >= 0 && g_surv_ok)
             g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
@@ -6266,8 +6268,8 @@ bool strike_bush(uint64_t id, const float point[3], const float dir[3], float da
     const int item = g_items.find(K.item);
     for (int k = 0; k < b.gives; ++k) {
         const float at[3] = {b.foot[0] + side[0] * (0.25f + 0.3f * float(k)), b.foot[1], b.foot[2] + side[1] * (0.25f + 0.3f * float(k))};
-        if (g_renderer.drops().ready())
-            g_renderer.drops().add(K.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0, engine::Drops::Shape::Branch);
+        if (g_world.drops().ready())
+            g_world.drops().add(K.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0, engine::Drops::Shape::Branch);
         else if (item >= 0 && g_surv_ok)
             g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
     }
@@ -6291,13 +6293,13 @@ std::string creature_drops_unknown(const engine::mobs::CreatureTable& t, const e
 void set_drop_tints() {
     if (!g_surv_ok) return;
     const float wood_rgb[3] = {0.42f, 0.29f, 0.17f};
-    g_renderer.drops().set_tint(g_items.logs.wood_item, wood_rgb);
+    g_renderer.drop_draw().set_tint(g_items.logs.wood_item, wood_rgb);
     // ...and what a felled tree leaves wears the photographed bark and grain.
-    g_renderer.drops().set_scanned(g_items.logs.wood_item);
+    g_renderer.drop_draw().set_scanned(g_items.logs.wood_item);
     for (int i = 0; i < g_items.size(); ++i) {
-        if (g_items[i].has_drop_colour) g_renderer.drops().set_tint(g_items[i].id, g_items[i].drop_colour);
+        if (g_items[i].has_drop_colour) g_renderer.drop_draw().set_tint(g_items[i].id, g_items[i].drop_colour);
         // ... and its shape there (ADR-018 decision 2).
-        g_renderer.drops().set_shape(g_items[i].id, engine::Drops::Shape(g_items[i].drop_shape));
+        g_world.drops().set_shape(g_items[i].id, engine::Drops::Shape(g_items[i].drop_shape));
     }
 }
 
@@ -6372,7 +6374,7 @@ int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
         // This entry's share of the objects, at least one.
         int pieces = objects <= cap ? left : (std::max)(1, int(std::floor(float(cap) * float(left) / float(objects))));
         pieces = (std::min)(pieces, left);
-        if (!g_renderer.drops().ready()) {
+        if (!g_world.drops().ready()) {
             if (g_surv_ok && g_items.find(d.item) >= 0)
                 g_surv.give(g_items.find(d.item), left);   // no drop layer (--no-drops): straight into the bag
             continue;
@@ -6394,7 +6396,7 @@ int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
             const float spin[3] = {(u - 0.5f) * 2.0f * sp, (v - 0.5f) * sp, (w - 0.5f) * 2.0f * sp};
             const float at[3] = {mid[0] + std::sin(bearing) * rad * 0.5f, mid[1],
                                  mid[2] + std::cos(bearing) * rad * 0.5f};
-            g_renderer.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
+            g_world.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
             ++thrown;
         }
     }
@@ -6558,8 +6560,8 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
     R.radius = radius;
     if (radius > 0.0f) {
         R.bodies_shoved = g_physics.blast(centre, radius, T.blast_speed, T.blast_lift);
-        if (g_renderer.drops().ready())
-            R.drops_thrown = g_renderer.drops().shove(centre, radius, T.blast_speed * 0.6f, T.blast_lift);
+        if (g_world.drops().ready())
+            R.drops_thrown = g_world.drops().shove(centre, radius, T.blast_speed * 0.6f, T.blast_lift);
         if (g_walk) {
             const float chest[3] = {g_feet[0], g_feet[1] + 1.0f, g_feet[2]};
             const float dx = chest[0] - centre[0], dz = chest[2] - centre[2];
@@ -6595,7 +6597,7 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
     const float want = (std::max)(float(T.chunks_min), (std::min)(float(T.chunks_max), c.mass * T.chunks_per_kg));
     const int nchunks = int(std::floor(want * g + 0.5f));
     const float sizek = 0.85f + 0.15f * (std::min)(g, 6.0f);
-    if (g_renderer.drops().ready() && share_sum > 0.0f)
+    if (g_world.drops().ready() && share_sum > 0.0f)
         for (int i = 0; i < nchunks; ++i) {
             float pick = rnd() * share_sum;
             size_t ci = 0;
@@ -6617,9 +6619,9 @@ void corpse_burst(Corpse& c, const float* frames, int n) {
             // Clear of the ground: a shin lying in the grass is thinner than what
             // comes out of it, the terrain is one-sided, and a chunk born under it
             // fell for good (one or two a burst, more on a slope).
-            const float gy = g_renderer.ground_below(pos[0], pos[2], pos[1] + 0.6f);
+            const float gy = g_world.ground_below(pos[0], pos[2], pos[1] + 0.6f);
             if (gy > pos[1] - 1.0f) pos[1] = (std::max)(pos[1], gy + 0.6f * size + 0.02f);
-            if (g_renderer.drops().throw_gib(pal[ci].shape, size, pal[ci].colour, pos, vel, spin, T.chunk_life_s))
+            if (g_world.drops().throw_gib(pal[ci].shape, size, pal[ci].colour, pos, vel, spin, T.chunk_life_s))
                 ++R.chunks;
         }
     // The spray: blood off every part, the torso most; bits and a mist from
@@ -6764,7 +6766,7 @@ void corpses_frame(float dt) {
                 c.rest_low = 1e9f;
                 for (int p = 0; p < n; ++p) {
                     const float* F = &frames[size_t(p) * 12];
-                    c.rest_low = (std::min)(c.rest_low, F[7] - g_renderer.ground_below(F[3], F[11], F[7] + 2.0f));
+                    c.rest_low = (std::min)(c.rest_low, F[7] - g_world.ground_below(F[3], F[11], F[7] + 2.0f));
                 }
                 if (n > 0) { c.rest_root[0] = frames[3]; c.rest_root[1] = frames[7]; c.rest_root[2] = frames[11]; }
             }
@@ -7004,7 +7006,7 @@ void body_flames() {
 
 // Rain on a body: how hard, 0 with anything over it.
 float rain_on(const float feet[3], float h) {
-    const float rain = g_renderer.rain_falling();
+    const float rain = g_world.rain_falling();
     if (rain <= kRainMin) return 0.0f;
     const float head[3] = {feet[0], feet[1] + h + 0.1f, feet[2]}, up[3] = {0.0f, 1.0f, 0.0f};
     float n[3];
@@ -7029,7 +7031,7 @@ void conditions_frame(float dt) {
         return false;
     };
     const float hearth[engine::kConditions] = {0.0f, T.hearth_s * dt};
-    const float sea = g_renderer.world().table().sea_level;
+    const float sea = g_world.ground().table().sea_level;
 
     for (engine::player::Player* who : g_players) {
         engine::player::Player& p = *who;
@@ -7203,10 +7205,10 @@ void arrivals_frame() {
             const float ang = float(d) * 0.39269908f, r = 2.4f;
             const float feet[3] = {a.at[0] + r * std::cos(ang), a.at[1] + 0.05f, a.at[2] + r * std::sin(ang)};
             const float head[3] = {feet[0], feet[1] + 1.7f, feet[2]};
-            const float g = g_renderer.ground_below(feet[0], feet[2], a.at[1] + 6.0f);
+            const float g = g_world.ground_below(feet[0], feet[2], a.at[1] + 6.0f);
             // On the place's own level: not in a bank, not off an edge, not
             // through a wall, and not under the sea.
-            if (g > feet[1] + 0.3f || g < feet[1] - 0.8f || g < g_renderer.world().table().sea_level) continue;
+            if (g > feet[1] + 0.3f || g < feet[1] - 0.8f || g < g_world.ground().table().sea_level) continue;
             const float chest[3] = {feet[0], feet[1] + 1.6f, feet[2]};
             if (!minds_clear(top, chest)) continue;
             bool seen = player_could_see(g_camera, aspect, feet, head);
@@ -7301,7 +7303,7 @@ engine::ui::ViewPoint view_point(float x, float z) {
     const float th = 0.5773503f;   // tan of half the 60 degree vertical field
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
-    const float y = (std::max)(g_renderer.world().height(x, z), g_renderer.world().table().sea_level) + 1.5f;
+    const float y = (std::max)(g_world.ground().height(x, z), g_world.ground().table().sea_level) + 1.5f;
     const float d[3] = {x - g_camera.x, y - g_camera.y, z - g_camera.z};
     const float df = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
     float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (th * aspect);
@@ -7352,7 +7354,7 @@ int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left
 float fire_fuel_left(uint32_t id) {
     const engine::build::Placed* q = g_structures.find(id);
     if (!q || !g_build_ok || int(q->type) >= g_pieces.size() || !g_pieces[int(q->type)].fuelled()) return -1.0f;
-    return g_structures.fuel_left(id, g_renderer.game_time());
+    return g_structures.fuel_left(id, g_world.game_time());
 }
 
 void build_piece_down(uint32_t id, const float where[3], float fuel_left = -1.0f) {
@@ -7363,7 +7365,7 @@ void build_piece_down(uint32_t id, const float where[3], float fuel_left = -1.0f
     const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
     for (size_t c = 0; c < r.cost.size(); ++c) {
         const int n = returned_count(r, c, fuel_left);
-        if (n > 0) g_renderer.drops().add(r.cost[c].item, n, where, g_clock.seconds());
+        if (n > 0) g_world.drops().add(r.cost[c].item, n, where, g_clock.seconds());
     }
 }
 
@@ -7410,15 +7412,15 @@ bool build_prefab(const std::string& id, const float pos[3], float yaw_deg,
             const float fx = pp.at[0] + lx * pc + lz * ps, fz = pp.at[2] - lx * ps + lz * pc;
             float wx, wz;
             to_world(fx, fz, wx, wz);
-            deck = (std::max)(deck, g_renderer.ground_below(wx, wz, probe));
+            deck = (std::max)(deck, g_world.ground_below(wx, wz, probe));
         }
     }
-    if (deck < -1e29f) deck = g_renderer.ground_below(pos[0], pos[2], probe);
+    if (deck < -1e29f) deck = g_world.ground_below(pos[0], pos[2], probe);
     std::vector<uint32_t> made;
     for (const engine::build::PrefabPiece& pp : pf->pieces) {
         float p[3];
         to_world(pp.at[0], pp.at[2], p[0], p[2]);
-        p[1] = pp.ground ? g_renderer.ground_below(p[0], p[2], probe) + pp.at[1] : deck + pp.at[1];
+        p[1] = pp.ground ? g_world.ground_below(p[0], p[2], probe) + pp.at[1] : deck + pp.at[1];
         const float h = (yaw_deg + pp.yaw_deg) * 3.14159265f / 360.0f;
         const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
         const uint32_t pid = g_structures.place(pp.type, p, q, g_surv_ok ? g_clock.seconds() : 0.0,
@@ -7439,7 +7441,7 @@ bool build_prefab(const std::string& id, const float pos[3], float yaw_deg,
     for (const auto& m : pf->marks) {
         float wx, wz;
         to_world(m.second[0], m.second[2], wx, wz);
-        out.marks.push_back(std::make_pair(m.first, std::vector<float>{wx, g_renderer.ground_below(wx, wz, probe), wz}));
+        out.marks.push_back(std::make_pair(m.first, std::vector<float>{wx, g_world.ground_below(wx, wz, probe), wz}));
     }
     return true;
 }
@@ -7558,9 +7560,9 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
             for (int i = 0; i < n; ++i) capsule(c[i].a, c[i].b, c[i].r, false);
         }
     }
-    if (g_renderer.forage_on() && g_renderer.forage().ready()) {
+    if (g_world.forage_on() && g_world.forage().ready()) {
         std::vector<engine::Forage::StrikeShape> ss;
-        g_renderer.forage().strike_shapes(origin, gather, g_renderer.game_time(), ss);
+        g_world.forage().strike_shapes(origin, gather, g_world.game_time(), ss);
         for (const engine::Forage::StrikeShape& f : ss) {
             SwingTarget tg;
             tg.kind = SwingTarget::kSapling;
@@ -7605,7 +7607,7 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
     std::vector<std::vector<float> > ore_tris;
     if (g_renderer.rocks().ready()) {
         const engine::RockRenderer& RR = g_renderer.rocks();
-        for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
+        for (const worldgen::RockInstance& rk : g_world.rock_field().rocks()) {
             const engine::RockKindLook* lk = RR.look(rk.kind);
             if (!lk || lk->item.empty()) continue;
             const float dx = rk.x - origin[0], dz = rk.z - origin[2];
@@ -7700,7 +7702,7 @@ std::vector<SwingTarget> swing_query(const float origin[3], const float dir[3],
         if (l < 0.05f) return true;
         for (float& x : d) x /= l;
         float hit[3], dist = 0.0f;
-        return !g_renderer.aim_terrain(from, d, l - 0.02f, hit, dist);
+        return !g_world.aim_terrain(from, d, l - 0.02f, hit, dist);
     };
     const std::vector<engine::player::SwingHit> hits = engine::player::sweep(v, shapes, clear);
     std::vector<SwingTarget> out;
@@ -7746,7 +7748,7 @@ bool swing_at_creature(const float eye[3], const float dir[3], const engine::pla
 
 // ... and at saplings, alone.
 bool swing_at_sapling(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
-    if (!g_renderer.forage().ready()) return false;
+    if (!g_world.forage().ready()) return false;
     bool any = false;
     for (const SwingTarget& tg : swing_query(eye, dir, tool))
         if (tg.kind == SwingTarget::kSapling) any = strike_sapling(tg.id, tg.species, dir) || any;
@@ -7838,13 +7840,13 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
         const float vel[3] = {-fwd[0] * 2.2f + fwd[2] * side, 3.2f + up[1] * 0.2f * float(c & 1), -fwd[2] * 2.2f - fwd[0] * side};
         const float spin[3] = {5.0f, 3.0f * side, 4.0f};
         if (g_items.find(k->item) >= 0)
-            g_renderer.drops().throw_out(k->item, n, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
+            g_world.drops().throw_out(k->item, n, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
         ++g_ore_chunks;
         g_renderer.emit_particles("grit", pos, up);
     }
     if (st.broken_to > st.broken_from) sound("mine_break", at);
-    g_renderer.rock_field().set_mined(r.id, st.left);
-    g_renderer.rock_field().commit_drops();
+    g_world.rock_field().set_mined(r.id, st.left);
+    g_world.rock_field().commit_drops();
     if (st.gone) {
         const float c[3] = {r.x, r.y, r.z};
         nav_invalidate_around(c, r.size + 2.0f);
@@ -7911,7 +7913,7 @@ void pick_debris(const float hit[3], const float fwd[3], bool refused) {
                                (swing_roll(k ^ 6u) - 0.5f) * 24.0f};
         const float size = 0.06f + 0.04f * swing_roll(k ^ 7u);
         const float* tint = kTints[int(swing_roll(k ^ 8u) * 3.999f)];
-        if (g_renderer.drops().throw_gib(3, size, tint, pos, vel, spin, 10.0f, 1.2f, 8.0f)) ++g_pick_pebbles;
+        if (g_world.drops().throw_gib(3, size, tint, pos, vel, spin, 10.0f, 1.2f, 8.0f)) ++g_pick_pebbles;
     }
 }
 
@@ -7943,7 +7945,7 @@ std::string pick_too_deep_text(float limit) {
 // depth d with a sphere of radius r leaves the hole's floor at d + r, so a
 // pick of `depth_m` 2 lowers the ground by up to 2 m.
 std::string dig_refusal(const float centre[3], const engine::player::ToolStats& tool, float limit, float& depth) {
-    depth = g_renderer.original_depth(centre, limit);
+    depth = g_world.original_depth(centre, limit);
     if (depth + tool.dig_radius_m > tool.dig_depth_m + 1e-3f) return pick_too_deep_text(tool.dig_depth_m);
     return std::string();
 }
@@ -7962,7 +7964,7 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
     const float cam[3] = {g_camera.x, g_camera.y, g_camera.z};
     const float hx = hand[0] - cam[0], hy = hand[1] - cam[1], hz = hand[2] - cam[2];
     const float cam_to_hand = std::sqrt(hx * hx + hy * hy + hz * hz);
-    engine::Renderer::AimedDig a = g_renderer.dig_target(cam, fwd, cam_to_hand + tool.reach_m + 1.0f);
+    engine::GameWorld::AimedDig a = g_world.dig_target(cam, fwd, cam_to_hand + tool.reach_m + 1.0f);
     if (!a.hit) return 0;
     {
         const float dx = a.hit_pos[0] - hand[0], dy = a.hit_pos[1] - hand[1], dz = a.hit_pos[2] - hand[2];
@@ -7986,9 +7988,9 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
         g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         return 2;
     }
-    const size_t before = g_renderer.edits().edited_voxels();
-    const bool dug = g_renderer.dig(a.centre[0], a.centre[1], a.centre[2], tool.dig_radius_m, -4.0f, 1);
-    const size_t voxels = g_renderer.edits().edited_voxels() - before;
+    const size_t before = g_world.edits().edited_voxels();
+    const bool dug = g_world.dig(a.centre[0], a.centre[1], a.centre[2], tool.dig_radius_m, -4.0f, 1);
+    const size_t voxels = g_world.edits().edited_voxels() - before;
     ++g_pick_digs;
     if (g_walk) g_ev_dug = true;
     sound("dig", a.hit_pos);
@@ -8005,12 +8007,12 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
         const int vy = int(std::lround(a.centre[1] / engine::kEditVoxel));
         const int vz = int(std::lround(a.centre[2] / engine::kEditVoxel));
         const uint64_t key = (uint64_t(uint32_t(vx)) * 0x9E3779B1ull) ^ (uint64_t(uint32_t(vy)) * 0x85EBCA77ull << 21) ^
-                             (uint64_t(uint32_t(vz)) * 0xC2B2AE3Dull << 42) ^ (uint64_t(g_renderer.world().field_id()) << 7);
+                             (uint64_t(uint32_t(vz)) * 0xC2B2AE3Dull << 42) ^ (uint64_t(g_world.ground().field_id()) << 7);
         if (swing_roll(key) < tool.dig_chance) {
             const float pos[3] = {a.hit_pos[0] - fwd[0] * 0.3f, a.hit_pos[1] + 0.3f, a.hit_pos[2] - fwd[2] * 0.3f};
             const float vel[3] = {-fwd[0] * 1.8f, 3.0f, -fwd[2] * 1.8f};
             const float spin[3] = {4.0f, 2.0f, 3.0f};
-            g_renderer.drops().throw_out(tool.dig_item, 1, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
+            g_world.drops().throw_out(tool.dig_item, 1, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
             ++g_pick_dig_yields;
         }
     }
@@ -8028,7 +8030,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out);
 // WHAT A SOLID THING IS that a point has met at `p`, for what it costs the
 // point: a trunk or a log, a rock, or else something built.
 engine::player::Contact solid_at(const float p[3]) {
-    for (const worldgen::RockInstance& r : g_renderer.rock_field().rocks()) {
+    for (const worldgen::RockInstance& r : g_world.rock_field().rocks()) {
         const float dx = p[0] - r.x, dy = p[1] - (r.y + 0.3f * r.size), dz = p[2] - r.z;
         const float reach = 0.75f * r.size + 0.2f;
         if (dx * dx + dy * dy + dz * dz < reach * reach) return engine::player::kTouchOreHard;
@@ -8488,13 +8490,13 @@ void build_lights_frame() {
     if (!g_build_ok) return;
     // A FIRE GOES OUT on the clock, and catches again when fed: neither is
     // a placement, so the fuel has a generation of its own.
-    g_structures.tick_fuel(g_renderer.game_time());
+    g_structures.tick_fuel(g_world.game_time());
     // COOKING runs on the game clock too, in seconds of PLAY (a cook rule's
     // cook_s is what a player waits): paused, nothing cooks; run fast, it
     // cooks fast, as a fire burns down fast.
     {
         static double last = -1.0;
-        const double now = g_renderer.game_time();
+        const double now = g_world.game_time();
         if (last >= 0.0 && now > last && g_surv_ok && g_items.day_length_s > 0.0f)
             g_structures.tick_cooking(float((now - last) * double(g_items.day_length_s) / 86400.0));
         last = now;
@@ -8687,7 +8689,7 @@ int throwable_in_hand() {
 // ... and the player is somewhere they could throw it from.
 bool throw_ready() {
     return !g_dodge.on && !g_poise.staggered() && throwable_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !talk_open() &&
-           !raft_aboard() && g_physics.medium() != engine::Medium::Swimming && g_renderer.drops().ready();
+           !raft_aboard() && g_physics.medium() != engine::Medium::Swimming && g_world.drops().ready();
 }
 
 // ... and a left click alone throws it (its row's `quick`).
@@ -8816,7 +8818,7 @@ void throw_arc(const float from[3], const float vel[3], ThrowArc& out, float rea
                                 a[3] * rot0[1] - a[0] * rot0[2] + a[1] * rot0[3] + a[2] * rot0[0],
                                 a[3] * rot0[2] + a[0] * rot0[1] - a[1] * rot0[0] + a[2] * rot0[3],
                                 a[3] * rot0[3] - a[0] * rot0[0] - a[1] * rot0[1] - a[2] * rot0[2]};
-            hit = item >= 0 ? g_renderer.drops().held_sweep(g_items[item].id, p, r, d, l) : -1.0f;
+            hit = item >= 0 ? g_world.drops().held_sweep(g_items[item].id, p, r, d, l) : -1.0f;
         }
         if (hit >= 0.0f) {
             for (int k = 0; k < 3; ++k) q[k] = p[k] + d[k] * hit;
@@ -9219,7 +9221,7 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
     throw_turn(t, rot, spin);
     float head[3];
     chop_origin(head);
-    engine::Drops& D = g_renderer.drops();
+    engine::Drops& D = g_world.drops();
     const uint32_t id = t.point ? D.throw_point(g_items[item].id, head, from, vel, g_clock.seconds())
                                 : D.throw_held(g_items[item].id, from, rot, vel, spin,
                                                g_items[item].use == engine::player::ToolUse::Torch, g_clock.seconds());
@@ -9307,7 +9309,7 @@ void throw_frame(float dt) {
         throw_launch(g_items[throwable_in_hand()].thrown, g_throw.charge(), from, vel);
         ThrowArc a;
         const engine::player::ItemDef& d = g_items[throwable_in_hand()];
-        throw_arc(from, vel, a, d.thrown.point ? g_renderer.drops().held_reach(d.id) : 0.0f);
+        throw_arc(from, vel, a, d.thrown.point ? g_world.drops().held_reach(d.id) : 0.0f);
         engine::build::Ghost g;
         throw_arc_marks(a, g);
         g_renderer.set_ghost(&g);
@@ -9321,7 +9323,7 @@ void throw_frame(float dt) {
 // It never goes into the surface cache (LocalLight::bounce): it moves.
 void thrown_lights() {
     std::unordered_map<uint32_t, uint32_t> keep;
-    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+    for (const engine::Drops::Drop& d : g_world.drops().drops()) {
         if (d.shape != engine::Drops::Shape::Held || !d.lit || d.going) continue;
         const int it = g_items.find(d.item);
         if (it < 0 || size_t(it) * 3 + 2 >= g_thrown_mid.size()) continue;
@@ -9356,12 +9358,12 @@ void thrown_reach(engine::player::Player& who) {
     const float near_m = (std::max)(kThrownNear, g_skills_ok ? action_effect(who, engine::player::Action::Pickup,
                                                                           engine::player::Effect::RadiusM) : 0.0f);
     std::vector<std::pair<uint32_t, int> > got;
-    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+    for (const engine::Drops::Drop& d : g_world.drops().drops()) {
         if (d.shape != engine::Drops::Shape::Held || d.going || d.pulled || engine::Drops::untouched(d)) continue;
         if (d.thrower && d.thrower != who.id && player_of(d.thrower)) continue;   // theirs, to come back for
         const int it = g_items.find(d.item);
         if (it < 0 || !g_items[it].thrown.auto_pickup) continue;
-        const float along[3] = {0.0f, g_renderer.drops().held_reach(d.item), 0.0f}, back[3] = {0.0f, -along[1], 0.0f};
+        const float along[3] = {0.0f, g_world.drops().held_reach(d.item), 0.0f}, back[3] = {0.0f, -along[1], 0.0f};
         float p[3], q[3];
         engine::build::piece_point(d.pos, d.rot, along, p);
         engine::build::piece_point(d.pos, d.rot, back, q);
@@ -9380,7 +9382,7 @@ int bow_in_hand() {
 }
 bool bow_ready() {
     return bow_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !body_locked() && !talk_open() &&
-           !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming && g_renderer.drops().ready();
+           !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming && g_world.drops().ready();
 }
 // The left button down: an arrow on the string, if there is one and the strength.
 void bow_press() {
@@ -9404,7 +9406,7 @@ uint32_t bow_loose() {
     float from[3], vel[3], head[3];
     throw_launch(t, g_archer.draw, from, vel, true);
     chop_origin(head);
-    engine::Drops& D = g_renderer.drops();
+    engine::Drops& D = g_world.drops();
     const uint32_t id = D.throw_point(g_items[arrow].id, head, from, vel, g_clock.seconds());
     if (id) {
         g_surv.inventory().remove(arrow, 1);
@@ -9462,7 +9464,7 @@ void trails_frame(float dt) {
     static std::vector<engine::TrailSegment> out;
     out.clear();
     for (Trail& t : g_trails) for (auto& p : t.at) p[3] += dt;
-    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+    for (const engine::Drops::Drop& d : g_world.drops().drops()) {
         if (!d.point || !d.flying) { if (d.stuck) trail_to(d.id, d.tip, true); continue; }
         const int it = g_items.find(d.item);
         if (it < 0 || g_items[it].thrown.trail_s <= 0.0f || !d.swept) continue;
@@ -9498,7 +9500,7 @@ void trails_frame(float dt) {
 }
 
 void thrown_frame(float dt) {
-    engine::Drops& D = g_renderer.drops();
+    engine::Drops& D = g_world.drops();
     if (!D.ready() || !g_surv_ok) return;
     // What landing costs it, as a swing's would: it comes back so worn.
     auto wear = [&](const engine::Drops::Drop& d, int it, engine::player::Contact met, float times) {
@@ -9535,10 +9537,10 @@ void thrown_frame(float dt) {
             engine::build::piece_dir(d.rot, y, dir);
             const float reach = D.held_reach(d.item);
             for (int k = 0; k < 3; ++k) { tip[k] = d.pos[k] + dir[k] * reach; a[k] = tip[k] - dir[k] * 0.4f; b[k] = tip[k] + dir[k] * 0.3f; }
-            const bool held_up = g_renderer.ground_below(tip[0], tip[2], tip[1] + 0.3f) > tip[1] - 0.15f ||
+            const bool held_up = g_world.ground_below(tip[0], tip[2], tip[1] + 0.3f) > tip[1] - 0.15f ||
                                  g_physics.point_ray(a, b, n) >= 0.0f;
             D.note_look(d.id, held_up);
-            const bool high = d.pos[1] - g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1]) > 2.6f;
+            const bool high = d.pos[1] - g_world.ground_below(d.pos[0], d.pos[2], d.pos[1]) > 2.6f;
             if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f && d.stays_s <= 0.0f)) D.wake_held(d.id);
             continue;
         }
@@ -9548,7 +9550,7 @@ void thrown_frame(float dt) {
             // elsewhere for it to land on.
             const float dx = d.pos[0] - g_feet[0], dz = d.pos[2] - g_feet[2];
             if (look && g_walk && dx * dx + dz * dz < 25.0f * 25.0f &&
-                g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1] + 0.5f) < d.pos[1] - 0.6f) {
+                g_world.ground_below(d.pos[0], d.pos[2], d.pos[1] + 0.5f) < d.pos[1] - 0.6f) {
                 const float down[3] = {0.0f, -1.0f, 0.0f};
                 int prop = 0;
                 if (g_physics.probe_ray(d.pos, down, 0.6f, prop) < 0.0f) D.wake_held(d.id);
@@ -9710,7 +9712,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     // Every frame: the renderer moves the sun with it and integrates the
     // sky's light only as often as that shows (update_sky).
     g_renderer.set_time_of_day(g_clock.hour());
-    g_renderer.set_game_time(g_clock.seconds());
+    g_world.set_game_time(g_clock.seconds());
 }
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -9831,19 +9833,19 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // dial; \ hands it back to the automatic weather. The sea
                 // answers over weather.sea_lag_s, as it would to a real wind.
                 const float d = (wp == VK_OEM_6) ? 0.1f : -0.1f;
-                g_renderer.set_sea_state(g_renderer.sea_state() + d);
+                g_world.set_sea_state(g_world.sea_state() + d);
                 return 0;
             }
             if (wp == VK_OEM_5) {
-                g_renderer.weather().set_auto();
+                g_world.weather().set_auto();
                 return 0;
             }
             if (wp == VK_OEM_1) {
                 // ;: turn the wind 45 degrees.
-                const engine::WeatherState& w = g_renderer.weather_state();
+                const engine::WeatherState& w = g_world.weather_state();
                 float h = std::atan2(w.wind_dir[1], w.wind_dir[0]) + 0.78539816f;
                 if (h < 0.0f) h += 6.2831853f;
-                g_renderer.weather().set_heading(h);
+                g_world.weather().set_heading(h);
                 return 0;
             }
             if (wp == VK_F3) {
@@ -9970,9 +9972,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // ground above it. Eye height inside rock (ahead is a rising
                 // hill): from over the generated surface instead.
                 const float eye = g_walk ? g_feet[1] + 1.6f : g_camera.y;
-                const float gen = g_renderer.world().height(l.pos[0], l.pos[2]);
-                const float from = g_renderer.edited_density(l.pos[0], eye, l.pos[2]) > 0.0f ? gen + 1.0f : eye;
-                l.pos[1] = g_renderer.ground_below(l.pos[0], l.pos[2], from, true) + 0.5f;
+                const float gen = g_world.ground().height(l.pos[0], l.pos[2]);
+                const float from = g_world.edited_density(l.pos[0], eye, l.pos[2]) > 0.0f ? gen + 1.0f : eye;
+                l.pos[1] = g_world.ground_below(l.pos[0], l.pos[2], from, true) + 0.5f;
                 g_renderer.add_light(l);
                 return 0;
             }
@@ -10028,7 +10030,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 // test mistake rather than the engine.
 void scatter_lights(int n) {
     const float rmax = 60.0f * std::sqrt((std::max)(float(n), 64.0f) / 64.0f);
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     uint32_t h = 0x9e3779b9u;
     for (int i = 0; i < n; ++i) {
         h = h * 1664525u + 1013904223u;
@@ -10073,31 +10075,31 @@ void fill_view(const engine::Camera& cam, float w, float h, float t,
 
 std::string world_name() {
     if (!g_world_name.empty()) return g_world_name;
-    return "seed" + std::to_string(static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+    return "seed" + std::to_string(static_cast<unsigned long long>(engine::SeedGround::world_seed));
 }
 
 // Every file the WORLD owns, into `dir`, with world.txt naming the world and
 // holding its clock. False at the first that fails.
 bool save_world(const std::string& dir, std::string& err) {
     if (!engine::saves::make_dirs(dir)) { err = "cannot make " + dir; return false; }
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     engine::saves::WorldMeta m;
     m.name = world_name();
-    m.seed = engine::WorldGpu::world_seed;
+    m.seed = engine::SeedGround::world_seed;
     m.generator = worldgen::kGeneratorVersion;
     m.field_id = fid;
-    m.clock = g_surv_ok ? g_clock.seconds() : double(g_renderer.game_time());
+    m.clock = g_surv_ok ? g_clock.seconds() : double(g_world.game_time());
     m.has_clock = true;
     // Bodies are not saved: loot one still owes comes out now, so a save
     // between a kill and its burst does not lose it (thrown drops save
     // mid-flight, DROPS003).
     corpses_pay_all();
     return engine::saves::write_world_meta(dir, m, err) &&
-           g_renderer.save_edits((dir + "/edits.bin").c_str(), err) &&
+           g_world.save_edits((dir + "/edits.bin").c_str(), err) &&
            g_felling.save((dir + "/trees.bin").c_str(), fid, err) &&
-           g_renderer.forage().save((dir + "/forage.bin").c_str(), fid, err) &&
+           g_world.forage().save((dir + "/forage.bin").c_str(), fid, err) &&
            g_renderer.undergrowth().save((dir + "/bushes.bin").c_str(), fid, err) &&
-           g_renderer.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
+           g_world.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
            (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
            (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
            g_world_state.save((dir + "/world_state.txt").c_str(), fid, err) &&
@@ -10107,7 +10109,7 @@ bool save_world(const std::string& dir, std::string& err) {
 
 // What has been mined, onto the rock field: every node part broken or gone.
 void apply_mined() {
-    engine::RockField& rf = g_renderer.rock_field();
+    engine::RockField& rf = g_world.rock_field();
     rf.clear_all_mined();
     for (const auto& kv : g_mining.all()) rf.set_mined(kv.first, kv.second.left);
     rf.commit_drops();
@@ -10126,7 +10128,7 @@ struct WorldLoad {
 // itself anyway and the one honest message is "that is another world".
 WorldLoad load_world(const std::string& dir) {
     WorldLoad r;
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     engine::saves::WorldMeta m;
     std::string merr;
     if (engine::saves::read_world_meta(dir, m, merr)) {
@@ -10141,19 +10143,19 @@ WorldLoad load_world(const std::string& dir) {
         }
         if (m.has_clock) {
             if (g_surv_ok) g_clock.set(m.clock);
-            g_renderer.set_game_time(m.clock);
+            g_world.set_game_time(m.clock);
             r.any = true;
         }
     }
     std::string err;
     bool mis = false;
-    const bool ok1 = g_renderer.load_edits((dir + "/edits.bin").c_str(), err, mis);
+    const bool ok1 = g_world.load_edits((dir + "/edits.bin").c_str(), err, mis);
     r.mismatch = r.mismatch || mis;
     mis = false;
     const bool ok2 = g_felling.load((dir + "/trees.bin").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
     if (ok2) g_felling.publish();   // drawn now, not on the first update a still never runs
-    const bool ok3 = g_renderer.forage().load((dir + "/forage.bin").c_str(), fid, err);
+    const bool ok3 = g_world.forage().load((dir + "/forage.bin").c_str(), fid, err);
     // The bushes broken. A world with no bushes.bin is one where none has been
     // (Undergrowth::load clears and says true).
     {
@@ -10161,7 +10163,7 @@ WorldLoad load_world(const std::string& dir) {
         if (!g_renderer.undergrowth().load((dir + "/bushes.bin").c_str(), fid, berr) && r.err.empty()) r.err = berr;
     }
     mis = false;
-    const bool ok4 = g_renderer.drops().load((dir + "/drops.bin").c_str(), fid, err, mis);
+    const bool ok4 = g_world.drops().load((dir + "/drops.bin").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
     mis = false;
     const bool ok5 = g_build_ok && g_structures.load((dir + "/structures.bin").c_str(), fid, err, mis);
@@ -10287,7 +10289,7 @@ bool save_character_atomic(const std::string& path, std::string& err) {
 // somewhere: not before the walk has begun, and not dead.
 void note_place() {
     if (!g_surv_ok || !g_walk || g_snap_walk_frames >= 0 || g_surv.dead()) return;
-    g_surv.set_place(g_renderer.world().field_id(), g_feet, g_char_yaw);
+    g_surv.set_place(g_world.ground().field_id(), g_feet, g_char_yaw);
 }
 
 // This world and this character, both atomically. The session's save, F6's
@@ -10339,7 +10341,7 @@ void load_game() {
     const bool c = load_character("build/player.txt", cerr, &legacy_clock);
     if (c && legacy_clock >= 0.0) {
         g_clock.set(legacy_clock);
-        g_renderer.set_game_time(legacy_clock);
+        g_world.set_game_time(legacy_clock);
     }
     hud_say(w.any || c ? "Loaded the old flat save in build/ (F6 now writes build/saves/)" : "Nothing to load");
 }
@@ -10391,7 +10393,7 @@ bool start_engine(const std::string& flags) {
 // stands where they claimed it, else the world's spawn. True for the bed.
 bool wake_point(float out[3], engine::player::Player& p) {
     float bed[3];
-    if (g_surv_ok && g_build_ok && p.surv.bed(g_renderer.world().field_id(), bed)) {
+    if (g_surv_ok && g_build_ok && p.surv.bed(g_world.ground().field_id(), bed)) {
         for (const engine::build::Placed& q : g_structures.pieces()) {
             if (int(q.type) >= g_pieces.size() || !g_pieces[int(q.type)].bed) continue;
             const float dx = q.pos[0] - bed[0], dy = q.pos[1] - bed[1], dz = q.pos[2] - bed[2];
@@ -10405,7 +10407,7 @@ bool wake_point(float out[3], engine::player::Player& p) {
             return true;
         }
         // The bed is gone: so is the claim.
-        p.surv.clear_bed(g_renderer.world().field_id());
+        p.surv.clear_bed(g_world.ground().field_id());
     }
     out[0] = g_spawn.x;
     out[1] = g_spawn.ground + 1.0f;
@@ -10420,14 +10422,14 @@ bool wake_point(float out[3], engine::player::Player& p) {
 // Whoever it is: their grave, the mark on their map, and where they wake, in
 // `wake`. Returns whether that is their bed.
 bool lay_in_grave(engine::player::Player& p, float wake[3], bool& grave) {
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     const double now = g_clock.seconds();
     grave = false;
-    if (g_renderer.drops().ready()) {
-        g_renderer.drops().let_all_fall(p.id);      // what was on its way to them lies where they died
+    if (g_world.drops().ready()) {
+        g_world.drops().let_all_fall(p.id);      // what was on its way to them lies where they died
         const std::vector<engine::player::Carried> stuff = p.surv.strip_inventory();
         if (!stuff.empty()) {
-            g_renderer.drops().add_grave(&p == &g_me ? g_char_name : p.name, stuff, p.feet, now);
+            g_world.drops().add_grave(&p == &g_me ? g_char_name : p.name, stuff, p.feet, now);
             grave = true;
         }
     }
@@ -10455,7 +10457,7 @@ void die_and_wake() {
 void take_grave(uint32_t id) {
     std::vector<engine::player::Carried> left;
     int taken = 0, kinds = 0;
-    for (const auto& c : g_renderer.drops().grave_contents(id)) {
+    for (const auto& c : g_world.drops().grave_contents(id)) {
         const int item = g_items.find(c.item);
         if (item < 0) continue;          // an item the table has lost goes with it
         const int over = g_surv.give(item, c.count, c.wear);
@@ -10463,7 +10465,7 @@ void take_grave(uint32_t id) {
         if (c.count - over > 0) ++kinds;
         if (over > 0) left.push_back({c.item, over, c.wear});
     }
-    g_renderer.drops().set_grave_contents(id, left);
+    g_world.drops().set_grave_contents(id, left);
     if (left.empty()) hud_say("You take back your things");
     else hud_say("You take back " + std::to_string(taken) + " things -- your inventory is full, the rest stay in the grave");
     (void)kinds;
@@ -10487,7 +10489,7 @@ bool aim_bed(uint32_t& id) {
 bool bed_is_mine(uint32_t id) {
     const engine::build::Placed* q = g_structures.find(id);
     float bed[3];
-    if (!q || !g_surv_ok || !g_surv.bed(g_renderer.world().field_id(), bed)) return false;
+    if (!q || !g_surv_ok || !g_surv.bed(g_world.ground().field_id(), bed)) return false;
     const float dx = q->pos[0] - bed[0], dy = q->pos[1] - bed[1], dz = q->pos[2] - bed[2];
     return dx * dx + dy * dy + dz * dz <= 0.75f * 0.75f;
 }
@@ -10598,7 +10600,7 @@ void sleep_now() {
     const float rate = g_clock.rate();
     if (rate > 0.0f) g_clock_skip += (g_clock.seconds() - before) / double(rate);
     g_renderer.set_time_of_day(g_clock.hour());
-    g_renderer.set_game_time(g_clock.seconds());
+    g_world.set_game_time(g_clock.seconds());
     g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone,
                          "You slept until morning", std::string(), false);
     if (g_progress_ok) g_progress.slept(g_me.id);   // what a first night earns is the script's (ADR-022)
@@ -10639,7 +10641,7 @@ constexpr int kWorldSteady = 8;
 bool world_streamed() {
     const engine::FrameStats st = g_renderer.stats();
     return st.pending == 0 && st.mesh_backlog == 0 &&
-           (!g_renderer.trees_on() || g_renderer.tree_field().settled()) && g_renderer.rock_field().settled();
+           (!g_renderer.trees_on() || g_world.tree_field().settled()) && g_world.rock_field().settled();
 }
 
 // THE SAME WAIT FOR A TEST. A mode that starts at the spawn begins in a world
@@ -10731,17 +10733,17 @@ void loading_frame(float wall_dt) {
 // says what it drew.
 engine::Weather::Sky g_start_sky = engine::Weather::kClear;
 void draw_start_weather(float x, float z) {
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     int bio[4];
     float bw[4];
     const int n = worldgen::biome_mix(wg.world(), wg.params(), x, z, bio, bw);
-    engine::Weather& w = g_renderer.weather();
+    engine::Weather& w = g_world.weather();
     const engine::Climate c = w.climate_of(bio, bw, n);
     LARGE_INTEGER q;
     QueryPerformanceCounter(&q);
     const uint64_t r = worldgen::hash64(uint64_t(q.QuadPart)) ^
                        uint64_t(std::chrono::system_clock::now().time_since_epoch().count());
-    const double now = g_renderer.weather_time();
+    const double now = g_world.weather_time();
     g_start_sky = w.draw_start(c, now, r);
     if (FILE* f = std::fopen("build/startup.txt", "a")) {
         std::fprintf(f, "           opening weather: %s (storm %.2f), from odds of clear %.0f%%, rain %.0f%%, thunder %.0f%%"
@@ -10779,19 +10781,19 @@ Enter enter_session(const std::string& world_in, const std::string& char_in, boo
         if (!create) { err = "there is no world called " + world; return Enter::Refused; }
         if (engine::saves::path_exists(wd)) { err = wd + " is there and is not a world"; return Enter::Refused; }
     }
-    if (!g_session.pristine || seed != engine::WorldGpu::world_seed) return Enter::Relaunch;
+    if (!g_session.pristine || seed != engine::SeedGround::world_seed) return Enter::Relaunch;
     if (!g_surv_ok) { err = "the item table did not load, so there is no character to play"; return Enter::Refused; }
 
     g_world_name = world;
     g_char_name = ch;
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     if (exists) {
         const WorldLoad wl = load_world(wd);
         if (wl.mismatch) { err = "cannot load " + world + ": " + wl.err; return Enter::Refused; }
     } else {
         // A new world starts at the clock block's hour, before dawn.
         g_clock.set(double(g_items.start_hour) * 3600.0);
-        g_renderer.set_game_time(g_clock.seconds());
+        g_world.set_game_time(g_clock.seconds());
     }
     const std::string cp = engine::saves::character_path(ch);
     if (engine::saves::file_exists(cp)) {
@@ -10863,7 +10865,7 @@ engine::ui::SavesView saves_view() {
         v.character = g_char_name;
     }
     v.message = g_session.message;
-    v.backdrop_seed = static_cast<unsigned long long>(engine::WorldGpu::world_seed);
+    v.backdrop_seed = static_cast<unsigned long long>(engine::SeedGround::world_seed);
     v.generator = worldgen::kGeneratorVersion;
     v.front_end = g_session.front_end;
     v.active = g_session.active;
@@ -10895,7 +10897,7 @@ std::string request_play(const engine::ui::PlayRequest& r) {
     if (engine::saves::clean_name(r.character) != r.character || r.character.empty())
         return "a character's name is letters, digits, '_' and '-'";
     const std::string wd = engine::saves::world_dir(r.world);
-    uint64_t seed = engine::WorldGpu::world_seed;
+    uint64_t seed = engine::SeedGround::world_seed;
     engine::saves::WorldMeta m;
     std::string merr;
     const bool exists = engine::saves::read_world_meta(wd, m, merr);
@@ -10961,7 +10963,7 @@ std::string regenerate_world(const std::string& name) {
     fresh.name = name;
     fresh.seed = m.seed;
     fresh.generator = worldgen::kGeneratorVersion;
-    fresh.field_id = engine::WorldGpu::field_id_for(m.seed);
+    fresh.field_id = engine::SeedGround::field_id_for(m.seed);
     fresh.clock = double(g_items.start_hour) * 3600.0;
     fresh.has_clock = true;
     if (!engine::saves::make_dirs(wd) || !engine::saves::write_world_meta(wd, fresh, err)) return err;
@@ -10978,7 +10980,7 @@ std::string save_and_quit(bool to_menu) {
         std::string err;
         if (!save_session(err)) return "Save FAILED: " + err;
     }
-    if (to_menu) g_session.relaunch = session_flags("", "", engine::WorldGpu::world_seed, false);
+    if (to_menu) g_session.relaunch = session_flags("", "", engine::SeedGround::world_seed, false);
     PostQuitMessage(0);
     return "";
 }
@@ -11014,14 +11016,14 @@ std::string write_snapshot(const engine::ViewConstants& view) {
     if (g_surv_ok) save_character(dir + "/character.txt", err);
     FILE* f = std::fopen((dir + "/snapshot.txt").c_str(), "w");
     if (!f) return "";
-    const engine::WeatherState& ws = g_renderer.weather_state();
+    const engine::WeatherState& ws = g_world.weather_state();
     float heading = std::atan2(ws.wind_dir[1], ws.wind_dir[0]) * 57.29578f;
     if (heading < 0.0f) heading += 360.0f;
     std::fprintf(f, "args: --cam %.3f %.3f %.3f %.5f %.5f --time %.4f --sea-state %.4f --wind %.3f --wind-dir %.2f "
                     "--swell %.3f --ev-comp %.2f",
                  g_camera.x, g_camera.y, g_camera.z, g_camera.yaw, g_camera.pitch, g_renderer.time_of_day(),
-                 g_renderer.sea_state(), ws.wind_speed, heading, ws.swell_hs, g_renderer.ev_comp());
-    if (g_renderer.rain_override() >= 0.0f) std::fprintf(f, " --rain %.3f", g_renderer.rain_override());
+                 g_world.sea_state(), ws.wind_speed, heading, ws.swell_hs, g_renderer.ev_comp());
+    if (g_world.rain_override() >= 0.0f) std::fprintf(f, " --rain %.3f", g_world.rain_override());
     // The ground's wetness is the weather's recent history, not its state
     // now: fixing the storm dial alone left a soaked tunnel dry on replay,
     // and dry soil is twice as bright.
@@ -11031,8 +11033,8 @@ std::string write_snapshot(const engine::ViewConstants& view) {
         std::fprintf(f, " --wet %.3f", wet_now);
     }
     if (g_renderer.carried_torch()) std::fprintf(f, " --torch");
-    if (engine::WorldGpu::world_seed != 0)
-        std::fprintf(f, " --seed %llu", static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+    if (engine::SeedGround::world_seed != 0)
+        std::fprintf(f, " --seed %llu", static_cast<unsigned long long>(engine::SeedGround::world_seed));
     // Campfires (V), each where it stands.
     for (const engine::LocalLight& l : g_renderer.lights())
         std::fprintf(f, " --fire %.3f %.3f %.3f", l.pos[0], l.pos[1], l.pos[2]);
@@ -11042,8 +11044,8 @@ std::string write_snapshot(const engine::ViewConstants& view) {
     std::fprintf(f, "#            engine.exe --snapshot %s --shot build/repro.bmp   (this view as a still)\n",
                  dir.c_str());
     std::fprintf(f, "# world: field id %08x; walking: %s; feet (%.2f, %.2f, %.2f); edits: %zu voxels in %zu bricks\n",
-                 g_renderer.world().field_id(), g_walk ? "yes" : "no", g_feet[0], g_feet[1], g_feet[2],
-                 g_renderer.edits().edited_voxels(), g_renderer.edits().brick_count());
+                 g_world.ground().field_id(), g_walk ? "yes" : "no", g_feet[0], g_feet[1], g_feet[2],
+                 g_world.edits().edited_voxels(), g_world.edits().brick_count());
     std::fprintf(f, "# near field: %s, %s; heightfield GI %s\n", g_renderer.near_field_on() ? "on" : "off",
                  g_renderer.near_field().ready() ? "ready" : "not ready", g_renderer.hfgi() ? "on" : "off");
     std::fprintf(f, "# campfires: %zu; pieces built: %zu; a world (world.txt and its files) and a character "
@@ -11357,25 +11359,25 @@ void register_tunables() {
     // Weather. Setting the storm or the wind fixes the dial; "automatic"
     // hands it back to the seed's weather.
     const char* W = "Weather";
-    toggle("weather_auto", W, "Automatic weather", [&] { return R.weather().automatic(); },
-           [&](bool b) { if (b) R.weather().set_auto(); else R.set_sea_state(R.sea_state()); });
-    range("storm", W, "Storm", 0.0f, 1.0f, 0.01f, "", [&] { return R.sea_state(); },
-          [&](float v) { R.set_sea_state(v); });
-    range("wind", W, "Wind speed", 0.0f, 30.0f, 0.5f, "m/s", [&] { return R.weather_state().wind_speed; },
-          [&](float v) { R.weather().set_wind(v); });
+    toggle("weather_auto", W, "Automatic weather", [&] { return g_world.weather().automatic(); },
+           [&](bool b) { if (b) g_world.weather().set_auto(); else g_world.set_sea_state(g_world.sea_state()); });
+    range("storm", W, "Storm", 0.0f, 1.0f, 0.01f, "", [&] { return g_world.sea_state(); },
+          [&](float v) { g_world.set_sea_state(v); });
+    range("wind", W, "Wind speed", 0.0f, 30.0f, 0.5f, "m/s", [&] { return g_world.weather_state().wind_speed; },
+          [&](float v) { g_world.weather().set_wind(v); });
     range("wind_dir", W, "Wind heading", 0.0f, 359.0f, 1.0f, "deg",
           [&] {
-              const engine::WeatherState& w = R.weather_state();
+              const engine::WeatherState& w = g_world.weather_state();
               float h = std::atan2(w.wind_dir[1], w.wind_dir[0]) * 57.29578f;
               return h < 0.0f ? h + 360.0f : h;
           },
-          [&](float v) { R.weather().set_heading(v * 0.01745329f); });
-    range("swell", W, "Swell height", 0.0f, 4.0f, 0.05f, "m", [&] { return R.weather_state().swell_hs; },
-          [&](float v) { R.weather().set_swell(v); });
-    toggle("rain_auto", W, "Rain follows the storm", [&] { return R.rain_override() < 0.0f; },
-           [&](bool b) { R.set_rain(b ? -1.0f : R.rain_intensity()); });
+          [&](float v) { g_world.weather().set_heading(v * 0.01745329f); });
+    range("swell", W, "Swell height", 0.0f, 4.0f, 0.05f, "m", [&] { return g_world.weather_state().swell_hs; },
+          [&](float v) { g_world.weather().set_swell(v); });
+    toggle("rain_auto", W, "Rain follows the storm", [&] { return g_world.rain_override() < 0.0f; },
+           [&](bool b) { g_world.set_rain(b ? -1.0f : R.rain_intensity()); });
     range("rain", W, "Rain", 0.0f, 1.0f, 0.01f, "", [&] { return R.rain_intensity(); },
-          [&](float v) { R.set_rain(v); });
+          [&](float v) { g_world.set_rain(v); });
     toggle("wet_auto", W, "Wetness follows the rain", [&] { return R.wet_override() < 0.0f; },
            [&](bool b) {
                float wet = 0.0f, puddle = 0.0f;
@@ -11723,7 +11725,7 @@ void ensure_explored() {
             std::fclose(ef);
         }
     }
-    g_explored.init(kMapSize, 2.0f * g_renderer.world().params().radius);
+    g_explored.init(kMapSize, 2.0f * g_world.ground().params().radius);
     if (g_map_tuning.reveal_all || g_map_reveal_cmdline) g_explored.fill();
     g_map_draw.set_fog(g_map_tuning.fog[0], g_map_tuning.fog[1], g_map_tuning.fog[2]);
 }
@@ -11732,7 +11734,7 @@ void ensure_explored() {
 // foot or swimming, never flying: the debug camera is not anybody.
 void discover_near(engine::player::Player& p) {
     if (!g_surv_ok) return;
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     const float r = g_map_tuning.discover_m;
     for (const engine::progress::SiteInfo& si : g_site_info) {
         const float dx = si.x - p.feet[0], dz = si.z - p.feet[2];
@@ -11774,7 +11776,7 @@ bool explored_save(const std::string& character_path, std::string& err) {
         err = "cannot make " + dir;
         return false;
     }
-    return g_explored.save(dir, g_renderer.world().field_id(), err);
+    return g_explored.save(dir, g_world.ground().field_id(), err);
 }
 
 // A mask that will not load is not a reason to refuse the character: the
@@ -11782,7 +11784,7 @@ bool explored_save(const std::string& character_path, std::string& err) {
 void explored_load(const std::string& character_path) {
     ensure_explored();
     std::string err;
-    if (!g_explored.load(engine::map::explored_dir_for(character_path), g_renderer.world().field_id(), err)) {
+    if (!g_explored.load(engine::map::explored_dir_for(character_path), g_world.ground().field_id(), err)) {
         g_explored.clear();
         if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
             std::fprintf(ef, "explored map not loaded (starting unexplored):\n%s\n", err.c_str());
@@ -11805,7 +11807,7 @@ void start_map_paint() {
     if (g_map_job.started) return;
     g_map_job.started = true;
     g_map_job.thread = std::thread([] {
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         std::vector<float> rgb;
         std::string err;
         bool ok = engine::map::load_map_colours(wg.table(), "worldgen/data/archetypes.json", rgb, err);
@@ -11884,7 +11886,7 @@ struct BiomeNamer {
     std::string at(float px, float pz) {
         constexpr float kBiomeLead = 0.2f;
         constexpr float kSeaDepth = 1.5f;   // wading off a beach is still the beach's biome
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         if (titles.empty())
             titles = engine::map::load_biome_titles(wg.table(), "worldgen/data/archetypes.json");
         if (std::hypot(px - x, pz - z) > 0.5f) {
@@ -11916,7 +11918,7 @@ void setup_map_host() {
                 std::fclose(ef);
             }
         }
-        g_map_draw.set_radius(g_renderer.world().params().radius);
+        g_map_draw.set_radius(g_world.ground().params().radius);
         ensure_explored();
         g_map_draw.set_mask(&g_explored);
     }
@@ -11929,7 +11931,7 @@ void setup_map_host() {
         // done but not yet handed over would show an empty rect for a frame.
         m.ready = g_map_draw_ok && g_map_draw.has_image();
         m.extent = g_map_draw.extent();
-        m.radius = g_renderer.world().params().radius;
+        m.radius = g_world.ground().params().radius;
         m.width = int(g_map_draw.target_width());
         m.height = int(g_map_draw.target_height());
         map_player(m.x, m.z, m.fx, m.fz);
@@ -11962,7 +11964,7 @@ void setup_map_host() {
     g_host.map_marks = [] {
         std::vector<engine::ui::MapMarkView> out;
         if (!g_surv_ok) return out;
-        for (const engine::player::Survival::MapMark& m : g_surv.marks(g_renderer.world().field_id())) {
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(g_world.ground().field_id())) {
             engine::ui::MapMarkView v;
             v.id = m.id;
             v.site = m.site;
@@ -11977,13 +11979,13 @@ void setup_map_host() {
     };
     g_host.map_pin = [](float x, float z) -> uint32_t {
         if (!g_surv_ok) return 0;
-        const uint32_t fid = g_renderer.world().field_id();
-        const float p[3] = {x, g_renderer.world().height(x, z), z};
+        const uint32_t fid = g_world.ground().field_id();
+        const float p[3] = {x, g_world.ground().height(x, z), z};
         return g_surv.add_mark(fid, p, "", g_map_tuning.pin_kinds[0].kind, engine::player::Survival::MarkBy::Player, 0);
     };
     g_host.map_edit = [](uint32_t id, const std::string& label, const std::string& kind) {
         if (!g_surv_ok) return false;
-        const uint32_t fid = g_renderer.world().field_id();
+        const uint32_t fid = g_world.ground().field_id();
         // A pin kind, or the icon it already has (a discovered site's).
         bool known = false;
         for (const engine::map::MapTuning::PinKind& p : g_map_tuning.pin_kinds) known = known || p.kind == kind;
@@ -11997,7 +11999,7 @@ void setup_map_host() {
     };
     g_host.view_point = [](float x, float z) { return view_point(x, z); };
     g_host.map_unpin = [](uint32_t id) {
-        return g_surv_ok && g_surv.remove_player_mark(g_renderer.world().field_id(), id);
+        return g_surv_ok && g_surv.remove_player_mark(g_world.ground().field_id(), id);
     };
     g_host.map_to_world = [](float px, float py, float& x, float& z) {
         engine::map::screen_to_world(g_map_draw.resolved(), px, py, x, z);
@@ -12508,7 +12510,7 @@ bool reload_items(std::string& note) {
     // Rule 3: every value copied out of the table at startup.
     g_stealth.set_tuning(stealth_tuning(g_items.stealth));
     g_felling.set_tuning(g_items.logs);
-    g_renderer.drops().set_tuning(g_items.drops);
+    g_world.drops().set_tuning(g_items.drops);
     set_drop_tints();
     push_buoyancy();
     if (g_minds_ok) g_minds.light() = g_items.stealth.light;
@@ -12527,7 +12529,7 @@ bool reload_pieces(std::string& note) {
         const std::string bad = piece_cook_unknown(fresh, g_items);
         if (!bad.empty()) { note = bad; return false; }
     }
-    const uint64_t fid = g_renderer.world().field_id();
+    const uint64_t fid = g_world.ground().field_id();
     // THE PLACED PIECES GO ROUND THROUGH THE SAVE PATH (rule 2): it already
     // writes a piece by its type's ID and drops on load what the table no
     // longer has. Saved and cleared with the OLD table in place -- `clear`
@@ -12590,7 +12592,7 @@ bool reload_pieces(std::string& note) {
 bool reload_creatures(std::string& note) {
     engine::mobs::CreatureTable fresh;
     std::string err;
-    if (!fresh.load("game/data/creatures.json", g_renderer.world().table(), err)) { note = err; return false; }
+    if (!fresh.load("game/data/creatures.json", g_world.ground().table(), err)) { note = err; return false; }
     if (g_surv_ok) {
         const std::string bad = creature_drops_unknown(fresh, g_items);
         if (!bad.empty()) { note = bad; return false; }
@@ -12602,14 +12604,14 @@ bool reload_creatures(std::string& note) {
     g_mob_anim.clear();
     build_creature_models();   // kind indices moved: every animator starts again
     g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics,
-               g_renderer.world().table().sea_level);
+               g_world.ground().table().sea_level);
     g_creatures_ok = true;
     // The minds go with the table: their scripts are kept by kind index,
     // and Minds::init is already shutdown-then-init. Per-creature SESSION
     // state (the tick phase, whether on_wake has run) goes; the behaviour's
     // own state and mark live on the Mob and come through.
     std::string merr;
-    g_minds.set_sea(g_renderer.world().table().sea_level);
+    g_minds.set_sea(g_world.ground().table().sea_level);
     g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
                               &g_combat, merr);
     if (g_minds_ok && g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -12748,7 +12750,7 @@ int reload_data(std::vector<std::string>& lines) {
             std::string merr;
             if (!g_creatures_ok) { ok = true; note = "no creature table"; }
             else {
-                g_minds.set_sea(g_renderer.world().table().sea_level);
+                g_minds.set_sea(g_world.ground().table().sea_level);
                 g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco,
                                           g_nav_ok ? &g_nav : nullptr, &g_combat, merr);
                 if (g_minds_ok && g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -12845,7 +12847,7 @@ float seg_dist(const float p[3], const float q[3], const float a[3], const float
 // the BLAST -- every tree within the rim torn out whole and thrown up and
 // out, every one out to 1.6 x the rim knocked over outward -- and a crater
 // `diam` across and `depth` deep, worked out on a worker and written when
-// it lands (Renderer::dig_async; the window's frame and --crater-test both
+// it lands (GameWorld::dig_async; the window's frame and --crater-test both
 // call finish_async_dig and tell the navmesh). `sync` digs on the main
 // thread instead, the A/B. The crater is one dig sphere whose cap is the
 // bowl: radius (R^2 + D^2) / 2D, centred D under its own radius above the
@@ -12857,8 +12859,8 @@ struct Breach {
 };
 Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool bolt = true, bool trees = true) {
     Breach b;
-    if (g_renderer.dig_in_flight()) return b;
-    const engine::WorldGpu& wg = g_renderer.world();
+    if (g_world.dig_in_flight()) return b;
+    const engine::SeedGround& wg = g_world.ground();
     const float Rc = 0.5f * diam;
     const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
     const float ground = wg.height(x, z);
@@ -12870,14 +12872,14 @@ Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool 
     if (trees) b.blast = g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
     QueryPerformanceCounter(&q1);
     if (sync) {
-        b.started = g_renderer.dig(x, ground - depth + r, z, r, -4.0f, 1);
+        b.started = g_world.dig(x, ground - depth + r, z, r, -4.0f, 1);
         if (b.started && g_nav_ok) {
             float lo[3], hi[3];
-            g_renderer.last_dig_box(lo, hi);
+            g_world.last_dig_box(lo, hi);
             g_nav.invalidate_box(lo, hi);
         }
     } else {
-        b.started = g_renderer.dig_async(x, ground - depth + r, z, r, -4.0f, 1);
+        b.started = g_world.dig_async(x, ground - depth + r, z, r, -4.0f, 1);
     }
     QueryPerformanceCounter(&q2);
     b.blast_ms = double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(fq.QuadPart);
@@ -12888,15 +12890,15 @@ Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool 
 // DECISION 7'S PREPARED BREACH: the crater planned when the boss is
 // SUMMONED (its 130-170 ms on the worker while the fight is on) and landed
 // at the kill, which then pays only the write under the flash. The plan is
-// a cache (Renderer::prepare_dig): anything that writes the store meanwhile
+// a cache (GameWorld::prepare_dig): anything that writes the store meanwhile
 // discards it and commit digs afresh, so the crater always lands and is
 // only sometimes slow. One prepared at a time; a crater in flight refuses.
 bool prepare_crater(float x, float z, float diam, float depth) {
-    if (g_renderer.dig_in_flight()) return false;
+    if (g_world.dig_in_flight()) return false;
     const float Rc = 0.5f * diam;
     const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
-    const float ground = g_renderer.world().height(x, z);
-    if (!g_renderer.prepare_dig(x, ground - depth + r, z, r, -4.0f, 1)) return false;
+    const float ground = g_world.ground().height(x, z);
+    if (!g_world.prepare_dig(x, ground - depth + r, z, r, -4.0f, 1)) return false;
     g_prepared.have = true;
     g_prepared.x = x; g_prepared.z = z; g_prepared.diam = diam; g_prepared.depth = depth;
     return true;
@@ -12905,12 +12907,12 @@ bool prepare_crater(float x, float z, float diam, float depth) {
 bool commit_crater(bool bolt, bool blast) {
     if (!g_prepared.have) return false;
     g_prepared.have = false;
-    if (g_renderer.commit_prepared_dig()) {
+    if (g_world.commit_prepared_dig()) {
         // The plan lands on the next breach_frame; the bolt and the blast
         // are this frame's, exactly as breach_strike does them.
         const float Rc = 0.5f * g_prepared.diam;
         if (bolt) g_renderer.summon_strike(g_prepared.x, g_prepared.z, 3.0f);
-        const float centre[3] = {g_prepared.x, g_renderer.world().height(g_prepared.x, g_prepared.z), g_prepared.z};
+        const float centre[3] = {g_prepared.x, g_world.ground().height(g_prepared.x, g_prepared.z), g_prepared.z};
         if (blast) g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
         return true;
     }
@@ -12948,7 +12950,7 @@ const float kBoreInnerDiam = 30.0f, kBoreInnerDepth = 6.0f;
 // The ring at the point nearest (x, z): its two feet along the radial, past
 // the apron, where the passage starts and ends. False with no ring.
 bool ring_feet_near(float x, float z, float outer[3], float inner[3]) {
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const worldgen::SeedWorld& w = wg.world();
     if (w.r_wall_m <= 0.0f) return false;
     const float r = std::sqrt(x * x + z * z);
@@ -12971,7 +12973,7 @@ bool ring_feet_near(float x, float z, float outer[3], float inner[3]) {
 // Queue the whole breach. The first dig (the outer crater) starts now, with
 // the bolt and the blast; breach_frame starts the rest as each lands.
 bool bore_breach(float x, float z, bool bolt, bool blast) {
-    if (g_bore.active() || g_renderer.dig_in_flight()) return false;
+    if (g_bore.active() || g_world.dig_in_flight()) return false;
     float o[3], in[3];
     if (!ring_feet_near(x, z, o, in)) return false;
     g_bore = Bore();
@@ -13003,7 +13005,7 @@ bool bore_breach(float x, float z, bool bolt, bool blast) {
         g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
     }
     const BoreDig& d = g_bore.queue[0];
-    if (!g_renderer.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) {
+    if (!g_world.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) {
         g_bore = Bore();
         return false;
     }
@@ -13023,7 +13025,7 @@ bool load_dialogue(engine::progress::DialogueTable& into, std::string& err) {
 }
 
 bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err) {
-    const worldgen::SiteTable& st = g_renderer.world().table().sites;
+    const worldgen::SiteTable& st = g_world.ground().table().sites;
     std::vector<std::string> names;
     for (const worldgen::SiteKind& k : st.kinds) names.push_back(k.name);
     return into.load("game/data/sites.json", names, g_surv_ok ? &g_items : nullptr, err);
@@ -13036,7 +13038,7 @@ bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err) 
 bool rocks_nearest(const std::string& kind, const float from[3], int n, float max_m,
                    std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
     out.clear();
-    const engine::WorldGpu& W = g_renderer.world();
+    const engine::SeedGround& W = g_world.ground();
     const auto& kinds = W.table().rocks.kinds;
     int k = -1;
     for (size_t i = 0; i < kinds.size(); ++i)
@@ -13121,7 +13123,7 @@ engine::progress::Verbs progression_verbs() {
         const int left = S->give(it, count);
         float at[3];
         if (left > 0 && where_is(who, at)) {
-            g_renderer.drops().add(item, left, at, g_clock.seconds());
+            g_world.drops().add(item, left, at, g_clock.seconds());
         }
         return count - left;
     };
@@ -13148,7 +13150,7 @@ engine::progress::Verbs progression_verbs() {
                 bool own) {
         engine::player::Survival* S = bag_of(who);
         if (!S) return;
-        const uint32_t fid = g_renderer.world().field_id();
+        const uint32_t fid = g_world.ground().field_id();
         // A site already on the map is not marked twice -- a second clue
         // for one place, or discovery after a tablet named it.
         if (site != 0 && S->site_marked(fid, site)) return;
@@ -13159,9 +13161,9 @@ engine::progress::Verbs progression_verbs() {
     };
     v.marked_site = [](int who, uint32_t site) {
         const engine::player::Survival* S = bag_of(who);
-        return S && S->site_marked(g_renderer.world().field_id(), site);
+        return S && S->site_marked(g_world.ground().field_id(), site);
     };
-    v.field_id = []() { return g_renderer.world().field_id(); };
+    v.field_id = []() { return g_world.ground().field_id(); };
     v.item_clue = [](const std::string& item, std::string& kind, std::string& pick) {
         if (!g_surv_ok) return false;
         const int i = g_items.find(item);
@@ -13176,12 +13178,12 @@ engine::progress::Verbs progression_verbs() {
         if (S) S->journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone, text, std::string(),
                              true);
     };
-    v.clock = []() { return g_surv_ok ? g_clock.seconds() : double(g_renderer.game_time()); };
+    v.clock = []() { return g_surv_ok ? g_clock.seconds() : double(g_world.game_time()); };
     // ADR-022: what this character keeps about THIS world.
     v.player_state = [](int who) -> engine::progress::WorldState* {
         engine::player::Survival* S = bag_of(who);
         if (!S) return nullptr;
-        return &S->player_state(g_renderer.world().field_id());
+        return &S->player_state(g_world.ground().field_id());
     };
     v.held = [](int who, const std::string& item) { const engine::player::Survival* S = bag_of(who); return S && S->held(item); };
     v.rocks_nearest = [](const std::string& kind, const float from[3], int n, float max_m,
@@ -13263,7 +13265,7 @@ void join_world(engine::player::Player& p) {
     g_players.push_back(&p);
 }
 void leave_world(engine::player::Player& p) {
-    if (g_renderer.drops().ready()) g_renderer.drops().let_all_fall(p.id);
+    if (g_world.drops().ready()) g_world.drops().let_all_fall(p.id);
     clear_player_afflictions(p);
     g_players.erase(std::remove(g_players.begin(), g_players.end(), &p), g_players.end());
 }
@@ -13272,7 +13274,7 @@ void init_progression() {
     // Anything that enters the bag -- found, made, a Gift, a drop -- is an
     // event, which is how a CLUE item reveals (ADR-016 decision 3).
     if (g_surv_ok) hear_gives(g_me);
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const worldgen::SiteTable& st = wg.table().sites;
     g_site_info.clear();
     std::vector<int> comp;
@@ -13322,7 +13324,7 @@ void init_progression() {
             const float cx = si.x + fx * 14.0f, cz = si.z + fz * 14.0f;
             std::fprintf(sf, "     hermit's hut: (%.0f, %.1f, %.0f), %.2f km from the spawn  --cam %.0f %.1f %.0f %.3f 0.05\n",
                          si.x, si.y, si.z, std::hypot(si.x - g_spawn.x, si.z - g_spawn.z) / 1000.0f, cx,
-                         g_renderer.world().height(cx, cz) + 1.7f, cz, std::atan2(-fx, -fz));
+                         g_world.ground().height(cx, cz) + 1.7f, cz, std::atan2(-fx, -fz));
         }
         std::fprintf(sf, "           guide: %s\n",
                      g_guide_ok ? (std::to_string(g_guide_table.size()) + " visits in game/data/guide.json").c_str()
@@ -13345,17 +13347,17 @@ void init_progression() {
 // A crater worked out on a worker lands on the frame it is ready; whatever
 // lives outside the renderer is told then. Every frame, beside the dig.
 void breach_frame() {
-    if (g_renderer.finish_async_dig(false)) {
+    if (g_world.finish_async_dig(false)) {
         if (g_nav_ok) {
             float lo[3], hi[3];
-            g_renderer.last_dig_box(lo, hi);
+            g_world.last_dig_box(lo, hi);
             g_nav.invalidate_box(lo, hi);
         }
     }
     // The bore's next dig, the moment the last one has landed.
-    if (g_bore.active() && !g_renderer.dig_in_flight()) {
+    if (g_bore.active() && !g_world.dig_in_flight()) {
         const BoreDig& d = g_bore.queue[g_bore.next];
-        if (g_renderer.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) ++g_bore.next;
+        if (g_world.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) ++g_bore.next;
     }
 }
 
@@ -13379,7 +13381,7 @@ int run_crater_test(const char* cmdline) {
             }
         }
     }
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     float cx = g_spawn.x, cz = g_spawn.z;
     {
         const size_t at = cl.find("--crater-at ");
@@ -13423,14 +13425,14 @@ int run_crater_test(const char* cmdline) {
         const double q1 = now_ms();
         g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
         const double q2 = now_ms();
-        const bool landed = g_renderer.finish_async_dig(false);
+        const bool landed = g_world.finish_async_dig(false);
         const double q3 = now_ms();
         part_phys += q1 - q0; part_fell += q2 - q1; part_dig += q3 - q2;
         worst_phys = (std::max)(worst_phys, q1 - q0);
         worst_fell = (std::max)(worst_fell, q2 - q1);
         if (landed && g_nav_ok) {
             float lo[3], hi[3];
-            g_renderer.last_dig_box(lo, hi);
+            g_world.last_dig_box(lo, hi);
             g_nav.invalidate_box(lo, hi);
         }
         g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
@@ -13452,7 +13454,7 @@ int run_crater_test(const char* cmdline) {
         int i = 0;
         for (; i < 20000; ++i) {
             frame();
-            if (i >= 120 && g_renderer.tree_field().settled() && g_renderer.rock_field().settled() &&
+            if (i >= 120 && g_world.tree_field().settled() && g_world.rock_field().settled() &&
                 (!g_nav_ok || g_nav.settled()) && g_renderer.streamer().pending_count() == 0)
                 break;
         }
@@ -13490,16 +13492,16 @@ int run_crater_test(const char* cmdline) {
     for (int i = 0; i < 10; ++i) frame();
 
     // The trees inside the rim, by id, and where they stood: one whose ground
-    // went drops to the new ground (Renderer::settle_trees).
+    // went drops to the new ground (GameWorld::settle_on_ground).
     std::unordered_map<uint32_t, float> tree_y0;
-    for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+    for (const worldgen::TreeInstance& tr : g_world.tree_field().standing()) {
         const float dx = tr.x - cx, dz = tr.z - cz;
         if (dx * dx + dz * dz < Rc * Rc) tree_y0[tr.id] = tr.y;
     }
     auto trees_dropped = [&](float& deepest) {
         int n = 0;
         deepest = 0.0f;
-        for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+        for (const worldgen::TreeInstance& tr : g_world.tree_field().standing()) {
             const auto it = tree_y0.find(tr.id);
             if (it == tree_y0.end() || it->second - tr.y < 0.1f) continue;
             ++n;
@@ -13515,8 +13517,8 @@ int run_crater_test(const char* cmdline) {
         return h < 0.0f ? -1.0e9f : ground + 30.0f - h;
     };
     const engine::FrameStats s0 = g_renderer.stats();
-    const size_t vox0 = g_renderer.edits().edited_voxels();
-    const size_t bricks0 = g_renderer.edits().brick_count();
+    const size_t vox0 = g_world.edits().edited_voxels();
+    const size_t bricks0 = g_world.edits().brick_count();
     const engine::nav::NavWorld::Stats n0 = g_nav.stats();
     const engine::SkyAccess& sa = g_renderer.near_field().sky_access();
     const unsigned long long sa_s0 = sa.searches(), sa_c0 = sa.cells_searched(), sa_r0 = sa.cells_reset();
@@ -13531,7 +13533,7 @@ int run_crater_test(const char* cmdline) {
     // (Renderer::summon_strike, three times a natural stroke), the BLAST --
     // every tree inside the rim torn out whole and thrown up and out, every
     // one out to 1.6 x the rim knocked over outward (TreeFelling::blast) --
-    // and the crater, worked out on a worker (Renderer::dig_async) and
+    // and the crater, worked out on a worker (GameWorld::dig_async) and
     // written on the main thread the frame it is ready, under the flash.
     // --crater-sync digs on the main thread instead, the A/B.
     const bool sync = cl.find("--crater-sync") != std::string::npos;
@@ -13591,7 +13593,7 @@ int run_crater_test(const char* cmdline) {
     if (!sync)
         std::fprintf(f, "  the plan took %.0f ms on its worker and landed %d frames after the strike (%.2f s; "
                         "the flash lasts 1.2 s); writing it took %.1f ms on the main thread\n",
-                     g_renderer.async_dig_ms(), landed_at, double(landed_at) / 60.0, g_renderer.async_apply_ms());
+                     g_world.async_dig_ms(), landed_at, double(landed_at) / 60.0, g_world.async_apply_ms());
     {
         double worst = 0.0, sum0 = 0.0;
         int at = 0;
@@ -13610,17 +13612,17 @@ int run_crater_test(const char* cmdline) {
                      part_phys / n, part_fell / n, part_dig / n, part_render / n, worst_phys, worst_fell, worst_render);
     }
     float box_lo[3], box_hi[3];
-    g_renderer.last_dig_box(box_lo, box_hi);
+    g_world.last_dig_box(box_lo, box_hi);
     const engine::FrameStats s1 = g_renderer.stats();
-    const size_t vox1 = g_renderer.edits().edited_voxels();
-    const size_t bricks1 = g_renderer.edits().brick_count();
+    const size_t vox1 = g_world.edits().edited_voxels();
+    const size_t bricks1 = g_world.edits().brick_count();
 
     // Bricks that hold nothing a player could ever see: every edited voxel
     // in them was air before the edit (wholly above the generated ground,
     // with layer 6's overhang reach as margin). A sphere writes its whole
     // inside, sky included, which is the obvious place a crater wastes.
     size_t sky_bricks = 0;
-    for (const auto& kv : g_renderer.edits().all()) {
+    for (const auto& kv : g_world.edits().all()) {
         const float bx = float(kv.first.x) * 8.0f, by = float(kv.first.y) * 8.0f, bz = float(kv.first.z) * 8.0f;
         float top = -1.0e9f;
         for (int k = 0; k < 9; ++k) {
@@ -13665,7 +13667,7 @@ int run_crater_test(const char* cmdline) {
         if (nav_at < 0 && (!g_nav_ok || g_nav.settled())) { nav_at = i + 1; nav_ms = now_ms() - l0; }
         if (sky_at < 0 && sa.queued() == 0 && i > 2) sky_at = i + 1;
         if (i >= 240 && swapped_at >= 0 && meshed_at >= 0 && nav_at >= 0 && sky_at >= 0 &&
-            g_renderer.tree_field().settled())
+            g_world.tree_field().settled())
             break;
     }
     std::vector<double> sorted = ms;
@@ -13692,14 +13694,14 @@ int run_crater_test(const char* cmdline) {
                  sky_at);
     {
         const float fl = floor_at_centre();
-        const float want = g_renderer.ground_below(cx, cz, ground + 5.0f);
+        const float want = g_world.ground_below(cx, cz, ground + 5.0f);
         std::fprintf(f, "  physics: the ground at the middle %.2f (the edited field says %.2f, the bowl's design %.2f); "
                         "%zu bodies (a bowl is still 2.5D: heightfields, not meshes)\n",
                      fl, want, ground - depth, g_physics.body_count());
         float deepest = 0.0f;
         const int dropped = trees_dropped(deepest);
         int still_in = 0;
-        for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+        for (const worldgen::TreeInstance& tr : g_world.tree_field().standing()) {
             const float dx = tr.x - cx, dz = tr.z - cz;
             if (dx * dx + dz * dz < Rc * Rc) ++still_in;
         }
@@ -13719,7 +13721,7 @@ int run_crater_test(const char* cmdline) {
     {
         std::string err;
         const double a = now_ms();
-        const bool sv = g_renderer.save_edits("build/crater_edits.bin", err);
+        const bool sv = g_world.save_edits("build/crater_edits.bin", err);
         const double b = now_ms();
         long long bytes = -1;
         if (FILE* bf = std::fopen("build/crater_edits.bin", "rb")) {
@@ -13729,7 +13731,7 @@ int run_crater_test(const char* cmdline) {
         }
         bool mismatch = false;
         const double c = now_ms();
-        const bool ld = sv && g_renderer.load_edits("build/crater_edits.bin", err, mismatch);
+        const bool ld = sv && g_world.load_edits("build/crater_edits.bin", err, mismatch);
         const double d = now_ms();
         std::fprintf(f, "save: %s, %.2f MB in %.0f ms; load %s in %.0f ms%s%s\n", sv ? "written" : "FAILED",
                      double(bytes) / 1048576.0, b - a, ld ? "read back" : "FAILED", d - c, err.empty() ? "" : ": ",
@@ -13762,7 +13764,7 @@ int run_nav_report(const char* cmdline) {
         float ax = 0.0f, az = 0.0f;
         if (nf != std::string::npos && std::sscanf(ncl.c_str() + nf + 10, "%f %f", &ax, &az) == 2) {
             g_spawn.x = ax; g_spawn.z = az;
-            g_spawn.ground = g_renderer.world().height(ax, az);
+            g_spawn.ground = g_world.ground().height(ax, az);
         }
     }
     int fails = 0;
@@ -13773,7 +13775,7 @@ int run_nav_report(const char* cmdline) {
     char buf[400];
     check(g_nav_ok, "the navmesh started");
     if (!g_nav_ok) { std::fclose(f); return fails; }
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const float sea = wg.table().sea_level;
     const float kR = 224.0f;   // the report reaches further than play (192 m) for the swim
     using engine::nav::kFlagWalk;
@@ -13820,7 +13822,7 @@ int run_nav_report(const char* cmdline) {
     auto rnd = [&]() { hs ^= hs << 13; hs ^= hs >> 7; hs ^= hs << 17; return float(hs >> 40) / float(1u << 24); };
     int land = 0, on = 0, near_trunk = 0;
     std::vector<std::array<float, 3> > onmesh;
-    const auto& trees = g_renderer.tree_field().standing();
+    const auto& trees = g_world.tree_field().standing();
     for (int i = 0; i < 4000 && land < 2000; ++i) {
         const float a = rnd() * 6.2831853f, r = 100.0f * std::sqrt(rnd());
         const float x = g_spawn.x + std::sin(a) * r, z = g_spawn.z + std::cos(a) * r;
@@ -13872,7 +13874,7 @@ int run_nav_report(const char* cmdline) {
                     for (const auto& o : ti.obstacles) if (!o.capsule && o.a[0] == t.x && o.a[2] == t.z) gathered = 1;
                     std::fprintf(f, "      tree %u species %u at (%.2f, %.2f, %.2f) r %.2f: mesh at (%.2f, %.2f, %.2f) %.2f m off, area %d, gathered %d, ground %.2f\n",
                                  t.id, unsigned(t.species), t.x, t.y, t.z, tr, q[0], q[1], q[2], d, int(ar), gathered,
-                                 g_renderer.ground_below(t.x, t.z, t.y + 10.0f));
+                                 g_world.ground_below(t.x, t.z, t.y + 10.0f));
                 }
                 ++through;
             }
@@ -13969,7 +13971,7 @@ int run_nav_report(const char* cmdline) {
         float top = -1e30f;
         for (int k = 0; k <= 40; ++k) {
             const float u = float(k) / 40.0f;
-            top = (std::max)(top, g_renderer.ground_below(log.a[0] + (log.b[0] - log.a[0]) * u,
+            top = (std::max)(top, g_world.ground_below(log.a[0] + (log.b[0] - log.a[0]) * u,
                                                           log.a[2] + (log.b[2] - log.a[2]) * u, gy + 20.0f));
         }
         log.a[1] = log.b[1] = top + log.r;
@@ -14009,7 +14011,7 @@ int run_nav_report(const char* cmdline) {
             const float dx = o[0] - g_spawn.x, dz = o[2] - g_spawn.z, d = std::sqrt(dx * dx + dz * dz);
             if (d > 25.0f && d < 60.0f && plan_dist(o.data(), log.a, log.b) > 12.0f) { pt[0] = o[0]; pt[1] = o[1]; pt[2] = o[2]; break; }
         }
-        g_renderer.dig(pt[0], pt[1] - 1.0f, pt[2], 3.0f, -4.0f, 1);
+        g_world.dig(pt[0], pt[1] - 1.0f, pt[2], 3.0f, -4.0f, 1);
         nav_invalidate_around(pt, 5.0f);
         const auto re = settle(1, 20000);
         const float ext[3] = {0.3f, 8.0f, 0.3f};
@@ -14415,7 +14417,7 @@ int run_satyr_test() {
     check(g_nav_ok && g_creatures_ok && g_minds_ok, "the navmesh, the creature table and the scripts");
     if (!g_nav_ok || !g_creatures_ok || !g_minds_ok) { std::fclose(f); return fails; }
     const int satyr = g_creature_table.find("satyr");
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     using engine::mobs::Mob;
     static const char* kState[] = {"IDLE", "ALERT", "APPROACH", "CHASE", "STARE", "SEARCH", "LOOK",
                                    "RETURN", "ATTACK"};
@@ -15252,13 +15254,13 @@ int run_throw_test() {
 
     // ---- B. a torch at the spawn --------------------------------------------
     std::fprintf(f, "\nB. a torch thrown at the spawn\n");
-    engine::Drops& D = g_renderer.drops();
+    engine::Drops& D = g_world.drops();
     const int torch = g_surv_ok ? g_items.find("torch") : -1;
     check(torch >= 0 && g_items[torch].thrown.has && D.ready(), "the torch can be thrown (items.json)");
     if (torch < 0 || !g_items[torch].thrown.has || !D.ready()) return finish();
     std::snprintf(buf, sizeof buf, "it does %.0f point of damage", g_items[torch].thrown.damage);
     check(g_items[torch].thrown.damage == 1.0f, buf);
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const float dt = 1.0f / 60.0f;
     float tsim = 0.0f;
     g_creatures.clear();
@@ -15354,7 +15356,7 @@ int run_throw_test() {
             load_world_for_test_at(sx, sz, sy);
             // On the REAL surface: the overhang term can lift it over the height.
             float top = sy + 40.0f;
-            while (top > sy - 5.0f && g_renderer.edited_density(sx, top, sz) <= 0.0f) top -= 0.25f;
+            while (top > sy - 5.0f && g_world.edited_density(sx, top, sz) <= 0.0f) top -= 0.25f;
             g_physics.place_character(sx, top + 0.8f, sz);
             float yaw = roll() * 6.2831853f;
             std::vector<Fly> fl;
@@ -15396,7 +15398,7 @@ int run_throw_test() {
                         g_physics.body_velocity(d->body, lin, ang);
                         fastest = (std::max)(fastest, std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]));
                     }
-                    const float in = g_renderer.edited_density(d->pos[0], d->pos[1], d->pos[2]);
+                    const float in = g_world.edited_density(d->pos[0], d->pos[1], d->pos[2]);
                     if (in > 0.3f && !q.under) {
                         q.under = true;
                         ++sank;
@@ -15407,7 +15409,7 @@ int run_throw_test() {
                             std::fprintf(f, "      SANK run %d strength %.2f: %.2f s on at (%.2f %.2f %.2f), %.2f in, thrown from (%.2f %.2f %.2f) "
                                             "%.2f in, touched %d, a ray down finds %s %.2f m over it, %.1f m from the feet\n",
                                          r, q.charge, q.t, d->pos[0], d->pos[1], d->pos[2], in, q.from[0], q.from[1], q.from[2],
-                                         g_renderer.edited_density(q.from[0], q.from[1], q.from[2]), int(!engine::Drops::untouched(*d)),
+                                         g_world.edited_density(q.from[0], q.from[1], q.from[2]), int(!engine::Drops::untouched(*d)),
                                          h < 0.0f ? "NOTHING" : prop ? "a prop" : "terrain", h < 0.0f ? 0.0f : 20.0f - h,
                                          std::hypot(d->pos[0] - g_feet[0], d->pos[2] - g_feet[2]));
                         }
@@ -15426,7 +15428,7 @@ int run_throw_test() {
             for (const Fly& q : fl) {
                 const engine::Drops::Drop* d = find(q.id);
                 if (!d) { ++gone; ++lost; continue; }
-                const float in = g_renderer.edited_density(d->pos[0], d->pos[1], d->pos[2]);
+                const float in = g_world.edited_density(d->pos[0], d->pos[1], d->pos[2]);
                 const float deep = wg.height(d->pos[0], d->pos[2]) - d->pos[1];
                 if (in > 0.25f) {
                     ++lost;
@@ -15633,7 +15635,7 @@ int run_throw_test() {
             D.clear();
             const float a = float(k) * 0.3926991f;
             const float x = home[0] + std::sin(a) * 6.0f, z = home[2] + std::cos(a) * 6.0f;
-            const float S[3] = {x, g_renderer.ground_below(x, z, home[1] + 4.0f), z};
+            const float S[3] = {x, g_world.ground_below(x, z, home[1] + 4.0f), z};
             const uint32_t id = g_creatures.spawn_at(sheep, S, a, g_clock.seconds(), 0);
             for (int i = 0; i < 20; ++i) tick();
             equip_item("torch");
@@ -15747,7 +15749,7 @@ int run_throw_test() {
             const engine::Camera keep = g_camera;
             g_camera.x = at[0] - cx / cl * 1.6f;
             g_camera.z = at[2] - cz / cl * 1.6f;
-            g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, at[1] + 3.0f) + 1.3f;
+            g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, at[1] + 3.0f) + 1.3f;
             g_camera.yaw = std::atan2(at[0] - g_camera.x, at[2] - g_camera.z);
             g_camera.pitch = std::atan2(at[1] - g_camera.y, 1.6f);
             for (int i = 0; i < 10; ++i) frame();
@@ -15768,10 +15770,10 @@ int run_throw_test() {
     if (D.drops().size() == 1) {
         const uint32_t id = D.drops()[0].id;
         const float at[3] = {D.drops()[0].pos[0], D.drops()[0].pos[1], D.drops()[0].pos[2]};
-        g_renderer.dig(at[0], at[1] - 0.5f, at[2], 2.0f, -4.0f, 1);
+        g_world.dig(at[0], at[1] - 0.5f, at[2], 2.0f, -4.0f, 1);
         for (int i = 0; i < 300; ++i) { tick(); frame(); }
         const engine::Drops::Drop* d = find(id);
-        std::fprintf(f, "      ground under it now %.2f, it lay at %.2f, %.1f m from the feet\n", g_renderer.ground_below(at[0], at[2], at[1] + 0.5f),
+        std::fprintf(f, "      ground under it now %.2f, it lay at %.2f, %.1f m from the feet\n", g_world.ground_below(at[0], at[2], at[1] + 0.5f),
                      at[1], std::sqrt((at[0] - g_feet[0]) * (at[0] - g_feet[0]) + (at[2] - g_feet[2]) * (at[2] - g_feet[2])));
         std::snprintf(buf, sizeof buf, "E1 the ground dug away, it falls %.2f m into the hole and lies there", d ? at[1] - d->pos[1] : 0.0f);
         check(d && !d->flying && at[1] - d->pos[1] > 0.8f && at[1] - d->pos[1] < 4.0f && d->lit, buf);
@@ -15921,7 +15923,7 @@ int run_throw_test() {
                 wait(1.0f);
                 const float a = float(k) * 0.3926991f;
                 const float x = home[0] + std::sin(a) * 5.0f, z = home[2] + std::cos(a) * 5.0f;
-                const float S[3] = {x, g_renderer.ground_below(x, z, home[1] + 4.0f), z};
+                const float S[3] = {x, g_world.ground_below(x, z, home[1] + 4.0f), z};
                 const uint32_t id = g_creatures.spawn_at(sheep, S, a + 1.5708f, g_clock.seconds(), 0);
                 g_creatures.find_live(id)->health = 500.0f;      // to live through all of it
                 for (int i = 0; i < 20; ++i) tick();
@@ -15968,7 +15970,7 @@ int run_throw_test() {
             ThrowArc a;
             throw_arc(from, vel, a, D.held_reach("spear"));
             const float gx = a.end[0] - home[0], gz = a.end[2] - home[2];
-            if (!a.landed || std::fabs(a.end[1] - g_renderer.ground_below(a.end[0], a.end[2], a.end[1] + 0.5f)) > 0.2f ||
+            if (!a.landed || std::fabs(a.end[1] - g_world.ground_below(a.end[0], a.end[2], a.end[1] + 0.5f)) > 0.2f ||
                 gx * gx + gz * gz < 16.0f || a.end[1] < 1.5f || bite(a) < kSkid + 0.1f) continue;
             id = throw_release(true);
         }
@@ -15993,7 +15995,7 @@ int run_throw_test() {
                 const engine::Camera keep = g_camera;
                 g_camera.x = was.pos[0] - dx / l * 0.6f + dz / l * 2.4f;
                 g_camera.z = was.pos[2] - dz / l * 0.6f - dx / l * 2.4f;
-                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, was.pos[1] + 3.0f) + 1.5f;
+                g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, was.pos[1] + 3.0f) + 1.5f;
                 g_camera.yaw = std::atan2(was.pos[0] - g_camera.x, was.pos[2] - g_camera.z);
                 g_camera.pitch = std::atan2(was.pos[1] - 0.2f - g_camera.y, 2.5f);
                 for (int i = 0; i < 20; ++i) frame();
@@ -16007,7 +16009,7 @@ int run_throw_test() {
             const float dx = home[0] - was.pos[0], dz = home[2] - was.pos[2], l = std::sqrt(dx * dx + dz * dz);
             auto stand_off = [&](float m) {
                 const float x = was.pos[0] + dx / l * m, z = was.pos[2] + dz / l * m;
-                g_physics.place_character(x, g_renderer.ground_below(x, z, was.pos[1] + 2.0f) + 0.2f, z);
+                g_physics.place_character(x, g_world.ground_below(x, z, was.pos[1] + 2.0f) + 0.2f, z);
                 wait(0.5f);
             };
             stand_off(3.6f);
@@ -16023,7 +16025,7 @@ int run_throw_test() {
             bool tried = false, in = false, down = false;
             float up_m = 0.0f, end_m = 0.0f;
             std::vector<worldgen::TreeInstance> near_trees;
-            for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing()) {
+            for (const worldgen::TreeInstance& tr : g_world.tree_field().standing()) {
                 const float dx = tr.x - home[0], dz = tr.z - home[2];
                 if (dx * dx + dz * dz < 60.0f * 60.0f && tr.height > 14.0f) near_trees.push_back(tr);
             }
@@ -16032,7 +16034,7 @@ int run_throw_test() {
                 const float a = std::atan2(home[0] - tr.x, home[2] - tr.z);
                 const float x = tr.x + std::sin(a) * 5.0f, z = tr.z + std::cos(a) * 5.0f;
                 D.clear();
-                g_physics.place_character(x, g_renderer.ground_below(x, z, tr.y + 6.0f) + 0.3f, z);
+                g_physics.place_character(x, g_world.ground_below(x, z, tr.y + 6.0f) + 0.3f, z);
                 wait(0.7f);
                 equip_item("spear");
                 g_throw.begin();
@@ -16058,11 +16060,11 @@ int run_throw_test() {
                 wait(4.5f);
                 if (const engine::Drops::Drop* q0 = find(s))
                     std::fprintf(f, "      4.5 s on: stuck %d, flying %d, %.2f m over the ground\n", int(q0->stuck), int(q0->flying),
-                                 q0->pos[1] - g_renderer.ground_below(q0->pos[0], q0->pos[2], q0->pos[1] + 0.3f));
+                                 q0->pos[1] - g_world.ground_below(q0->pos[0], q0->pos[2], q0->pos[1] + 0.3f));
                 to_rest();
                 const engine::Drops::Drop* q = find(s);
                 const bool back = !q && g_surv.inventory().count_of(spear) == 1;   // it fell to them
-                end_m = q ? q->pos[1] - g_renderer.ground_below(q->pos[0], q->pos[2], q->pos[1] + 0.3f) : 0.0f;
+                end_m = q ? q->pos[1] - g_world.ground_below(q->pos[0], q->pos[2], q->pos[1] + 0.3f) : 0.0f;
                 down = back || (q && !q->stuck && !q->flying && end_m < 1.5f);
             }
             std::snprintf(buf, sizeof buf, "G5 stuck %.1f m up a trunk (%d), it works loose and comes down (%.2f m over the ground)",
@@ -16100,7 +16102,7 @@ int run_throw_test() {
             to_rest();
             if (const engine::Drops::Drop* q = find(a)) {
                 const float p[3] = {q->pos[0], q->pos[1], q->pos[2]};
-                g_physics.place_character(p[0], g_renderer.ground_below(p[0], p[2], p[1] + 2.0f) + 0.2f, p[2]);
+                g_physics.place_character(p[0], g_world.ground_below(p[0], p[2], p[1] + 2.0f) + 0.2f, p[2]);
                 wait(0.4f);
             }
             std::snprintf(buf, sizeof buf, "G7 both thrown the hand is empty (%d); fetched, it is back in hotkey %d", int(none), g_surv.equipped() + 1);
@@ -16249,7 +16251,7 @@ int run_throw_test() {
             const float ey = g_feet[1];
             float n = 0.0f;
             const float px = home[0] + 3.4f, pz = home[2];
-            for (int i = 0; i < 2; ++i) g_renderer.dig(px, ey - 1.5f - float(i), pz, 3.0f, -4.0f, 1);
+            for (int i = 0; i < 2; ++i) g_world.dig(px, ey - 1.5f - float(i), pz, 3.0f, -4.0f, 1);
             for (int i = 0; i < 40; ++i) { tick(); frame(); }
             // Walk to the brink and stop there.
             for (int i = 0; i < 200; ++i) {
@@ -16292,9 +16294,9 @@ int run_throw_test() {
         float lo = 1e30f;
         for (float z = -half; z <= half; z += 2.0f)
             for (float x = -half; x <= half; x += 2.0f)
-                lo = (std::min)(lo, g_renderer.ground_below(home[0] + x, home[2] + z, home[1] + 12.0f));
+                lo = (std::min)(lo, g_world.ground_below(home[0] + x, home[2] + z, home[1] + 12.0f));
         for (float z = -half; z <= half; z += 2.0f)
-            for (float x = -half; x <= half; x += 2.0f) g_renderer.dig(home[0] + x, lo + r, home[2] + z, r, -4.0f, 1);
+            for (float x = -half; x <= half; x += 2.0f) g_world.dig(home[0] + x, lo + r, home[2] + z, r, -4.0f, 1);
         g_physics.place_character(home[0], lo + 0.3f, home[2]);
         for (int i = 0; i < 240; ++i) frame();
         stand(home[0], lo + 0.3f, home[2], 60);
@@ -16319,7 +16321,7 @@ int run_throw_test() {
             const engine::Drops::Drop* d = find(id);
             if (!d || !down) continue;
             const float s = std::hypot(d->pos[0] - at[0], d->pos[2] - at[2]);
-            rough = (std::max)(rough, std::fabs(g_renderer.ground_below(d->pos[0], d->pos[2], lo + 2.0f) - lo));
+            rough = (std::max)(rough, std::fabs(g_world.ground_below(d->pos[0], d->pos[2], lo + 2.0f) - lo));
             std::fprintf(f, "      yaw %.2f: down %.2f m out, %.2f m on from there\n", g_camera.yaw,
                          std::hypot(at[0] - home[0], at[2] - home[2]), s);
             far_m = (std::max)(far_m, s);
@@ -16434,7 +16436,7 @@ int run_commit_test() {
         uint32_t id[2] = {0, 0};
         for (int s = 0; s < 2; ++s) {              // one ahead, one behind
             const float k = s ? -1.6f : 1.6f, x = g_feet[0] + fx * k, z = g_feet[2] + fz * k;
-            const float p[3] = {x, g_renderer.ground_below(x, z, g_feet[1] + 2.0f), z};
+            const float p[3] = {x, g_world.ground_below(x, z, g_feet[1] + 2.0f), z};
             id[s] = g_creatures.spawn_at(kind, p, yaw, g_clock.seconds(), 0);
             if (engine::mobs::Mob* mob = g_creatures.find_live(id[s])) mob->health = 200.0f;
         }
@@ -17195,7 +17197,7 @@ int run_move_sheet(const std::string& cl) {
             if (t < before) return m.drawn * (1.0f - (t - T.draw_s) / T.release_s);
             return (std::min)(1.0f, (t - before) / after);
         };
-        const float reach = g_renderer.drops().held_reach(g_items[item].id) + g_thrown_mid[size_t(item) * 3 + 1];
+        const float reach = g_world.drops().held_reach(g_items[item].id) + g_thrown_mid[size_t(item) * 3 + 1];
         std::fprintf(f, "\n%s, by the %s: %.2f s to the moment, %.2f s after; its point %.2f m past the fist\n", m.id.c_str(),
                      g_items[item].id.c_str(), before, after, reach);
         engine::LocomotionInput in;
@@ -17509,7 +17511,7 @@ int run_combat_test() {
     }
     const int satyr = g_creature_table.find("satyr");
     const engine::mobs::CreatureKind& MK = g_creature_table.kinds[size_t(satyr)];
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     engine::mobs::Creatures& C = g_creatures;
     C.clear();
     g_combat.clear();
@@ -17843,7 +17845,7 @@ int run_combat_test() {
                     const float a = float(k) * 0.785398f, r = ws[i].r + 1.3f;
                     const float x = ws[i].a[0] + std::sin(a) * r, z = ws[i].a[2] + std::cos(a) * r;
                     g_feet[0] = x; g_feet[2] = z;
-                    g_feet[1] = g_renderer.ground_below(x, z, ws[i].a[1] + 3.0f);
+                    g_feet[1] = g_world.ground_below(x, z, ws[i].a[1] + 3.0f);
                     float eye[3];
                     chop_origin(eye);
                     g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
@@ -17867,7 +17869,7 @@ int run_combat_test() {
             // ... and at a plain boulder, which is no target of a swing's.
             tried = false;
             lost = 0.0f;
-            for (const worldgen::RockInstance& r : g_renderer.rock_field().rocks()) {
+            for (const worldgen::RockInstance& r : g_world.rock_field().rocks()) {
                 const engine::RockKindLook* lk = g_renderer.rocks().look(r.kind);
                 const float dx = r.x - player[0], dz = r.z - player[2];
                 if (tried || r.size < 1.0f || dx * dx + dz * dz > 34.0f * 34.0f || (lk && !lk->item.empty())) continue;
@@ -17875,7 +17877,7 @@ int run_combat_test() {
                     const float a = float(k) * 0.785398f, away = 0.5f * r.size + 1.2f;
                     g_feet[0] = r.x + std::sin(a) * away;
                     g_feet[2] = r.z + std::cos(a) * away;
-                    g_feet[1] = g_renderer.ground_below(g_feet[0], g_feet[2], r.y + 4.0f);
+                    g_feet[1] = g_world.ground_below(g_feet[0], g_feet[2], r.y + 4.0f);
                     float eye[3];
                     chop_origin(eye);
                     g_camera.x = eye[0]; g_camera.y = eye[1]; g_camera.z = eye[2];
@@ -17969,15 +17971,15 @@ int run_combat_test() {
             // through the same `build_take_blow` every cause uses, on a
             // wall already worn to one swing.
             int wood0 = 0;
-            for (size_t i = 0; i < g_renderer.drops().drops().size(); ++i)
-                if (g_renderer.drops().drops()[i].item == "wood")
-                    wood0 += g_renderer.drops().drops()[i].count;
+            for (size_t i = 0; i < g_world.drops().drops().size(); ++i)
+                if (g_world.drops().drops()[i].item == "wood")
+                    wood0 += g_world.drops().drops()[i].count;
             if (w1) g_structures.damage(w, w1->health - 1.0f);
             const bool down = build_take_blow(w, at2.damage);
             int wood1 = 0;
-            for (size_t i = 0; i < g_renderer.drops().drops().size(); ++i)
-                if (g_renderer.drops().drops()[i].item == "wood")
-                    wood1 += g_renderer.drops().drops()[i].count;
+            for (size_t i = 0; i < g_world.drops().drops().size(); ++i)
+                if (g_world.drops().drops()[i].item == "wood")
+                    wood1 += g_world.drops().drops()[i].count;
             std::snprintf(buf, sizeof buf,
                           "C2 it comes down and leaves its cost: gone %d, wood on the ground "
                           "%d -> %d", down ? 1 : 0, wood0, wood1);
@@ -18051,7 +18053,7 @@ int run_combat_test() {
                 const float reach = K.attack.reach_m - 0.3f;
                 const float dx = M[0] - player[0], dz = M[2] - player[2], l = std::sqrt(dx * dx + dz * dz);
                 const float x = player[0] + dx / l * reach, z = player[2] + dz / l * reach;
-                const float at[3] = {x, g_renderer.ground_below(x, z, player[1] + 2.0f) + 0.05f, z};
+                const float at[3] = {x, g_world.ground_below(x, z, player[1] + 2.0f) + 0.05f, z};
                 const uint32_t id = C.spawn_at(int(k), at, std::atan2(-dx, -dz), 0.0, 0);
                 float dealt = 0.0f, went = 0.0f, t = 0.0f;
                 for (int i = 0; i < 10; ++i) { g_loco.update(1.0f / 60.0f, C.live(), g_feet); tsim += 1.0f / 60.0f; }
@@ -18180,7 +18182,7 @@ int run_combat_test() {
             // D5. What a kill leaves, through the one door every death uses.
             auto count_near = [&](const std::string& item, const float at[3]) {
                 int n = 0;
-                for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+                for (const engine::Drops::Drop& d : g_world.drops().drops()) {
                     if (d.item != item || d.going) continue;
                     const float dx = d.pos[0] - at[0], dz = d.pos[2] - at[2];
                     if (dx * dx + dz * dz < 2.0f * 2.0f) n += d.count;
@@ -18188,7 +18190,7 @@ int run_combat_test() {
                 return n;
             };
             const int iw = g_items.find("wool"), im = g_items.find("raw_mutton"), ig = g_items.find("raw_goat");
-            const bool layer = g_renderer.drops().ready();
+            const bool layer = g_world.drops().ready();
             auto death = [&](int kind, int stars, float side, int& wool, int& meat, int& total) {
                 const float at[3] = {player[0] - bz / bl * side, player[1], player[2] + bx / bl * side};
                 float pos[3] = {at[0], wg.height(at[0], at[2]), at[2]};
@@ -18322,8 +18324,8 @@ int run_combat_test() {
     // is caught by touch, one in the air is taken by E, and a save taken
     // mid-flight falls the rest of the way on load.
     std::fprintf(f, "\nE. thrown loot (docs/adr-018-death-ragdolls-gore.md, phase 1)\n");
-    if (g_renderer.drops().ready()) {
-        engine::Drops& DR = g_renderer.drops();
+    if (g_world.drops().ready()) {
+        engine::Drops& DR = g_world.drops();
         const engine::mobs::CreatureTable& T = g_creature_table;
         const int sheep = T.find("amalthea");
         const int im = g_items.find("raw_mutton");
@@ -18386,7 +18388,7 @@ int run_combat_test() {
                         for (int k = 0; k < 3; ++k) c[k] += d.pos[k] / float(DR.drops().size());
                 }
                 g_camera.x = c[0] + 2.1f; g_camera.z = c[2] - 2.1f;
-                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, c[1] + 6.0f) + 1.7f;
+                g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, c[1] + 6.0f) + 1.7f;
                 const float dx = c[0] - g_camera.x, dy = c[1] - g_camera.y, dz = c[2] - g_camera.z;
                 g_camera.yaw = std::atan2(dx, dz);
                 g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
@@ -18557,7 +18559,7 @@ int run_combat_test() {
             // the 2.5D height, which layer 6's overhang term leaves metres
             // off in places.
             const float ground6 = DR.drops().empty() ? 0.0f
-                : g_renderer.ground_below(DR.drops()[0].pos[0], DR.drops()[0].pos[2], y_saved + 1.0f);
+                : g_world.ground_below(DR.drops()[0].pos[0], DR.drops()[0].pos[2], y_saved + 1.0f);
             std::snprintf(buf, sizeof buf,
                           "E6 saved mid-flight %.2f m over the ground, loaded flying (%d), came to rest %.2f m over it "
                           "(the 2.5D height says %.2f)",
@@ -18600,8 +18602,8 @@ int run_combat_test() {
         };
         const bool walk0 = g_walk;
         g_walk = false;                   // the player is out of it to begin with
-        const float rain3 = g_renderer.rain_override();
-        g_renderer.set_rain(0.0f);        // the weather's own rain shortens every fire here
+        const float rain3 = g_world.rain_override();
+        g_world.set_rain(0.0f);        // the weather's own rain shortens every fire here
         // F1. Blows to each condition, by weapon and by what is struck.
         struct Row { const char* tool; const char* kind; int c; };
         for (const Row& r : {Row{"hunting_knife", "satyr", bl}, Row{"stone_axe", "satyr", bl}, Row{"hunting_knife", "cyclops", bl},
@@ -18637,9 +18639,9 @@ int run_combat_test() {
         std::snprintf(buf, sizeof buf, "F2 a satyr bleeds %.1f in all (%.1f), %.1f running; burns %.1f (%.1f)", a1, bleeds, a2, a3, burns);
         check(std::fabs(a1 - bleeds) < 0.1f && std::fabs(a2 - T3.bleed_run * bleeds) < 0.2f && std::fabs(a3 - burns) < 0.1f, buf);
         {
-            g_renderer.set_rain(1.0f);
+            g_world.set_rain(1.0f);
             const float wet = loses(bu, 0, 12.0f);
-            g_renderer.set_rain(0.0f);
+            g_world.set_rain(0.0f);
             std::snprintf(buf, sizeof buf, "F2b in full rain the fire takes %.1f (%.1f / %.0f)", wet, burns, T3.burn_rain);
             check(std::fabs(wet - burns / T3.burn_rain) < 0.1f, buf);
         }
@@ -18732,7 +18734,7 @@ int run_combat_test() {
             clear_player_afflictions();
             const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             const float at[3] = {g_feet[0], g_feet[1], g_feet[2]};
-            g_structures.place(g_pieces.find("campfire"), at, rot, g_renderer.game_time());
+            g_structures.place(g_pieces.find("campfire"), at, rot, g_world.game_time());
             float beside = 0.0f, on = 0.0f;
             g_feet[0] = at[0] + 1.0f;
             run_for(2.0f);
@@ -18815,7 +18817,7 @@ int run_combat_test() {
             conditions_frame(dt3);
         }
         g_renderer.set_time_of_day(12.0f);
-        g_renderer.set_rain(rain3);
+        g_world.set_rain(rain3);
         g_surv_run = run0;
         g_walk = walk0;
     }
@@ -18872,7 +18874,7 @@ int run_wildlife_test() {
     {
         engine::mobs::CreatureTable T2 = T;
         int other = -1;
-        for (size_t b = 0; b < g_renderer.world().table().size(); ++b)
+        for (size_t b = 0; b < g_world.ground().table().size(); ++b)
             if (int(b) != T2.kinds[size_t(mouf)].home) { other = int(b); break; }
         T2.kinds[size_t(lord)].home = other;
         std::snprintf(buf, sizeof buf, "W1 `foreign`: give the satyr lord another home (biome %d) and the goat hunts it", other);
@@ -18880,7 +18882,7 @@ int run_wildlife_test() {
     }
 
     // ---- the world: settled at the spawn ---------------------------------------
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     engine::mobs::Creatures& C = g_creatures;
     C.clear();
     g_combat.clear();
@@ -18889,8 +18891,8 @@ int run_wildlife_test() {
     // reason): W13 compares two stills of one scene, and on automatic weather
     // the drift between them was the weather's own clock -- a longer W4 put
     // its splat check against a floor half again as high and it went red.
-    if (g_renderer.weather().automatic()) {
-        g_renderer.set_sea_state(0.0f);
+    if (g_world.weather().automatic()) {
+        g_world.set_sea_state(0.0f);
         g_renderer.set_rain_on(false);
     }
     g_walk = true;
@@ -19303,8 +19305,8 @@ int run_wildlife_test() {
             const engine::build::PieceDef& SD = g_pieces[spit_t];
             const engine::build::PieceDef::CookRule& R = SD.cook[0];
             const float q0[4] = {0, 0, 0, 1};
-            const uint32_t fire = g_structures.place(fire_t, at, q0, g_renderer.game_time(), true);
-            g_structures.tick_fuel(g_renderer.game_time());
+            const uint32_t fire = g_structures.place(fire_t, at, q0, g_world.game_time(), true);
+            g_structures.tick_fuel(g_world.game_time());
             // Snapping: pointed at the fire, the spit stands where it stands.
             engine::build::Aim aim;
             aim.type = spit_t;
@@ -19322,7 +19324,7 @@ int run_wildlife_test() {
             const float off = std::sqrt((gh.pos[0] - at[0]) * (gh.pos[0] - at[0]) + (gh.pos[2] - at[2]) * (gh.pos[2] - at[2]));
             std::snprintf(buf, sizeof buf, "W9 pointed at the fire, the spit's ghost stands over it: %.3f m off", off);
             check(off < 0.01f && std::fabs(gh.pos[1] - at[1]) < 0.01f, buf);
-            const uint32_t spit = g_structures.place(spit_t, at, q0, g_renderer.game_time(), true);
+            const uint32_t spit = g_structures.place(spit_t, at, q0, g_world.game_time(), true);
             const engine::build::Placed* sp = g_structures.find(spit);
             check(sp && g_structures.cook_fire(*sp), "W9 a lit fire is under it");
             // Raw, cooked, burnt.
@@ -19354,7 +19356,7 @@ int run_wildlife_test() {
                     if (q.id == fire) fp = const_cast<engine::build::Placed*>(&q);
                 const double keep = fp ? fp->burns_until : 0.0;
                 if (fp) fp->burns_until = 0.0;
-                g_structures.tick_fuel(g_renderer.game_time() + 1.0);
+                g_structures.tick_fuel(g_world.game_time() + 1.0);
                 g_structures.cook_put(spit, R.raw);
                 g_structures.tick_cooking(R.cook_s * 2.0f);
                 const engine::build::Placed* s2 = g_structures.find(spit);
@@ -19362,14 +19364,14 @@ int run_wildlife_test() {
                               R.cook_s * 2.0f, s2 ? s2->cook_t[0] : -1.0f, s2 ? g_structures.cook_stage(*s2, 0) : -2);
                 check(s2 && !g_structures.cook_fire(*s2) && s2->cook_t[0] == 0.0f && g_structures.cook_stage(*s2, 0) == 0, buf);
                 if (fp) fp->burns_until = keep;
-                g_structures.tick_fuel(g_renderer.game_time());
+                g_structures.tick_fuel(g_world.game_time());
             }
             // Saved with it.
             g_structures.tick_cooking(10.0f);
             {
                 std::string err;
                 bool mism = false;
-                const uint64_t fid = g_renderer.world().field_id();
+                const uint64_t fid = g_world.ground().field_id();
                 const bool saved = g_structures.save("build/wildlife_structures.bin", fid, err);
                 const bool loaded = saved && g_structures.load("build/wildlife_structures.bin", fid, err, mism);
                 const engine::build::Placed* back = nullptr;
@@ -19405,10 +19407,10 @@ int run_wildlife_test() {
             g_structures.cook_put(spit2, R.raw);
             const engine::build::Placed* s3 = g_structures.find(spit2);
             int before = 0, after = 0;
-            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+            for (const engine::Drops::Drop& d : g_world.drops().drops())
                 if (d.item == R.raw && !d.going) before += d.count;
             const bool down = s3 && build_take_blow(spit2, s3->health + 1.0f);
-            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+            for (const engine::Drops::Drop& d : g_world.drops().drops())
                 if (d.item == R.raw && !d.going) after += d.count;
             std::snprintf(buf, sizeof buf, "W9 the spit destroyed with a joint on it: down %s, %d raw on the ground (from %d)",
                           down ? "yes" : "no", after, before);
@@ -19539,12 +19541,12 @@ int run_wildlife_test() {
             // The bed: claimed, at 23:00.
             // On the real ground there: at the player's height a slope buries it,
             // and the rock is a roof.
-            const float bp[3] = {player[0] + 3.0f, g_renderer.ground_below(player[0] + 3.0f, player[2] + 3.0f, player[1] + 12.0f),
+            const float bp[3] = {player[0] + 3.0f, g_world.ground_below(player[0] + 3.0f, player[2] + 3.0f, player[1] + 12.0f),
                                  player[2] + 3.0f};
             const uint32_t bed = g_structures.place(bed_t, bp, q0, 0.0);
             build_world_changed();
             const engine::build::Placed* bq = g_structures.find(bed);
-            if (bq) g_surv.set_bed(g_renderer.world().field_id(), bq->pos);
+            if (bq) g_surv.set_bed(g_world.ground().field_id(), bq->pos);
             g_clock.set(5.0 * 86400.0 + 23.0 * 3600.0);
             const int satyr = C.table()->find("satyr");
             const float at10[3] = {bp[0] + 10.0f, bp[1], bp[2]};
@@ -19874,7 +19876,7 @@ int run_wildlife_test() {
                 float o[3] = {q[0], wg.height(q[0], q[2]), q[2]};
                 g_nav.nearest(q, ext, engine::nav::kFlagWalk, o);
                 // On the ground itself, as its physics body would have it this near.
-                o[1] = g_renderer.ground_below(o[0], o[2], o[1] + 2.0f) + 0.02f;
+                o[1] = g_world.ground_below(o[0], o[2], o[1] + 2.0f) + 0.02f;
                 std::memcpy(at[i], o, sizeof o);
                 // Side on to the blow, as most kills land.
                 ids[i] = C.spawn_at(kinds[i], o, std::atan2(-uz, ux), noon);
@@ -19937,7 +19939,7 @@ int run_wildlife_test() {
                 // and high enough to look down into the grass.
                 g_camera.x = a[0] - ux * 4.0f - uz * 2.0f;
                 g_camera.z = a[2] - uz * 4.0f + ux * 2.0f;
-                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, a[1] + 8.0f) + 2.6f;
+                g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, a[1] + 8.0f) + 2.6f;
                 const float dx = a[0] - g_camera.x, dy = a[1] + 0.2f - g_camera.y, dz = a[2] - g_camera.z;
                 g_camera.yaw = std::atan2(dx, dz);
                 g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
@@ -19982,8 +19984,8 @@ int run_wildlife_test() {
                     std::fprintf(f, "      %s still moving at %.2f m/s (part %d)\n", names[i], c.top_speed, c.top_part);
                 std::fprintf(f, "      %s: its fastest part at rest was going %.2f m/s (part %d)\n", names[i], c.top_speed,
                              c.top_part);
-                const float g0 = g_renderer.ground_below(p0[0], p0[2], p0[1] + 2.0f);
-                const float g_born = g_renderer.ground_below(born[i][0], born[i][2], born[i][1] + 2.0f);
+                const float g0 = g_world.ground_below(p0[0], p0[2], p0[1] + 2.0f);
+                const float g_born = g_world.ground_below(born[i][0], born[i][2], born[i][1] + 2.0f);
                 const float away = (p0[0] - born[i][0]) * ux + (p0[2] - born[i][2]) * uz;
                 std::snprintf(buf, sizeof buf,
                               "W12 %s at rest after %.2f s (at most %.0f): its root %.2f m over the ground (was %.2f), "
@@ -20014,7 +20016,7 @@ int run_wildlife_test() {
         C.clear();
         g_combat.clear();
         corpses_clear();
-        g_renderer.drops().clear();
+        g_world.drops().clear();
         g_renderer.splats().clear();
         float a[3];
         const bool ok = spot(2.6f, 0.4f, a);
@@ -20046,7 +20048,7 @@ int run_wildlife_test() {
                 const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
                 g_camera.x = at[0] - fx / fl * 3.2f + fz / fl * 1.8f;
                 g_camera.z = at[2] - fz / fl * 3.2f - fx / fl * 1.8f;
-                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, at[1] + 8.0f) + 2.1f;
+                g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, at[1] + 8.0f) + 2.1f;
                 const float dx = at[0] - g_camera.x, dy = at[1] + 0.3f - g_camera.y, dz = at[2] - g_camera.z;
                 g_camera.yaw = std::atan2(dx, dz);
                 g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
@@ -20077,14 +20079,14 @@ int run_wildlife_test() {
                 creature_died(id);
                 loot_at_death = g_creature_drops - loot0;
                 loot_owed = !g_corpses.empty() && g_corpses.back().owes;
-                for (int k = 0; k < 180 && g_renderer.drops().flying() > 0; ++k) tick();
+                for (int k = 0; k < 180 && g_world.drops().flying() > 0; ++k) tick();
                 const float fx = a[0] - player[0], fz = a[2] - player[2];
                 const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
                 const float meat_at[3] = {a[0] + fx / fl * 1.2f, a[1] + 0.5f, a[2] + fz / fl * 1.2f};
                 // Wood, which a sheep never drops, so it cannot merge into the kill's own loot.
-                const uint32_t meat = g_renderer.drops().add("wood", 1, meat_at, g_clock.seconds());
+                const uint32_t meat = g_world.drops().add("wood", 1, meat_at, g_clock.seconds());
                 float meat0[3] = {0, 0, 0};
-                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                for (const engine::Drops::Drop& d : g_world.drops().drops())
                     if (d.id == meat) std::memcpy(meat0, d.pos, sizeof meat0);
                 g_swell_peak = 1.0f;
                 const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]};
@@ -20131,7 +20133,7 @@ int run_wildlife_test() {
                     tick();
                     press();
                 }
-                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                for (const engine::Drops::Drop& d : g_world.drops().drops())
                     if (d.id == meat) std::memcpy(meat1, d.pos, sizeof meat1);
                 const float mdx = meat1[0] - meat0[0], mdz = meat1[2] - meat0[2];
                 std::fprintf(f, "      gore %.2f: %s after %.2f s; the wood beside it moved %.2f m, the player %.2f m\n",
@@ -20170,11 +20172,11 @@ int run_wildlife_test() {
             // The chunks at rest, on the ground, near the body.
             int lying = 0, flying = 0, past12 = 0;
             float worst = 0.0f;
-            for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+            for (const engine::Drops::Drop& d : g_world.drops().drops()) {
                 if (!d.gib) continue;
                 if (d.flying) { ++flying; continue; }
                 ++lying;
-                const float gy = g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1] + 2.0f);
+                const float gy = g_world.ground_below(d.pos[0], d.pos[2], d.pos[1] + 2.0f);
                 worst = (std::max)(worst, std::fabs(d.pos[1] - gy));
                 const float dx = d.pos[0] - a[0], dz = d.pos[2] - a[2];
                 if (dx * dx + dz * dz > 12.0f * 12.0f) ++past12;
@@ -20191,7 +20193,7 @@ int run_wildlife_test() {
                 for (const engine::Splats::Splat& q : sp) {
                     if (q.n[1] > 0.7f) {
                         ++up;
-                        const float gy = g_renderer.ground_below(q.pos[0], q.pos[2], q.pos[1] + 1.0f);
+                        const float gy = g_world.ground_below(q.pos[0], q.pos[2], q.pos[1] + 1.0f);
                         const float e = std::fabs(q.pos[1] - gy);
                         worst_g = (std::max)(worst_g, e);
                         if (e < 0.25f) ++on_ground;
@@ -20212,7 +20214,7 @@ int run_wildlife_test() {
                 // stands the sward back up.
                 {
                     int lying_gibs = 0, unpressed = 0;
-                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    for (const engine::Drops::Drop& d : g_world.drops().drops())
                         if (d.gib && !d.going && !d.flying) ++lying_gibs;
                     for (const engine::Splats::Splat& q : sp)
                         if (!q.pressed) ++unpressed;
@@ -20237,8 +20239,8 @@ int run_wildlife_test() {
                 // ... and with the WEATHER PINNED calm: the weather is a
                 // function of the field id, so a generator bump moves it, and
                 // v40's put this still in rain and mist that hid the blood.
-                g_renderer.weather().set_storm(0.0f);
-                g_renderer.weather().set_wind(0.0f);   // still air: the dapples under the wood hold still
+                g_world.weather().set_storm(0.0f);
+                g_world.weather().set_wind(0.0f);   // still air: the dapples under the wood hold still
                 const bool fol = g_renderer.foliage_on();
                 g_renderer.set_foliage(false);
                 g_renderer.set_splats(false);
@@ -20259,7 +20261,7 @@ int run_wildlife_test() {
                 g_renderer.set_pcss_mode(-1);
                 g_renderer.set_splats(true);
                 g_renderer.set_foliage(fol);
-                g_renderer.weather().set_auto();
+                g_world.weather().set_auto();
                 // BLOOD DARKENS, BY A SHARE. The count was "any channel sum
                 // over 60 levels", which a splat in SHADE never reaches --
                 // since v48 the spawn is under a wood and the burst lands in
@@ -20307,7 +20309,7 @@ int run_wildlife_test() {
                 check(dk_on2 >= 0 && dk_floor2 >= 0 && dk_on2 > 2 * dk_floor2 + 600, buf);
             }
             corpses_clear();
-            g_renderer.drops().clear();
+            g_world.drops().clear();
             g_renderer.splats().clear();
             kill_one(3.0f, false, r3, b3, f3);
             std::snprintf(buf, sizeof buf, "W13 at gore 3: %d chunks against %d, %d blood against %d", r3.chunks,
@@ -20316,13 +20318,13 @@ int run_wildlife_test() {
             std::snprintf(buf, sizeof buf, "W13 ... and %d splats against %d", r3.splats, r1.splats);
             check(r3.splats > r1.splats, buf);
             corpses_clear();
-            g_renderer.drops().clear();
+            g_world.drops().clear();
             g_renderer.splats().clear();
-            const size_t gibs_before = g_renderer.drops().gibs();
+            const size_t gibs_before = g_world.drops().gibs();
             kill_one(0.0f, false, r0, b0, f0);
             std::snprintf(buf, sizeof buf, "W13 at gore 0 it FADES and throws nothing: faded %d, burst %d, %zu chunks",
-                          f0 ? 1 : 0, b0 ? 1 : 0, g_renderer.drops().gibs() - gibs_before);
-            check(f0 && !b0 && g_renderer.drops().gibs() == gibs_before && g_corpses.empty() &&
+                          f0 ? 1 : 0, b0 ? 1 : 0, g_world.drops().gibs() - gibs_before);
+            check(f0 && !b0 && g_world.drops().gibs() == gibs_before && g_corpses.empty() &&
                       g_renderer.splats().splats().empty(), buf);
             std::snprintf(buf, sizeof buf, "W13 ... and its loot comes out as it fades: %llu at the kill, %llu by the end",
                           (unsigned long long)loot_at_death, (unsigned long long)loot_at_end);
@@ -20339,7 +20341,7 @@ int run_wildlife_test() {
             g_gore = 1.0f;
         }
         corpses_clear();
-        g_renderer.drops().clear();
+        g_world.drops().clear();
         C.clear();
     }
 
@@ -20453,17 +20455,17 @@ int run_wildlife_test() {
             // Pick-up reach.
             g_walk = true;
             g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
-            g_renderer.drops().clear();
+            g_world.drops().clear();
             const int wool = g_items.find("wool");
             const double gs = g_clock.seconds();
             const float rx = fz, rz = -fx;
             const float at_near[3] = {player[0] + rx * 0.3f, player[1] + 0.5f, player[2] + rz * 0.3f};
             const float at_far[3] = {player[0] + fx * 3.0f, player[1] + 0.5f, player[2] + fz * 3.0f};
             const float at_grave[3] = {player[0] - rx * 0.3f, player[1] + 0.5f, player[2] - rz * 0.3f};
-            g_renderer.drops().add("wool", 2, at_near, gs);
-            g_renderer.drops().add("wool", 3, at_far, gs);
+            g_world.drops().add("wool", 2, at_near, gs);
+            g_world.drops().add("wool", 3, at_far, gs);
             std::vector<engine::player::Carried> grave_holds = {{"stone", 4}};
-            g_renderer.drops().add_grave("someone", grave_holds, at_grave, gs);
+            g_world.drops().add_grave("someone", grave_holds, at_grave, gs);
             // THE PICK-UP CUE: both wool drops are cued, the grave is not,
             // and three seconds of drops_cue_frame throw motes off them. A
             // drop is cued at 5% a frame, ~6 motes a second for the two, and
@@ -20472,7 +20474,7 @@ int run_wildlife_test() {
             {
                 std::vector<engine::Drops::Cue> cv;
                 const float eye[3] = {player[0], player[1] + 1.6f, player[2]};
-                g_renderer.drops().cues(eye, 40.0f, 48, cv);
+                g_world.drops().cues(eye, 40.0f, 48, cv);
                 const uint64_t e0 = g_cue_emitted;
                 // The cue is measured from the CAMERA (it is a thing seen):
                 // put the eye where the player stands.
@@ -20497,25 +20499,25 @@ int run_wildlife_test() {
             drops_reach();
             finish_pulls();
             const int w1 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
-            const size_t left1 = g_renderer.drops().drops().size();
+            const size_t left1 = g_world.drops().drops().size();
             g_surv.skills().set(pick, 100);
             drops_reach();
             finish_pulls();
             const int w2 = wool >= 0 ? g_surv.inventory().count_of(wool) : -1;
-            const size_t left2 = g_renderer.drops().drops().size();
+            const size_t left2 = g_world.drops().drops().size();
             std::snprintf(buf, sizeof buf, "W14 pick-up reach: at 0 (%.1f m) wool %d -> %d with %zu drops left; at 100 (%.1f m) -> %d, %zu left "
                           "(the grave), %d graves",
                           g_surv.skills().effect_at(pick, engine::player::Effect::RadiusM, 0.0f), w0, w1, left1,
                           g_surv.skills().effect_at(pick, engine::player::Effect::RadiusM, 100.0f), w2, left2,
-                          int(g_renderer.drops().graves()));
-            check(wool >= 0 && w1 == w0 + 2 && left1 == 2 && w2 == w0 + 5 && left2 == 1 && g_renderer.drops().graves() == 1, buf);
+                          int(g_world.drops().graves()));
+            check(wool >= 0 && w1 == w0 + 2 && left1 == 2 && w2 == w0 + 5 && left2 == 1 && g_world.drops().graves() == 1, buf);
             check(xp(pick) > 0.0, "W14 a stack swept up trains pick-up reach");
-            g_renderer.drops().clear();
+            g_world.drops().clear();
 
             // THE PULL: what is picked up FLIES to the player and is theirs
             // when it gets there; the bag asked as it sets off and as it lands.
             {
-                engine::Drops& D = g_renderer.drops();
+                engine::Drops& D = g_world.drops();
                 const float h = 1.0f / 60.0f;
                 const int stone = g_items.find("stone");
                 auto one = [&](uint32_t id) -> const engine::Drops::Drop* {
@@ -20605,7 +20607,7 @@ int run_wildlife_test() {
                     drops_frame(h);
                 }
                 d = one(id);
-                const float gy = d ? g_renderer.ground_below(d->pos[0], d->pos[2], y0 + 1.0f) : 0.0f;
+                const float gy = d ? g_world.ground_below(d->pos[0], d->pos[2], y0 + 1.0f) : 0.0f;
                 std::snprintf(buf, sizeof buf, "W14 the bag fills on the way (%d): it falls (%d) from %.2f m off the body's axis, %.2f m up, and lies "
                               "%.2f m over the ground, 3 of 3; the player moved %.2f m",
                               int(set_off), int(falls), off_axis, y0 - player[1], d ? d->pos[1] - gy : -9.0f,
@@ -20649,10 +20651,10 @@ int run_wildlife_test() {
                 g_surv.skills().set(pick, 0);
                 const int wood = g_items.find("wood");
                 const float at[3] = {player[0] + fx * 1.4f, player[1] + 0.5f, player[2] + fz * 1.4f};
-                const uint32_t bid = g_renderer.drops().add("wood", 3, at, g_clock.seconds());
+                const uint32_t bid = g_world.drops().add("wood", 3, at, g_clock.seconds());
                 float bc[3] = {at[0], at[1], at[2]};
                 bool solid = false;
-                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                for (const engine::Drops::Drop& d : g_world.drops().drops())
                     if (d.id == bid) { solid = d.body != 0; bc[0] = d.pos[0]; bc[1] = d.pos[1]; bc[2] = d.pos[2]; }
                 const int wd0 = wood >= 0 ? g_surv.inventory().count_of(wood) : -1;
                 g_walk = true;
@@ -20671,12 +20673,12 @@ int run_wildlife_test() {
                 // its own radius plus the bundle's collider. Over 0.5 m, so
                 // the old axis-to-middle rule could not take it at all.
                 const float stop = g_physics.character_radius() +
-                                   engine::Drops::kBodyRadius * g_renderer.drops().tuning().size;
+                                   engine::Drops::kBodyRadius * g_world.drops().tuning().size;
                 std::snprintf(buf, sizeof buf, "W14 walked into a wood bundle (a solid collider: %s) at reach 0: %s after %.2f s, "
                               "%.2f m from its middle; the body stops %.2f m from its axis at best, past the old axis rule's 0.5 m",
                               solid ? "yes" : "NO", taken_at >= 0.0f ? "picked up" : "NOT picked up", taken_at, nearest, stop);
                 check(solid && taken_at >= 0.0f && stop > 0.5f, buf);
-                g_renderer.drops().clear();
+                g_world.drops().clear();
             }
             g_surv.skills().set(pick, 0);
         }
@@ -20843,7 +20845,7 @@ int run_wildlife_test() {
                     const float a = facing(player, m->pos) + 1.2f;
                     g_camera.x = mx + std::sin(a) * 9.0f;
                     g_camera.z = mz + std::cos(a) * 9.0f;
-                    g_camera.y = (std::max)(m->pos[1], g_renderer.ground_below(g_camera.x, g_camera.z, m->pos[1] + 12.0f)) + 2.2f;
+                    g_camera.y = (std::max)(m->pos[1], g_world.ground_below(g_camera.x, g_camera.z, m->pos[1] + 12.0f)) + 2.2f;
                     g_camera.yaw = std::atan2(mx - g_camera.x, mz - g_camera.z);
                     g_camera.pitch = 0.02f;
                     engine::ViewConstants v = {};
@@ -20869,7 +20871,7 @@ int run_wildlife_test() {
                         top = (std::max)(top, g_corpses[0].centre[1] - gy);
                     }
                     int hides = 0;
-                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    for (const engine::Drops::Drop& d : g_world.drops().drops())
                         if (d.item == "wool" || d.item == "raw_mutton") hides += d.count;
                     std::snprintf(buf, sizeof buf, "W16 killed, it falls (%.0f kg), comes to rest above the ground (lowest part "
                                   "%.2f m), bursts and leaves %d things", mass, low, hides);
@@ -20898,7 +20900,7 @@ int run_wildlife_test() {
         check(found, "W16 a wood 140 m across within 4 km");
         if (found) {
             g_camera.x = wood[0]; g_camera.y = wood[1] + 1.6f; g_camera.z = wood[2];
-            for (int i = 0; i < 60 || (i < 600 && !g_renderer.tree_field().settled()); ++i) {
+            for (int i = 0; i < 60 || (i < 600 && !g_world.tree_field().settled()); ++i) {
                 engine::ViewConstants v = {};
                 fill_view(g_camera, g_res_w, g_res_h, tsim, v);
                 g_renderer.render(v);
@@ -20958,7 +20960,7 @@ int run_move_test() {
     if (!g_nav_ok || !g_creatures_ok) { std::fclose(f); return fails; }
     const int satyr = g_creature_table.find("satyr");
     const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(satyr)];
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const float sea = wg.table().sea_level;
     using engine::mobs::Mob;
     const unsigned short walk = engine::nav::kFlagWalk;
@@ -21042,7 +21044,7 @@ int run_move_test() {
                 const float p[3] = {player[0] + x, wg.height(player[0] + x, player[2] + z), player[2] + z}, ext[3] = {0.05f, 3.0f, 0.05f};
                 float q[3];
                 if (!g_nav.nearest(p, ext, walk, q) || std::fabs(q[0] - p[0]) > 0.01f || std::fabs(q[2] - p[2]) > 0.01f) continue;
-                const float d = q[1] - g_renderer.ground_below(p[0], p[2], q[1] + 2.0f);
+                const float d = q[1] - g_world.ground_below(p[0], p[2], q[1] + 2.0f);
                 off.push_back(std::fabs(d));
                 if (std::fabs(d) > most) { most = std::fabs(d); above = d; std::memcpy(worst, q, sizeof worst); }
             }
@@ -21618,8 +21620,8 @@ int run_move_test() {
             C.clear();
             const uint32_t hot = C.spawn_at(satyr, s0, 0.0f, now);
             const engine::mobs::Minds::Player nobody;
-            const float rain0 = g_renderer.rain_override();
-            g_renderer.set_rain(0.0f);
+            const float rain0 = g_world.rain_override();
+            g_world.set_rain(0.0f);
             for (int i = 0; i < 6; ++i) { run(1.0f / 60.0f - 1e-4f, hot, nullptr, false); g_minds.update(1.0f / 60.0f, nobody, nullptr); }
             const float all[engine::kConditions] = {0.0f, 1000.0f};
             afflict_creature(*C.find_live(hot), all, 1.0f, false);
@@ -21636,7 +21638,7 @@ int run_move_test() {
             std::snprintf(buf, sizeof buf, "G2 alight on the beach it makes for the sea: out after %.1f s with %.1f s still to burn, feet %.2f m under",
                           burned, left, h ? sea - h->pos[1] : 0.0f);
             check(h && left > 0.2f && h->pos[1] < sea - 0.2f, buf);
-            g_renderer.set_rain(rain0);
+            g_world.set_rain(rain0);
         }
         C.clear();
         run(0.1f, 0, nullptr, false);
@@ -21773,7 +21775,7 @@ void stand_at(float x, float z) {
     g_walk = true;
     g_feet[0] = x;
     g_feet[2] = z;
-    g_feet[1] = g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 30.0f);
+    g_feet[1] = g_world.ground_below(x, z, g_world.ground().height(x, z) + 30.0f);
     g_camera.x = x;
     g_camera.y = g_feet[1] + 1.6f;
     g_camera.z = z;
@@ -21793,8 +21795,8 @@ const engine::progress::SiteInfo* nearest_site(const char* kind, float x, float 
 
 // Is the point `below` metres under the generated ground dug out (air)?
 bool dug_at(float x, float z, float below) {
-    const float y = g_renderer.world().height(x, z) - below;
-    return g_renderer.edited_density(x, y, z) <= 0.0f;
+    const float y = g_world.ground().height(x, z) - below;
+    return g_world.edited_density(x, y, z) <= 0.0f;
 }
 
 int item_count(const char* id) {
@@ -21808,7 +21810,7 @@ int run_progress_test(const char* cmdline) {
     if (!f) return 1;
     ProgressCheck check{f};
     char buf[512];
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     const std::string root = "build/progress_test";
     // NOTHING OF THE PLAYER'S IS TOUCHED. This test drives the real F6 / F9
     // and F8, and with the default root they wrote `progress_test_w` into
@@ -21829,7 +21831,7 @@ int run_progress_test(const char* cmdline) {
     engine::saves::make_dirs(root + "/characters");
     std::fprintf(f, "--progress-test: ADR-015 phase 5 -- the progression API, sites.json, the save split\n");
     std::fprintf(f, "world %08x (seed %llu), %zu sites placed\n", fid,
-                 static_cast<unsigned long long>(engine::WorldGpu::world_seed), g_site_info.size());
+                 static_cast<unsigned long long>(engine::SeedGround::world_seed), g_site_info.size());
     if (!g_surv_ok) {
         std::fprintf(f, "VOID: items.json did not load, so there is no character\n");
         std::fclose(f);
@@ -21846,7 +21848,7 @@ int run_progress_test(const char* cmdline) {
     std::fprintf(f, "\nA. sites.json: the shipping table, and what the loader refuses\n");
     {
         check(g_sites_ok, "the shipping game/data/sites.json loads " + g_site_err);
-        const worldgen::SiteTable& st = g_renderer.world().table().sites;
+        const worldgen::SiteTable& st = g_world.ground().table().sites;
         int shrine = -1;
         for (size_t k = 0; k < st.kinds.size(); ++k)
             if (st.kinds[k].name == "satyr_shrine") shrine = int(k);
@@ -21961,7 +21963,7 @@ int run_progress_test(const char* cmdline) {
                    "return P\n");
         engine::progress::SiteMeanings fixture;
         std::vector<std::string> names;
-        for (const worldgen::SiteKind& k : g_renderer.world().table().sites.kinds) names.push_back(k.name);
+        for (const worldgen::SiteKind& k : g_world.ground().table().sites.kinds) names.push_back(k.name);
         std::string e;
         const bool floaded = fixture.load(tp.c_str(), names, &g_items, e);
         check(floaded, "the fixture table loads " + e);
@@ -22026,13 +22028,13 @@ int run_progress_test(const char* cmdline) {
         stand_at(ruin->x + 2.0f, ruin->z);
         update_prompt();
         check(g_prompt.find("[E] Read the stone -- Test ruin") == 0, "the prompt at the ruin: " + g_prompt);
-        const uint64_t serial0 = g_renderer.dig_serial();
+        const uint64_t serial0 = g_world.dig_serial();
         pick_up();
         check(ws_text("t.tablet") == "ruin/1", "E raised on_tablet_read: " + ws_text("t.tablet"));
-        check(ws_text("t.prepared") == "true" && g_renderer.dig_prepared(),
+        check(ws_text("t.prepared") == "true" && g_world.dig_prepared(),
               "edit.prepare_crater planned a crater on its worker and HELD it");
-        for (int i = 0; i < 200 && !g_renderer.finish_async_dig(false); ++i) Sleep(5);
-        check(g_renderer.dig_serial() == serial0 && g_renderer.dig_prepared(),
+        for (int i = 0; i < 200 && !g_world.finish_async_dig(false); ++i) Sleep(5);
+        check(g_world.dig_serial() == serial0 && g_world.dig_prepared(),
               "however long it waits, a held plan does not land");
 
         // C5. A kill, by the player's own swing.
@@ -22055,10 +22057,10 @@ int run_progress_test(const char* cmdline) {
             const bool hit = swing_at_creature(eye, dir, tool);
             check(hit && !g_creatures.find_live(id), "swing_at_creature killed it");
             check(ws_text("t.kill") == "satyr/1", "on_creature_killed: the kind and the killer: " + ws_text("t.kill"));
-            check(ws_text("t.committed") == "true" && !g_renderer.dig_prepared(),
+            check(ws_text("t.committed") == "true" && !g_world.dig_prepared(),
                   "the script's edit.commit_crater released the held plan");
-            g_renderer.finish_async_dig(true);
-            check(g_renderer.dig_serial() == serial0 + 1, "and it LANDED (one dig written)");
+            g_world.finish_async_dig(true);
+            check(g_world.dig_serial() == serial0 + 1, "and it LANDED (one dig written)");
             check(ws_text("t.respawn") == "true" && g_creatures.live().size() == live0,
                   "spawn_creature put one back (live count as before the kill)");
             check(g_progress.errors() == err0 + 1 &&
@@ -22071,15 +22073,15 @@ int run_progress_test(const char* cmdline) {
         {
             const float cx = shrine->x + 60.0f, cz = shrine->z;
             check(prepare_crater(cx, cz, 10.0f, 3.0f), "a crater prepared from C++");
-            const uint64_t s0 = g_renderer.dig_serial(), d0 = g_renderer.prepared_discarded();
+            const uint64_t s0 = g_world.dig_serial(), d0 = g_world.prepared_discarded();
             const float gx = shrine->x - 60.0f, gz = shrine->z;
-            g_renderer.dig(gx, g_renderer.world().height(gx, gz), gz, 1.5f, -4.0f, 1);
-            check(g_renderer.prepared_discarded() == d0 + 1 && !g_renderer.dig_prepared() &&
-                      g_renderer.dig_serial() == s0 + 1,
+            g_world.dig(gx, g_world.ground().height(gx, gz), gz, 1.5f, -4.0f, 1);
+            check(g_world.prepared_discarded() == d0 + 1 && !g_world.dig_prepared() &&
+                      g_world.dig_serial() == s0 + 1,
                   "a dig meanwhile DISCARDS the held plan rather than landing it");
             check(commit_crater(false, false), "commit still succeeds ...");
-            g_renderer.finish_async_dig(true);
-            check(g_renderer.dig_serial() == s0 + 2 && dug_at(cx, cz, 1.0f),
+            g_world.finish_async_dig(true);
+            check(g_world.dig_serial() == s0 + 2 && dug_at(cx, cz, 1.0f),
                   "... by digging afresh: the crater is there");
         }
         g_captured = was_captured;
@@ -22140,7 +22142,7 @@ int run_progress_test(const char* cmdline) {
         WorldLoad r = load_world(pristine);
         check(r.meta && !r.mismatch && g_world_state.size() == 0 && !dug_at(pax, paz, 1.0f),
               "back to the starting world: no state, nothing dug " + r.err);
-        g_renderer.dig(pax, g_renderer.world().height(pax, paz) - 1.0f, paz, 2.5f, -4.0f, 1);
+        g_world.dig(pax, g_world.ground().height(pax, paz) - 1.0f, paz, 2.5f, -4.0f, 1);
         name_state("A");
         new_game(14.0f);
         g_clock.set(clock_a);
@@ -22158,7 +22160,7 @@ int run_progress_test(const char* cmdline) {
 
         // World B: the same seed, its own folder, its own history.
         load_world(pristine);
-        g_renderer.dig(pbx, g_renderer.world().height(pbx, pbz) - 1.0f, pbz, 2.5f, -4.0f, 1);
+        g_world.dig(pbx, g_world.ground().height(pbx, pbz) - 1.0f, pbz, 2.5f, -4.0f, 1);
         g_clock.set(clock_b);
         name_state("B");
         const bool saved_b = save_world(wb, err);
@@ -22263,7 +22265,7 @@ int run_progress_test(const char* cmdline) {
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(nullptr, exe, MAX_PATH);
         const std::string cl = std::string("\"") + exe + "\" --progress-carry --seed " +
-                               std::to_string(static_cast<unsigned long long>(engine::WorldGpu::world_seed + 1));
+                               std::to_string(static_cast<unsigned long long>(engine::SeedGround::world_seed + 1));
         std::remove("build/progress_carry.txt");
         STARTUPINFOA si = {};
         si.cb = sizeof si;
@@ -22307,13 +22309,13 @@ int run_progress_carry(const char* cmdline) {
     const std::string root = "build/progress_test";
     engine::saves::set_root(root + "/saves");   // as the first process: never the player's
     g_snapshot_root = root + "/snapshots";
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     engine::saves::WorldMeta am;
     std::string err;
     const bool have_a = engine::saves::read_world_meta(root + "/worlds/A", am, err);
     char buf[256];
     std::snprintf(buf, sizeof buf, "this is world %08x (seed %llu); world A is %08x (seed %llu)", fid,
-                  static_cast<unsigned long long>(engine::WorldGpu::world_seed), am.field_id,
+                  static_cast<unsigned long long>(engine::SeedGround::world_seed), am.field_id,
                   static_cast<unsigned long long>(am.seed));
     check(have_a && am.field_id != fid, buf);
     if (!g_surv_ok) {
@@ -22325,7 +22327,7 @@ int run_progress_carry(const char* cmdline) {
     // so sets the clock too.
     new_game(14.0f);
     const float px = g_spawn.x + 20.0f, pz = g_spawn.z;
-    g_renderer.dig(px, g_renderer.world().height(px, pz) - 1.0f, pz, 2.5f, -4.0f, 1);
+    g_world.dig(px, g_world.ground().height(px, pz) - 1.0f, pz, 2.5f, -4.0f, 1);
     const double clock_c = 3.0 * 86400.0 + 6.0 * 3600.0;
     g_clock.set(clock_c);
     engine::progress::WorldState::Value v;
@@ -22372,7 +22374,7 @@ const char* kSessionRoot = "build/session_test/saves";
 
 size_t grave_items(uint32_t* id_out = nullptr) {
     size_t n = 0;
-    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+    for (const engine::Drops::Drop& d : g_world.drops().drops())
         if (d.shape == engine::Drops::Shape::Grave) {
             for (const auto& c : d.contents) n += size_t(c.count);
             if (id_out) *id_out = d.id;
@@ -22412,13 +22414,13 @@ int run_session_test(HWND hwnd) {
     std::filesystem::remove_all("build/session_test", ec);
     engine::saves::set_root(kSessionRoot);
     std::fprintf(f, "--session-test: the main menu's session (saves under %s)\n", kSessionRoot);
-    if (!g_surv_ok || !g_build_ok || !g_renderer.drops().ready()) {
+    if (!g_surv_ok || !g_build_ok || !g_world.drops().ready()) {
         check(false, "items.json, pieces.json and the drop layer load");
         std::fclose(f);
         return check.fails;
     }
-    const uint32_t fid = g_renderer.world().field_id();
-    const uint64_t seed = engine::WorldGpu::world_seed;
+    const uint32_t fid = g_world.ground().field_id();
+    const uint64_t seed = engine::SeedGround::world_seed;
     g_session = Session();
     g_session.front_end = true;
     g_session.autosave_s = 0.0;
@@ -22460,7 +22462,7 @@ int run_session_test(HWND hwnd) {
         }
         check(fresh, "under its name: a current world of the same seed, whose field id is this world's");
         check(kept, "and the old one kept as old_v" + std::to_string(m.generator) + ", still refused, its clock intact");
-        check(engine::WorldGpu::field_id_for(seed) == fid, "field_id_for(seed) is the built world's field id");
+        check(engine::SeedGround::field_id_for(seed) == fid, "field_id_for(seed) is the built world's field id");
     }
 
     // --- B. entering in place ------------------------------------------------------
@@ -22475,8 +22477,8 @@ int run_session_test(HWND hwnd) {
         check(std::fabs(g_clock.seconds() - double(g_items.start_hour) * 3600.0) < 1.0,
               "at the fresh world's hour (the start hour)");
         {
-            engine::Weather& wx = g_renderer.weather();
-            const double now = g_renderer.weather_time();
+            engine::Weather& wx = g_world.weather();
+            const double now = g_world.weather_time();
             const float drawn = wx.storm_at(now);
             check(wx.sky_of(drawn) == g_start_sky,
                   std::string("its weather was drawn for where they stand: ") + engine::Weather::sky_name(g_start_sky));
@@ -22526,7 +22528,7 @@ int run_session_test(HWND hwnd) {
             const double day0 = 4.0 * 86400.0;
             auto at = [&](double h) {
                 g_clock.set(day0 + h * 3600.0);
-                g_renderer.set_game_time(g_clock.seconds());
+                g_world.set_game_time(g_clock.seconds());
             };
             const bool was_pause = g_paused;
             g_paused = false;
@@ -22583,7 +22585,7 @@ int run_session_test(HWND hwnd) {
             {
                 const double night = (want - clock_down) / double(g_clock.rate());
                 const double skip = g_clock_skip;
-                engine::Weather& wx = g_renderer.weather();
+                engine::Weather& wx = g_world.weather();
                 // A morning an hour of play later, against the evening: the
                 // storm dial is a slow noise, so it must have moved somewhere
                 // over the night's ten minutes.
@@ -22643,7 +22645,7 @@ int run_session_test(HWND hwnd) {
         for (const auto& m : mk) grave_mark = grave_mark || (m.kind == "death" && m.label == "Your grave");
         check(grave_mark, "the map marks the grave");
         take_grave(gid);
-        check(item_count("wood") == 10 && item_count("stone") == 3 && g_renderer.drops().graves() == 0,
+        check(item_count("wood") == 10 && item_count("stone") == 3 && g_world.drops().graves() == 0,
               "E on the grave takes everything back, and the grave goes");
         // A grave keeps what does not fit.
         g_surv.give(g_items.find("wood"), 5);
@@ -22653,10 +22655,10 @@ int run_session_test(HWND hwnd) {
         const int stack = g_items[g_items.find("stone")].stack;
         g_surv.give(g_items.find("stone"), stack * engine::player::Inventory::kSlots);   // a full bag
         take_grave(gid);
-        check(g_renderer.drops().graves() == 1 && grave_items() > 0, "a full bag leaves the rest in the grave");
+        check(g_world.drops().graves() == 1 && grave_items() > 0, "a full bag leaves the rest in the grave");
         g_surv.inventory().clear();
         take_grave(gid);
-        check(g_renderer.drops().graves() == 0 && item_count("wood") == 15 && item_count("stone") == 3,
+        check(g_world.drops().graves() == 0 && item_count("wood") == 15 && item_count("stone") == 3,
               "and it is all there once there is room");
         // The bed gone: the next death wakes at the spawn, and the claim is dropped.
         g_structures.remove(bed_id);
@@ -22664,7 +22666,7 @@ int run_session_test(HWND hwnd) {
         die_and_wake();
         float b[3];
         check(!g_last_death_bed && !g_surv.bed(fid, b), "with the bed taken down they wake at the spawn and the claim goes");
-        check(g_renderer.drops().graves() == 1 && grave_items() == 18, "(a grave of 18 stays where they fell)");
+        check(g_world.drops().graves() == 1 && grave_items() == 18, "(a grave of 18 stays where they fell)");
         // A new person in a world keeps the world's hour.
         const double clock = g_clock.seconds();
         engine::player::Survival probe;
@@ -22680,7 +22682,7 @@ int run_session_test(HWND hwnd) {
     const double clock_d = 2.0 * 86400.0 + 10.0 * 3600.0;
     {
         g_clock.set(clock_d);
-        g_renderer.set_game_time(clock_d);
+        g_world.set_game_time(clock_d);
         g_surv.give(g_items.find("wood"), 2);
         std::string err;
         const bool s1 = save_session(err);
@@ -22695,12 +22697,12 @@ int run_session_test(HWND hwnd) {
         char want[64];
         std::snprintf(want, sizeof want, "place %08x %.3f", fid, double(stand[0]));
         check(text.find(want) != std::string::npos, "the character remembers where it stood in this world");
-        g_renderer.drops().clear();
+        g_world.drops().clear();
         const WorldLoad wl = load_world(wd);
-        check(!wl.mismatch && g_renderer.drops().graves() == 1 && grave_items() == 18,
+        check(!wl.mismatch && g_world.drops().graves() == 1 && grave_items() == 18,
               "the grave comes back through the save with its 18 things");
         // A still of it: from in front of the headstone, a little to one side.
-        for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        for (const engine::Drops::Drop& d : g_world.drops().drops()) {
             if (d.shape != engine::Drops::Shape::Grave) continue;
             const float yaw = 2.0f * std::atan2(d.rot[1], d.rot[3]);
             const float fx = std::sin(yaw), fz = std::cos(yaw);       // the model's +z: the mound's side
@@ -22785,7 +22787,7 @@ int run_session_carry(const char* cmdline) {
     g_session = Session();
     g_session.front_end = true;
     g_session.autosave_s = 0.0;
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     if (phase == 2) {
         engine::ui::PlayRequest r;
         r.world = "old";
@@ -22794,7 +22796,7 @@ int run_session_carry(const char* cmdline) {
         check(said.empty() && g_session.active, "  entered in place: '" + said + "'");
         check(std::fabs(g_clock.seconds() - (2.0 * 86400.0 + 10.0 * 3600.0)) < 1.0, "  at the saved hour, day 3 10:00");
         check(item_count("wood") == 2 && item_count("stone") == 0, "  with the saved bag (2 wood)");
-        check(g_renderer.drops().graves() == 1 && grave_items() == 18, "  and the grave of 18 where they fell");
+        check(g_world.drops().graves() == 1 && grave_items() == 18, "  and the grave of 18 where they fell");
         check(std::fabs(g_snap_feet[0] - (g_spawn.x + 6.0f)) < 0.01f && std::fabs(g_snap_feet[2] - (g_spawn.z + 3.0f)) < 0.01f &&
                   std::fabs(g_camera.yaw - 1.25f) < 1e-3f,
               "  standing where they last stood, facing as they faced");
@@ -22803,13 +22805,13 @@ int run_session_carry(const char* cmdline) {
         r.world = "w1";
         r.character = "hero";
         r.create = true;
-        r.seed = std::to_string(static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+        r.seed = std::to_string(static_cast<unsigned long long>(engine::SeedGround::world_seed));
         const std::string said = request_play(r);
         check(said.empty() && g_session.active, "  a new world of this seed made and entered: '" + said + "'");
         check(item_count("wood") == 2 && g_surv.held("stone"), "  the character brought its bag and what it has held");
         check(g_surv.marks(fid).empty(), "  and none of the first world's marks show here");
         check(std::fabs(g_clock.seconds() - double(g_items.start_hour) * 3600.0) < 1.0, "  at the new world's start hour");
-        check(g_renderer.drops().graves() == 0, "  and no grave: that is in the other world");
+        check(g_world.drops().graves() == 0, "  and no grave: that is in the other world");
     }
     std::fprintf(f, "  carry %d: %s, %d failure%s\n", phase, check.fails ? "FAIL" : "PASS", check.fails,
                  check.fails == 1 ? "" : "s");
@@ -22928,7 +22930,7 @@ int run_reload_test() {
     // Live state is set up first, then every key is reloaded with nothing
     // edited: an id-for-id reload of the same table must be the identity.
     std::fprintf(f, "\nC. a reload of the UNCHANGED tables keeps everything\n");
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     {
         // A bag with something in it, a tool in hand, and a hut standing.
         const int wood = g_items.find("wood");
@@ -23221,13 +23223,13 @@ int run_smoke_test() {
     // check needs a gust to exist at all, which `set_storm` guarantees
     // (gust is 0.3 + 0.35 x storm) where a bare `set_wind` leaves the storm
     // dial automatic.
-    g_renderer.weather().set_storm(0.55f);
-    g_renderer.weather().set_heading(0.0f);
+    g_world.weather().set_storm(0.55f);
+    g_world.weather().set_heading(0.0f);
     g_renderer.set_clouds(false);
     g_renderer.set_particle_readback(true);
 
     // Stand at the spawn, a little up, and let the world settle round it.
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     g_walk = false;
     g_camera.x = g_spawn.x;
     g_camera.z = g_spawn.z;
@@ -23281,13 +23283,13 @@ int run_smoke_test() {
     for (int i = 0; i < kSteps; ++i) {
         smoke_frame(kDt);
         frame(kDt);
-        const engine::WeatherState& w = g_renderer.weather_state();
+        const engine::WeatherState& w = g_world.weather_state();
         for (int s = 0; s < 4; ++s)
             gsum[s] += double(wind_gust_at(site[s].p[0], site[s].p[2], w.wind_dir[0], w.wind_dir[1],
-                                           w.gust, w.drift[0], w.drift[1], float(g_renderer.weather_time())));
+                                           w.gust, w.drift[0], w.drift[1], float(g_world.weather_time())));
         ++gn;
     }
-    const engine::WeatherState& w = g_renderer.weather_state();
+    const engine::WeatherState& w = g_world.weather_state();
     std::fprintf(f, "weather: wind %.1f m/s heading (%.2f, %.2f), gustiness %.2f\n",
                  w.wind_speed, w.wind_dir[0], w.wind_dir[1], w.gust);
 
@@ -23342,7 +23344,7 @@ int run_smoke_test() {
             vy_sum += double(P[i].vel[1]);
             const float g = wind_gust_at(P[i].pos[0], P[i].pos[2], w.wind_dir[0], w.wind_dir[1],
                                          w.gust, w.drift[0], w.drift[1],
-                                         float(g_renderer.weather_time()));
+                                         float(g_world.weather_time()));
             const double want = double(w.wind_speed) * double(g);
             const double got = std::sqrt(double(P[i].vel[0]) * double(P[i].vel[0]) +
                                          double(P[i].vel[2]) * double(P[i].vel[2]));
@@ -23505,10 +23507,10 @@ int run_smoke_test() {
         // measured a plume that correctly never got there.
         const float slope = (h0 - floor_y) / 12.0f;
         for (int k = -12; k <= 0; ++k)
-            g_renderer.dig(x0 + fx * float(k), floor_y + rad * 0.65f - slope * float(k),
+            g_world.dig(x0 + fx * float(k), floor_y + rad * 0.65f - slope * float(k),
                            z0 + fz * float(k), rad, -4.0f, 1);
         for (int k = 0; k <= 8; ++k)
-            g_renderer.dig(x0 + fx * float(k), floor_y + rad * 0.65f, z0 + fz * float(k),
+            g_world.dig(x0 + fx * float(k), floor_y + rad * 0.65f, z0 + fz * float(k),
                            rad, -4.0f, 1);
         // The fire at the far end, so the only way out is back along the
         // tunnel and up the ramp: a plume that merely rose would be stuck
@@ -23791,12 +23793,12 @@ int run_mob_test() {
     const bool saved = C.save("build/mob_test.bin", err);
     engine::mobs::Creatures D;
     D.set_table(&T);
-    D.set_world(g_renderer.world().field_id());
+    D.set_world(g_world.ground().field_id());
     const bool loaded = saved && D.load("build/mob_test.bin", err);
     check(saved && loaded, "build/mob_test.bin written and read back " + err);
     engine::mobs::Creatures other;
     other.set_table(&T);
-    other.set_world(g_renderer.world().field_id() ^ 1u);
+    other.set_world(g_world.ground().field_id() ^ 1u);
     check(saved && !other.load("build/mob_test.bin", err), "a save of another world is refused");
 
     // D. Come back (with the loaded copy): the same creatures, as they were.
@@ -23829,7 +23831,7 @@ int run_mob_test() {
         const float fx = std::sin(m.yaw), fz = std::cos(m.yaw);
         g_camera.x = m.pos[0] + fx * 5.0f;
         g_camera.z = m.pos[2] + fz * 5.0f;
-        g_camera.y = (std::max)(g_renderer.world().height(g_camera.x, g_camera.z), m.pos[1]) + 1.6f;
+        g_camera.y = (std::max)(g_world.ground().height(g_camera.x, g_camera.z), m.pos[1]) + 1.6f;
         g_camera.yaw = std::atan2(-fx, -fz);
         g_camera.pitch = -0.12f;
         g_walk = false;   // the player's own body out of the picture
@@ -25263,11 +25265,11 @@ int run_guide_test() {
     };
     const std::string root = "build/guide_test";
     engine::saves::make_dirs(root);
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     init_progression();
     std::fprintf(f, "--guide-test: ADR-022 phase 1 -- dialogue, player state, the hermit and the copper\n");
     std::fprintf(f, "world %08x (seed %llu), spawn (%.0f, %.0f)\n", fid,
-                 static_cast<unsigned long long>(engine::WorldGpu::world_seed), g_spawn.x, g_spawn.z);
+                 static_cast<unsigned long long>(engine::SeedGround::world_seed), g_spawn.x, g_spawn.z);
     check(g_surv_ok && g_creatures_ok && g_progress_ok && g_dialogue_ok,
           "items, creatures, progression.lua and dialogue.json are up " + g_progress_err + g_dialogue_err);
     if (!(g_surv_ok && g_creatures_ok && g_progress_ok && g_dialogue_ok)) {
@@ -25348,7 +25350,7 @@ int run_guide_test() {
 
     // --- C. rocks.nearest ----------------------------------------------------
     std::fprintf(f, "\nC. rocks.nearest\n");
-    const engine::WorldGpu& W = g_renderer.world();
+    const engine::SeedGround& W = g_world.ground();
     int cu = -1;
     for (size_t k = 0; k < W.table().rocks.kinds.size(); ++k)
         if (W.table().rocks.kinds[k].name == "copper_outcrop") cu = int(k);
@@ -25410,7 +25412,7 @@ int run_guide_test() {
     g_camera.basis(fwd, right, up);
     const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
     float hat[3] = {g_feet[0] + 2.2f * fwd[0] / fl, 0.0f, g_feet[2] + 2.2f * fwd[2] / fl};
-    hat[1] = g_renderer.ground_below(hat[0], hat[2], g_feet[1] + 5.0f);
+    hat[1] = g_world.ground_below(hat[0], hat[2], g_feet[1] + 5.0f);
     const uint32_t hermit = hk >= 0 ? g_creatures.spawn_at(hk, hat, 0.0f, g_clock.seconds()) : 0u;
     check(hermit != 0, num("the hermit stands 2.2 m in front of the player, at (%.1f, %.1f, %.1f)", hat[0], hat[1], hat[2]));
     const engine::progress::Conversation* rebuke = g_dialogue.find("hermit_rebuke");
@@ -25547,8 +25549,8 @@ int run_guide_test() {
     // --- E. the hut (phase 2): a layer 11 site, put up on the way there ------
     std::fprintf(f, "\nE. the hermit's hut: the site, the prefab, the world's pieces\n");
     {
-        const worldgen::SiteTable& st = g_renderer.world().table().sites;
-        const worldgen::SeedWorld& sw = g_renderer.world().world();
+        const worldgen::SiteTable& st = g_world.ground().table().sites;
+        const worldgen::SeedWorld& sw = g_world.ground().world();
         int nhut = 0;
         const engine::progress::SiteInfo* hut = nullptr;
         for (const engine::progress::SiteInfo& si : g_site_info)
@@ -25557,7 +25559,7 @@ int run_guide_test() {
         std::string biome = "?";
         if (hut)
             for (const worldgen::SeedWorld::Site& ws : sw.sites)
-                if (ws.id == hut->id && ws.biome >= 0) biome = g_renderer.world().table()[size_t(ws.biome)].name;
+                if (ws.id == hut->id && ws.biome >= 0) biome = g_world.ground().table()[size_t(ws.biome)].name;
         float amin = 0.0f, amax = 0.0f;
         for (const worldgen::SiteKind& sk : st.kinds)
             if (sk.name == "hermit_hut") { amin = sk.anchor_min_m; amax = sk.anchor_max_m; }
@@ -25695,7 +25697,7 @@ int run_guide_test() {
                 const float side[2] = {fz, -fx};
                 g_camera.x = hut->x + fx * 12.0f + side[0] * 3.0f;
                 g_camera.z = hut->z + fz * 12.0f + side[1] * 3.0f;
-                g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, hut->y + 30.0f) + 1.7f;
+                g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, hut->y + 30.0f) + 1.7f;
                 g_camera.yaw = std::atan2(hut->x - g_camera.x, hut->z - g_camera.z);
                 g_camera.pitch = 0.02f;
                 g_walk = false;
@@ -25798,7 +25800,7 @@ int run_guide_test() {
             g_walk = false;
             g_camera.x = g_spawn.x;
             g_camera.z = g_spawn.z;
-            g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, g_spawn.ground + 40.0f) + 1.9f;
+            g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, g_spawn.ground + 40.0f) + 1.9f;
             g_camera.yaw = 0.5f;
             g_camera.pitch = -0.10f;
             float fw[3], rt[3], upv[3];
@@ -25817,7 +25819,7 @@ int run_guide_test() {
                 const float ahead = i == 0 ? 3.2f : 5.5f;
                 gb.pos[0] = g_camera.x + fx * ahead;
                 gb.pos[2] = g_camera.z + fz * ahead;
-                gb.pos[1] = g_renderer.ground_below(gb.pos[0], gb.pos[2], g_camera.y + 30.0f) + (i == 0 ? 0.0f : 0.6f);
+                gb.pos[1] = g_world.ground_below(gb.pos[0], gb.pos[2], g_camera.y + 30.0f) + (i == 0 ? 0.0f : 0.6f);
                 gb.yaw = std::atan2(-fx, -fz) + (i == 0 ? 0.35f : 3.6f);
                 for (int k = 0; k < 30; ++k) gb.anim.update(1.0f / 30.0f, poses[i], i == 0);
                 g_guide_bodies.clear();
@@ -25883,7 +25885,7 @@ int run_guide_test() {
             const float* p = g_guide.pos();
             const float dx = p[0] - g_feet[0], dz = p[2] - g_feet[2], d = std::hypot(dx, dz);
             const float ang = std::acos((std::max)(-1.0f, (std::min)(1.0f, (dx * fw[0] + dz * fw[2]) / (d > 1e-3f ? d : 1.0f))));
-            const float gy = g_renderer.ground_below(p[0], p[2], p[1] + 5.0f);
+            const float gy = g_world.ground_below(p[0], p[2], p[1] + 5.0f);
             char b[200];
             std::snprintf(b, sizeof b, "%.1f m off, %.0f degrees from where the player looks, %.3f m over the ground", d,
                           ang * 57.29578f, p[1] - gy);
@@ -26059,19 +26061,19 @@ int run_guide_test() {
         // straight ahead is as often the sea, where he is right not to land,
         // and the check measured the map.
         auto dry_at = [&](float d, float& ox, float& oz) {
-            const float sea = g_renderer.world().table().sea_level;
+            const float sea = g_world.ground().table().sea_level;
             for (int k = 0; k < 32; ++k) {
                 const float a = 3.14159265f * float((k + 1) / 2) / 16.0f * ((k & 1) ? 1.0f : -1.0f);
                 const float c = std::cos(a), sn = std::sin(a);
                 const float dx = fw[0] * c - fw[2] * sn, dz = fw[0] * sn + fw[2] * c;
                 const float x = home[0] + dx * d, z = home[2] + dz * d;
-                const float h = g_renderer.world().height(x, z);
+                const float h = g_world.ground().height(x, z);
                 if (h < sea + 1.5f) continue;
-                const float h1 = g_renderer.world().height(x + 3.0f, z), h2 = g_renderer.world().height(x, z + 3.0f);
+                const float h1 = g_world.ground().height(x + 3.0f, z), h2 = g_world.ground().height(x, z + 3.0f);
                 if (std::fabs(h1 - h) > 1.5f || std::fabs(h2 - h) > 1.5f) continue;
                 // And somewhere he can come down in front of them: in a close
                 // wood he circles (gaps.md), which is not what this measures.
-                const float feet[3] = {x, g_renderer.ground_below(x, z, h + 30.0f), z};
+                const float feet[3] = {x, g_world.ground_below(x, z, h + 30.0f), z};
                 float spot[3];
                 if (!guide_landing_spot(feet, fw, g_guide_table.flight(), spot)) continue;
                 ox = x; oz = z;
@@ -26197,7 +26199,7 @@ int run_smith_test() {
         std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
         return std::string(buf);
     };
-    const uint32_t fid = g_renderer.world().field_id();
+    const uint32_t fid = g_world.ground().field_id();
     init_progression();
     const bool up = g_surv_ok && g_creatures_ok && g_sites_ok && g_progress_ok && g_dialogue_ok && g_prefabs_ok && g_guide_ok;
     check(up, "the tables and the script are up " + g_site_err + g_progress_err + g_dialogue_err + g_prefabs_err + g_guide_table_err);
@@ -26265,7 +26267,7 @@ int run_smith_test() {
     std::fprintf(f, "\nB. the stranger remembers\n");
     stand_at(g_spawn.x, g_spawn.z);
     float at[3] = {g_feet[0] + 2.0f, 0.0f, g_feet[2]};
-    at[1] = g_renderer.ground_below(at[0], at[2], g_feet[1] + 5.0f);
+    at[1] = g_world.ground_below(at[0], at[2], g_feet[1] + 5.0f);
     const uint32_t him = g_creatures.spawn_at(g_creature_table.find("hermit"), at, 0.0f, g_clock.seconds());
     face(at[0], at[2]);
     pick_up();
@@ -26328,7 +26330,7 @@ int run_smith_test() {
     float gap = -1e9f, bury = -1e9f;
     for (const engine::build::Placed& q : g_structures.pieces()) {
         if (!q.world || g_pieces[q.type].id != "stone_block_2x2x2" || q.pos[1] > camp->y + 1.0f) continue;
-        const float g = g_renderer.ground_below(q.pos[0], q.pos[2], camp->y + 30.0f);
+        const float g = g_world.ground_below(q.pos[0], q.pos[2], camp->y + 30.0f);
         gap = (std::max)(gap, q.pos[1] - g);
         bury = (std::max)(bury, g - q.pos[1]);
     }
@@ -26354,7 +26356,7 @@ int run_smith_test() {
         std::vector<float> corners;
         bool complete = false;
         const engine::mobs::Mob* m = g_creatures.find_live(smith);
-        const float from[3] = {gate[0], g_renderer.ground_below(gate[0], gate[1], camp->y + 20.0f), gate[1]};
+        const float from[3] = {gate[0], g_world.ground_below(gate[0], gate[1], camp->y + 20.0f), gate[1]};
         const float to[3] = {m ? m->pos[0] : 0.0f, m ? m->pos[1] : 0.0f, m ? m->pos[2] : 0.0f};
         if (!m || !g_nav.path(from, to, engine::nav::kFlagWalk, corners, nullptr, &complete) || corners.size() < 3) { miss = 1e9f; return false; }
         miss = std::hypot(corners[corners.size() - 3] - to[0], corners[corners.size() - 1] - to[2]);
@@ -26468,7 +26470,7 @@ int run_smith_test() {
     load_world_for_test();
     stand_at(g_spawn.x, g_spawn.z);
     const float q0[4] = {0, 0, 0, 1};
-    const float fp[3] = {g_feet[0] + 5.0f, g_renderer.ground_below(g_feet[0] + 5.0f, g_feet[2], g_feet[1] + 10.0f), g_feet[2]};
+    const float fp[3] = {g_feet[0] + 5.0f, g_world.ground_below(g_feet[0] + 5.0f, g_feet[2], g_feet[1] + 10.0f), g_feet[2]};
     const uint32_t furnace = g_structures.place(g_pieces.find("furnace"), fp, q0, g_clock.seconds());
     build_world_changed();
     g_progress.piece_placed("furnace", fp, 1);
@@ -26542,7 +26544,7 @@ int run_boss_test() {
         std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
         return std::string(buf);
     };
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const uint32_t fid = wg.field_id();
     init_progression();
     check(g_surv_ok && g_creatures_ok && g_sites_ok && g_progress_ok,
@@ -26691,12 +26693,12 @@ int run_boss_test() {
         check(done && done->b && g_bores_started == bores0 + 1, "and Zeus' bolt starts the breach: breach.done, one bore");
         // Land it: each dig is planned on a worker and written here.
         const double t0 = engine::startup_now_ms();
-        for (int k = 0; k < 20000 && (g_bore.active() || g_renderer.dig_in_flight()); ++k) {
+        for (int k = 0; k < 20000 && (g_bore.active() || g_world.dig_in_flight()); ++k) {
             breach_frame();
             Sleep(1);
         }
         const double ms = engine::startup_now_ms() - t0;
-        check(!g_bore.active() && !g_renderer.dig_in_flight(),
+        check(!g_bore.active() && !g_world.dig_in_flight(),
               num("the bore lands: %.0f digs in %.0f ms (in play, one a frame)", double(g_bore.queue.size()), ms));
         // OPEN: along the passage's floor line, a couple of metres up, the
         // ground the generator made solid is air now.
@@ -26709,7 +26711,7 @@ int run_boss_test() {
             const float r = std::sqrt(x * x + z * z) / wg.params().radius;
             if (worldgen::terrain_height(wg.world(), wg.params(), wg.table(), x, z, r) > y + 1.0f) {
                 ++was_rock;
-                if (g_renderer.edited_density(x, y, z) < 0.0f) ++now_air;
+                if (g_world.edited_density(x, y, z) < 0.0f) ++now_air;
             }
         }
         check(was_rock >= 5 && now_air == was_rock,
@@ -26817,7 +26819,7 @@ int run_map_test(HWND hwnd) {
         std::snprintf(buf, sizeof buf, fmt, a, b, c, d);
         return std::string(buf);
     };
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     std::fprintf(f, "map test: seed world, spawn (%.0f, %.0f), radius %.0f m\n\n", g_spawn.x, g_spawn.z,
                  wg.params().radius);
 
@@ -27875,11 +27877,11 @@ int run_bush_test() {
         return std::string(buf);
     };
     Undergrowth& U = g_renderer.undergrowth();
-    const engine::WorldGpu& wg = g_renderer.world();
+    const engine::SeedGround& wg = g_world.ground();
     const float range = g_renderer.foliage_settings().range();
     const float at[3] = {g_spawn.x, wg.height(g_spawn.x, g_spawn.z), g_spawn.z};
 
-    std::fprintf(f, "A. where it grows (seed %llu)\n", static_cast<unsigned long long>(engine::WorldGpu::world_seed));
+    std::fprintf(f, "A. where it grows (seed %llu)\n", static_cast<unsigned long long>(engine::SeedGround::world_seed));
     check(U.ready() && U.kind_count() > 0, num("%.0f kinds", U.kind_count()));
     check(U.has_cards(), "the baked cards are there (tools/textures/build_foliage.py)");
     const auto t0 = std::chrono::steady_clock::now();
@@ -27997,7 +27999,7 @@ int run_bush_test() {
         g_renderer.set_post_dt_override(-1.0f);
         auto sticks = [&](const Undergrowth::Inst& b) {
             std::vector<engine::Drops::Drop> v;
-            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+            for (const engine::Drops::Drop& d : g_world.drops().drops())
                 if (std::hypot(d.pos[0] - b.x, d.pos[2] - b.z) < 1.5f) v.push_back(d);
             return v;
         };
@@ -28057,7 +28059,7 @@ int run_bush_test() {
         std::fprintf(f, "\nD. dug ground\n");
         auto stands = [&](uint64_t id) { bool s = false; U.each([&](const Undergrowth::Inst& i) { s = s || (i.id == id && !i.hidden); }); return s; };
         const bool stood = stands(second.id);
-        g_renderer.dig(second.x, second.y, second.z, 1.5f, 1.0f, 0);
+        g_world.dig(second.x, second.y, second.z, 1.5f, 1.0f, 0);
         check(stood && !stands(second.id), "a hole dug under a bush takes it with it");
         check(stands(bush.id), "and leaves the others");
     }
@@ -28623,8 +28625,8 @@ int run_survival_test(HWND hwnd) {
     }
 
     // --- B. the world's forage ---------------------------------------------
-    std::fprintf(f, "\nB. forage round the spawn (seed %llu)\n", static_cast<unsigned long long>(engine::WorldGpu::world_seed));
-    engine::Forage& fo = g_renderer.forage();
+    std::fprintf(f, "\nB. forage round the spawn (seed %llu)\n", static_cast<unsigned long long>(engine::SeedGround::world_seed));
+    engine::Forage& fo = g_world.forage();
     bool have_plant = false;
     worldgen::ForageInstance plant = {};
     double t0 = 14.0 * 3600.0;
@@ -28658,8 +28660,8 @@ int run_survival_test(HWND hwnd) {
             std::fprintf(f, "      nearest: %08x (%s, plant %u of its patch) at (%.2f, %.2f, %.2f), %.0f m from spawn\n",
                          plant.id, fo.species(plant.species).name.c_str(), unsigned(plant.plant), plant.x, plant.y, plant.z,
                          std::sqrt(dx * dx + dz * dz));
-            const float ge = g_renderer.edited_density(plant.x, plant.y + 0.05f, plant.z);
-            const float gr = g_renderer.edited_density(plant.x, plant.y - 0.05f, plant.z);
+            const float ge = g_world.edited_density(plant.x, plant.y + 0.05f, plant.z);
+            const float gr = g_world.edited_density(plant.x, plant.y - 0.05f, plant.z);
             check(ge <= 0.0f && gr > 0.0f, num("it stands on the ground (density %.3f over, %.3f under)", ge, gr));
         }
         check(have_plant, "a ripe plant to test with");
@@ -28674,7 +28676,7 @@ int run_survival_test(HWND hwnd) {
               num("bears again after %.1f game days (%.0f real minutes), not a minute before", sp.regrow_days,
                   regrow / 48.0 / 60.0));
         std::string err;
-        const uint64_t fid = g_renderer.world().field_id();
+        const uint64_t fid = g_world.ground().field_id();
         const bool saved = fo.save("build/survival_test_forage.bin", fid, err);
         fo.forget_picks();
         const bool back = fo.ripe(plant.id, t0);
@@ -28712,7 +28714,7 @@ int run_survival_test(HWND hwnd) {
         // Every branch lies under a tree: within near_trees_m (7) of a trunk.
         if (have_branch) {
             // Layer 8 asked directly: nothing streams trees in this mode.
-            const engine::WorldGpu& wg = g_renderer.world();
+            const engine::SeedGround& wg = g_world.ground();
             const float tc = wg.table().trees.cell;
             std::vector<worldgen::TreeInstance> ts;
             worldgen::trees_in_cells(wg.world(), wg.params(), wg.table(), int(std::floor((branch.x - 10.0f) / tc)),
@@ -28729,7 +28731,7 @@ int run_survival_test(HWND hwnd) {
     const int wood = g_items.find("wood");
     if (have_sapling && g_surv_ok && wood >= 0) {
         new_game(14.0f);
-        g_renderer.set_game_time(t0);
+        g_world.set_game_time(t0);
         check(g_surv.inventory().count_of(wood) == 0 && bare_handed(), "a new game: no wood, and empty hands");
         // Stand 1.1 m off the sapling at eye height, looking at its stem.
         auto look_at = [&](float px, float py, float pz, float back, float eye_h) {
@@ -28758,7 +28760,7 @@ int run_survival_test(HWND hwnd) {
         g_camera.basis(fwd, right, up);
         const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
         engine::Forage::Hit h;
-        const bool aimed = g_renderer.aim_forage_strike(eye, fwd, eye, g_surv.tuning().fist.reach_m, h);
+        const bool aimed = g_world.aim_forage_strike(eye, fwd, eye, g_surv.tuning().fist.reach_m, h);
         check(aimed && h.id == sapling.id, "the crosshair is on the sapling (aim_strike)");
         const bool was_run = g_surv_run;
         g_surv_run = true;
@@ -28772,7 +28774,7 @@ int run_survival_test(HWND hwnd) {
             g_captured = was_cap;
             g_paused = was_pause;
         }
-        const size_t drops_before = g_renderer.drops().drops().size();
+        const size_t drops_before = g_world.drops().drops().size();
         g_sapling_leaves = 0;
         for (int k = 0; k < ss.strikes + 2; ++k) {
             g_swing.clear();
@@ -28789,7 +28791,7 @@ int run_survival_test(HWND hwnd) {
         // The wood: ONE BRANCH a blow at its foot, each a loose stick worth
         // one wood -- never merged into a pile.
         std::vector<engine::Drops::Drop> sticks;
-        for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        for (const engine::Drops::Drop& d : g_world.drops().drops()) {
             const float dx = d.pos[0] - sapling.x, dz = d.pos[2] - sapling.z;
             if (d.item == ss.item && dx * dx + dz * dz < 1.5f * 1.5f) sticks.push_back(d);
         }
@@ -28800,7 +28802,7 @@ int run_survival_test(HWND hwnd) {
             on_ground += d.count;
         }
         check(all_branch && int(sticks.size()) == ss.strikes * ss.yield_min &&
-                  g_renderer.drops().drops().size() == drops_before + sticks.size(),
+                  g_world.drops().drops().size() == drops_before + sticks.size(),
               num("%.0f branches on the ground at its foot, one wood each, none merged", double(sticks.size())));
         // A still of them, before they are picked up.
         if (!sticks.empty()) {
@@ -28924,16 +28926,16 @@ int run_survival_test(HWND hwnd) {
             const double day = engine::build::Structures::kFuelDay;
             const float at[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z + 3.0f};
             const float rot[4] = {0, 0, 0, 1};
-            g_renderer.set_game_time(t0);
+            g_world.set_game_time(t0);
             // Dry, whatever the weather does on the day it is relit: in the rain a
             // fire in the open will not light. The rain has its own checks below.
-            const float rain_was = g_renderer.rain_override();
-            g_renderer.set_rain(0.0f);
+            const float rain_was = g_world.rain_override();
+            g_world.set_rain(0.0f);
             const uint32_t id = g_structures.place(type, at, rot, t0, true);
             check(id != 0, "a campfire goes up");
             build_world_changed();   // as build_place does: the grass under it goes
             auto lit_now = [&](double t) {
-                g_renderer.set_game_time(t);
+                g_world.set_game_time(t);
                 build_lights_frame();
                 return g_piece_light.count(id) > 0;
             };
@@ -28968,7 +28970,7 @@ int run_survival_test(HWND hwnd) {
                 if (k > 0 && k < 5) { g_renderer.capture(v, path, err); continue; }
                 check(g_renderer.capture(v, path, err), std::string(path) + " " + err);
             }
-            g_renderer.set_game_time(tout);
+            g_world.set_game_time(tout);
             const bool was_cap = g_captured, was_pause = g_paused;
             g_captured = true;
             g_paused = false;
@@ -28997,7 +28999,7 @@ int run_survival_test(HWND hwnd) {
             // A save keeps the fuel; a pre-fuel save loads.
             std::string err;
             bool mm = false;
-            const uint64_t fid = g_renderer.world().field_id();
+            const uint64_t fid = g_world.ground().field_id();
             const double before_until = g_structures.find(id)->burns_until;
             const bool saved = g_structures.save("build/survival_test_build.bin", fid, err);
             const bool loaded = g_structures.load("build/survival_test_build.bin", fid, err, mm);
@@ -29016,21 +29018,21 @@ int run_survival_test(HWND hwnd) {
                   num("taken down: 4 stones, and the unburnt wood (%.0f at 7.5 left, %.0f fresh, %.0f burnt out)", woods, fresh, burnt));
             g_structures.clear();
             build_lights_frame();
-            g_renderer.set_game_time(t0);
-            g_renderer.set_rain(rain_was);
+            g_world.set_game_time(t0);
+            g_world.set_rain(rain_was);
 
             // RAIN: through the frame's own fires_rain_frame, a thirtieth of a
             // second at a time, in full rain unless said.
             {
-                const float rain0 = g_renderer.rain_override();
+                const float rain0 = g_world.rain_override();
                 const float need = g_pieces.cover().douse_s;
                 // On the ground where it stands: at the spawn's own height a fire
                 // 3 m off is buried in a rise, and rock really is over it.
-                const float at[3] = {g_spawn.x + 3.0f, g_renderer.ground_below(g_spawn.x + 3.0f, g_spawn.z + 3.0f, g_spawn.ground + 3.0f),
+                const float at[3] = {g_spawn.x + 3.0f, g_world.ground_below(g_spawn.x + 3.0f, g_spawn.z + 3.0f, g_spawn.ground + 3.0f),
                                      g_spawn.z + 3.0f};
                 uint32_t fid2 = 0;
                 auto rain_for = [&](float k, float secs) {
-                    g_renderer.set_rain(k);
+                    g_world.set_rain(k);
                     float t = 0.0f;
                     while (t < secs && !g_structures.find(fid2)->out) { fires_rain_frame(1.0f / 30.0f); t += 1.0f / 30.0f; }
                     return t;
@@ -29072,12 +29074,12 @@ int run_survival_test(HWND hwnd) {
                 update_prompt();
                 pick_up();
                 check(is_out() && g_prompt.find("will not light") != std::string::npos, "E in the rain: " + g_prompt);
-                g_renderer.set_rain(0.0f);
+                g_world.set_rain(0.0f);
                 update_prompt();
                 const std::string pr = g_prompt;
                 pick_up();
                 check(!is_out() && pr.rfind("[E] Light it again", 0) == 0 && g_surv.inventory().count_of(wood) == w0 &&
-                          std::fabs(g_structures.fuel_left(fid2, g_renderer.game_time()) - 4.0f) < 1e-3f,
+                          std::fabs(g_structures.fuel_left(fid2, g_world.game_time()) - 4.0f) < 1e-3f,
                       "E once it is dry, no wood spent: " + pr);
                 g_captured = was_cap;
                 g_paused = was_pause;
@@ -29093,19 +29095,19 @@ int run_survival_test(HWND hwnd) {
                     const engine::build::Cover cv = cover_of(fq);
                     char cb[160];
                     std::snprintf(cb, sizeof cb, "with four walls and no roof it does not (roof %.0f%%, walls %.0f%%, soaked %.2f, %.2f wood left)",
-                                  cv.roof * 100.0f, cv.walls * 100.0f, fq.soak, g_structures.fuel_left(fid2, g_renderer.game_time()));
+                                  cv.roof * 100.0f, cv.walls * 100.0f, fq.soak, g_structures.fuel_left(fid2, g_world.game_time()));
                     check(is_out(), cb);
                 }
                 test_unshelter(room);
-                g_structures.relight(fid2, g_renderer.game_time());
+                g_structures.relight(fid2, g_world.game_time());
                 g_structures.set_world_owned(fid2);
                 rain_for(1.0f, 60.0f);
                 check(!is_out(), "the world's own fire is never put out");
                 // ROCK is cover: a fire on the floor of a dug chamber, and what
                 // the measurement costs (rock is the dear half of it).
-                const float cave[3] = {at[0] + 14.0f, g_renderer.world().height(at[0] + 14.0f, at[2]) - 7.0f, at[2]};
-                g_renderer.dig(cave[0], cave[1], cave[2], 3.0f, -4.0f, 1);
-                const float floor_at[3] = {cave[0], g_renderer.ground_below(cave[0], cave[2], cave[1]), cave[2]};
+                const float cave[3] = {at[0] + 14.0f, g_world.ground().height(at[0] + 14.0f, at[2]) - 7.0f, at[2]};
+                g_world.dig(cave[0], cave[1], cave[2], 3.0f, -4.0f, 1);
+                const float floor_at[3] = {cave[0], g_world.ground_below(cave[0], cave[2], cave[1]), cave[2]};
                 fid2 = g_structures.place(type, floor_at, rot, t0, true);
                 const double ms0 = engine::startup_now_ms();
                 const engine::build::Cover cc = cover_of(*g_structures.find(fid2));
@@ -29113,10 +29115,10 @@ int run_survival_test(HWND hwnd) {
                 rain_for(1.0f, 60.0f);
                 check(cc.ok() && !is_out(), num("in a chamber dug 7 m down it is covered by rock (walls %.0f%%, measured in %.2f ms)",
                                                 cc.walls * 100.0, ms));
-                g_renderer.set_rain(rain0);
+                g_world.set_rain(rain0);
                 g_structures.clear();
                 build_lights_frame();
-                g_renderer.set_game_time(t0);
+                g_world.set_game_time(t0);
             }
         }
     }
@@ -29130,8 +29132,8 @@ int run_survival_test(HWND hwnd) {
     // day-five save. Asked here at day six, through add and update as
     // drops_frame calls them.
     std::fprintf(f, "\nB5. a drop made late in a world\n");
-    if (g_renderer.drops().ready()) {
-        engine::Drops& D = g_renderer.drops();
+    if (g_world.drops().ready()) {
+        engine::Drops& D = g_world.drops();
         const double late = 5.0 * 86400.0 + 10.0 * 3600.0;
         const double life = double(g_items.drops.despawn_days) * 86400.0;
         const float at[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z + 3.0f};
@@ -29189,7 +29191,7 @@ int run_survival_test(HWND hwnd) {
         worldgen::RockInstance node = {};
         bool found = false;
         if (cu_kind >= 0) {
-            const engine::WorldGpu& W = g_renderer.world();
+            const engine::SeedGround& W = g_world.ground();
             const float cell = W.table().rocks.kinds[size_t(cu_kind)].cell;
             const int ci = int(std::floor(g_spawn.x / cell)), cj = int(std::floor(g_spawn.z / cell));
             float best = 1e30f;
@@ -29217,7 +29219,7 @@ int run_survival_test(HWND hwnd) {
             for (int c = 0; c < chunks; ++c) ore_due += engine::Mining::chunk_yield(lk, node.id, c);
             std::fprintf(f, "      health %.0f, %d chunks, %d ore in it\n", health, chunks, ore_due);
             // Stream the rocks round it.
-            engine::RockField& RF = g_renderer.rock_field();
+            engine::RockField& RF = g_world.rock_field();
             for (int i = 0; i < 2000; ++i) {
                 RF.update(node.x, node.z, 120.0f);
                 if (RF.settled() && i > 2) break;
@@ -29248,7 +29250,7 @@ int run_survival_test(HWND hwnd) {
                 // swing began inside the hillside and every ray was stopped
                 // by the ground (60 swings, one chunk). A standing eye is at
                 // least 1.5 m over the edited ground where the player stands.
-                const float gy = g_renderer.ground_below(g_camera.x, g_camera.z, ty + 20.0f);
+                const float gy = g_world.ground_below(g_camera.x, g_camera.z, ty + 20.0f);
                 g_camera.y = (std::max)(ty + 0.5f, gy + 1.5f);
                 eye_lift = (std::max)(eye_lift, gy + 1.5f - (ty + 0.5f));
                 const float ax = r.x - g_camera.x, ay = ty - g_camera.y, az = r.z - g_camera.z;
@@ -29257,7 +29259,7 @@ int run_survival_test(HWND hwnd) {
             };
             auto ore_lying = [&]() {
                 int n = 0;
-                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                for (const engine::Drops::Drop& d : g_world.drops().drops())
                     if (d.item == "copper_ore" && !d.going) n += d.count;
                 return n;
             };
@@ -29290,7 +29292,7 @@ int run_survival_test(HWND hwnd) {
             }
             g_mining.clear();
             const int ore0 = ore_lying();
-            const size_t voxels_b6 = g_renderer.edits().edited_voxels();
+            const size_t voxels_b6 = g_world.edits().edited_voxels();
             // An axe rings off it, and says what it wants.
             give_hand(axe);
             g_hud_msgs.clear();
@@ -29356,7 +29358,7 @@ int run_survival_test(HWND hwnd) {
                     }
                 }
             }
-            for (int i = 0; i < 120; ++i) g_renderer.drops().update(1.0f / 60.0f, t0);
+            for (int i = 0; i < 120; ++i) g_world.drops().update(1.0f / 60.0f, t0);
             const int ore1 = ore_lying();
             worldgen::RockInstance cur = {};
             const bool gone = !live(cur);
@@ -29388,7 +29390,7 @@ int run_survival_test(HWND hwnd) {
             // Save, clear, load: still gone. Another world's is refused.
             std::string err;
             bool mm = false;
-            const uint32_t fid = g_renderer.world().field_id();
+            const uint32_t fid = g_world.ground().field_id();
             const bool saved = g_mining.save("build/survival_test_mined.bin", fid, err);
             g_mining.clear();
             apply_mined();
@@ -29401,9 +29403,9 @@ int run_survival_test(HWND hwnd) {
             g_mining.load("build/survival_test_mined.bin", fid, err, mm);
             g_mining.clear();
             apply_mined();
-            check(g_renderer.edits().edited_voxels() == voxels_b6,
+            check(g_world.edits().edited_voxels() == voxels_b6,
                   num("swinging the pick at the node dug no ground (%.0f voxels edited)",
-                      double(g_renderer.edits().edited_voxels() - voxels_b6)));
+                      double(g_world.edits().edited_voxels() - voxels_b6)));
             g_walk = was_walk;
             g_surv_run = was_run;
         }
@@ -29417,7 +29419,7 @@ int run_survival_test(HWND hwnd) {
         const int axe = g_items.find("axe"), wc = g_surv.skill_for(engine::player::Action::Chop);
         uint32_t tree = 0;
         float base[3] = {}, height = 0.0f, tr = 0.0f, best = 1e30f, dirx = 0.0f, dirz = 0.0f;
-        for (const worldgen::TreeInstance& t : g_renderer.tree_field().standing()) {
+        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
             float b[3], h, r;
             int hits;
             if (!g_felling.tree_info(t.id, b, h, r, hits) || g_felling.species_hardness(int(t.species)) > g_items[axe].tool.tier) continue;
@@ -29426,8 +29428,8 @@ int run_survival_test(HWND hwnd) {
             // A level side to stand on, with no other trunk near.
             for (int k = 0; k < 8; ++k) {
                 const float a = 0.785398f * float(k), x = t.x + std::sin(a) * (r + 1.4f), z = t.z + std::cos(a) * (r + 1.4f);
-                bool ok = std::fabs(g_renderer.world().height(x, z) - t.y) < 0.4f;
-                for (const worldgen::TreeInstance& o : g_renderer.tree_field().standing())
+                bool ok = std::fabs(g_world.ground().height(x, z) - t.y) < 0.4f;
+                for (const worldgen::TreeInstance& o : g_world.tree_field().standing())
                     if (o.id != t.id && std::hypot(o.x - x, o.z - z) < 3.0f) { ok = false; break; }
                 if (!ok) continue;
                 best = d; tree = t.id; tr = r; dirx = std::sin(a); dirz = std::cos(a);
@@ -29520,14 +29522,14 @@ int run_survival_test(HWND hwnd) {
     // copper pick, and goes on to 4 m with that. Past the soil a dig may
     // throw a stone. The edits are put back afterwards.
     std::fprintf(f, "\nB7. the pick digs\n");
-    if (g_surv_ok && g_renderer.forage().ready()) {
+    if (g_surv_ok && g_world.forage().ready()) {
         const int horn = g_items.find("horn_pick"), cup = g_items.find("copper_pick");
         check(horn >= 0 && cup >= 0 && g_items[horn].tool.dig_depth_m > 0.0f &&
                   g_items[cup].tool.dig_depth_m > g_items[horn].tool.dig_depth_m,
               num("the horn pick digs to %.1f m and the copper pick deeper", horn >= 0 ? g_items[horn].tool.dig_depth_m : 0.0));
         std::string err;
         bool mm = false;
-        const bool kept = g_renderer.save_edits("build/survival_test_edits.bin", err);
+        const bool kept = g_world.save_edits("build/survival_test_edits.bin", err);
         // A patch of open ground near the spawn: no trunk within 5 m, no
         // sapling or plant the swing could strike, dry and gentle.
         float px = 0.0f, pz = 0.0f, py = 0.0f;
@@ -29537,21 +29539,21 @@ int run_survival_test(HWND hwnd) {
                 const float a = 6.2831853f * float(k) / 16.0f;
                 const float x = std::floor((g_spawn.x + std::cos(a) * float(ring) * 4.0f) / engine::kEditVoxel) * engine::kEditVoxel;
                 const float z = std::floor((g_spawn.z + std::sin(a) * float(ring) * 4.0f) / engine::kEditVoxel) * engine::kEditVoxel;
-                const float y = g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 30.0f, false);
+                const float y = g_world.ground_below(x, z, g_world.ground().height(x, z) + 30.0f, false);
                 if (y < 6.0f) continue;
                 bool clear = true;
-                for (const worldgen::TreeInstance& tr : g_renderer.tree_field().standing())
+                for (const worldgen::TreeInstance& tr : g_world.tree_field().standing())
                     if ((tr.x - x) * (tr.x - x) + (tr.z - z) * (tr.z - z) < 25.0f) { clear = false; break; }
                 if (!clear) continue;
                 std::vector<engine::Forage::StrikeShape> ss;
                 const float p[3] = {x, y, z};
-                g_renderer.forage().strike_shapes(p, 6.0f, g_renderer.game_time(), ss);
+                g_world.forage().strike_shapes(p, 6.0f, g_world.game_time(), ss);
                 if (!ss.empty()) continue;
                 // Gentle: the ground a metre and a half out each way within 0.6 m.
                 float lo = y, hi = y;
                 for (int s = 0; s < 4; ++s) {
                     const float ox = s == 0 ? 1.5f : s == 1 ? -1.5f : 0.0f, oz = s == 2 ? 1.5f : s == 3 ? -1.5f : 0.0f;
-                    const float h = g_renderer.ground_below(x + ox, z + oz, y + 10.0f, false);
+                    const float h = g_world.ground_below(x + ox, z + oz, y + 10.0f, false);
                     lo = (std::min)(lo, h); hi = (std::max)(hi, h);
                 }
                 if (hi - lo > 0.6f) continue;
@@ -29587,16 +29589,16 @@ int run_survival_test(HWND hwnd) {
             g_cam_dist = 4.5f;
             const float ahead = 1.6f;
             auto stand_and_aim = [&](float reach_out) {
-                g_feet[0] = px - ahead; g_feet[1] = g_renderer.ground_below(px - ahead, pz, py + 10.0f); g_feet[2] = pz;
+                g_feet[0] = px - ahead; g_feet[1] = g_world.ground_below(px - ahead, pz, py + 10.0f); g_feet[2] = pz;
                 const float tx = g_feet[0] + reach_out, tz = pz;
-                const float ty = g_renderer.ground_below(tx, tz, py + 10.0f);
+                const float ty = g_world.ground_below(tx, tz, py + 10.0f);
                 g_camera.x = g_feet[0] - 4.2f; g_camera.z = pz; g_camera.y = g_feet[1] + kEyeAboveFeet + 1.4f;
                 const float ax = tx - g_camera.x, ay = ty - g_camera.y, az = tz - g_camera.z;
                 g_camera.yaw = std::atan2(ax, az);
                 g_camera.pitch = std::atan2(ay, std::sqrt(ax * ax + az * az));
             };
             stand_and_aim(ahead);
-            const size_t v0 = g_renderer.edits().edited_voxels();
+            const size_t v0 = g_world.edits().edited_voxels();
             const uint64_t d0 = g_pick_digs;
             // The window's frames, so the ground here is streamed and in
             // PHYSICS before the dig: the pebbles below must land on it.
@@ -29615,12 +29617,12 @@ int run_survival_test(HWND hwnd) {
                 stand_and_aim(ahead);
             }
             const uint64_t pb0 = g_pick_pebbles, dust0 = g_pick_dust;
-            const size_t live0 = g_renderer.drops().pebbles();
-            const engine::Drops::PebbleEnds ends0 = g_renderer.drops().pebble_ends();
+            const size_t live0 = g_world.drops().pebbles();
+            const engine::Drops::PebbleEnds ends0 = g_world.drops().pebble_ends();
             swing_with(hand_tool());
-            const size_t v1 = g_renderer.edits().edited_voxels();
-            const float d_here = g_renderer.edited_density(g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2]);
-            const float ex = g_last_dig_centre[0] - px, ey = g_last_dig_centre[1] - g_renderer.ground_below(px, pz, py + 10.0f, false),
+            const size_t v1 = g_world.edits().edited_voxels();
+            const float d_here = g_world.edited_density(g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2]);
+            const float ex = g_last_dig_centre[0] - px, ey = g_last_dig_centre[1] - g_world.ground_below(px, pz, py + 10.0f, false),
                         ez = g_last_dig_centre[2] - pz;
             const float off_aim = std::sqrt(ex * ex + ey * ey + ez * ez);
             float hand[3];
@@ -29637,7 +29639,7 @@ int run_survival_test(HWND hwnd) {
                 // as physics bodies, which come to rest beside the hole and
                 // fade -- flown through the window's own physics step.
                 const int thrown = int(g_pick_pebbles - pb0);
-                check(thrown >= 3 && thrown <= 4 && g_renderer.drops().pebbles() == live0 + size_t(thrown),
+                check(thrown >= 3 && thrown <= 4 && g_world.drops().pebbles() == live0 + size_t(thrown),
                       num("the dig threw %.0f pebbles as physics bodies", thrown));
                 check(g_pick_dust > dust0, num("and a puff of dust (%.0f elements)", double(g_pick_dust - dust0)));
                 {
@@ -29648,12 +29650,12 @@ int run_survival_test(HWND hwnd) {
                                  double(g_physics.static_ray(from, down, 6.0f, n)));
                 }
                 float gone_s = -1.0f;
-                const double tp = g_renderer.game_time();
+                const double tp = g_world.game_time();
                 for (int fr = 0; fr < 60 * 12 && gone_s < 0.0f; ++fr) {
                     const float keep[3] = {g_feet[0], g_feet[1], g_feet[2]};
                     play_frame(1.5f + float(fr) / 60.0f);
                     for (int k = 0; k < 3; ++k) g_feet[k] = keep[k];
-                    g_renderer.drops().update(1.0f / 60.0f, tp);
+                    g_world.drops().update(1.0f / 60.0f, tp);
                     if (fr == 14) {
                         // Mid-flight, from beside the hole (not checked: to look at).
                         const engine::Camera was_cam = g_camera;
@@ -29668,9 +29670,9 @@ int run_survival_test(HWND hwnd) {
                         g_renderer.capture(v, "build/pick_debris.bmp", e3);
                         g_camera = was_cam;
                     }
-                    if (g_renderer.drops().pebbles() <= live0) gone_s = float(fr + 1) / 60.0f;
+                    if (g_world.drops().pebbles() <= live0) gone_s = float(fr + 1) / 60.0f;
                 }
-                const engine::Drops::PebbleEnds& e = g_renderer.drops().pebble_ends();
+                const engine::Drops::PebbleEnds& e = g_world.drops().pebble_ends();
                 std::fprintf(f, "      pebbles: %d thrown, all fading by %.2f s -- %d came to rest, %d went too far, "
                                 "%d ran out of life\n",
                              thrown, gone_s, e.rested - ends0.rested, e.too_far - ends0.too_far, e.aged - ends0.aged);
@@ -29679,9 +29681,9 @@ int run_survival_test(HWND hwnd) {
             }
             // Out of the HAND's reach, though well within the camera's: nothing.
             stand_and_aim(5.0f);
-            const size_t v2 = g_renderer.edits().edited_voxels();
+            const size_t v2 = g_world.edits().edited_voxels();
             swing_with(hand_tool());
-            check(g_renderer.edits().edited_voxels() == v2 && g_pick_digs == d0 + 1,
+            check(g_world.edits().edited_voxels() == v2 && g_pick_digs == d0 + 1,
                   "the ground 5 m ahead is out of the hand's reach: nothing dug");
             // 2. A SHAFT straight down at the patch, the eye 1.2 m over its
             // bottom each swing (first person: the eye is the camera), until
@@ -29689,11 +29691,11 @@ int run_survival_test(HWND hwnd) {
             // the yield's rule is seen; then the copper pick as shipped.
             g_walk = false;
             const float sx = px + 2.0f, sz = pz;
-            const float sy0 = g_renderer.ground_below(sx, sz, py + 10.0f, false);
+            const float sy0 = g_world.ground_below(sx, sz, py + 10.0f, false);
             auto dig_shaft = [&](const engine::player::ToolStats& tool, int max_swings, float& deepest, int& yields_past,
                                  int& yields_soil, std::string& refusal) {
                 for (int s = 0; s < max_swings; ++s) {
-                    const float bottom = g_renderer.ground_below(sx, sz, sy0 + 2.0f);
+                    const float bottom = g_world.ground_below(sx, sz, sy0 + 2.0f);
                     g_camera.x = sx; g_camera.z = sz; g_camera.y = bottom + 1.2f;
                     g_camera.yaw = 0.0f; g_camera.pitch = -1.5707f;
                     const uint64_t digs = g_pick_digs, refused = g_pick_dig_refusals, yields = g_pick_dig_yields;
@@ -29709,7 +29711,7 @@ int run_survival_test(HWND hwnd) {
                     deepest = (std::max)(deepest, g_last_dig_depth);
                     std::fprintf(f, "        dig %d: (%.2f, %.2f, %.2f), %.2f m from the original air, the bottom %.2f m down\n", s,
                                  g_last_dig_centre[0], g_last_dig_centre[1], g_last_dig_centre[2], g_last_dig_depth,
-                                 sy0 - g_renderer.ground_below(sx, sz, sy0 + 2.0f));
+                                 sy0 - g_world.ground_below(sx, sz, sy0 + 2.0f));
                     if (g_pick_dig_yields > yields) (g_last_dig_depth >= tool.dig_below_m - 1e-3f ? yields_past : yields_soil) += 1;
                 }
                 refusal = "never refused";
@@ -29723,7 +29725,7 @@ int run_survival_test(HWND hwnd) {
             const uint64_t digs_h0 = g_pick_digs;
             dig_shaft(sure, 60, deep_h, yp, ys, why_h);
             const double refuse_ms_h = g_last_dig_ms;
-            const float floor_h = g_renderer.ground_below(sx, sz, sy0 + 2.0f);
+            const float floor_h = g_world.ground_below(sx, sz, sy0 + 2.0f);
             std::fprintf(f, "      horn pick: %d digs, the deepest %.2f m from the original air, the shaft %.2f m deep; "
                             "refused with \"%s\" (%.2f ms with the search); %d stones past the soil, %d in it\n",
                          int(g_pick_digs - digs_h0), deep_h, sy0 - floor_h, why_h.c_str(), refuse_ms_h, yp, ys);
@@ -29742,7 +29744,7 @@ int run_survival_test(HWND hwnd) {
             const uint64_t digs_c0 = g_pick_digs, yields_c0 = g_pick_dig_yields;
             dig_shaft(hand_tool(), 60, deep_c, yc, ycs, why_c);
             const double refuse_ms_c = g_last_dig_ms;
-            const float floor_c = g_renderer.ground_below(sx, sz, sy0 + 2.0f);
+            const float floor_c = g_world.ground_below(sx, sz, sy0 + 2.0f);
             std::fprintf(f, "      copper pick: %d more digs, the deepest %.2f m, the shaft %.2f m deep; refused with \"%s\" "
                             "(%.2f ms with the search); %d stones at its own 15%%\n",
                          int(g_pick_digs - digs_c0), deep_c, sy0 - floor_c, why_c.c_str(), refuse_ms_c,
@@ -29781,8 +29783,8 @@ int run_survival_test(HWND hwnd) {
             for (int k = 0; k < 3; ++k) g_feet[k] = was_feet[k];
         }
         // The ground put back as it was before this section.
-        if (kept) g_renderer.load_edits("build/survival_test_edits.bin", err, mm);
-        for (int i = 0; i < 600; ++i) g_renderer.drops().update(1.0f / 60.0f, t0);
+        if (kept) g_world.load_edits("build/survival_test_edits.bin", err, mm);
+        for (int i = 0; i < 600; ++i) g_world.drops().update(1.0f / 60.0f, t0);
     }
 
     // --- C. stills ------------------------------------------------------------
@@ -29795,13 +29797,13 @@ int run_survival_test(HWND hwnd) {
         g_camera.y = plant.y + 1.3f;
         g_camera.yaw = std::atan2(dir[0], dir[1]);
         g_camera.pitch = -std::atan2(1.15f, 2.2f);
-        g_renderer.set_game_time(t0);
+        g_world.set_game_time(t0);
         engine::ViewConstants v = {};
         fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
         std::string err;
         bool ok = g_renderer.capture(v, "build/forage_ripe.bmp", err);
         std::fprintf(f, "      --cam %.2f %.2f %.2f %.4f %.4f   %zu plants drawn\n", g_camera.x, g_camera.y, g_camera.z,
-                     g_camera.yaw, g_camera.pitch, fo.drawn());
+                     g_camera.yaw, g_camera.pitch, g_renderer.forage_draw().drawn());
         fo.pick(plant.id, t0);
         if (ok) ok = g_renderer.capture(v, "build/forage_picked.bmp", err);
         check(ok, "build/forage_ripe.bmp and build/forage_picked.bmp " + err);
@@ -29935,7 +29937,7 @@ static int run_sea_report(const char* path) {
     weather.set_heading(0.6f);
 
     std::fprintf(f, "The sea surface, measured from engine/render/water_wave.h -- the same\n");
-    std::fprintf(f, "text the shader compiles -- raised by engine/render/weather.cpp.\n");
+    std::fprintf(f, "text the shader compiles -- raised by engine/world/weather.cpp.\n");
     std::fprintf(f, "Heights are crest to trough over a 420 m patch at two times.\n\n");
 
     bool ok = true;
@@ -30355,14 +30357,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         const size_t lf = cl.find("--lod-fade");
         if (lf != std::string::npos) lod_fade = std::atoi(cl.c_str() + lf + 10);
         if (cl.find("--no-overhang") != std::string::npos) {
-            engine::WorldGpu::diag_no_overhang = true;
+            engine::SeedGround::diag_no_overhang = true;
         }
         // --seed <n>: which world. 0, the default, is the one every measured
         // view in CLAUDE.md was taken on; the world viewer passes others.
         {
             const size_t sd = cl.find("--seed ");
             if (sd != std::string::npos) {
-                engine::WorldGpu::world_seed = std::strtoull(cl.c_str() + sd + 7, nullptr, 10);
+                engine::SeedGround::world_seed = std::strtoull(cl.c_str() + sd + 7, nullptr, 10);
                 g_session.seed_given = true;
             }
         }
@@ -30627,7 +30629,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::string merr;
             if (!ls.world.empty() && engine::saves::read_world_meta(engine::saves::world_dir(ls.world), m, merr) &&
                 m.generator == worldgen::kGeneratorVersion)
-                engine::WorldGpu::world_seed = m.seed;
+                engine::SeedGround::world_seed = m.seed;
         }
     }
 
@@ -30717,7 +30719,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             engine::FogMap::wall_mist_scale = 0.0f;
     }
     const double init_t0 = engine::startup_now_ms();
-    const bool init_ok = g_renderer.init(hwnd, error, debug_layer);
+    // The world first, then what draws it.
+    const double world_t0 = engine::startup_now_ms();
+    bool init_ok = g_world.open(engine::SeedGround::world_seed, error);
+    engine::startup_log().push_back(
+        std::make_pair(std::string("phase: world build (CPU seed)"), engine::startup_now_ms() - world_t0));
+    g_renderer.set_world(&g_world);
+    init_ok = init_ok && g_renderer.init(hwnd, error, debug_layer);
     // Dark vision's rays (the ground under the eye, whether a light is in
     // clear view of it): through the physics world -- terrain near the
     // player, edits included, trunks, rocks.
@@ -30781,11 +30789,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         return 1;
     }
-    g_felling.init(&g_renderer, &g_physics);
+    g_felling.init(&g_world, &g_renderer, &g_physics);
     g_felling.set_sound([](const char* id, const float pos[3], float gain) { sound(id, pos, gain); });
     {
         const double ts = engine::startup_now_ms();
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         g_spawn = worldgen::find_spawn(wg.world(), wg.params(), wg.table());
         {
             // The creatures (ADR-007): their table, against this world's biomes.
@@ -30808,7 +30816,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
             if (g_creatures_ok) {
                 std::string merr;
-                g_minds.set_sea(g_renderer.world().table().sea_level);
+                g_minds.set_sea(g_world.ground().table().sea_level);
                 g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
                                           &g_combat, merr);
                 if (g_surv_ok) g_minds.light() = g_items.stealth.light;
@@ -30822,8 +30830,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (g_nav_ok) {
                 g_nav.set_gather(gather_nav);
                 g_nav.set_ready([] {
-                    return (!g_renderer.trees_on() || g_renderer.tree_field().settled()) &&
-                           g_renderer.rock_field().settled();
+                    return (!g_renderer.trees_on() || g_world.tree_field().settled()) &&
+                           g_world.rock_field().settled();
                 });
             } else if (FILE* sf = std::fopen("build/startup.txt", "a")) {
                 std::fprintf(sf, "           navmesh NOT started: %s\n", nerr.c_str());
@@ -30867,7 +30875,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::fprintf(sf, "%9.0f ms  seed %llu: spawn at (%.0f, %.1f, %.0f), %.0f m from the centre, "
                              "calmest biome %d at weight %.2f%s\n",
                          engine::startup_now_ms() - ts,
-                         static_cast<unsigned long long>(engine::WorldGpu::world_seed),
+                         static_cast<unsigned long long>(engine::SeedGround::world_seed),
                          g_spawn.x, g_spawn.ground, g_spawn.z,
                          std::sqrt(g_spawn.x * g_spawn.x + g_spawn.z * g_spawn.z),
                          g_spawn.biome, g_spawn.weight,
@@ -30956,7 +30964,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // radius and the crest are both solved per seed, so they are
             // worth printing rather than worked out from the table.
             {
-                const worldgen::SeedWorld& sw = g_renderer.world().world();
+                const worldgen::SeedWorld& sw = g_world.ground().world();
                 if (sw.r_wall_m > 0.0f) {
                     const float sr = std::sqrt(g_spawn.x * g_spawn.x + g_spawn.z * g_spawn.z);
                     const float ux = sr > 1.0f ? g_spawn.x / sr : 1.0f;
@@ -31095,7 +31103,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_structures.init(&g_pieces, &g_physics);
                 g_placement.init(&g_pieces, &g_structures);
                 g_placement.set_ground([](float x, float z, float from_y) {
-                    return g_renderer.ground_below(x, z, from_y);
+                    return g_world.ground_below(x, z, from_y);
                 });
                 g_placement.set_station([](const std::string& name, const float at[3], int& level) {
                     const float me[3] = {g_walk ? g_feet[0] : g_camera.x,
@@ -31126,14 +31134,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (it >= 0 && g_items[it].kind == engine::player::ItemKind::Wear) g_wear_give.push_back(it);
                 }
         }
-        g_renderer.drops().set_physics(&g_physics);
+        g_world.drops().set_physics(&g_physics);
         // Where a bundle comes to rest: the EDITED ground under it, so one
         // dropped over a dug pit lands on the pit's floor.
-        g_renderer.drops().set_ground([](float x, float z, float from_y) {
-            return g_renderer.ground_below(x, z, from_y);
+        g_world.drops().set_ground([](float x, float z, float from_y) {
+            return g_world.ground_below(x, z, from_y);
         });
         if (g_surv_ok) {
-            g_renderer.drops().set_tuning(g_items.drops);
+            g_world.drops().set_tuning(g_items.drops);
             set_drop_tints();
             push_buoyancy();
         }
@@ -31190,14 +31198,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
     }
     if (start_overlay) g_renderer.set_mode(engine::Mode::Wireframe);
-    if (sea_state >= 0.0f) g_renderer.set_sea_state(sea_state);
-    if (wind_mps >= 0.0f) g_renderer.weather().set_wind(wind_mps);
+    if (sea_state >= 0.0f) g_world.set_sea_state(sea_state);
+    if (wind_mps >= 0.0f) g_world.weather().set_wind(wind_mps);
     if (wind_dir_deg > -999.0f) {
         float rad = wind_dir_deg * 0.017453293f;
         while (rad < 0.0f) rad += 6.2831853f;
-        g_renderer.weather().set_heading(rad);
+        g_world.weather().set_heading(rad);
     }
-    if (swell_hs >= 0.0f) g_renderer.weather().set_swell(swell_hs);
+    if (swell_hs >= 0.0f) g_world.weather().set_swell(swell_hs);
     g_renderer.set_water_debug(water_debug);
     // ADR-026: the A/Bs for the wakes' look. --no-wakes stops the solver (and
     // the slick and white water with it); --no-caustics keeps the wakes and
@@ -31245,7 +31253,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     if (cmdline) {
         const std::string c3 = cmdline;
         const size_t rn = c3.find("--rain ");
-        if (rn != std::string::npos) g_renderer.set_rain(float(std::atof(c3.c_str() + rn + 7)));
+        if (rn != std::string::npos) g_world.set_rain(float(std::atof(c3.c_str() + rn + 7)));
         // --lightning <dist m> <bearing deg>: a ground strike for a still, the
         // bearing from the camera's forward, positive to the right.
         const size_t lt = c3.find("--lightning ");
@@ -31469,12 +31477,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 float x = 0.0f, z = 0.0f;
                 int count = 1;
                 const int got = std::sscanf(c2.c_str() + dp + 7, "%63s %f %f %d", item, &x, &z, &count);
-                if (got < 3 || !g_renderer.drops().ready()) continue;
-                const float at[3] = {x, g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 20.0f) + 0.3f, z};
-                g_renderer.drops().add(item, count < 1 ? 1 : count, at, g_surv_ok ? g_clock.seconds() : 0.0);
+                if (got < 3 || !g_world.drops().ready()) continue;
+                const float at[3] = {x, g_world.ground_below(x, z, g_world.ground().height(x, z) + 20.0f) + 0.3f, z};
+                g_world.drops().add(item, count < 1 ? 1 : count, at, g_surv_ok ? g_clock.seconds() : 0.0);
                 ++dropped;
             }
-            g_renderer.drops().finish_pops();
+            g_world.drops().finish_pops();
             // At 1/60 s a tick, as play runs: at 1/15 a rising mote jumps
             // four pixels a frame and TAA throws most of it away, which is
             // a still lying about the picture rather than showing it.
@@ -31507,7 +31515,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     continue;
                 pf.at[0] = px;
                 pf.at[2] = pz;
-                pf.at[1] = g_renderer.ground_below(px, pz, g_renderer.world().height(px, pz) + 20.0f) +
+                pf.at[1] = g_world.ground_below(px, pz, g_world.ground().height(px, pz) + 20.0f) +
                            0.45f * pf.size;
                 puffs.push_back(pf);
                 age_max = (std::max)(age_max, age);
@@ -31529,8 +31537,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         for (size_t fp = c2.find("--fire-ground "); fp != std::string::npos; fp = c2.find("--fire-ground ", fp + 14)) {
             engine::LocalLight l = engine::make_campfire();
             if (std::sscanf(c2.c_str() + fp + 14, "%f %f", &l.pos[0], &l.pos[2]) == 2) {
-                const float gen = g_renderer.world().height(l.pos[0], l.pos[2]);
-                l.pos[1] = g_renderer.ground_below(l.pos[0], l.pos[2], gen + 1.0f, true) + 0.5f;
+                const float gen = g_world.ground().height(l.pos[0], l.pos[2]);
+                l.pos[1] = g_world.ground_below(l.pos[0], l.pos[2], gen + 1.0f, true) + 0.5f;
                 g_renderer.add_light(l);
             }
         }
@@ -31597,9 +31605,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_renderer.set_upscaler(0);
             else if (c2.find("--fsr") != std::string::npos) g_renderer.set_upscaler(1);
         }
-        if (c2.find("--no-rocks") != std::string::npos) g_renderer.set_rocks(false);
+        if (c2.find("--no-rocks") != std::string::npos) g_world.set_rocks(false);
         if (c2.find("--no-mushrooms") != std::string::npos) g_renderer.set_mushrooms(false);
-        if (c2.find("--no-forage") != std::string::npos) g_renderer.set_forage(false);
+        if (c2.find("--no-forage") != std::string::npos) g_world.set_forage(false);
         // The bushes, ferns and flowers alone, leaving the grass; and their light, a
         // term at a time: --plant-scatter <k> through a crown, --plant-through
         // <k> through a leaf, --plant-gloss <k>; --plant-debug 1 those two
@@ -31801,7 +31809,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     }
     if (lod_fade >= 0) g_renderer.set_lod_fade_frames(lod_fade);
     g_physics.set_column_height([](float x, float z) {
-        return g_renderer.world().height(x, z);
+        return g_world.ground().height(x, z);
     });
     // The wakes under what floats (ADR-026 phase 4); --no-wake-physics A/Bs it.
     if (cmdline && std::strstr(cmdline, "--no-wake-physics")) g_wake_physics = false;
@@ -31819,7 +31827,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // off it at eye height, and looks out to sea -- which is the only
         // vantage from which a 7 m storm swell is a swell rather than a
         // texture.
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         float best_x = 0.0f, best_z = 0.0f, best_d = 1e9f;
         bool found = false;
@@ -31869,7 +31877,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // The fixed vantage, relative to the start: 70 m behind it
             // and 22 m up, looking at it.
             g_camera.x = g_spawn.x + 10.0f; g_camera.z = g_spawn.z - 70.0f;
-            g_camera.y = g_renderer.world().height(g_camera.x, g_camera.z) + 22.0f;
+            g_camera.y = g_world.ground().height(g_camera.x, g_camera.z) + 22.0f;
             g_camera.yaw = 0.15f; g_camera.pitch = -0.42f;
             if (shot_altitude > 0.0) {
                 g_camera.y = float(shot_altitude);
@@ -31884,7 +31892,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const std::string cl = cmdline ? cmdline : "";
             // --ground: the camera's x and z, at eye height on the ground.
             if (cl.find("--ground") != std::string::npos)
-                g_camera.y = g_renderer.world().height(g_camera.x, g_camera.z) + 1.7f;
+                g_camera.y = g_world.ground().height(g_camera.x, g_camera.z) + 1.7f;
             const size_t ln = cl.find("--lights ");
             if (ln != std::string::npos) scatter_lights(std::atoi(cl.c_str() + ln + 9));
         }
@@ -31914,7 +31922,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 engine::Undergrowth::Inst p = {};
                 p.x = g_camera.x + fwd[0] / fl * ahead + right[0] * side;
                 p.z = g_camera.z + fwd[2] / fl * ahead + right[2] * side;
-                p.y = g_renderer.ground_below(p.x, p.z, g_camera.y + 3.0f);
+                p.y = g_world.ground_below(p.x, p.z, g_camera.y + 3.0f);
                 p.scale = scale;
                 p.yaw = 1.7f * float(ex.size());
                 p.r0 = p.r1 = 0.5f;
@@ -31959,7 +31967,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 auto rnd = [&]() { h = h * 1664525u + 1013904223u; return float(h >> 8) / 16777216.0f; };
                 for (int i = 0; i < n; ++i) {
                     const float x = cx + (rnd() - 0.5f) * 6.0f, z = cz + (rnd() - 0.5f) * 6.0f;
-                    const float at[3] = {x, g_renderer.ground_below(x, z, g_camera.y + 5.0f), z};
+                    const float at[3] = {x, g_world.ground_below(x, z, g_camera.y + 5.0f), z};
                     const float nn[3] = {0.0f, 1.0f, 0.0f};
                     g_renderer.splats().add(at, nn, 0.4f + 0.6f * rnd(), red, 1e6f, uint32_t(i) * 7919u);
                 }
@@ -32002,7 +32010,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 if (k < 0) continue;
                 const float x = g_camera.x + fx * ahead + right[0] * side;
                 const float z = g_camera.z + fz * ahead + right[2] * side;
-                const float pos[3] = {x, g_renderer.ground_below(x, z, g_camera.y + 50.0f), z};
+                const float pos[3] = {x, g_world.ground_below(x, z, g_camera.y + 50.0f), z};
                 const uint32_t id = g_creatures.spawn_at(k, pos, std::atan2(-fx, -fz) + turn * 0.017453293f,
                                                          12.0 * 3600.0, int(stars));
                 if (spd > 0.0f) g_anim_speed_override[id] = spd;
@@ -32027,7 +32035,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // under the camera.
                 g_feet[0] = g_camera.x;
                 g_feet[2] = g_camera.z;
-                g_feet[1] = g_renderer.ground_below(g_camera.x, g_camera.z, g_camera.y + 2.0f);
+                g_feet[1] = g_world.ground_below(g_camera.x, g_camera.z, g_camera.y + 2.0f);
                 const float from[3] = {g_camera.x, g_camera.y, g_camera.z};
                 // Three seconds of its life, so a gait is under way and a
                 // grazer has its head down; a butt or a death is begun part
@@ -32081,7 +32089,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 gb.anim.snap(pose);
                 gb.pos[0] = g_camera.x + fx * ahead;
                 gb.pos[2] = g_camera.z + fz * ahead;
-                gb.pos[1] = g_renderer.ground_below(gb.pos[0], gb.pos[2], g_camera.y + 50.0f) +
+                gb.pos[1] = g_world.ground_below(gb.pos[0], gb.pos[2], g_camera.y + 50.0f) +
                             (pose == engine::BirdAnimator::kPerch ? 0.0f : up);
                 gb.yaw = std::atan2(-fx, -fz) + turn * 0.017453293f;
                 const int frames = int(t * 30.0f + 0.5f);
@@ -32192,7 +32200,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // every threshold here is a ratio against that floor. The same
             // move --build-test 31c had to make, for the same reason.
             g_renderer.set_clouds(false);
-            g_renderer.weather().set_wind(0.0f);
+            g_world.weather().set_wind(0.0f);
             // AND THE EXPOSURE IS PINNED, which it was not and should have
             // been from the first line of this mode. Every check here is a
             // count of changed pixels against a drift floor, and a layer
@@ -32262,7 +32270,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // as correctly invisible, which is a true answer to the wrong
             // question.
             float ahead[3] = {0, 0, 0}, ahead_d = 0.0f;
-            const bool got = g_renderer.aim_terrain(eye, fwd, 400.0f, ahead, ahead_d);
+            const bool got = g_world.aim_terrain(eye, fwd, 400.0f, ahead, ahead_d);
             g_trans_near_d = got ? (ahead_d * 0.15f < 8.0f ? ahead_d * 0.15f : 8.0f) : 8.0f;
             for (int k = 0; k < 3; ++k) g_trans_near[k] = eye[k] + fwd[k] * g_trans_near_d;
             g_trans_emit_near = g_renderer.emit_particles("vapour", g_trans_near, up);
@@ -32296,7 +32304,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     const float dl = std::sqrt(d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]);
                     for (int k = 0; k < 3; ++k) d2[k] /= dl;
                     float h2[3]; float hd = 0.0f;
-                    if (g_renderer.aim_terrain(eye, d2, 600.0f, h2, hd) && hd > best && hd < 500.0f) {
+                    if (g_world.aim_terrain(eye, d2, 600.0f, h2, hd) && hd > best && hd < 500.0f) {
                         best = hd;
                         for (int k = 0; k < 3; ++k) far_dir[k] = d2[k];
                     }
@@ -32444,7 +32452,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const std::string cl = cmdline ? cmdline : "";
                 if (cl.find("--sea-state") == std::string::npos && cl.find("--rain") == std::string::npos &&
                     cl.find("--wind") == std::string::npos) {
-                    g_renderer.set_sea_state(0.0f);
+                    g_world.set_sea_state(0.0f);
                     g_renderer.set_rain_on(false);
                 }
             }
@@ -32543,7 +32551,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 for (int k = 0; k < 3; ++k) d[k] /= dl;
                 const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
                 float hit[3], dist = 0.0f;
-                if (g_renderer.aim_terrain(eye, d, 55.0f, hit, dist) && dist > 1.0f) {
+                if (g_world.aim_terrain(eye, d, 55.0f, hit, dist) && dist > 1.0f) {
                     for (int k = 0; k < 3; ++k) land[k] = hit[k];
                     landed = in_frame = true;
                 }
@@ -32553,7 +32561,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // camera. The chain is then still exercised -- the readback is
             // what sees it -- but out of shot, and the report says so.
             if (!landed) {
-                const float gy = g_renderer.ground_below(g_camera.x, g_camera.z, g_camera.y);
+                const float gy = g_world.ground_below(g_camera.x, g_camera.z, g_camera.y);
                 if (gy < g_camera.y - 0.5f && gy > g_camera.y - 28.0f) {
                     land[0] = g_camera.x; land[1] = gy; land[2] = g_camera.z;
                     landed = true;
@@ -32597,7 +32605,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
 
         // --dig-row: before the still, one aimed dig of every size, left to
         // right across the view at 60% of its height (smallest on the left),
-        // through the same Renderer::dig_aimed the right mouse uses.
+        // through the same GameWorld::dig_aimed the right mouse uses.
         // <shot>.dig.txt says where each landed and what it wrote.
         if (std::string(cmdline ? cmdline : "").find("--dig-row") != std::string::npos) {
             const std::string dp = shot_path + ".dig.txt";
@@ -32616,11 +32624,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     d[k] = fwd[k] + right[k] * nx * v.tan_half_fov * v.aspect + up[k] * ny * v.tan_half_fov;
                 const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 for (int k = 0; k < 3; ++k) d[k] /= dl;
-                const engine::Renderer::AimedDig r = g_renderer.dig_aimed(eye, d, kDigReach, kDigRadii[i]);
+                const engine::GameWorld::AimedDig r = g_world.dig_aimed(eye, d, kDigReach, kDigRadii[i]);
                 // What the ray sees now: a dig must have moved the surface
                 // back along it, by about the radius.
                 float after[3], dist_after = -1.0f;
-                g_renderer.aim_terrain(eye, d, kDigReach, after, dist_after);
+                g_world.aim_terrain(eye, d, kDigReach, after, dist_after);
                 if (df) {
                     if (!r.hit) std::fprintf(df, "r %.2f m: pixel (%.0f, %.0f) no ground within %.0f m\n",
                                              kDigRadii[i], px, py, kDigReach);
@@ -32656,7 +32664,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const float len = tnum("--tunnel-len ", 22.0f), rad = tnum("--tunnel-r ", 1.4f);
             const bool ramp = tcl.find("--tunnel-ramp") != std::string::npos;
             const float x0 = g_camera.x, z0 = g_camera.z;
-            const float h0 = g_renderer.world().height(x0, z0);
+            const float h0 = g_world.ground().height(x0, z0);
             const float fx = std::sin(g_camera.yaw), fz = std::cos(g_camera.yaw);
             const float floor_y = h0 - tnum("--tunnel-depth ", 6.0f);
             g_tunnel.dug = true;
@@ -32666,13 +32674,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 // 20 m down from the surface, its floor meeting the tunnel's.
                 const float slope = (h0 - floor_y) / 20.0f;
                 for (int k = -24; k <= 0; ++k)
-                    g_renderer.dig(x0 + fx * float(k), floor_y + rad * 0.65f - slope * float(k), z0 + fz * float(k),
+                    g_world.dig(x0 + fx * float(k), floor_y + rad * 0.65f - slope * float(k), z0 + fz * float(k),
                                    rad, -4.0f, 1);
             } else {
-                for (int k = 0; k <= 4; ++k) g_renderer.dig(x0, h0 - 1.5f * float(k), z0, 2.5f, -4.0f, 1);
+                for (int k = 0; k <= 4; ++k) g_world.dig(x0, h0 - 1.5f * float(k), z0, 2.5f, -4.0f, 1);
             }
             for (int k = 0; k <= int(len); ++k)
-                g_renderer.dig(x0 + fx * float(k), floor_y + rad * 0.65f, z0 + fz * float(k), rad, -4.0f, 1);
+                g_world.dig(x0 + fx * float(k), floor_y + rad * 0.65f, z0 + fz * float(k), rad, -4.0f, 1);
             g_camera.x = x0 - fx * 1.0f;
             g_camera.z = z0 - fz * 1.0f;
             g_camera.y = floor_y + 1.6f;
@@ -32730,11 +32738,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         d[k] = fwd[k] + right[k] * nx * v.tan_half_fov * v.aspect + up[k] * ny * v.tan_half_fov;
                     const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                     for (int k = 0; k < 3; ++k) d[k] /= dl;
-                    if (g_renderer.dig_aimed(eye, d, kDigReach, one_r > 0.0f ? one_r : radii[i & 3]).dug) ++hits;
+                    if (g_world.dig_aimed(eye, d, kDigReach, one_r > 0.0f ? one_r : radii[i & 3]).dug) ++hits;
                 }
                 if (FILE* bf = std::fopen((shot_path + ".dig.txt").c_str(), "a")) {
                     std::fprintf(bf, "burst: %d of %d small digs landed, %zu edited voxels in all\n", hits, n,
-                                 g_renderer.edits().edited_voxels());
+                                 g_world.edits().edited_voxels());
                     std::fclose(bf);
                 }
             }
@@ -32763,7 +32771,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     for (int vz = z0; vz <= z1; ++vz)
                         for (int vx = x0; vx <= x1; ++vx) {
                             const float gx = float(vx) * vox, gz = float(vz) * vox;
-                            top = (std::max)(top, g_renderer.ground_below(gx, gz, g_renderer.world().height(gx, gz) + 30.0f, false));
+                            top = (std::max)(top, g_world.ground_below(gx, gz, g_world.ground().height(gx, gz) + 30.0f, false));
                         }
                     const int y1 = int(std::floor(top / vox)), y0 = int(std::ceil((top - depth) / vox));
                     int digs = 0;
@@ -32771,8 +32779,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         for (int vz = z0; vz <= z1; ++vz)
                             for (int vx = x0; vx <= x1; ++vx) {
                                 const float wx = float(vx) * vox, wy = float(vy) * vox, wz = float(vz) * vox;
-                                if (g_renderer.edited_density(wx, wy, wz) < 0.0f) continue;   // air already
-                                if (g_renderer.dig(wx, wy, wz, pr, -4.0f, 1)) ++digs;
+                                if (g_world.edited_density(wx, wy, wz) < 0.0f) continue;   // air already
+                                if (g_world.dig(wx, wy, wz, pr, -4.0f, 1)) ++digs;
                             }
                     // BIOMES_PIT_DUMP=<path>: the lattice round the pit as it
                     // ends up ("i j k value", edits and field alike) -- what
@@ -32784,14 +32792,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                 for (int vy = y0 - 3; vy <= y1 + 4; ++vy)
                                     for (int vx = x0 - 4; vx <= x1 + 4; ++vx)
                                         std::fprintf(df, "%d %d %d %.6f\n", vx, vy, vz,
-                                                     double(g_renderer.edited_density(float(vx) * vox, float(vy) * vox,
+                                                     double(g_world.edited_density(float(vx) * vox, float(vy) * vox,
                                                                                       float(vz) * vox)));
                             std::fclose(df);
                         }
                     }
                     if (FILE* bf = std::fopen((shot_path + ".dig.txt").c_str(), "a")) {
                         std::fprintf(bf, "pit: %d digs of %.2f m over %.1f m square, %.1f m deep under %.2f; %zu edited voxels\n",
-                                     digs, double(pr), 2.0 * half, double(depth), double(top), g_renderer.edits().edited_voxels());
+                                     digs, double(pr), 2.0 * half, double(depth), double(top), g_world.edits().edited_voxels());
                         std::fclose(bf);
                     }
                 }
@@ -32846,8 +32854,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     if (g_ui.ready()) for (int k = 0; k < 2; ++k) g_ui.update(0.25f);
                     continue;
                 }
-                const float gen = g_renderer.world().height(px, pz);
-                const float pos[3] = {px, got >= 5 ? py : g_renderer.ground_below(px, pz, gen + 2.0f, true), pz};
+                const float gen = g_world.ground().height(px, pz);
+                const float pos[3] = {px, got >= 5 ? py : g_world.ground_below(px, pz, gen + 2.0f, true), pz};
                 const float h = pyaw * 3.14159265f / 360.0f;
                 const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
                 g_structures.place(pt, pos, q, 0.0, true);
@@ -34127,7 +34135,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                             d[k] = fwd[k] + right[k] * nx * v.tan_half_fov * v.aspect + up[k] * ny * v.tan_half_fov;
                         const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                         for (int k = 0; k < 3; ++k) d[k] /= dl;
-                        if (g_renderer.dig_aimed(eye, d, kDigReach, 1.0f).dug) ++hits;
+                        if (g_world.dig_aimed(eye, d, kDigReach, 1.0f).dug) ++hits;
                     }
                     t += 1.0f / 60.0f;
                     fill_view(g_camera, g_res_w, g_res_h, t, v);
@@ -34170,7 +34178,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             auto place = [&](float m) {
                 g_camera.x = tt.x0 + tt.fx * m;
                 g_camera.z = tt.z0 + tt.fz * m;
-                const float ground = g_renderer.world().height(g_camera.x, g_camera.z);
+                const float ground = g_world.ground().height(g_camera.x, g_camera.z);
                 const float in_tunnel = tt.floor_y + 1.4f;
                 // On the ramp the floor rises 1/20 of the depth a metre.
                 const float ramp = tt.floor_y + 1.4f + (tt.h0 - tt.floor_y) * (-m / 20.0f);
@@ -34267,7 +34275,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             const std::string cl = cmdline ? cmdline : "";
             const size_t cw = cl.find("--cave-walk ");
-            const worldgen::SeedWorld& sw = g_renderer.world().world();
+            const worldgen::SeedWorld& sw = g_world.ground().world();
             if (ok && cw != std::string::npos && !sw.caves.empty()) {
                 const int want = std::atoi(cl.c_str() + cw + 12);
                 std::vector<std::pair<float, size_t> > order;
@@ -34283,7 +34291,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::vector<float> px, py, pz;
                 auto add = [&](float x, float y, float z) { px.push_back(x); py.push_back(y); pz.push_back(z); };
                 const float ox = c.x - c.hx * 50.0f, oz = c.z - c.hz * 50.0f;
-                add(ox, g_renderer.world().height(ox, oz) + 1.6f, oz);
+                add(ox, g_world.ground().height(ox, oz) + 1.6f, oz);
                 add(c.x, c.y + 1.6f, c.z);
                 for (int k = 1; k < c.seg_count - 3; ++k) {
                     const worldgen::SeedWorld::EntranceSeg& e = sw.entrances[size_t(c.seg_begin + k)];
@@ -34296,7 +34304,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 FILE* wf = std::fopen("build/cave_walk.txt", "w");
                 if (wf) std::fprintf(wf, "cave %s, mouth (%.1f, %.1f, %.1f), floor %.1f m down, %zu path points\n"
                                          "t_s  metres  x y z  target_EV100  adapted_EV100  p10_nits  p90_nits  frame\n",
-                                     g_renderer.world().table()[size_t(c.biome)].name.c_str(), c.x, c.y, c.z,
+                                     g_world.ground().table()[size_t(c.biome)].name.c_str(), c.x, c.y, c.z,
                                      c.y - c.floor_y, px.size());
                 float t = 0.0f, walked = 0.0f, next_shot = 0.0f;
                 int shot = 0;
@@ -34492,7 +34500,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     std::fprintf(ff, "%.5f %.6f", double(t0) + ts, g_renderer.time_of_day());
                     for (int k = 0; k < 49; ++k) {
                         float q[3] = {g_camera.x + float(k % 7 - 3) * 60.0f, 0.0f, g_camera.z + float(k / 7 - 3) * 60.0f};
-                        q[1] = (std::max)(0.0f, g_renderer.world().height(q[0], q[2]));
+                        q[1] = (std::max)(0.0f, g_world.ground().height(q[0], q[2]));
                         std::fprintf(ff, " %.4f", g_renderer.cloud_beam_at(q));
                     }
                     std::fprintf(ff, "\n");
@@ -34723,7 +34731,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (pk != std::string::npos) {
             const std::string pp = shot_path + ".pick.txt";
             FILE* pf = std::fopen(pp.c_str(), "w");
-            const engine::WorldGpu& wg = g_renderer.world();
+            const engine::SeedGround& wg = g_world.ground();
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const char* s = cls.c_str() + pk + 6;
@@ -35098,16 +35106,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              sf.key_is_moon ? "moon" : "sun", kl, sm);
                 {
                     // The weather (weather.h) and the sea under the camera.
-                    const engine::WeatherState& w = g_renderer.weather_state();
-                    const WwSea& sea = g_renderer.sea();
+                    const engine::WeatherState& w = g_world.weather_state();
+                    const WwSea& sea = g_world.sea();
                     double m0 = 0.0;
                     for (int i = 0; i < WW_WAVES; ++i) m0 += 0.5 * double(sea.amp[i]) * sea.amp[i];
-                    const float sl = g_renderer.world().params().sea_level;
-                    const float depth = sl - g_renderer.world().height(g_camera.x, g_camera.z);
+                    const float sl = g_world.ground().params().sea_level;
+                    const float depth = sl - g_world.ground().height(g_camera.x, g_camera.z);
                     std::fprintf(f, "weather: %s, storm %.2f, wind %.1f m/s towards (%.2f, %.2f), gusts %.2f; "
                                     "sea developed for %.1f m/s, swell Hs %.2f m towards (%.2f, %.2f); "
                                     "deep-water Hs %.2f m; camera (%.1f, %.1f, %.1f) over %.1f m of water, significant height there %.2f m\n",
-                                 g_renderer.weather().automatic() ? "automatic" : "fixed", w.storm, w.wind_speed,
+                                 g_world.weather().automatic() ? "automatic" : "fixed", w.storm, w.wind_speed,
                                  w.wind_dir[0], w.wind_dir[1], w.gust, w.sea_wind, w.swell_hs, w.swell_dir[0],
                                  w.swell_dir[1], 4.0 * std::sqrt(m0), g_camera.x, g_camera.y, g_camera.z, depth,
                                  depth > 0.0f ? ww_significant_height_lod(sea, depth, 0.0f) : 0.0f);
@@ -35133,7 +35141,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // its own layers alone (the froxel mist's patches add
                         // to it near the ground): the 2% contrast distance,
                         // 3.912 / sigma, along a level line at a few heights.
-                        const float sl = g_renderer.world().params().sea_level;
+                        const float sl = g_world.ground().params().sea_level;
                         auto vis = [&](float y) {
                             const float s = g_renderer.height_fog_sigma(y);
                             return s > 0.0f ? 3.912f / s : 0.0f;
@@ -35166,7 +35174,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     const float ahead[5] = {25.0f, 50.0f, 100.0f, 200.0f, 400.0f};
                     for (float a : ahead) {
                         const float px = g_camera.x + fx * a, pz = g_camera.z + fz * a;
-                        const float d = sl - g_renderer.world().height(px, pz);
+                        const float d = sl - g_world.ground().height(px, pz);
                         std::fprintf(f, " %.0f m: %.1f / %.2f;", a, d,
                                      d > 0.0f ? ww_significant_height_lod(sea, d, 0.0f) : 0.0f);
                     }
@@ -35221,7 +35229,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  g_renderer.fire_gain(), g_renderer.fire_day());
                     std::fprintf(f, "pickup cue: %s, %llu motes emitted during the still, %zu drops lying (ADR-019)\n",
                                  g_pickup_cue ? "on" : "off (--no-pickup-cue)", (unsigned long long)g_cue_emitted,
-                                 g_renderer.drops().drops().size());
+                                 g_world.drops().drops().size());
                     std::fprintf(f, "exposure: %.0f pixels metered; 10th percentile %.3g nits, 90th %.3g nits "
                                     "(%.1f stops apart)\n",
                                  er.metered, er.lo_nits, er.hi_nits,
@@ -35332,7 +35340,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // every place the nearest-4 set changes, and measures the step in the
         // heightfield and in the 3D term there -- a step being a change that
         // does not shrink with the distance it is measured over.
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const worldgen::SeedWorld& sw = wg.world();
         const worldgen::WorldParams& wp = wg.params();
         const float sea = wp.sea_level;
@@ -35489,7 +35497,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t pa = pc.find("--probe-at");
             float px = 0.0f, pz = 0.0f;
             if (pa != std::string::npos && std::sscanf(pc.c_str() + pa + 10, "%f %f", &px, &pz) == 2) {
-                const float gy = g_renderer.world().height(px, pz);
+                const float gy = g_world.ground().height(px, pz);
                 origin[0] = px - 8.0f; origin[1] = gy - 8.0f; origin[2] = pz - 8.0f;
             }
         }
@@ -35540,7 +35548,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // another, and every measurement downstream was then of a long fall.
     struct Spawn {
         static float above(float x, float z) {
-            return g_renderer.world().height(x, z) + 2.0f;
+            return g_world.ground().height(x, z) + 2.0f;
         }
     };
 
@@ -35554,7 +35562,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         bool  mismatch = false;
         std::string err;
         if (mode_dig_verify) {
-            if (!g_renderer.load_edits("build/edits.bin", err, mismatch)) {
+            if (!g_world.load_edits("build/edits.bin", err, mismatch)) {
                 MessageBoxA(nullptr, err.c_str(), "Load failed", MB_OK | MB_ICONERROR);
                 return 1;
             }
@@ -35587,12 +35595,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (mode_dig_save && !dug && total >= 4.0) {
                 dug = true;
                 for (int h = 0; h < 3; ++h) {
-                    g_renderer.dig(kHoleX[h], g_feet[1] - 2.0f, kHoleZ[h], 3.5f, -4.0f, 1);
+                    g_world.dig(kHoleX[h], g_feet[1] - 2.0f, kHoleZ[h], 3.5f, -4.0f, 1);
                 }
             }
             if (mode_dig_save && dug && !saved && total >= 9.0) {
                 saved = true;
-                if (!g_renderer.save_edits("build/edits.bin", err)) {
+                if (!g_world.save_edits("build/edits.bin", err)) {
                     MessageBoxA(nullptr, err.c_str(), "Save failed", MB_OK | MB_ICONERROR);
                     return 1;
                 }
@@ -35622,7 +35630,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 std::fprintf(f, "%.6f\n", settled);
                 std::fprintf(f, "three holes dug, saved to build/edits.bin\n");
                 std::fprintf(f, "overlay: %zu bricks, %zu edited voxels\n",
-                             st.edit_bricks, g_renderer.edits().edited_voxels());
+                             st.edit_bricks, g_world.edits().edited_voxels());
                 std::fclose(f);
             }
         } else {
@@ -35641,7 +35649,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                                  ? "SURVIVED the restart"
                                  : "did NOT survive the restart");
                 std::fprintf(f, "\noverlay after loading: %zu bricks, %zu edited voxels\n",
-                             st.edit_bricks, g_renderer.edits().edited_voxels());
+                             st.edit_bricks, g_world.edits().edited_voxels());
                 std::fprintf(f, "field id matched the save: %s\n", mismatch ? "NO" : "yes");
                 std::fclose(f);
             }
@@ -35666,7 +35674,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     const float x = float(ix) * 9.0f - 54.0f;
                     const float y = float(iy) * 9.0f - 10.0f;
                     const float z = float(iz) * 9.0f - 54.0f;
-                    g_renderer.dig(x, y, z, 3.0f, -4.0f, 1);
+                    g_world.dig(x, y, z, 3.0f, -4.0f, 1);
                     ++kHoles;
                 }
             }
@@ -35712,7 +35720,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (FILE* f = std::fopen("build/dig_stress.txt", "w")) {
             std::fprintf(f, "%d holes on a 9 m lattice, then orbited\n\n", kHoles);
             std::fprintf(f, "overlay: %zu bricks, %zu edited voxels, %.1f MB\n",
-                         st.edit_bricks, g_renderer.edits().edited_voxels(),
+                         st.edit_bricks, g_world.edits().edited_voxels(),
                          double(st.edit_bytes) / (1024.0 * 1024.0));
             std::fprintf(f, "GPU pool: %zu of %u slots leased\n",
                          st.bricks_resident, engine::kMaxBricks);
@@ -35771,7 +35779,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 dig_at[2] = g_feet[2];
                 // Absolute density, strongly negative: this is air now,
                 // whatever the field says here.
-                g_renderer.dig(dig_at[0], dig_at[1], dig_at[2], 3.5f, -4.0f, 1);
+                g_world.dig(dig_at[0], dig_at[1], dig_at[2], 3.5f, -4.0f, 1);
             }
             // Two different things, and the first test conflated them. The
             // moment the ground stops supporting the character is when physics
@@ -35898,7 +35906,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         float best_fallback_span = -1.0f;
         float fb[8] = {0, 0, 0, 0, 0, 0, 0, 0};
         {
-            const engine::WorldGpu& wg = g_renderer.world();
+            const engine::SeedGround& wg = g_world.ground();
             const float step = 0.25f;
             for (int ring = 1; ring <= 300 && !ov_found; ++ring) {
                 const float rad = float(ring) * 6.0f;
@@ -36048,7 +36056,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         g_walk = true;
         // Approach from 24 m away along -z, on the surface, so the walk in is
         // over open ground.
-        g_physics.place_character(ov_x, g_renderer.world().height(ov_x, ov_z - 24.0f) + 2.0f,
+        g_physics.place_character(ov_x, g_world.ground().height(ov_x, ov_z - 24.0f) + 2.0f,
                                   ov_z - 24.0f);
         g_physics.character_position(g_feet);
         g_camera.yaw = 0.0f;
@@ -36149,7 +36157,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (total >= 14.0 && !cav_dug) {
                 cav_dug = true;
                 // Flat land near spawn, well above the sea.
-                const engine::WorldGpu& wg = g_renderer.world();
+                const engine::SeedGround& wg = g_world.ground();
                 const float sea = wg.params().sea_level;
                 for (int i = 0; i < 400 && !cav_site; ++i) {
                     // Round the SPAWN, which is land by construction: a fixed
@@ -36171,7 +36179,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                     cav_y = h - kCavDepth;
                 }
                 if (cav_site) {
-                    g_renderer.dig(cav_x, cav_y, cav_z, kCavR, -4.0f, 1);
+                    g_world.dig(cav_x, cav_y, cav_z, kCavR, -4.0f, 1);
                     // Stand on the surface above it while it remeshes, so
                     // the chunks around it are the finest ones.
                     g_physics.place_character(cav_x, cav_grade + 1.0f, cav_z);
@@ -36444,7 +36452,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         std::remove("build/leak_report.txt");
         FILE* f = std::fopen("build/leak_report.txt", "w");
         if (!f) return 1;
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         bool site = false;
         float cx = 0.0f, cz = 0.0f, grade = 0.0f;
@@ -36476,7 +36484,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             const size_t k = hl.find("--leak-frames ");
             if (k != std::string::npos) leak_frames = std::atoi(hl.c_str() + k + 14);
         }
-        g_renderer.dig(cx, cy, cz, kR, -4.0f, 1);
+        g_world.dig(cx, cy, cz, kR, -4.0f, 1);
         std::fprintf(f, "leak test (ADR-004 L6): a sphere of air r %.1f m, centre %.1f m under flat ground at (%.0f, %.1f, %.0f); "
                         "roof %.1f m of rock\n",
                      kR, kDepth, cx, cy, cz, kDepth - kR);
@@ -37120,16 +37128,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                         // sealed room and one out in the open say whether the
                         // shelter is doing anything at all.
                         const float out_p[3] = {hx + 14.0f, top + 0.5f, hz};
-                        const float wind_was = g_renderer.weather_state().wind_speed;
-                        g_renderer.weather().set_wind(0.0f);
+                        const float wind_was = g_world.weather_state().wind_speed;
+                        g_world.weather().set_wind(0.0f);
                         measure("", "build/leak_hut_candle.bmp", 0.0f, true);
                         const float d_in_calm = g_renderer.flame_draught(cp);
                         const float d_out_calm = g_renderer.flame_draught(out_p);
-                        g_renderer.weather().set_wind(12.0f);
+                        g_world.weather().set_wind(12.0f);
                         measure("", "build/leak_hut_candle.bmp", 0.0f, true);
                         const float d_in_blow = g_renderer.flame_draught(cp);
                         const float d_out_blow = g_renderer.flame_draught(out_p);
-                        g_renderer.weather().set_wind(wind_was);
+                        g_world.weather().set_wind(wind_was);
                         const bool ok_shelter = d_in_calm < 1.01f && d_in_blow < 1.05f &&
                                                 d_out_blow > 1.3f * d_out_calm;
                         ok_candle = ok_candle && ok_shelter;
@@ -37784,7 +37792,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const std::string cl = cmdline ? cmdline : "";
         if (cl.find("--time") == std::string::npos) g_renderer.set_time_of_day(23.0f);
         g_renderer.set_vsync(false);
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
         g_camera.y = wg.height(g_camera.x, g_camera.z) + 1.7f;
         g_camera.yaw = 0.15f; g_camera.pitch = -0.12f;
@@ -37808,7 +37816,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         };
         for (int i = 0; i < 900; ++i) {
             if (!frame()) break;
-            if (i > 60 && g_renderer.stats().pending == 0 && g_renderer.tree_field().settled()) break;
+            if (i > 60 && g_renderer.stats().pending == 0 && g_world.tree_field().settled()) break;
         }
         FILE* f = std::fopen("build/lights_report.txt", "w");
         if (!f) return 1;
@@ -38073,7 +38081,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     // batch (the settle is bounded by the texel budget, not by the work)
     // and, since the BVH, its rebuild.
     if (stress_mode) {
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         g_renderer.set_vsync(true);
         g_walk = false;
         auto frame = [&](float tt) -> bool {
@@ -38091,7 +38099,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
         g_camera.y = wg.height(g_camera.x, g_camera.z) + 24.0f;
         g_camera.pitch = -0.6f;
-        for (int i = 0; i < 400 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(2); }
+        for (int i = 0; i < 400 && !g_world.tree_field().settled(); ++i) { frame(0.0f); Sleep(2); }
         FILE* f = std::fopen("build/build_stress.txt", "w");
         if (!f) return 1;
         if (!g_build_ok) { std::fprintf(f, "VOID RUN: the piece table did not load\n"); std::fclose(f); return 1; }
@@ -38297,7 +38305,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // rest of the hut is placed through Structures directly: those
         // assertions are about the map, the cells and the collision, and
         // aiming a camera at twelve exact poses proves nothing more.
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         // THE GROUND IN THIS MODE IS THE EDIT STORE'S, not wg.height()'s.
         // wg.height is the 2.5D GENERATED surface and goes on answering
         // with the hillside that was there before a pad was cut, so a
@@ -38309,7 +38317,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // real surface, layer 6's overhang displacement and all, which is
         // what a piece is placed on.
         auto gnd = [&](float x, float z) {
-            return g_renderer.ground_below(x, z, wg.height(x, z) + 30.0f);
+            return g_world.ground_below(x, z, wg.height(x, z) + 30.0f);
         };
         g_renderer.set_vsync(true);
         // AND THE WEATHER IS PINNED, for the reason the wall's mist and the
@@ -38321,7 +38329,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // frame, taking 31c and 26b down with it. Pinning the storm dial
         // also takes the weather off automatic and leaves the wind at the
         // 0.5 m/s a calm is.
-        g_renderer.set_sea_state(0.0f);
+        g_world.set_sea_state(0.0f);
         g_renderer.set_rain_on(false);
         g_walk = true;
         std::remove("build/build_test.txt");
@@ -38340,7 +38348,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         };
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
         g_camera.y = gnd(g_camera.x, g_camera.z) + 2.0f;
-        for (int i = 0; i < 600 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
+        for (int i = 0; i < 600 && !g_world.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
         for (int i = 0; i < 8; ++i) frame(0.0f);
 
         FILE* f = std::fopen("build/build_test.txt", "w");
@@ -38403,7 +38411,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!pad_on) return gnd(cx, cz);
             for (float z = cz - hz; z <= cz + hz + 0.01f; z += kS)
                 for (float x = cx - hx; x <= cx + hx + 0.01f; x += kS)
-                    g_renderer.dig(x, lo + kR, z, kR, -4.0f, 1);   // NEGATIVE strength is the cut
+                    g_world.dig(x, lo + kR, z, kR, -4.0f, 1);   // NEGATIVE strength is the cut
             // A CUT IS NOT GROUND UNTIL IT HAS BEEN MESHED AND HANDED TO
             // PHYSICS, and the pad is scores of chunks against a budget of
             // a handful a frame. Eight frames left every ghost refusing to
@@ -38521,7 +38529,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             ax /= al; az /= al;
             g_feet[0] = bench_at[0] + ax * 1.6f;
             g_feet[2] = bench_at[2] + az * 1.6f;
-            g_feet[1] = g_renderer.ground_below(g_feet[0], g_feet[2], bench_at[1] + 2.0f);
+            g_feet[1] = g_world.ground_below(g_feet[0], g_feet[2], bench_at[1] + 2.0f);
             g_walk = true;
             g_captured = true;
             g_paused = false;
@@ -41799,7 +41807,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             const int tw = g_pieces.find("wood_wall_2x2");
             const float wx = 753.0f, wz = -340.0f;
-            const float wy = g_renderer.world().height(wx, wz);
+            const float wy = g_world.ground().height(wx, wz);
             const float a = 0.25f * 3.14159265f;   // 45 degrees
             const float q[4] = {0.0f, std::sin(0.5f * a), 0.0f, std::cos(0.5f * a)};
             const float pw[3] = {wx, wy, wz};
@@ -41856,7 +41864,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             std::fprintf(f, "\n23. would tracing the real geometry answer differently?\n");
             const float sx = 773.0f, sz = -340.0f;
-            const float sy = g_renderer.world().height(sx, sz);
+            const float sy = g_world.ground().height(sx, sz);
             const char* kinds[5] = {"wood_wall_2x2", "wood_floor_2x2", "wood_roof_2x2",
                                     "wood_post_2", "wood_beam_2"};
             std::vector<uint32_t> put;
@@ -42043,7 +42051,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // and NOT by clearing the world: sections 25 and 26 run
                 // after this one and their hut has to still be standing.
                 const float fx = 700.0f, fz = -420.0f;
-                const float fy = g_renderer.world().height(fx, fz);
+                const float fy = g_world.ground().height(fx, fz);
                 const float q0f[4] = {0.0f, 0.0f, 0.0f, 1.0f};
                 const float fp[3] = {fx, fy + 1.0f, fz};
                 const uint32_t deck = g_structures.place(t_flo, fp, q0f, 0.0);
@@ -42079,7 +42087,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 am2.eye[1] = fy + 3.0f;
                 am2.has_ground = true;
                 am2.ground[0] = am.eye[0];
-                am2.ground[1] = g_renderer.world().height(am.eye[0], am.eye[2]);
+                am2.ground[1] = g_world.ground().height(am.eye[0], am.eye[2]);
                 am2.ground[2] = am.eye[2];
                 const engine::build::Ghost g2 = g_placement.solve(am2);
                 std::snprintf(buf, sizeof buf,
@@ -42347,7 +42355,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const int tw2 = g_pieces.find("wood_window_1x2");
                 if (tw2 >= 0) {
                     const engine::build::PieceDef& wd = g_pieces[tw2];
-                    const float wy = g_renderer.world().height(820.0f, -300.0f);
+                    const float wy = g_world.ground().height(820.0f, -300.0f);
                     const float wq2[4] = {0.0f, 0.0f, 0.0f, 1.0f};
                     const float wp2[3] = {820.0f, wy + 1.5f, -300.0f};
                     const uint32_t wid2 = g_structures.place(tw2, wp2, wq2, 0.0);
@@ -42974,8 +42982,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const bool had_taa6 = g_renderer.taa();
             const bool had_tr6 = g_renderer.trees_on();
             const bool had_fo6 = g_renderer.foliage_on();
-            const bool had_fg6 = g_renderer.forage_on();
-            const bool had_rk6 = g_renderer.rocks_on();
+            const bool had_fg6 = g_world.forage_on();
+            const bool had_rk6 = g_world.rocks_on();
             const float had_ev6 = g_renderer.ev100_fixed();
             g_renderer.set_taa(false);
             g_renderer.set_trees(false);
@@ -42985,8 +42993,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // the surface cache, as terrain in a room does not: gaps.md),
             // and took the room's ratio from 2.1x to 1.86x. What is measured
             // here is the PIECES' light.
-            g_renderer.set_forage(false);
-            g_renderer.set_rocks(false);
+            g_world.set_forage(false);
+            g_world.set_rocks(false);
             g_renderer.set_post_debug(7.0f);
             // The exposure does NOT reach this measurement and setting it is
             // very nearly a no-op here: post_debug 7 writes sqrt(ambient)/16
@@ -43062,8 +43070,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_renderer.set_taa(had_taa6);
             g_renderer.set_trees(had_tr6);
             g_renderer.set_foliage(had_fo6);
-            g_renderer.set_forage(had_fg6);
-            g_renderer.set_rocks(had_rk6);
+            g_world.set_forage(had_fg6);
+            g_world.set_rocks(had_rk6);
             g_renderer.set_ev100_fixed(had_ev6);
             g_renderer.set_sky_facing(had_sf6);
 
@@ -43134,7 +43142,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const UINT cap_was = br.max_drawn();
             g_structures.clear();
             const float qx = g_feet[0] + 30.0f, qz = g_feet[2];
-            const float qy = g_renderer.world().height(qx, qz);
+            const float qy = g_world.ground().height(qx, qz);
             const float q29[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             for (int i = 0; i < 8 && t29 >= 0; ++i) {
                 const float pp[3] = {qx + float(i) * 2.0f, qy, qz};
@@ -43556,7 +43564,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float wx = 820.0f, wz = -300.0f;
                     // In the air: on the ground, a rise in front hid the lower half of the
                     // hole, and the sun through it moved on the grass behind.
-                    const float gy = g_renderer.world().height(wx, wz) + 40.0f;
+                    const float gy = g_world.ground().height(wx, wz) + 40.0f;
                     const float wq[4] = {0.0f, 0.0f, 0.0f, 1.0f};
                     const float wp[3] = {wx, gy, wz};
                     const bool had_taa = g_renderer.taa();
@@ -44222,7 +44230,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // spawn, carves a 3 m sphere a metre under its base, then with the
         // clock running:
         //   1. watches it drop -- straight down, under gravity, to the new
-        //      ground under its trunk (Renderer::ground_below), upright;
+        //      ground under its trunk (GameWorld::ground_below), upright;
         //   2. probes its trunk collider half a metre over the NEW base,
         //      where the old capsule (built at the old base) would be absent;
         //   3. stands beside it at the bottom of the hole and chops it down.
@@ -44230,7 +44238,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // near spawn: a hole under its whole footprint, the drop, and a ray
         // down its axis that must hit its collider at its NEW top
         // (build/dig_rock.bmp).
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         g_renderer.set_vsync(true);
         g_walk = true;
         std::remove("build/dig_settle.txt");
@@ -44250,18 +44258,18 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             return true;
         };
         auto standing_y = [&](uint32_t id, float& y) -> bool {
-            const std::vector<worldgen::TreeInstance>& st = g_renderer.tree_field().standing();
+            const std::vector<worldgen::TreeInstance>& st = g_world.tree_field().standing();
             for (size_t i = 0; i < st.size(); ++i) if (st[i].id == id) { y = st[i].y; return true; }
             return false;
         };
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
         g_camera.y = wg.height(g_camera.x, g_camera.z) + 2.0f;
-        for (int i = 0; i < 600 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
+        for (int i = 0; i < 600 && !g_world.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
         for (int i = 0; i < 5; ++i) frame(0.0f);
 
         FILE* f = std::fopen("build/dig_settle.txt", "w");
         if (!f) return 1;
-        const std::vector<worldgen::TreeInstance> st = g_renderer.tree_field().standing();
+        const std::vector<worldgen::TreeInstance> st = g_world.tree_field().standing();
         const worldgen::TreeInstance* pick = nullptr;
         float best = 1e30f;
         for (size_t i = 0; i < st.size(); ++i) {
@@ -44284,7 +44292,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                      tree.id, height, trunk_r, tree.x, tree.y, tree.z);
 
         const float y0 = tree.y;
-        g_renderer.dig(tree.x, y0 - 1.0f, tree.z, 3.0f, -4.0f, 1);
+        g_world.dig(tree.x, y0 - 1.0f, tree.z, 3.0f, -4.0f, 1);
         // How long the hole takes to reach the screen: frames until every
         // chunk the dig threw away has its remesh drawn (Streamer's edit
         // swap: no cross-fade; it was the remesh plus 16 faded frames).
@@ -44298,7 +44306,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::fprintf(f, "remesh: %zu chunks thrown away, all redrawn after %d frame(s), "
                             "swapped without a fade\n", dug, swap_frames);
         }
-        const float expect = g_renderer.ground_below(tree.x, tree.z, y0);
+        const float expect = g_world.ground_below(tree.x, tree.z, y0);
         std::fprintf(f, "dug a 3 m sphere 1 m under the base; ground under the trunk now %.2f (%.2f m down)\n",
                      expect, y0 - expect);
 
@@ -44377,10 +44385,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // A boulder: the nearest to spawn over 1.5 m across, clear of the tree.
         bool rock_pass = false;
         {
-            for (int i = 0; i < 600 && !g_renderer.rock_field().settled(); ++i) { frame(t); Sleep(5); }
+            for (int i = 0; i < 600 && !g_world.rock_field().settled(); ++i) { frame(t); Sleep(5); }
             const worldgen::RockInstance* bp = nullptr;
             float bd = 1e30f;
-            for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
+            for (const worldgen::RockInstance& rk : g_world.rock_field().rocks()) {
                 if (!g_renderer.rocks().kind_is_boulder(rk.kind) || rk.size < 1.5f) continue;
                 const float tx = rk.x - tree.x, tz = rk.z - tree.z;
                 if (tx * tx + tz * tz < 15.0f * 15.0f) continue;
@@ -44395,9 +44403,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(f, "boulder %016llx, %.2f m across, origin y %.2f, ground %.2f, %.0f m from spawn\n",
                              (unsigned long long)rock.id, rock.size, rock.y, rock.ground, std::sqrt(bd));
                 const float R = 0.6f * rock.size + 1.5f;
-                g_renderer.dig(rock.x, rock.ground - 0.5f, rock.z, R, -4.0f, 1);
+                g_world.dig(rock.x, rock.ground - 0.5f, rock.z, R, -4.0f, 1);
                 auto rock_y = [&](float& ry) -> bool {
-                    for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks())
+                    for (const worldgen::RockInstance& rk : g_world.rock_field().rocks())
                         if (rk.id == rock.id) { ry = rk.y; return true; }
                     return false;
                 };
@@ -44465,7 +44473,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // that lands -- and the tree it hits takes that as chopping damage
         // (items.json logs.impact_per_chop). Enough of it and the second
         // tree goes down too, away from the blow, with momentum of its own.
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         g_renderer.set_vsync(true);
         g_walk = false;
         std::remove("build/fell_chain.txt");
@@ -44487,7 +44495,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
         g_camera.y = wg.height(g_camera.x, g_camera.z) + 25.0f;
         g_camera.pitch = -0.35f;
-        for (int i = 0; i < 900 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
+        for (int i = 0; i < 900 && !g_world.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
         for (int i = 0; i < 5; ++i) { g_felling.update(g_camera.x, g_camera.z, 0.0f); frame(0.0f); }
 
         FILE* f = std::fopen("build/fell_chain.txt", "w");
@@ -44496,7 +44504,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // The pair: the thickest trunk within 120 m of spawn that has a
         // neighbour inside its own reach, and of those neighbours the one it
         // is most likely to take with it -- the thinnest, nearest the tip.
-        const std::vector<worldgen::TreeInstance> st = g_renderer.tree_field().standing();
+        const std::vector<worldgen::TreeInstance> st = g_world.tree_field().standing();
         const worldgen::TreeInstance* fa = nullptr;
         const worldgen::TreeInstance* fb = nullptr;
         // `holds`: a middling tree onto one of the strongest, which must stand it and be
@@ -44668,7 +44676,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
         bool a_standing = false, b_standing = false;
         {
-            const std::vector<worldgen::TreeInstance>& now = g_renderer.tree_field().standing();
+            const std::vector<worldgen::TreeInstance>& now = g_world.tree_field().standing();
             for (size_t i = 0; i < now.size(); ++i) {
                 if (now[i].id == A.id) a_standing = true;
                 if (now[i].id == B.id) b_standing = true;
@@ -44786,7 +44794,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const std::string cl = cmdline ? cmdline : "";
         const bool do_save = cl.find("--fell-save") != std::string::npos;
         const bool do_verify = cl.find("--fell-verify") != std::string::npos;
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         g_renderer.set_vsync(true);
         g_walk = true;
         std::remove("build/fell.txt");
@@ -44840,7 +44848,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // Let the tree field fill round spawn before choosing.
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
         g_camera.y = wg.height(g_camera.x, g_camera.z) + 2.0f;
-        for (int i = 0; i < 600 && !g_renderer.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
+        for (int i = 0; i < 600 && !g_world.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
         for (int i = 0; i < 5; ++i) frame(0.0f);
 
         FILE* f = std::fopen("build/fell.txt", "w");
@@ -44873,7 +44881,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             bool active = false;
             const bool have = g_felling.log_pose(want_id, pos, rot, active);
             bool standing = false;
-            const std::vector<worldgen::TreeInstance>& st = g_renderer.tree_field().standing();
+            const std::vector<worldgen::TreeInstance>& st = g_world.tree_field().standing();
             for (size_t i = 0; i < st.size(); ++i) if (st[i].id == want_id) standing = true;
             const float dx = pos[0] - want[0], dy = pos[1] - want[1], dz = pos[2] - want[2];
             const float dpos = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -44898,7 +44906,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // rest 39 degrees over against its neighbour, the bole's tip 7.7 m
         // up: every walk-in passed under it. A tree hung up in its neighbours
         // is the felling working; it is no subject for phases 4 to 11.
-        const std::vector<worldgen::TreeInstance> st = g_renderer.tree_field().standing();
+        const std::vector<worldgen::TreeInstance> st = g_world.tree_field().standing();
         const worldgen::TreeInstance* pick = nullptr;
         float stand_x = 0.0f, stand_z = 0.0f, best = 1e30f;
         for (size_t i = 0; i < st.size(); ++i) {
@@ -44931,7 +44939,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float side = 6.0f;
             if (!fall_clear(st, i, ux, uz, height, side)) continue;
             bool open = true;
-            for (const worldgen::RockInstance& rk : g_renderer.rock_field().rocks()) {
+            for (const worldgen::RockInstance& rk : g_world.rock_field().rocks()) {
                 const float ex = rk.x - st[i].x, ez = rk.z - st[i].z;
                 const float along = ex * ux + ez * uz, half = 0.5f * rk.size;
                 if (along < -1.0f - half || along > height + 2.0f + half) continue;
@@ -45233,7 +45241,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_felling.log_pose(tree.id, pos, rot, active);
         bool standing = false;
         {
-            const std::vector<worldgen::TreeInstance>& s2 = g_renderer.tree_field().standing();
+            const std::vector<worldgen::TreeInstance>& s2 = g_world.tree_field().standing();
             for (size_t i = 0; i < s2.size(); ++i) if (s2[i].id == tree.id) standing = true;
         }
         const float stop_at = min_axis;
@@ -45300,7 +45308,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fprintf(f, "   it lies %.0f degrees off level, its butt %.2f m and its tip %.2f m over the ground\n",
                              std::fabs(std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2]))) * 57.29578f,
                              lg.a[1] - wg.height(lg.a[0], lg.a[2]), lg.b[1] - wg.height(lg.b[0], lg.b[2]));
-                for (const worldgen::TreeInstance& o : g_renderer.tree_field().standing()) {
+                for (const worldgen::TreeInstance& o : g_world.tree_field().standing()) {
                     float ob[3], oh = 0.0f, orad = 0.0f;
                     int on = 0;
                     const float ex = o.x - lg.a[0], ez = o.z - lg.a[2];
@@ -45584,9 +45592,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // is what the phases from here count.
             {
                 std::vector<uint32_t> loose;
-                for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                for (const engine::Drops::Drop& d : g_world.drops().drops())
                     if (d.shape == engine::Drops::Shape::Branch) loose.push_back(d.id);
-                for (uint32_t id : loose) g_renderer.drops().take(id, 1000);
+                for (uint32_t id : loose) g_world.drops().take(id, 1000);
                 if (!loose.empty()) std::fprintf(f, "   (%zu bushes went with it; their branches cleared)\n", loose.size());
             }
             // 5. The whole log, chopped through.
@@ -45618,13 +45626,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // The frame the bundles are set down: they POP in, from
                     // under full size (drops.h kPopS).
                     step(1.0f / 60.0f, 0.0f, 0.0f);
-                    for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+                    for (const engine::Drops::Drop& d : g_world.drops().drops())
                         pop_first = (std::min)(pop_first, d.pop);
                 }
                 settle(0.25f);
             }
             settle(1.5f);
-            for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+            for (const engine::Drops::Drop& d : g_world.drops().drops())
                 pop_last = (std::min)(pop_last, d.pop);
             // ...and the rounds burst as they went: splinters and bark round
             // the axis, and sawdust over the fade (felling.cpp firewood_burst).
@@ -45644,15 +45652,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // BUNDLES OF WOOD, not rounds (ADR-009 decision 12b), and the
             // rounds fade out over kBilletFade. So what is counted is what
             // is lying on the ground, which is also what the player sees.
-            billets_made = int(g_renderer.drops().drops().size());
+            billets_made = int(g_world.drops().drops().size());
             // A bundle is a STATIC prop, not scenery and not a loose body:
             // a ray straight down onto it must hit a prop, the way the
             // rocks' probe does in --walk. Without this nothing would
             // notice if the collider stopped being made.
             bool bundle_solid = false;
             float bundle_hit = -1.0f;
-            if (!g_renderer.drops().drops().empty()) {
-                const engine::Drops::Drop& b0 = g_renderer.drops().drops()[0];
+            if (!g_world.drops().drops().empty()) {
+                const engine::Drops::Drop& b0 = g_world.drops().drops()[0];
                 const float from[3] = {b0.pos[0], b0.pos[1] + 1.0f, b0.pos[2]};
                 const float down[3] = {0.0f, -1.0f, 0.0f};
                 int prop = 0;
@@ -45683,7 +45691,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             {
                 const int item = g_items.find(g_felling.tuning().wood_item);
                 const int had = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
-                bundles_before = int(g_renderer.drops().drops().size());
+                bundles_before = int(g_world.drops().drops().size());
                 // Through PICK_UP, the window's own E, with the camera
                 // aimed as a player aims it -- not Drops::aim called
                 // behind it. The layer already has a test; what has never
@@ -45693,10 +45701,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const bool was_captured = g_captured;
                 g_captured = true;                     // update_prompt only runs captured
                 for (int w = 0; w < 8 && wood_taken == 0; ++w) {
-                    if (w >= int(g_renderer.drops().drops().size())) break;
-                    const float tgt[3] = {g_renderer.drops().drops()[size_t(w)].pos[0],
-                                          g_renderer.drops().drops()[size_t(w)].pos[1],
-                                          g_renderer.drops().drops()[size_t(w)].pos[2]};
+                    if (w >= int(g_world.drops().drops().size())) break;
+                    const float tgt[3] = {g_world.drops().drops()[size_t(w)].pos[0],
+                                          g_world.drops().drops()[size_t(w)].pos[1],
+                                          g_world.drops().drops()[size_t(w)].pos[2]};
                     // WALK UP TO IT. The reach is measured from the
                     // player's head (chop_origin), not from the camera,
                     // which in third person is four metres further back --
@@ -45733,7 +45741,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_captured = was_captured;
                 settle(0.5f);
                 const int now = g_surv_ok ? g_surv.inventory().count_of(item) : 0;
-                const int left = int(g_renderer.drops().drops().size());
+                const int left = int(g_world.drops().drops().size());
                 pick_ok = wood_taken > 0 && (!g_surv_ok || now - had == wood_taken) &&
                           left == bundles_before - 1;
                 // ... and the bundles through a save: they are world state
@@ -45742,12 +45750,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 engine::Drops dcheck;
                 std::string derr;
                 bool dmis = false;
-                const bool saved = g_renderer.drops().save("build/fell_drops.bin", wg.field_id(), derr);
+                const bool saved = g_world.drops().save("build/fell_drops.bin", wg.field_id(), derr);
                 const bool rt = saved &&
                                 dcheck.load("build/fell_drops.bin", wg.field_id(), derr, dmis) &&
-                                dcheck.drops().size() == g_renderer.drops().drops().size() &&
+                                dcheck.drops().size() == g_world.drops().drops().size() &&
                                 !dcheck.drops().empty() &&
-                                dcheck.drops()[0].count == g_renderer.drops().drops()[0].count;
+                                dcheck.drops()[0].count == g_world.drops().drops()[0].count;
                 // The prompt is what a player sees before they press E, so
                 // it is asserted too: a bundle you cannot aim at, with a
                 // silent crosshair, is the failure this phase exists for.
@@ -45861,8 +45869,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // ... and ONE BUNDLE, close enough to judge. The wide shot has
             // it four pixels across, which is no way to look at the thing
             // a player walks up to.
-            if (!g_renderer.drops().drops().empty()) {
-                const engine::Drops::Drop& b = g_renderer.drops().drops()[0];
+            if (!g_world.drops().drops().empty()) {
+                const engine::Drops::Drop& b = g_world.drops().drops()[0];
                 engine::Camera c = g_camera;
                 c.x = b.pos[0] + 1.45f; c.y = b.pos[1] + 0.95f; c.z = b.pos[2] + 1.45f;
                 c.yaw = std::atan2(b.pos[0] - c.x, b.pos[2] - c.z);
@@ -45894,7 +45902,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // Another tree near the first, big enough to matter, with a
             // direction it can go in where there is room to stand at the
             // reach of its crown and the ground is not a cliff.
-            const std::vector<worldgen::TreeInstance> now = g_renderer.tree_field().standing();
+            const std::vector<worldgen::TreeInstance> now = g_world.tree_field().standing();
             const worldgen::TreeInstance* vic = nullptr;
             float vh = 0.0f, vr = 0.0f, vbase[3] = {0, 0, 0}, vdir[3] = {1, 0, 0};
             float stand[3] = {0, 0, 0}, nearest = 1e30f;
@@ -45956,9 +45964,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 uint32_t wall10 = 0;
                 float wall10_hp = 0.0f;
                 int wood10 = 0;
-                for (size_t i = 0; i < g_renderer.drops().drops().size(); ++i)
-                    if (g_renderer.drops().drops()[i].item == "wood")
-                        wood10 += g_renderer.drops().drops()[i].count;
+                for (size_t i = 0; i < g_world.drops().drops().size(); ++i)
+                    if (g_world.drops().drops()[i].item == "wood")
+                        wood10 += g_world.drops().drops()[i].count;
                 const int t_w10 = g_build_ok ? g_pieces.find("wood_wall_2x2") : -1;
                 if (t_w10 >= 0) {
                     // BESIDE THE PLAYER, two metres further along the
@@ -46094,9 +46102,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float left = wq ? wq->health : 0.0f;
                     const bool gone = wq == nullptr;
                     int wood = 0;
-                    for (size_t i = 0; i < g_renderer.drops().drops().size(); ++i)
-                        if (g_renderer.drops().drops()[i].item == "wood")
-                            wood += g_renderer.drops().drops()[i].count;
+                    for (size_t i = 0; i < g_world.drops().drops().size(); ++i)
+                        if (g_world.drops().drops()[i].item == "wood")
+                            wood += g_world.drops().drops()[i].count;
                     // THE REFUND IS THE OTHER HALF OF THE RULE (decision
                     // 12): whatever took the piece down, exactly what it
                     // takes to rebuild comes back -- and onto the GROUND,
@@ -46263,7 +46271,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // terrain sync costs while flying.
         g_renderer.set_vsync(false);
         g_walk = false;
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         double fly_ms_sum = 0.0;
         unsigned long long fly_frames = 0;
         g_camera.x = g_spawn.x; g_camera.z = g_spawn.z;
@@ -46361,7 +46369,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // BIOMES_PIT_UNDERCUT=<m> sets the undercut's centre under sea level;
         // BIOMES_PIT_PICK="px py ..." names what the coast's still shows at a
         // pixel, through the EDITED density (--pick reads the generated field).
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         g_renderer.set_vsync(true);
         g_walk = true;
@@ -46401,7 +46409,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         auto dig_at = [&](float s, float side, float y, float r) {
             float p[2];
             pt(s, side, p);
-            g_renderer.dig(p[0], y, p[1], r, -4.0f, 1);
+            g_world.dig(p[0], y, p[1], r, -4.0f, 1);
         };
         float t = 0.0f;
         const float kDt = 1.0f / 60.0f;
@@ -46618,7 +46626,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 for (int k = 0; k < 3; ++k) d[k] /= dl;
                 float t0 = 0.0f, t1 = -1.0f;
                 for (float tt = 0.0f; tt < 200.0f; tt += 0.05f) {
-                    if (g_renderer.edited_density(c.x + d[0] * tt, c.y + d[1] * tt, c.z + d[2] * tt) > 0.0f) {
+                    if (g_world.edited_density(c.x + d[0] * tt, c.y + d[1] * tt, c.z + d[2] * tt) > 0.0f) {
                         t1 = tt;
                         break;
                     }
@@ -46627,7 +46635,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 if (t1 < 0.0f) { std::fprintf(f, "pick (%.0f, %.0f): no hit\n", px, py); continue; }
                 for (int it = 0; it < 30; ++it) {
                     const float tm = 0.5f * (t0 + t1);
-                    if (g_renderer.edited_density(c.x + d[0] * tm, c.y + d[1] * tm, c.z + d[2] * tm) > 0.0f) t1 = tm;
+                    if (g_world.edited_density(c.x + d[0] * tm, c.y + d[1] * tm, c.z + d[2] * tm) > 0.0f) t1 = tm;
                     else t0 = tm;
                 }
                 const float hx = c.x + d[0] * t1, hy = c.y + d[1] * t1, hz = c.z + d[2] * t1;
@@ -46668,15 +46676,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // headline number is frames spent standing in deep water, and it is
         // only worth anything beside the count of deep-water frames it is out
         // of.
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         g_renderer.update_weather(0.0);
-        const float state = g_renderer.sea_state();
+        const float state = g_world.sea_state();
         // The weather's sea. Under --sea-state the dial is fixed and the sea
         // with it (only the swell's heading wanders, slowly).
-        const WwSea& wsea = g_renderer.sea();
+        const WwSea& wsea = g_world.sea();
         auto surf_at = [&](float x, float z, float t) {
-            return ww_water_at(x, z, t, wsea, g_renderer.swash(), sea - wg.height(x, z));
+            return ww_water_at(x, z, t, wsea, g_world.swash(), sea - wg.height(x, z));
         };
         // "Deep" is deep enough that no trough at this sea state can put the
         // floating feet on the bottom: float depth, plus the full amplitude
@@ -46997,7 +47005,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!ok) ++fails;
         };
         char buf[700];
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         const float kPiF = 3.14159265f;
         g_renderer.set_vsync(false);
@@ -47045,9 +47053,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         auto wind = [&](float mps, float dx, float dz) {
             float h = std::atan2(dz, dx);
             if (h < 0.0f) h += 2.0f * kPiF;
-            g_renderer.weather().set_wind(mps);
-            g_renderer.weather().set_heading(h);
-            g_renderer.weather().set_swell(0.0f);
+            g_world.weather().set_wind(mps);
+            g_world.weather().set_heading(h);
+            g_world.weather().set_swell(0.0f);
             sync_sea(float(T));
         };
         auto finish = [&]() {
@@ -47163,12 +47171,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_rafts.set_world(
             raft_water_y,
             [](float, float, float out[2]) {
-                const engine::WeatherState& w = g_renderer.weather_state();
+                const engine::WeatherState& w = g_world.weather_state();
                 out[0] = w.wind_dir[0] * w.wind_speed;
                 out[1] = w.wind_dir[1] * w.wind_speed;
             },
-            [](float x, float y, float z) { return g_renderer.edited_density(x, y, z) > 0.0f; },
-            [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); });
+            [](float x, float y, float z) { return g_world.edited_density(x, y, z) > 0.0f; },
+            [](float x, float z, float from_y) { return g_world.ground_below(x, z, from_y); });
 
         // --- C. sailing ----------------------------------------------------------
         // BIOMES_SHIP_WAKE_ONLY=1 skips C to F: the wake section alone, for tuning it.
@@ -47278,9 +47286,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         if (!wake_only) {
             struct Ride { float heave = 0.0f, worst = 0.0f, rms = 0.0f, pitch = 0.0f, roll = 0.0f, gap = 0.0f; };
             auto ride2 = [&](float storm, float swell, Ride& ship, Ride& raft) {
-                if (storm >= 0.0f) g_renderer.set_sea_state(storm);
-                else g_renderer.weather().set_wind(0.0f);
-                g_renderer.weather().set_swell(swell);
+                if (storm >= 0.0f) g_world.set_sea_state(storm);
+                else g_world.weather().set_wind(0.0f);
+                g_world.weather().set_swell(swell);
                 sync_sea(float(T));
                 const uint32_t a = g_rafts.add(st, mid, yaw_m);
                 const float m2[3] = {mid[0] + rt2[0] * 25.0f, sea, mid[2] + rt2[1] * 25.0f};
@@ -47330,15 +47338,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(buf, sizeof buf, "a fresh breeze and a 1.2 m swell: the ship pitches %.1f deg rms and rolls %.1f, the raft %.1f and %.1f",
                           double(w.pitch), double(w.roll), double(wr.pitch), double(wr.roll));
             check(w.rms > 0.05f && w.rms < wr.rms, buf);
-            g_renderer.weather().set_swell(0.0f);
+            g_world.weather().set_swell(0.0f);
         }
 
         // --- E. aboard her at sea --------------------------------------------------
         std::fprintf(f, "\nE. aboard her at sea: the stern deck, the gangway, the foredeck, the bulwark\n");
         uint32_t ship = 0;
         if (!wake_only) {
-            g_renderer.set_sea_state(0.35f);
-            g_renderer.weather().set_swell(1.0f);
+            g_world.set_sea_state(0.35f);
+            g_world.weather().set_swell(1.0f);
             wind_from(6.0f, 90.0f);
             ship = g_rafts.add(st, mid, yaw_m);
             g_feet[0] = mid[0]; g_feet[1] = sea + 1.0f; g_feet[2] = mid[2];
@@ -47470,9 +47478,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const engine::build::Raft* r = g_rafts.find(ship);
             const float x0 = r ? r->pos[0] : 0.0f, z0 = r ? r->pos[2] : 0.0f, y0 = r ? r->yaw : 0.0f;
             std::string err;
-            const bool saved = g_rafts.save("build/ship_test_rafts.txt", g_renderer.world().field_id(), err);
+            const bool saved = g_rafts.save("build/ship_test_rafts.txt", g_world.ground().field_id(), err);
             g_rafts.clear();
-            const bool loaded = g_rafts.load("build/ship_test_rafts.txt", g_renderer.world().field_id(), err);
+            const bool loaded = g_rafts.load("build/ship_test_rafts.txt", g_world.ground().field_id(), err);
             const engine::build::Raft* back = g_rafts.list().empty() ? nullptr : &g_rafts.list()[0];
             std::snprintf(buf, sizeof buf, "through rafts.txt: %s, %s, back as a %s %.2f m from where she was",
                           saved ? "saved" : "NOT saved", loaded ? "loaded" : ("NOT loaded: " + err).c_str(),
@@ -47496,9 +47504,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 Wk o;
                 g_rafts.clear();
                 g_physics.set_character_held(false);
-                g_renderer.set_sea_state(0.0f);
+                g_world.set_sea_state(0.0f);
                 wind_from(wmps, from_deg);
-                g_renderer.weather().set_swell(0.0f);
+                g_world.weather().set_swell(0.0f);
                 ship = g_rafts.add(type, mid, yaw_m);
                 g_feet[0] = mid[0]; g_feet[1] = sea + 1.0f; g_feet[2] = mid[2];
                 raft_board(ship);
@@ -47610,12 +47618,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_rafts.clear();
                 g_bow.clear();
                 g_physics.set_character_held(false);
-                if (storm < 0.0f) { g_renderer.weather().set_wind(0.5f); }
-                else g_renderer.set_sea_state(storm);
-                g_renderer.weather().set_swell(swell);
+                if (storm < 0.0f) { g_world.weather().set_wind(0.5f); }
+                else g_world.set_sea_state(storm);
+                g_world.weather().set_swell(swell);
                 sync_sea(float(T));
                 // Her heading against the waves: they run with the wind.
-                const engine::WeatherState& w = g_renderer.weather_state();
+                const engine::WeatherState& w = g_world.weather_state();
                 const float into = std::atan2(-w.wind_dir[0], -w.wind_dir[1]) + from_deg * kPiF / 180.0f;
                 const uint32_t id = g_rafts.add(type, mid, into);
                 g_camera.x = mid[0]; g_camera.y = sea + 5.0f; g_camera.z = mid[2];
@@ -47691,11 +47699,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_rafts.clear();
             g_bow.clear();
             g_physics.set_character_held(false);
-            g_renderer.set_sea_state(breeze_look ? 0.3f : 0.9f);
-            g_renderer.weather().set_swell(3.0f);
-            if (breeze_look) g_renderer.weather().set_wind(17.0f);
+            g_world.set_sea_state(breeze_look ? 0.3f : 0.9f);
+            g_world.weather().set_swell(3.0f);
+            if (breeze_look) g_world.weather().set_wind(17.0f);
             sync_sea(float(T));
-            const engine::WeatherState& w = g_renderer.weather_state();
+            const engine::WeatherState& w = g_world.weather_state();
             const float into = std::atan2(-w.wind_dir[0], -w.wind_dir[1]) + 58.0f * kPiF / 180.0f;
             const uint32_t id = g_rafts.add(st, mid, into);
             g_feet[0] = mid[0]; g_feet[1] = sea + 1.0f; g_feet[2] = mid[2];
@@ -47812,8 +47820,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             g_rafts.clear();
             g_physics.set_character_held(false);
-            g_renderer.set_sea_state(0.3f);
-            g_renderer.weather().set_swell(0.6f);
+            g_world.set_sea_state(0.3f);
+            g_world.weather().set_swell(0.6f);
             wind_from(7.0f, 120.0f);
             ship = g_rafts.add(st, mid, yaw_m);
             g_feet[0] = mid[0]; g_feet[1] = sea + 1.0f; g_feet[2] = mid[2];
@@ -47832,8 +47840,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_camera.pitch = 0.05f;
             for (int i = 0; i < 4; ++i) frame(true, 0.0f, 0.0f);
             still("build/ship_sailing.bmp");
-            g_renderer.set_sea_state(0.92f);
-            g_renderer.weather().set_swell(3.0f);
+            g_world.set_sea_state(0.92f);
+            g_world.weather().set_swell(3.0f);
             for (int i = 0; i < 60 * 6; ++i) frame(false, 0.0f, 0.0f);
             r = g_rafts.find(ship);
             g_camera.x = r->pos[0] - std::cos(r->yaw) * 14.0f;
@@ -47867,7 +47875,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (!ok) ++fails;
         };
         char buf[600];
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         const float kPiF = 3.14159265f;
         g_renderer.set_vsync(false);
@@ -47921,9 +47929,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         auto wind = [&](float mps, float dx, float dz) {
             float h = std::atan2(dz, dx);
             if (h < 0.0f) h += 2.0f * kPiF;
-            g_renderer.weather().set_wind(mps);
-            g_renderer.weather().set_heading(h);
-            g_renderer.weather().set_swell(0.0f);
+            g_world.weather().set_wind(mps);
+            g_world.weather().set_heading(h);
+            g_world.weather().set_swell(0.0f);
             sync_sea(float(T));
         };
         auto inv_of = [&](const char* id) { const int i = g_items.find(id); return i >= 0 ? g_surv.inventory().count_of(i) : -1; };
@@ -47947,7 +47955,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_camera.z = head[2] - dir[2] * g_cam_dist;
         };
         auto put_player = [&](float x, float z) {
-            const float gy = g_renderer.ground_below(x, z, sea + 40.0f);
+            const float gy = g_world.ground_below(x, z, sea + 40.0f);
             g_physics.set_character_held(false);
             g_physics.place_character(x, gy + 0.05f, z);
             g_feet[0] = x; g_feet[1] = gy + 0.05f; g_feet[2] = z;
@@ -48035,7 +48043,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float pts[5][2] = {{0, 0}, {-1.1f, -1.6f}, {1.1f, -1.6f}, {-1.1f, 1.6f}, {1.1f, 1.6f}};
                 bool ok = true;
                 for (const auto& q : pts)
-                    if (g_renderer.ground_below(x + q[0] * u[1] + q[1] * u[0], z - q[0] * u[0] + q[1] * u[1], sea + 2.0f) >
+                    if (g_world.ground_below(x + q[0] * u[1] + q[1] * u[0], z - q[0] * u[0] + q[1] * u[1], sea + 2.0f) >
                         sea - 0.9f) ok = false;
                 if (ok) return r;
             }
@@ -48114,15 +48122,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
         // Stream the shore in.
         g_camera.x = best.a[0] - U[0] * 8.0f; g_camera.z = best.a[1] - U[1] * 8.0f;
-        g_camera.y = g_renderer.ground_below(g_camera.x, g_camera.z, sea + 60.0f) + 3.0f;
-        for (int i = 0; i < 400 && !g_renderer.tree_field().settled(); ++i) { render(); Sleep(2); }
+        g_camera.y = g_world.ground_below(g_camera.x, g_camera.z, sea + 60.0f) + 3.0f;
+        for (int i = 0; i < 400 && !g_world.tree_field().settled(); ++i) { render(); Sleep(2); }
         for (int i = 0; i < 60; ++i) render();
 
         // --- B. made at a workbench and launched in the water ------------------
         std::fprintf(f, "\nB. launched through build_frame and build_place\n");
         const int bench_t = g_pieces.find("workbench");
         float bench[3] = {best.a[0] - U[0] * 4.0f, 0.0f, best.a[1] - U[1] * 4.0f};
-        bench[1] = g_renderer.ground_below(bench[0], bench[2], sea + 40.0f);
+        bench[1] = g_world.ground_below(bench[0], bench[2], sea + 40.0f);
         const float brot[4] = {0.0f, std::sin(0.5f * yaw_m), 0.0f, std::cos(0.5f * yaw_m)};
         uint32_t bench_id = bench_t >= 0 ? g_structures.place(bench_t, bench, brot, g_clock.seconds(), true) : 0;
         build_world_changed();
@@ -48236,12 +48244,12 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_rafts.set_world(
             raft_water_y,
             [](float, float, float out[2]) {
-                const engine::WeatherState& w = g_renderer.weather_state();
+                const engine::WeatherState& w = g_world.weather_state();
                 out[0] = w.wind_dir[0] * w.wind_speed;
                 out[1] = w.wind_dir[1] * w.wind_speed;
             },
-            [](float x, float y, float z) { return g_renderer.edited_density(x, y, z) > 0.0f; },
-            [](float x, float z, float from_y) { return g_renderer.ground_below(x, z, from_y); });
+            [](float x, float y, float z) { return g_world.edited_density(x, y, z) > 0.0f; },
+            [](float x, float z, float from_y) { return g_world.ground_below(x, z, from_y); });
         float lv[5] = {0, 0, 0, 0, 0};
         wind(6.0f, fw[0], fw[1]);
         for (int l = 0; l <= 4; ++l) {
@@ -48454,9 +48462,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         {
             struct Ride { float heave, worst, rms, gap, drift; };
             auto ride = [&](float storm, float swell, bool manned) {
-                if (storm >= 0.0f) g_renderer.set_sea_state(storm);
-                else g_renderer.weather().set_wind(0.0f);
-                g_renderer.weather().set_swell(swell);
+                if (storm >= 0.0f) g_world.set_sea_state(storm);
+                else g_world.weather().set_wind(0.0f);
+                g_world.weather().set_swell(swell);
                 sync_sea(float(T));
                 const uint32_t id = g_rafts.add(rt, mid, yaw_m);
                 if (manned) g_rafts.board(id); else g_rafts.leave();
@@ -48499,7 +48507,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(buf, sizeof buf, "a flat calm: heaves %.3f m, tilts %.2f deg rms (a storm %.1f)", double(c.heave),
                           double(c.rms), double(a.rms));
             check(c.heave < 0.1f && c.rms < 0.5f && a.rms > 4.0f * c.rms, buf);
-            g_renderer.weather().set_swell(0.0f);
+            g_world.weather().set_swell(0.0f);
         }
 
         // --- C. boarded through E ---------------------------------------------
@@ -48559,7 +48567,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (r) {
                 // A crest may carry it a little way up a gentle beach, as it
                 // would; it must not be driven up onto DRY land.
-                const float gm = g_renderer.ground_below(r->pos[0], r->pos[2], sea + 3.0f);
+                const float gm = g_world.ground_below(r->pos[0], r->pos[2], sea + 3.0f);
                 std::snprintf(buf, sizeof buf, "it stopped at the water's edge, not up the beach: its middle over ground %.2f m from the sea's level",
                               double(gm - sea));
                 check(gm < sea + 0.25f, buf);
@@ -48583,7 +48591,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                               "[%.1f m out from the shore line, ground under the bow %.2f, heading off %.2f rad, %.2f m/s]",
                               double(top2), rq->contacts, double(h1), double(rq->health),
                               double((rq->pos[0] - best.a[0]) * U[0] + (rq->pos[2] - best.a[1]) * U[1]),
-                              double(g_renderer.ground_below(rq->pos[0] - U[0] * 1.5f, rq->pos[2] - U[1] * 1.5f, sea + 3.0f) - sea),
+                              double(g_world.ground_below(rq->pos[0] - U[0] * 1.5f, rq->pos[2] - U[1] * 1.5f, sea + 3.0f) - sea),
                               double(rq->yaw - back), double(std::sqrt(rq->vel[0] * rq->vel[0] + rq->vel[1] * rq->vel[1])));
                 const engine::build::Raft* rp = g_rafts.find(id);
                 check(g_raft_rams == rams1 && rp->health == h1 && top2 > 0.8f &&
@@ -48673,7 +48681,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 g_rafts.steer((std::max)(-1.0f, (std::min)(1.0f, -err * 3.0f)));
                 // The sail while the wind is not ahead of the way to go, else
                 // the paddle.
-                const engine::WeatherState& w = g_renderer.weather_state();
+                const engine::WeatherState& w = g_world.weather_state();
                 const float dl = (std::max)(0.01f, std::sqrt(dx * dx + dz * dz));
                 const float fair = (w.wind_dir[0] * dx + w.wind_dir[1] * dz) / dl;
                 const int lad = fair > -0.2f ? 4 : 1;
@@ -48706,7 +48714,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 check(g_prompt.find("[E] step off") != std::string::npos, "aboard, the prompt: " + g_prompt);
                 pick_up();
                 for (int i = 0; i < 60; ++i) frame(i % 10 == 0);
-                const float gy = g_renderer.ground_below(g_feet[0], g_feet[2], g_feet[1] + 1.0f);
+                const float gy = g_world.ground_below(g_feet[0], g_feet[2], g_feet[1] + 1.0f);
                 std::snprintf(buf, sizeof buf, "E steps ashore at (%.1f, %.2f, %.1f): %s, %s, the ground %.2f m over the sea, %.0f m from the far shore",
                               double(g_feet[0]), double(g_feet[1]), double(g_feet[2]), raft_aboard() ? "still aboard" : "off",
                               g_physics.medium() == engine::Medium::Dry ? "dry" : "WET", double(gy - sea),
@@ -48807,7 +48815,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             raft_leave();
             const float put_y = g_feet[1];
             const float wy = raft_water_y(g_feet[0], g_feet[2]);
-            const bool clear = g_renderer.edited_density(g_feet[0], g_feet[1] + 0.3f, g_feet[2]) <= 0.0f;
+            const bool clear = g_world.edited_density(g_feet[0], g_feet[1] + 0.3f, g_feet[2]) <= 0.0f;
             for (int i = 0; i < 120; ++i) frame(false);
             std::snprintf(buf, sizeof buf, "over the side: put down %.2f m over the water's surface, in the clear %s, then %s",
                           double(put_y - wy), clear ? "yes" : "NO",
@@ -49036,7 +49044,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(buf, sizeof buf, t, a, b, c, d);
             return std::string(buf);
         };
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         const engine::RockRenderer& RR = g_renderer.rocks();
         int tin = -1;
@@ -49136,7 +49144,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 return mo.head_under;
             };
             // An ordinary sea: a diver goes with the swell, and 1 m/s is asked of them.
-            if (hl.find("--sea-state") == std::string::npos) g_renderer.set_sea_state(0.3f);
+            if (hl.find("--sea-state") == std::string::npos) g_world.set_sea_state(0.3f);
             for (int i = 0; i < 360; ++i) step(false, 0.0f);   // stream, float at the surface
             auto bottomed = [&]() { return g_physics.character_grounded() || g_feet[1] <= node.ground + 0.15f; };
             struct Dive { double sank = 0, down = 0, up = 0, bottom = 0, out_after = -1; float hp_lost = 0, st_lost = 0, drift = 0; bool reached = false, rested = false; };
@@ -49260,7 +49268,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(buf, sizeof buf, tx, a, b, c, d);
             return std::string(buf);
         };
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         // Calm by default: the trains are not what is measured.
         // BIOMES_WAKE_SEA=<0..1> sets the weather's dial (a breeze, to judge
@@ -49269,7 +49277,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // bubbles or caustics -- for the before of a before-and-after.
         {
             const char* s = std::getenv("BIOMES_WAKE_SEA");
-            g_renderer.set_sea_state(s ? float(std::atof(s)) : 0.0f);
+            g_world.set_sea_state(s ? float(std::atof(s)) : 0.0f);
         }
         g_renderer.set_rain_on(false);
         engine::Wakes& W = g_renderer.wakes();
@@ -49918,7 +49926,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             std::snprintf(buf, sizeof buf, tx, a, b, c, d);
             return std::string(buf);
         };
-        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
         // Deep, level water: 5-12 m under the middle and more than 4 m
         // under a ring 10 m round it, nearest the spawn.
@@ -49944,13 +49952,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float bed = wg.height(wx, wz);
             // The weather is whatever this hour's is (0.71 once, near a storm), and the checks
             // are of what floats, in an ordinary sea. --sea-state is a storm's.
-            if (hl.find("--sea-state") == std::string::npos) g_renderer.set_sea_state(0.3f);
+            if (hl.find("--sea-state") == std::string::npos) g_world.set_sea_state(0.3f);
             std::fprintf(f, "the water: (%.1f, %.1f), %.1f m from the spawn, %.1f m deep\n", wx, wz,
                          std::sqrt((wx - g_spawn.x) * (wx - g_spawn.x) + (wz - g_spawn.z) * (wz - g_spawn.z)),
                          sea - bed);
             g_renderer.set_vsync(false);
-            engine::Drops& D = g_renderer.drops();
-            double t = 0.0, game_s = g_renderer.game_time();
+            engine::Drops& D = g_world.drops();
+            double t = 0.0, game_s = g_world.game_time();
             const float dt = 1.0f / 60.0f;
             g_camera.x = wx - 9.0f; g_camera.y = sea + 3.5f; g_camera.z = wz;
             g_camera.yaw = std::atan2(9.0f, 0.0f);
@@ -49980,7 +49988,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                         if (s.owner == engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveProp, log_trace)) P = s.pressure_m;
                     const float g = wg.height(lp[0], lp[2]);
                     std::fprintf(g_float_trace, "%.3f %.4f %.4f %.4f %.4f %d %d\n", t,
-                                 lp[1] - (sea + ww_sea_at(lp[0], lp[2], float(t), g_renderer.sea(), g_renderer.swash(), sea - g, g - lp[1])),
+                                 lp[1] - (sea + ww_sea_at(lp[0], lp[2], float(t), g_world.sea(), g_world.swash(), sea - g, g - lp[1])),
                                  h, od, P, int(g_wake_physics), int(g_wake_self));
                 }
                 if (draw || (frame % 8) == 0) {
@@ -50054,7 +50062,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // taken out. Every splash nearby sends waves past the trunk.
             auto trains = [&](float x, float z, float y) {
                 const float g = wg.height(x, z);
-                return sea + ww_sea_at(x, z, float(t), g_renderer.sea(), g_renderer.swash(), sea - g, g - y);
+                return sea + ww_sea_at(x, z, float(t), g_world.sea(), g_world.swash(), sea - g, g - y);
             };
             auto surface = [&](float x, float z, float y) {
                 float h = 0.0f, dx, dz;
@@ -50108,7 +50116,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::string err;
                 check(g_renderer.capture(v, "build/float_test.bmp", err), "build/float_test.bmp " + err);
             }
-            std::fprintf(f, "\nafter 25 s (the sea's state %.2f):\n", double(g_renderer.sea_state()));
+            std::fprintf(f, "\nafter 25 s (the sea's state %.2f):\n", double(g_world.sea_state()));
             float lp[3], lr[4];
             bool lact = true;
             g_physics.body_pose(log, lp, lr, lact);
@@ -50123,7 +50131,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float s = surface(d->pos[0], d->pos[2], d->pos[1]);
                 // The bed they lie on: layer 6 lifts the real one off the 2.5D height
                 // (1.2 m of it at v52's site), and that is what physics has.
-                const float ground = g_renderer.ground_below(d->pos[0], d->pos[2], sea);
+                const float ground = g_world.ground_below(d->pos[0], d->pos[2], sea);
                 std::fprintf(f, "  %-12s %.2f m off the surface, %.2f m over the bed, %s, sank at %.2f m/s at most\n",
                              th[k].what, double(d->pos[1] - s), double(d->pos[1] - ground),
                              d->flying ? "a body (afloat or in the water)" : "settled", double(sink[k]));
@@ -50288,7 +50296,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             float sp[3], sr[4];
             bool sa = true;
             g_physics.body_pose(sinker, sp, sr, sa);
-            const float under = g_renderer.ground_below(sp[0], sp[2], sea);
+            const float under = g_world.ground_below(sp[0], sp[2], sea);
             std::fprintf(f, "\nthe mutant (no buoyancy): a trunk %.2f m over the bed after 6 s\n", double(sp[1] - under));
             check(sp[1] < under + 0.6f, fmt("with buoyancy off the same trunk goes to the bottom (%.2f m over the bed)", sp[1] - under));
             g_physics.set_buoyancy(b0);
@@ -50750,7 +50758,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (total > 1.5 && g_physics.character_grounded()) {
                 ++settled_frames;
                 const float fy = g_feet[1];
-                const float d = g_renderer.world().density(g_feet[0], fy, g_feet[2]);
+                const float d = g_world.ground().density(g_feet[0], fy, g_feet[2]);
                 // density > 0 is rock, so a positive reading means the feet
                 // are INSIDE the ground. That is the direction that would be
                 // a bug; the other is the capsule sitting on its own radius.
@@ -50760,7 +50768,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
                 // What the capsule's radius alone accounts for on this slope.
                 const float e = 0.25f;
-                const engine::WorldGpu& wg = g_renderer.world();
+                const engine::SeedGround& wg = g_world.ground();
                 const float gx = (wg.height(g_feet[0] + e, g_feet[2]) -
                                   wg.height(g_feet[0] - e, g_feet[2])) / (2.0f * e);
                 const float gz = (wg.height(g_feet[0], g_feet[2] + e) -
@@ -50814,7 +50822,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             }
             std::fprintf(f, "lightning: %u strikes (%u to the ground), %llu frames lit, seed %u, clock %.1f s at the end\n",
                          g_renderer.strikes_seen(), g_renderer.ground_strikes_seen(), g_renderer.flash_frames(),
-                         g_renderer.lightning().seed(), double(g_renderer.weather_time()));
+                         g_renderer.lightning().seed(), double(g_world.weather_time()));
             std::fprintf(f, "frames %llu, travelled %.0f m\n", frames, travelled);
             // THE GRIT OFF THE BOOT (particles.json's `grit`, which a chip
             // landing throws too). Counted
@@ -51233,7 +51241,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     if (g_surv_ok) {
         g_surv_run = true;
         g_clock.set(double(g_renderer.time_of_day()) * 3600.0);
-        g_renderer.set_game_time(g_clock.seconds());
+        g_world.set_game_time(g_clock.seconds());
         if (!have_cam && g_snapshot_dir.empty() && g_snap_walk_frames < 0 && !g_session.front_end &&
             !g_session.want_enter) {
             draw_start_weather(g_spawn.x, g_spawn.z);
@@ -51277,7 +51285,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     if (g_session.want_enter) {
         std::string err;
         const Enter r = enter_session(g_world_name.empty() ? world_name() : g_world_name, g_char_name,
-                                      g_session.new_world, engine::WorldGpu::world_seed, err);
+                                      g_session.new_world, engine::SeedGround::world_seed, err);
         if (r != Enter::Entered) {
             // Back to the menu over this world, saying why.
             g_session.front_end = true;
@@ -51289,7 +51297,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // game is paused under the menu, so nothing spawns, grows or burns.
         g_paused = true;
         if (g_surv_ok) g_clock.set(16.5 * 3600.0);
-        g_renderer.set_game_time(16.5 * 3600.0);
+        g_world.set_game_time(16.5 * 3600.0);
         g_renderer.set_time_of_day(16.5f);
         g_ui.run("mainmenu.open()");
     }
@@ -51579,8 +51587,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
             const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
-            const engine::Renderer::AimedDig d =
-                g_renderer.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size], g_dig_fill);
+            const engine::GameWorld::AimedDig d =
+                g_world.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size], g_dig_fill);
             if (d.hit && g_walk) g_ev_dug = true;
             if (d.hit) sound("dig", d.hit_pos);
             if (d.dug && g_nav_ok) nav_invalidate_around(d.centre, kDigRadii[g_dig_size] + engine::kEditBand + 0.5f);
@@ -51620,7 +51628,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_want_breach = false;
             float fwd[3], right[3], up[3];
             g_camera.basis(fwd, right, up);
-            const engine::WorldGpu& wg = g_renderer.world();
+            const engine::SeedGround& wg = g_world.ground();
             float hit = -1.0f;
             for (float s2 = 5.0f; s2 < 1500.0f; s2 += 2.0f) {
                 const float x = g_camera.x + fwd[0] * s2, y = g_camera.y + fwd[1] * s2, z = g_camera.z + fwd[2] * s2;
@@ -51696,7 +51704,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                          g_renderer.streamer().retired_keys().size(), g_renderer.streamer().held_count());
             unsigned long long moves = 0;
             for (int l = 0; l < engine::kLodCount; ++l) moves += g_renderer.streamer().ring_moves()[l];
-            std::fprintf(frame_log, " %llu %llu %u %zu %llu |", (unsigned long long)g_renderer.dig_serial(),
+            std::fprintf(frame_log, " %llu %llu %u %zu %llu |", (unsigned long long)g_world.dig_serial(),
                          st.brick_upload_deferrals, st.bricks_uploaded, st.chunks_invalidated, moves);
             std::vector<engine::CpuProfile::Row> top = cp.last_frame();
             std::sort(top.begin(), top.end(),
@@ -51745,8 +51753,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                           "%zu chunks, %u tris - %u meshed/frame in %.3f ms - "
                           "%zu pending, %zu slots free%s%s",
                           int(tod), int((tod - float(int(tod))) * 60.0f), g_time_lapse ? " running" : "",
-                          g_renderer.weather_state().wind_speed, ww_significant_height(g_renderer.sea()),
-                          g_renderer.weather().automatic() ? "" : " fixed",
+                          g_world.weather_state().wind_speed, ww_significant_height(g_world.sea()),
+                          g_world.weather().automatic() ? "" : " fixed",
                           g_renderer.mode() == engine::Mode::Mesh ? "shaded" : "wireframe",
                           g_renderer.texture_mode() < 0.5f ? "flat"
                           : g_renderer.texture_mode() < 1.5f ? "detail"
