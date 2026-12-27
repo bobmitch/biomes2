@@ -616,13 +616,16 @@ enum SpawnCheck {
     // touched its tail -- `pocket` widens the band and cannot lift the
     // floor, so a seed that started a minute from the wall still did.
     SPAWN_FAR_FROM_WALL       = 5,
-    SPAWN_CHECK_COUNT         = 6
+    // v54: a named biome's edge within this far on foot and NOT nearer than
+    // `min_m`: close enough to find, never on the doorstep.
+    SPAWN_NEAR_BIOME          = 6,
+    SPAWN_CHECK_COUNT         = 7
 };
 
 struct SpawnCriterion {
     int         check = SPAWN_NEAR_SHORE;
     std::string what;        // diagnostics: what the player is meant to find
-    std::string kind;        // the ore or site kind, for the two that take one
+    std::string kind;        // the ore or site kind, or the biome, for the three that take one
     // `kind` resolved to an INDEX at load -- a row of RockTable::kinds for
     // near_ore_kind, of SiteTable::kinds for near_site_kind -- so the search
     // never compares a name and invariant 7's rule, no kind name in a
@@ -636,6 +639,9 @@ struct SpawnCriterion {
     // that check by lowering the distance it demands, exactly as it loosens
     // the others by raising theirs, and the ladder needs no fourth verb.
     float       within_m = 0.0f;
+    // near_biome alone: no ground of that biome nearer than this. No rung
+    // loosens it but dropping the criterion.
+    float       min_m = 0.0f;
 };
 
 // One step of the relax ladder, applied in order when nothing meets the full

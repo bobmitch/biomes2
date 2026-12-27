@@ -761,6 +761,7 @@ ArchetypeTable load_archetypes(const std::string& path) {
             else if (nm == "near_site_kind")      sc.check = SPAWN_NEAR_SITE_KIND;
             else if (nm == "same_landmass")       sc.check = SPAWN_SAME_LANDMASS;
             else if (nm == "far_from_wall")       sc.check = SPAWN_FAR_FROM_WALL;
+            else if (nm == "near_biome")          sc.check = SPAWN_NEAR_BIOME;
             else throw std::runtime_error("archetypes: spawn.require has an unknown check '" + nm + "'");
             sc.what        = c.has("what") ? c.string("what") : std::string();
             sc.kind        = c.has("kind") ? c.string("kind") : std::string();
@@ -776,6 +777,12 @@ ArchetypeTable load_archetypes(const std::string& path) {
                 sc.within_m = static_cast<float>(c.number("min_m"));
                 if (!(sc.within_m > 0.0f))
                     throw std::runtime_error("archetypes: a spawn far_from_wall needs min_m > 0");
+            }
+            if (sc.check == SPAWN_NEAR_BIOME) {
+                if (c.has("min_m")) sc.min_m = static_cast<float>(c.number("min_m"));
+                if (sc.kind.empty() || !(sc.min_m >= 0.0f) || !(sc.within_m > sc.min_m))
+                    throw std::runtime_error("archetypes: a spawn near_biome needs a kind (the biome) and "
+                                             "within_m > min_m >= 0");
             }
             st.require.push_back(sc);
         }
@@ -1018,6 +1025,16 @@ ArchetypeTable load_archetypes(const std::string& path) {
         }
 
         t.biomes.push_back(b);
+    }
+
+    // spawn's near_biome, by index: the spawn block is read before the biomes.
+    for (size_t k = 0; k < t.spawn.require.size(); ++k) {
+        SpawnCriterion& sc = t.spawn.require[k];
+        if (sc.check != SPAWN_NEAR_BIOME) continue;
+        for (size_t m = 0; m < t.size(); ++m)
+            if (t.biomes[m].name == sc.kind) sc.kind_index = static_cast<int>(m);
+        if (sc.kind_index < 0)
+            throw std::runtime_error("archetypes: spawn near_biome names unknown biome " + sc.kind);
     }
 
     // Resolve adjacency_forbid names to a bitmask, applying both directions so

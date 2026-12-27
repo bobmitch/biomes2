@@ -112,6 +112,12 @@ Over 200 seeds the calmest biome holds 47% within 2 km, tiers 3 and up 9%, on
 0.83. `--danger-centre 0 --danger-band 0` (and `BIOMES_L0`) with the old
 quotas is v51 bit for bit. **Pockets are empty of creatures**: only meadows,
 forest and glacier have spawn rules (gaps.md).
+**v54 starts the player 200-700 m from the DARK FOREST** (spawn check `near_biome`:
+sixteen straight lines, over land all the way, none of it nearer than `min_m`; then
+1200 m, then dropped). A played seed's start was an all-meadow lobe 2.4 km on foot
+from any; 8% of seeds were over 1 km off and 38% under 200 m. It chooses the START,
+not the biomes: the field is v52's. 200 of 200 seeds strict; it is the criterion that
+binds (134 seeds).
 Rivers are SHELVED (ADR-021 decision 7): above sea level (tag
 `river-levels-last`) and cut below it (tag `channels-last`) were both built,
 played and dropped. Water is the sea; rivers are layer 5's dry valleys.
@@ -592,9 +598,9 @@ cmake -S . -B build/cmake -G Ninja && cmake --build build/cmake
 BEARING and a list of CRITERIA (`archetypes.json`'s `spawn` block): the
 seed draws a direction, and the first candidate along it that is outside
 the wall, passes the ground tests, and meets every criterion wins. The
-checks are a closed vocabulary -- `near_shore_or_river`, `near_river`
-(with `bank` or `min_depth_m`), `near_ore_kind`, `near_site_kind`,
-`same_landmass`, and since v28 `far_from_wall` (with `min_m`) -- all
+checks are a closed vocabulary -- `near_shore`, `near_ore_kind`, `near_site_kind`,
+`same_landmass`, since v28 `far_from_wall` (with `min_m`), and since v54
+`near_biome` (`min_m` and `within_m`) -- all
 measured on foot on the spawn's own landmass, and
 nothing meeting them walks a RELAX LADDER of three verbs (`set_within`,
 `set_reach`, `drop`) a rung at a time, recording which rungs it used.
@@ -2240,7 +2246,10 @@ is the guard.
   goes. North-up, 300 m across by default, numpad + and - step
   `map.json`'s spans; hidden whenever anything covers the play view. It
   magnifies the 9.77 m paint ~5.5x and so reads soft. **Lato has no arrow
-  glyphs**: U+2191 drew as a box.
+  glyphs**: U+2191 drew as a box. Under it, the BIOME the player stands in
+  (`engine.map().biome`; a biome row's `title`, so "Dark Forest"): the
+  dominant share, changing only once another leads by 0.2 (`BiomeNamer`,
+  main.cpp), empty over the sea.
 - **Marks** (phase 4) are on the CHARACTER per world (`Survival::MapMark`:
   a kind, an owner -- script, player or engine -- the site, an id; saved as
   `mark2`, old `mark` lines still load). **Three ways a mark arrives**:

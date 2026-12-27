@@ -3909,7 +3909,7 @@ void build_sites(SeedWorld& w, const WorldParams& wp, const ArchetypeTable& tabl
 
 namespace {
 
-// The calmest biome's share of the blend at a point; several of its cells
+// One biome's share of the blend at a point; several of its cells
 // can be among the four.
 float calm_weight(const SeedWorld& w, const WorldParams& wp, int calm, float x, float z) {
     int   bio[4];
@@ -4176,6 +4176,37 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
             measured = site_distance(sc.kind_index, x, z);
             return measured <= within;
         }
+        // v54: along sixteen straight lines, the nearest of a named biome (half
+        // the blend or more) that is reached without leaving the land -- a
+        // straight walk, which is stronger than "on the same landmass": the
+        // seed this came from had forest on its island, 2.4 km round a bay.
+        // Any of it nearer than min_m, over water too, and the point fails.
+        if (sc.check == SPAWN_NEAR_BIOME) {
+            const float step = 40.0f;
+            float best = 3.4e38f;
+            for (int k = 0; k < 16; ++k) {
+                const int a = k / 2;
+                float ux = rx[a], uz = rz[a];
+                if (k & 1) {
+                    ux = ux + rx[(a + 1) % 8];
+                    uz = uz + rz[(a + 1) % 8];
+                    const float inv = 1.0f / std::sqrt(ux * ux + uz * uz);
+                    ux = ux * inv; uz = uz * inv;
+                }
+                bool dry = true;
+                for (float t = step; t <= within; t += step) {
+                    const float px = x + ux * t, pz = z + uz * t;
+                    if (dry && !land_mask(px, pz)) dry = false;
+                    if (!dry && t > sc.min_m) break;
+                    if (calm_weight(w, wp, sc.kind_index, px, pz) < 0.5f) continue;
+                    if (t <= sc.min_m) { measured = t; return false; }
+                    if (t < best) best = t;
+                    break;
+                }
+            }
+            measured = best < 3.0e38f ? best : -1.0f;
+            return measured >= 0.0f;
+        }
         measured = 0.0f;
         return landmass_at(w, comp, x, z) >= 0;
     };
@@ -4228,7 +4259,7 @@ SpawnPoint find_spawn(const SeedWorld& w, const WorldParams& wp, const Archetype
         // a 1: one fbm, dearer than a lookup and far cheaper than an ore
         // scan -- and it rejects hard, which is where a cheap test earns
         // most.
-        const int cost[SPAWN_CHECK_COUNT] = {2, 0, 3, 1, 0, 1};
+        const int cost[SPAWN_CHECK_COUNT] = {2, 0, 3, 1, 0, 1, 1};
         for (size_t c = 0; c < st.require.size() && c < 8; ++c) order.push_back(c);
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
             const int ca = cost[st.require[a].check], cb = cost[st.require[b].check];

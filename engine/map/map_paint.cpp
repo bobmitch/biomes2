@@ -75,6 +75,22 @@ bool load_map_colours(const worldgen::ArchetypeTable& table, const char* path, s
     return true;
 }
 
+std::vector<std::string> load_biome_titles(const worldgen::ArchetypeTable& table, const char* path) {
+    std::vector<std::string> out;
+    for (const worldgen::BiomeArchetype& b : table.biomes) out.push_back(b.name);
+    try {
+        const jsonlite::Value root = jsonlite::parse_file(path);
+        const jsonlite::Array& rows = root.array("biomes");
+        for (size_t i = 0; i < out.size(); ++i)
+            for (size_t r = 0; r < rows.size(); ++r)
+                if (rows[r].has("name") && rows[r].at("name").str == table.biomes[i].name && rows[r].has("title"))
+                    out[i] = rows[r].string("title");
+    } catch (const std::exception&) {
+        // The names stand: the table itself already loaded from this file.
+    }
+    return out;
+}
+
 bool paint_map(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp,
                const worldgen::ArchetypeTable& table, const std::vector<float>& biome_rgb, int N, int threads,
                MapImage& out, const std::atomic<bool>* cancel) {
