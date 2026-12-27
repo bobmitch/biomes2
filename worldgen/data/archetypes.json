@@ -162,10 +162,13 @@
     "band": 0.25,
     "require": [
       {"check": "near_shore", "what": "flint"},
-      {"check": "near_ore_kind", "kind": "copper_outcrop", "what": "copper"}
+      {"check": "near_ore_kind", "kind": "copper_outcrop", "what": "copper"},
+      {"check": "near_biome", "kind": "forest", "min_m": 200.0, "within_m": 700.0, "what": "dark forest"}
     ],
     "relax": [
-      {"set_reach": 6000.0}
+      {"set_within": 2, "to": 1200.0},
+      {"set_reach": 6000.0},
+      {"drop": 2}
     ]
   },
   "_note_mountains": "ADR-021 decision 4, revised 2026-12-17 (the ring range read as a wall: tag range-ring-last). MASSIFS scattered by the seed, lifting land only (field.h mountain_one): `count` a world, satellites extra; a prominence over the land at the foot in height_m, u^k with k from skew [centre, rim] so most are small and they grow outward; kept with a chance from density [centre, rim]; a base radius of radius [lo, hi] x the height (never under radius_min_m), elongated, lopsided, warped, with spurs and crags. `outer`: at least `count` of min_m or more in the outermost ring (t from `t`), apart in bearing -- the potential final-battle summits, one of them true by a hash nothing visible reads. The mountain row (`biome`) takes every cell whose mean lift clears snowline_m. A footprint must be land at its edge and land_margin inland at seven tenths of the way out, so no coastline moves.",
@@ -337,7 +340,7 @@
   "biomes": [
     {
       "climate": {"clear": 0.70, "rain": 0.10, "thunder": 0.02},
-      "name": "meadows", "tier": 1, "map_colour": [0.56, 0.70, 0.36],
+      "name": "meadows", "tier": 1, "title": "Meadows", "map_colour": [0.56, 0.70, 0.36],
       "area_fraction": 0.11, "danger_band": [0.00, 0.32], "danger_preferred": 0.06,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 12.0, "amplitude": 18.0, "octaves": 4, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.05, "flatness": 1.30, "detail": 4.0, "flats": 0.65,
@@ -353,7 +356,7 @@
     },
     {
       "climate": {"clear": 0.55, "rain": 0.18, "thunder": 0.04},
-      "name": "forest", "tier": 2, "map_colour": [0.24, 0.45, 0.22],
+      "name": "forest", "tier": 2, "title": "Dark Forest", "map_colour": [0.24, 0.45, 0.22],
       "area_fraction": 0.18, "danger_band": [0.04, 0.44], "danger_preferred": 0.18,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 20.0, "amplitude": 38.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.20, "flatness": 1.25, "detail": 2.4, "flats": 0.2,
@@ -369,7 +372,7 @@
     },
     {
       "climate": {"clear": 0.35, "rain": 0.35, "thunder": 0.08},
-      "name": "wetland", "tier": 3, "map_colour": [0.38, 0.40, 0.29],
+      "name": "wetland", "tier": 3, "title": "Wetland", "map_colour": [0.38, 0.40, 0.29],
       "area_fraction": 0.13, "danger_band": [0.24, 0.64], "danger_preferred": 0.42,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 3.0, "amplitude": 8.0, "octaves": 4, "lacunarity": 2.1, "gain": 0.45, "ridge_blend": 0.00, "flatness": 1.80, "detail": 2.8, "flats": 0.3,
@@ -383,7 +386,7 @@
     },
     {
       "climate": {"clear": 0.45, "rain": 0.25, "thunder": 0.10},
-      "name": "highland", "tier": 4, "map_colour": [0.60, 0.58, 0.48],
+      "name": "highland", "tier": 4, "title": "Highland", "map_colour": [0.60, 0.58, 0.48],
       "area_fraction": 0.115, "danger_band": [0.46, 1.00], "danger_preferred": 0.66,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 90.0, "amplitude": 140.0, "octaves": 6, "lacunarity": 2.0, "gain": 0.52, "ridge_blend": 0.70, "flatness": 0.85,
@@ -397,7 +400,7 @@
     },
     {
       "climate": {"clear": 0.80, "rain": 0.05, "thunder": 0.03},
-      "name": "badlands", "tier": 4, "map_colour": [0.76, 0.52, 0.33],
+      "name": "badlands", "tier": 4, "title": "Badlands", "map_colour": [0.76, 0.52, 0.33],
       "area_fraction": 0.115, "danger_band": [0.42, 0.84], "danger_preferred": 0.62,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 45.0, "amplitude": 70.0, "octaves": 5, "lacunarity": 2.2, "gain": 0.48, "ridge_blend": 0.55, "flatness": 1.10,
@@ -410,7 +413,7 @@
     },
     {
       "climate": {"clear": 0.50, "rain": 0.22, "thunder": 0.03},
-      "name": "taiga", "tier": 2, "map_colour": [0.32, 0.47, 0.43],
+      "name": "taiga", "tier": 2, "title": "Taiga", "map_colour": [0.32, 0.47, 0.43],
       "area_fraction": 0.11, "danger_band": [0.10, 0.50], "danger_preferred": 0.28,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 55.0, "amplitude": 60.0, "octaves": 5, "lacunarity": 2.0, "gain": 0.50, "ridge_blend": 0.30, "flatness": 1.20,
@@ -424,7 +427,7 @@
     },
     {
       "climate": {"clear": 0.55, "rain": 0.12, "thunder": 0.09},
-      "name": "ashlands", "tier": 4, "map_colour": [0.44, 0.28, 0.24],
+      "name": "ashlands", "tier": 4, "title": "Ashlands", "map_colour": [0.44, 0.28, 0.24],
       "area_fraction": 0.11, "danger_band": [0.50, 1.00], "danger_preferred": 0.70,
       "adjacency_forbid": [], "allow_island": true,
       "base_elevation": 35.0, "amplitude": 85.0, "octaves": 5, "lacunarity": 2.3, "gain": 0.55, "ridge_blend": 0.80, "flatness": 0.95,
@@ -435,7 +438,7 @@
     },
     {
       "climate": {"clear": 0.45, "rain": 0.25, "thunder": 0.05},
-      "name": "glacier", "tier": 5, "map_colour": [0.88, 0.92, 0.96],
+      "name": "glacier", "tier": 5, "title": "Glacier", "map_colour": [0.88, 0.92, 0.96],
       "_note": "ADR-021 decision 4 (revised 2026-12-17): THE MOUNTAIN ROW. Placed by the mountains block, not by quota: every land cell whose mean mountain lift clears its snowline. Its height is the massif's (field.h mountain_one), so its own profile is only texture -- a base of 110 m here was a plateau under every snowline. Grows conifers and its own forage over all of it, and goats spawn on it (creatures.json).",
       "area_fraction": 0.0, "danger_band": [0.66, 1.00], "danger_preferred": 0.84,
       "adjacency_forbid": [], "allow_island": true,
@@ -450,7 +453,7 @@
     },
     {
       "climate": {"clear": 0.65, "rain": 0.12, "thunder": 0.05},
-      "name": "rift", "tier": 3, "map_colour": [0.70, 0.54, 0.48],
+      "name": "rift", "tier": 3, "title": "Rift", "map_colour": [0.70, 0.54, 0.48],
       "area_fraction": 0.13, "danger_band": [0.28, 0.68], "danger_preferred": 0.46,
       "adjacency_forbid": [], "allow_island": false,
       "base_elevation": 70.0, "amplitude": 165.0, "octaves": 6, "lacunarity": 2.1, "gain": 0.56, "ridge_blend": 0.90, "flatness": 0.75,
@@ -466,7 +469,7 @@
     {
       "_note": "ADR-015 decision 2. The one row placed by GEOMETRY rather than by quota: centre_radius claims every land cell whose centroid is inside r 0.12 and no other cell, and its land leaves the quota denominator before the other nine are computed. It has no area_fraction and the loader refuses one. Why not a quota: this disc is a FIXED 4.5 km2 while a seed's total land runs 84-107 km2, so its share swings plus or minus 13% around any fixed fraction, against a quota tolerance of 10% -- it would fail the check on both tails. The danger band is nearly redundant beside the claim and is kept so the table still says where this row belongs in the ordering.",
       "climate": {"clear": 0.35, "rain": 0.30, "thunder": 0.20},
-      "name": "olympus", "tier": 5, "map_colour": [0.82, 0.78, 0.64],
+      "name": "olympus", "tier": 5, "title": "Olympus", "map_colour": [0.82, 0.78, 0.64],
       "reserved": true,
       "area_fraction": 0.0, "danger_band": [0.80, 1.00], "danger_preferred": 0.94,
       "adjacency_forbid": [], "allow_island": false,

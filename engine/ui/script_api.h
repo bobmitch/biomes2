@@ -395,6 +395,7 @@ struct MapInfo {
     std::vector<float> spans;   // the minimap's zoom steps, metres across (map.json)
     int span = 0;               // the one it starts at
     float ping_s = 15.0f;       // a ping's time in the play view (map.json)
+    std::string biome;          // the one the player stands in, as it is read; "" over deep water
 };
 
 // The main menu's view of build/saves/ and of this session.

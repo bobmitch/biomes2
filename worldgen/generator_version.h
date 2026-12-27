@@ -769,7 +769,13 @@ namespace worldgen {
 //      anchor's rule: anchor.all, apart_m), a 20 m pad each; and the hermit's
 //      hut out of the forest into the meadow at its edge (a new site need,
 //      `beside`).
-static const int kGeneratorVersion = 53;
+//  54  The start is 200-700 m from the DARK FOREST (a new spawn check,
+//      near_biome: a biome's ground on a straight walk over land, none of it
+//      nearer than min_m). A played seed started on an all-meadow lobe 2.4 km
+//      on foot from any forest, 8% of seeds had none within a kilometre, and
+//      38% had it within 200 m. The anchored sites move with the start, so
+//      the hashes do; no layer above it changed.
+static const int kGeneratorVersion = 54;
 
 }  // namespace worldgen
 

@@ -364,6 +364,8 @@ local function update_mini(show)
 		w = e.client_width, h = e.client_height,
 		cx = m.x, cz = m.z, mpp = span / e.client_width,
 	}
+	local name = mini_doc:GetElementById("mm-n")
+	if name and name.inner_rml ~= m.biome then name.inner_rml = m.biome end
 	update_mini_marks(shown_marks(), e)
 	update_wind()
 end

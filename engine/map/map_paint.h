@@ -48,6 +48,10 @@ struct MapImage {
 bool load_map_colours(const worldgen::ArchetypeTable& table, const char* archetypes_path,
                       std::vector<float>& rgb, std::string& error);
 
+// Each biome's name as the player reads it, in the table's order: the row's
+// `title` (which worldgen never reads), else its `name`.
+std::vector<std::string> load_biome_titles(const worldgen::ArchetypeTable& table, const char* archetypes_path);
+
 // Paints the whole image. `threads` 0 means every core. `cancel` (optional)
 // stops it early and returns false.
 bool paint_map(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp,

@@ -31,12 +31,14 @@
 		.mm-mk img { position: absolute; left: 0; top: 0; width: 16dp; height: 16dp; }
 		@keyframes ping { from { transform: scale(0.8); } to { transform: scale(1.3); } }
 		.ping { z-index: 1; animation: 0.5s sine-in-out infinite alternate ping; }
+		/* The biome the player stands in (map.lua); empty out at sea. */
 		#mm-n {
 			position: absolute;
 			right: 18dp;
 			top: 258dp;
 			width: 200dp;
-			font-size: 16dp;
+			font-family: "Marcellus SC";
+			font-size: 17dp;
 			color: #f6ecd8;
 			font-effect: outline(1dp #17100bc0);
 			text-align: center;
@@ -86,7 +88,7 @@
 </head>
 <body>
 	<div id="mm"></div>
-	<div id="mm-n">north up &#183; numpad + / -</div>
+	<div id="mm-n"></div>
 	<div id="wind">
 		<div id="wind-name"></div>
 		<div id="wind-speed"></div>

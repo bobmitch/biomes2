@@ -11205,6 +11205,40 @@ void map_overlay(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv
     g_map_draw.draw(cmd, rtv, w, h);
 }
 
+// The biome's name under the minimap. The dominant share of the blend at the
+// feet, and it changes only once another leads it by kBiomeLead, so a walk
+// along a border does not flicker between two. Nothing out over the sea.
+struct BiomeNamer {
+    std::vector<std::string> titles;
+    int now = -1;
+    float x = 1.0e9f, z = 1.0e9f;
+    bool sea = false;
+
+    std::string at(float px, float pz) {
+        constexpr float kBiomeLead = 0.2f;
+        constexpr float kSeaDepth = 1.5f;   // wading off a beach is still the beach's biome
+        const engine::WorldGpu& wg = g_renderer.world();
+        if (titles.empty())
+            titles = engine::map::load_biome_titles(wg.table(), "worldgen/data/archetypes.json");
+        if (std::hypot(px - x, pz - z) > 0.5f) {
+            x = px;
+            z = pz;
+            sea = wg.height(px, pz) < wg.params().sea_level - kSeaDepth;
+            int bio[4];
+            float bw[4];
+            const int n = worldgen::biome_mix(wg.world(), wg.params(), px, pz, bio, bw);
+            std::vector<float> share(titles.size(), 0.0f);
+            for (int k = 0; k < n; ++k)
+                if (bio[k] >= 0 && size_t(bio[k]) < share.size()) share[size_t(bio[k])] += bw[k];
+            const int best = int(std::max_element(share.begin(), share.end()) - share.begin());
+            const float held = now >= 0 ? share[size_t(now)] : -1.0f;
+            if (share[size_t(best)] > 0.0f && share[size_t(best)] > held + (held > 0.0f ? kBiomeLead : 0.0f)) now = best;
+        }
+        return sea || now < 0 ? std::string() : titles[size_t(now)];
+    }
+};
+BiomeNamer g_biome_namer;
+
 void setup_map_host() {
     if (!g_map_draw_ok) {
         std::string err;
@@ -11238,6 +11272,7 @@ void setup_map_host() {
         m.spans = g_map_tuning.minimap_spans_m;
         m.span = g_map_tuning.minimap_span;
         m.ping_s = g_map_tuning.ping_s;
+        m.biome = g_biome_namer.at(m.x, m.z);
         return m;
     };
     g_host.map_show = [](const engine::ui::MapShow& s) {
@@ -25480,6 +25515,27 @@ int run_smith_test() {
     beside(smith, door[0], door[1], 2.2f);
     update_prompt();
     check(g_prompt == "[E] Talk to the captive smith", "through the bars: " + g_prompt);
+    // The player's own body, walked straight at him through the door for three
+    // seconds; how near it got.
+    auto walk_at_him = [&]() {
+        const engine::mobs::Mob* m = g_creatures.find_live(smith);
+        if (!m) return 1e9f;
+        const float hx = m->pos[0], hy = m->pos[1], hz = m->pos[2];
+        const float dx = door[0] - hx, dz = door[1] - hz, l = (std::max)(1e-3f, std::hypot(dx, dz));
+        g_physics.place_character(hx + dx / l * 2.2f, hy + 0.05f, hz + dz / l * 2.2f);
+        float best = 1e9f;
+        for (int k = 0; k < 180; ++k) {
+            g_physics.update(1.0f / 60.0f, -dx / l * 1.4f, -dz / l * 1.4f, false, 0.0f);
+            float p[3];
+            g_physics.character_position(p);
+            g_structures.update(p);
+            best = (std::min)(best, std::hypot(p[0] - hx, p[2] - hz));
+        }
+        return best;
+    };
+    const float shut = walk_at_him();
+    check(shut > 1.1f && shut < 2.0f, num("the shut door stops a body %.2f m off him", shut));
+    beside(smith, door[0], door[1], 2.2f);
     pick_up();
     check(talk_open() && g_talk.id == "smith_caged", "without the key he can only say who has it (" + g_talk.id + ")");
     hear_out();
@@ -25509,7 +25565,13 @@ int run_smith_test() {
     check(g_surv.known(r_furnace) && g_surv.known(r_smelt), "the furnace and smelting are known at last");
     check(!g_surv.known(r_block), "the masonry is still locked");
     load_world_for_test_at(camp->x, camp->z, camp->y);
-    check(g_nav_ok && reach(miss), num("and the way in to him is open (%.2f m)", miss));
+    const float in = walk_at_him();
+    check(in < 1.0f, num("and the way in to him is open (a body walks to %.2f m off him)", in));
+    // Said, not judged: he stands where he is put and `arrive` moves him, so
+    // nobody paths in or out, and whether a 0.5 m mesh keeps a floor inside a
+    // 2 m cage depends on where the camp falls on its grid.
+    reach(miss);
+    std::fprintf(f, "      the navmesh ends %.2f m off him\n", double(miss));
     beside(smith, door[0], door[1], 2.2f);
     update_prompt();
     check(g_prompt == "[E] Talk to Hephaestus", "he has a name: " + g_prompt);
@@ -26412,6 +26474,42 @@ int run_map_test(HWND hwnd) {
             for (int k = 0; k < 4; ++k) g_ui.update(0.25f);
             check(g_map_draw.mini_shown() && !g_map_draw.shown(),
                   "with the map closed the minimap is shown, and the full map is not");
+            {
+                // The biome's name: every row has one, the start reads as the
+                // calmest, and a walk out to the forest changes it once (the
+                // hysteresis), never back and forth.
+                const std::vector<std::string> titles =
+                    mp::load_biome_titles(wg.table(), "worldgen/data/archetypes.json");
+                bool titled = titles.size() == wg.table().size();
+                for (size_t q = 0; q < titles.size(); ++q) titled = titled && titles[q] != wg.table().biomes[q].name;
+                check(titled, "every biome has a title of its own");
+                const worldgen::SpawnPoint& sp = wg.world().spawn;
+                const std::string here = g_host.map_info().biome;
+                check(sp.biome >= 0 && here == titles[size_t(sp.biome)], "the minimap names the start's biome: " + here);
+                int changes = -1;
+                float reached = 0.0f;
+                for (int k = 0; k < 64 && changes < 0; ++k) {
+                    const float ang = float(k) * 0.0981748f, ux = std::cos(ang), uz = std::sin(ang);
+                    float to = 0.0f;
+                    for (float t = 20.0f; t <= 720.0f && to == 0.0f; t += 10.0f) {
+                        const float px = sp.x + ux * t, pz = sp.z + uz * t;
+                        if (wg.height(px, pz) < wg.params().sea_level) break;
+                        if (biome_weight_at(px, pz, sp.biome + 1) > 0.8f) to = t;
+                    }
+                    if (to == 0.0f) continue;
+                    BiomeNamer walk;
+                    std::string last = walk.at(sp.x, sp.z);
+                    changes = 0;
+                    for (float t = 0.0f; t <= to; t += 0.6f) {
+                        const std::string s = walk.at(sp.x + ux * t, sp.z + uz * t);
+                        if (s != last) ++changes;
+                        last = s;
+                    }
+                    reached = last == titles[size_t(sp.biome + 1)] ? to : -1.0f;
+                }
+                check(changes >= 1 && changes <= 2 && reached > 0.0f,
+                      num("a walk of %.0f m to the forest renames it (%.0f change)", reached, double(changes)));
+            }
             {
                 const mp::MapView mm = g_map_draw.mini();
                 const bool ok = g_renderer.capture(v, "build/map_mini.bmp", err);

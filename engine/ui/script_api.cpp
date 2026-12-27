@@ -598,6 +598,7 @@ int l_map(lua_State* L) {
     lua_setfield(L, -2, "spans");
     lua_pushinteger(L, m.span + 1);   lua_setfield(L, -2, "span");
     lua_pushnumber(L, m.ping_s);      lua_setfield(L, -2, "ping_s");
+    lua_pushstring(L, m.biome.c_str()); lua_setfield(L, -2, "biome");
     return 1;
 }
 
