@@ -262,6 +262,7 @@ if(BIOMES2_ENGINE)
     engine/render/dred.cpp
     engine/particles/sixway.cpp
     engine/render/lightning.cpp
+    engine/render/trails.cpp
     engine/render/canopy.cpp
     engine/render/height_gi.cpp
     engine/render/near_field.cpp

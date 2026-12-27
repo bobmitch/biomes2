@@ -64,7 +64,8 @@ const char* wear_slot_name(int slot);   // "head", "chest", "legs", "feet", "shi
 // nothing yet; Weapon swings at creatures but fells no trees.
 // Pick breaks ore out of a node (archetypes.json's `harvest` blocks, ADR-015
 // decision 5) and fights; it fells no tree.
-enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon, Pick };
+// Bow draws and looses (docs/adr-037): it is never swung.
+enum class ToolUse { None, Axe, Torch, Dig, Hammer, Weapon, Pick, Bow };
 
 // Can this tool be swung at a creature? The axe, a pick, a weapon and a torch
 // can; a jackhammer and a hammer cannot.
@@ -268,6 +269,29 @@ struct ThrowStats {
     // go in release_s. No move: it goes on the click, and `anim` plays.
     std::string move;
     float draw_s = 0.2f, release_s = 0.08f;
+    // An ARROW'S: once it has hit, it stays there this long and fades, and is never
+    // taken back (docs/adr-037). 0: it lies there till somebody comes for it.
+    float stays_s = 0.0f;
+    // The STREAK behind it in the air (engine/render/trails.h): how long it lasts, and
+    // how wide it is where it is new. 0 s: none.
+    float trail_s = 0.0f, trail_m = 0.04f;
+};
+
+// A BOW (items.json `bow`, docs/adr-037 part 3): what it looses, and how. The
+// arrow's own `throw` row says how fast it goes by the draw, and what it does.
+struct BowStats {
+    bool  has = false;
+    std::string ammo;            // an item with a point-first `throw`
+    float draw_s = 0.8f;         // to fully back
+    float least = 0.25f;         // of a draw; under it, it is let down
+    float stamina = 6.0f;        // to begin
+    float hold_stamina = 4.0f;   // a second, held fully back
+    float recover_s = 0.35f;
+    float wear = 1.0f;           // points an arrow
+    std::string move = "bow_draw";
+    // Its mesh (held_item.cpp build_bow): half its height, and grip to string.
+    float half_m = 0.6f, brace_m = 0.16f;
+    float wood[3] = {0.45f, 0.3f, 0.17f}, cord[3] = {0.75f, 0.68f, 0.52f};   // sRGB
 };
 
 // WHAT HOLDING A TOOL COSTS A RUN (items.json `hands`; player.hands_speed):
@@ -296,6 +320,7 @@ struct ItemDef {
     WearStats wear;
     HeldShape held;
     ThrowStats thrown;
+    BowStats bow;
     std::vector<IconShape> icon;
     // A CLUE (ADR-016 decision 3): holding it reveals a site of `clue_kind`
     // on the map, picked by `clue_pick` -- "seeded" (by the world and this

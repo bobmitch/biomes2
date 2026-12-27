@@ -391,9 +391,10 @@ int CharacterRenderer::dressed_body(const std::vector<uint8_t>& hide, std::strin
 
 void CharacterRenderer::set_held(int model, const float* socket) { hold(0, model, socket); }
 void CharacterRenderer::set_shield(int model, const float* place) { hold(1, model, place); }
+void CharacterRenderer::set_bow(int model, const float* place, const float* nock) { hold(2, model, place); hold(3, model, nock); }
 void CharacterRenderer::hold(int k, int model, const float* socket) {
     const bool ok = visible_ && socket && model > 0 && size_t(model) < meshes_.size() &&
-                    meshes_[size_t(model)].indices > 0 && model_.joints.size() <= kOffBone;
+                    meshes_[size_t(model)].indices > 0 && model_.joints.size() <= kNockBone;
     held_model_[k] = ok ? model : -1;
     if (!ok) return;
     std::memcpy(held_m_[k], socket, sizeof held_m_[k]);
@@ -577,7 +578,7 @@ void CharacterRenderer::prepare(UINT frame) {
         t[11] = fade;      // r2.w: the share of its pixels thrown away
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
-    held_draw_[frame][0] = held_draw_[frame][1] = -1;
+    for (int& d : held_draw_[frame]) d = -1;
     if (visible_) {
         write(0, pose_.data(), model_.joints.size() * 12, white, 0.0f, &prev_pose_);
         drawn_[frame] = true;
@@ -585,7 +586,7 @@ void CharacterRenderer::prepare(UINT frame) {
         // What the hand holds: its record this frame, and last frame's in the
         // block's second half (motion vectors), or this frame's when it was
         // not held then or has jumped.
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < kHolds; ++k) {
             if (held_model_[k] < 0) { prev_held_ok_[k] = false; continue; }
             float* dst = bones_cpu_[frame];
             const float* now = held_m_[k];
@@ -603,7 +604,7 @@ void CharacterRenderer::prepare(UINT frame) {
         }
     } else {
         prev_pose_.clear();
-        prev_held_ok_[0] = prev_held_ok_[1] = false;
+        for (bool& ok : prev_held_ok_) ok = false;
     }
     std::unordered_map<uint64_t, std::vector<float>> seen, sockets;
     held_model_of_[frame][0] = 0;
@@ -706,7 +707,7 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
             cmd->DrawIndexedInstanced(w.indices, 1, 0, 0, 0);
         }
         // What the hand holds, with the same block bound (ADR-025).
-        for (int k = 0; k < (b == 0 ? 2 : 1); ++k) {
+        for (int k = 0; k < (b == 0 ? kHolds - 1 : 1); ++k) {
             const int hm = b == 0 ? held_draw_[frame][k] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
             if (hm < 0 || size_t(hm) >= meshes_.size()) continue;
             const Mesh& hmesh = meshes_[size_t(hm)];

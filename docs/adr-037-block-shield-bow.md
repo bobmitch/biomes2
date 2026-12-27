@@ -1,7 +1,7 @@
 # ADR-037: the guard, the shield and the bow
 
-2026-12-27. ADR-036 phase 2, agreed as a plan. **Parts 1 and 2, the
-guard and the shield, are built, not yet played.** Part 3 is the plan.
+2026-12-27. ADR-036 phase 2, agreed as a plan. **All three parts
+are built, not yet played.**
 
 ## 1. The guard and the parry
 
@@ -64,11 +64,36 @@ back). Guard: `--block-test`; `--block-test --block-stills <item>` with
    now, `kHeldBone` and `kOffBone`. The guard's pose is moves.json `shield_guard`; in every
    other clip the arm carries it as it swings.
 
-## 3. The bow (after it)
+## 3. The bow (built and played 2026-12-27)
 
-Hold left to draw, let go to loose, right to cancel; no arc (ADR-027). The arrow leaves
-aimed at the point under the crosshair and drops. Arrows are ammunition, flown as rays, and
-become things to pick up where they land. The shooter's machine says what one hit.
+- **Hold left to draw, let go to loose, right lets it down.** 0.8 s to fully back, 6
+  stamina to begin and 4 a second held there. Under a quarter drawn nothing is loosed. A
+  press while the arm is still coming back from the last is kept while it is held.
+  Drawing, the player walks, faces the look, and the camera goes over the shoulder as for
+  an aimed throw. A stagger, a dodge, water, a raft or changing hands lets it down.
+- **No arc** (ADR-027): two ticks close on the crosshair. The arrow leaves for the point
+  under it at 20 to 60 m/s by the draw and falls: 0.7 m in 15 and 2.8 in 30 (the world's
+  gravity is 22).
+- **An arrow is an item with a `throw` row** and flies as the spear does (`fly_point`), but
+  it is SPENT (decided in play; they could be taken back at first). It sticks where it hits
+  at any angle, stands there `stays_s` (60 s) and fades. Nobody can take it, it is not
+  saved, and past 40 of them the oldest goes.
+- **One that hits a creature stays in it** (`body_arrow_in`, main.cpp): the flight is met
+  with the skin as posed that frame, and the arrow fixed to the joint it went in at, so it
+  moves with the creature, falls with its body and goes when that bursts.
+- **A STREAK follows it** (`engine/render/trails.h`; the row's `trail_s` 0.4 and `trail_m`):
+  a pale ribbon along where it has been, never under 3 pixels wide, tapering and fading, as
+  it could not be seen in flight. Its own pass, beside the lightning's; its brightness goes
+  by the eye's exposure, and less at night. The spear has none; any `throw` row may.
+- 28 damage fully drawn, by the speed it hits at; three times that on a creature that has
+  not noticed. `bows` is its skill. The bow wears a point an arrow.
+- **Two-handed**, so a shield is on the back, and a bow blocks nothing.
+- **Drawn in the LEFT hand** (`CharacterRenderer::set_bow`), the arrow in the right. The
+  mesh is on two bone records, the bow's and its string's middle, and the string's is drawn
+  back to the right fist: that is what bends it. The pose is moves.json's `bow_draw`.
+- The machine it was loosed on says what it hits (ADR-036 decision 4).
+
+`--bow-test` is the guard; `--bow-test --bow-stills` with `move_strip.py bow` the pictures.
 
 ## Not here
 

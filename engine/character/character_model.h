@@ -148,6 +148,8 @@ struct LocomotionInput {
     float move_u = -1.0f;
     float aim_pitch = 0.0f;
     float held_mid = 0.0f;
+    bool  bow = false;         // a bow in the left hand: its fingers are a fist too
+    bool  bow_up = false;      // ... and it is being drawn or has just been loosed
     bool  shield_up = false;   // the shield turned to the front, not out from the side (shield_matrix)
 };
 
@@ -222,6 +224,10 @@ public:
     // Where a shield is in the world (held_item.h's build_shield frame): strapped
     // over the left forearm, facing out from the side, or the front while it is up;
     // or, `on_back`, slung between the shoulders.
+    // A bow in the left fist (held_item.h's build_bow frame), and its string: across
+    // the fist at rest, square to the line from the right hand while it is up. `nock`
+    // is the string's matrix, drawn back to the right fist while `drawing`.
+    bool bow_matrix(const float feet[3], float yaw, float brace_m, bool drawing, float bow[12], float nock[12]) const;
     bool shield_matrix(const float feet[3], float yaw, bool on_back, float out[12]) const;
     // The largest angle, degrees, between the right fingers' local rotations
     // in this frame's pose and the fist's: 0 when the fist is held exactly.
@@ -295,6 +301,10 @@ private:
     bool  grip_ok_ = false;
     float grip_[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     float shield_up_ = 0.0f;   // 0 at the side to 1 in front
+    float bow_up_ = 0.0f, bow_ = 0.0f;
+    std::vector<unsigned char> left_fingers_mask_;
+    int   left_loop_[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // index to pinky, two joints each
+    void  world_of(const float H[12], const float feet[3], float yaw, float out[12]) const;
     GripReport grip_report_;
     AnimPose fist_;
     std::vector<uint8_t> right_fingers_mask_;

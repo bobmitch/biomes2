@@ -492,6 +492,16 @@ void CharacterAnimator::compute_grip() {
     for (size_t j = 0; j < n; ++j)
         for (int a = M.joints[j].parent; a >= 0; a = M.joints[size_t(a)].parent)
             if (a == hand) { right_fingers_mask_[j] = 1; break; }
+    // ... and the left's, for a bow.
+    left_fingers_mask_.assign(n, 0);
+    for (size_t j = 0; j < n; ++j)
+        for (int a = M.joints[j].parent; a >= 0; a = M.joints[size_t(a)].parent)
+            if (a == hand_[0]) { left_fingers_mask_[j] = 1; break; }
+    {
+        int k = 0;
+        for (const char* f : {"index", "middle", "ring", "pinky"})
+            for (const char* e : {"_01_l", "_02_l"}) left_loop_[k++] = M.find((std::string(f) + e).c_str());
+    }
     fist_.resize(n);
     sample(c_idle_, 0.0f, fist_);
     // Pose the whole body in it, to read the joints in model space.
@@ -882,6 +892,8 @@ void CharacterAnimator::pose_clips(const LocomotionInput& in) {
     // tool would float in an open palm.
     held_ = approach(held_, in.held ? 1.0f : 0.0f, 12.0f, dt);
     if (grip_ok_ && held_ > 0.001f) pose_blend(P, fist_, held_, &right_fingers_mask_, false);
+    bow_ = approach(bow_, in.bow ? 1.0f : 0.0f, 12.0f, dt);
+    if (grip_ok_ && bow_ > 0.001f) pose_blend(P, fist_, bow_, &left_fingers_mask_, false);
     std::memcpy(local_q_.data(), P.q.data(), P.q.size() * sizeof(float));
     std::memcpy(pelvis_t_, P.pelvis, sizeof pelvis_t_);
     pelvis_t_on_ = true;
@@ -1028,6 +1040,54 @@ void CharacterAnimator::solve_arm(int s, const float target[3], const float pole
     }
 }
 
+void CharacterAnimator::world_of(const float H[12], const float feet[3], float yaw, float out[12]) const {
+    const float k = scale_, cs = std::cos(yaw) * k, sn = std::sin(yaw) * k;
+    const float W[12] = {cs, 0, sn, feet[0], 0, k, 0, feet[1] - k * drop_, -sn, 0, cs, feet[2]};
+    for (int r = 0; r < 3; ++r)
+        for (int q = 0; q < 4; ++q)
+            out[r * 4 + q] = W[r * 4] * H[q] + W[r * 4 + 1] * H[4 + q] + W[r * 4 + 2] * H[8 + q] + (q == 3 ? W[r * 4 + 3] : 0.0f);
+}
+bool CharacterAnimator::bow_matrix(const float feet[3], float yaw, float brace_m, bool drawing, float bow[12], float nock[12]) const {
+    if (!model_ || !grip_ok_ || hand_[0] < 0 || hand_[1] < 0) return false;
+    for (int j : left_loop_) if (j < 0) return false;
+    float c[3] = {0, 0, 0}, y[3], z[3], h[3], p[3], q[3];
+    for (int j : left_loop_) { joint_p(j, p); for (int k = 0; k < 3; ++k) c[k] += p[k] / 8.0f; }
+    // Across the fist: up on the thumb's side, its back the way the knuckles point.
+    joint_p(left_loop_[0], p);
+    joint_p(left_loop_[6], q);
+    for (int k = 0; k < 3; ++k) y[k] = p[k] - q[k];
+    joint_p(hand_[0], h);
+    joint_p(left_loop_[2], p);
+    for (int k = 0; k < 3; ++k) z[k] = p[k] - h[k];
+    vnorm(y);
+    if (!vsquare(z, y)) return false;
+    // Up, it is square to the arrow: from the string hand through this one, canted
+    // a little as an archer holds it.
+    float r[3];
+    const float* G = &global_m_[size_t(hand_[1]) * 12];
+    for (int k = 0; k < 3; ++k) r[k] = G[k * 4] * grip_[3] + G[k * 4 + 1] * grip_[7] + G[k * 4 + 2] * grip_[11] + G[k * 4 + 3];
+    const float u = smooth(0.0f, 1.0f, bow_up_);
+    float to[3] = {c[0] - r[0], c[1] - r[1], c[2] - r[2]};
+    const float apart = vnorm(to);
+    if (u > 0.0f && apart > 0.05f) {
+        const float up[3] = {-0.18f, 1.0f, 0.0f};
+        for (int k = 0; k < 3; ++k) { z[k] += (to[k] - z[k]) * u; y[k] += (up[k] - y[k]) * u; }
+        vnorm(z);
+        if (!vsquare(y, z)) return false;
+    }
+    float x[3];
+    vcross(y, z, x);
+    float H[12] = {x[0], y[0], z[0], c[0], x[1], y[1], z[1], c[1], x[2], y[2], z[2], c[2]};
+    world_of(H, feet, yaw, bow);
+    if (drawing) {
+        float back = 0.0f;
+        for (int k = 0; k < 3; ++k) back += (c[k] - r[k]) * z[k];
+        back = (std::max)(0.0f, (std::min)(back, 0.8f) - brace_m);
+        for (int k = 0; k < 3; ++k) H[k * 4 + 3] -= z[k] * back;
+    }
+    world_of(H, feet, yaw, nock);
+    return true;
+}
 bool CharacterAnimator::shield_matrix(const float feet[3], float yaw, bool on_back, float out[12]) const {
     if (!model_ || lower_[0] < 0 || hand_[0] < 0 || spine_[2] < 0) return false;
     float c[3], n[3], y[3] = {0.0f, 1.0f, 0.0f};
@@ -1061,11 +1121,7 @@ bool CharacterAnimator::shield_matrix(const float feet[3], float yaw, bool on_ba
     float x[3];
     vcross(y, n, x);
     const float H[12] = {x[0], y[0], n[0], c[0], x[1], y[1], n[1], c[1], x[2], y[2], n[2], c[2]};
-    const float k = scale_, cs = std::cos(yaw) * k, sn = std::sin(yaw) * k;
-    const float W[12] = {cs, 0, sn, feet[0], 0, k, 0, feet[1] - k * drop_, -sn, 0, cs, feet[2]};
-    for (int r = 0; r < 3; ++r)
-        for (int q = 0; q < 4; ++q)
-            out[r * 4 + q] = W[r * 4] * H[q] + W[r * 4 + 1] * H[4 + q] + W[r * 4 + 2] * H[8 + q] + (q == 3 ? W[r * 4 + 3] : 0.0f);
+    world_of(H, feet, yaw, out);
     return true;
 }
 
@@ -1085,6 +1141,7 @@ void CharacterAnimator::apply_move(const LocomotionInput& in) {
         mv_w_ = (std::max)(0.0f, mv_w_ - in.dt / 0.22f);
     }
     mv_mix_ = (std::max)(0.0f, mv_mix_ - in.dt / 0.14f);
+    bow_up_ = in.bow_up ? (std::min)(1.0f, bow_up_ + in.dt / 0.12f) : (std::max)(0.0f, bow_up_ - in.dt / 0.25f);
     shield_up_ = in.shield_up ? (std::min)(1.0f, shield_up_ + in.dt / 0.12f) : (std::max)(0.0f, shield_up_ - in.dt / 0.22f);
     item_q_[0] = item_q_[1] = item_q_[2] = 0.0f;
     item_q_[3] = 1.0f;

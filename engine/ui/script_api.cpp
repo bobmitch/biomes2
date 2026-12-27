@@ -217,6 +217,8 @@ int l_player(lua_State* L) {
     set_num(L, "poise_max", p.poise_max);
     set_num(L, "poise", p.poise);
     set_bool(L, "staggered", p.staggered);
+    lua_pushnumber(L, p.draw);
+    lua_setfield(L, -2, "draw");
     set_num(L, "breath", p.breath);
     set_num(L, "max_breath", p.max_breath);
     lua_newtable(L);

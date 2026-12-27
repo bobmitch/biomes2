@@ -348,6 +348,10 @@ bool  move_faces();
 // swing_yaw and swing_pitch are where it was aimed, or the look with none.
 bool  swing_locked();
 bool  swing_holds_feet();
+// THE BOW (docs/adr-037 part 3): the left button draws, letting go looses.
+engine::player::BowDraw& g_archer = g_me.bow;
+int  bow_in_hand();        // the item, or -1
+void place_bow(bool show);
 // THE GUARD (docs/adr-037): the right button holds up what is in the hand, if it
 // is a weapon and not one that is thrown.
 engine::player::Guard& g_guard = g_me.guard;
@@ -404,7 +408,7 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_yaw = g_dodge.yaw;
     } else if (swing_locked()) {
         g_char_yaw = swing_yaw();      // where it was aimed, wherever the camera has gone
-    } else if (first_person() || g_throw.aiming() || g_guard.up || move_faces()) {
+    } else if (first_person() || g_throw.aiming() || g_guard.up || g_archer.on || move_faces()) {
         g_char_yaw = g_camera.yaw;
     } else if (vx * vx + vz * vz > 0.01f) {
         // Turn towards the way we are going, the short way round, quickly.
@@ -427,6 +431,8 @@ void update_character(float dt, float t, float vx, float vz) {
     in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
     in.move = move_now(in.move_u);
+    in.bow = bow_in_hand() >= 0;
+    in.bow_up = g_archer.on || g_archer.recovering();
     in.shield_up = g_guard.up && shield_on_arm(g_me) >= 0;
     if (g_dodge.on) {
         in.body_clip = dodge_clip(in.body_t);
@@ -989,6 +995,7 @@ void publish_character() {
         const bool held = model >= 0 && g_anim.held_matrix(g_feet, g_char_yaw, socket);
         g_renderer.character().set_held(held ? model : -1, held ? socket : nullptr);
         place_shield(show);
+        place_bow(show);
         // A TORCH's flame is at its own drawn head (phase 3), and a little
         // over it: a light sits where a flame is brightest, half way up it.
         g_torch_head_ok = false;
@@ -1045,7 +1052,7 @@ void place_walk_camera(float dt) {
     // shoulder: from straight behind, the arc runs up the middle of the
     // player's own back and cannot be read. Never into a wall beside them.
     {
-        const float want = g_throw.aiming() ? 1.0f : 0.0f;
+        const float want = g_throw.aiming() || g_archer.on ? 1.0f : 0.0f;
         g_aim_cam += (want - g_aim_cam) * (dt > 0.0f ? 1.0f - std::exp(-12.0f * dt) : 0.0f);
         if (g_aim_cam > 0.002f) {
             float out = 0.95f * g_aim_cam;
@@ -2352,7 +2359,7 @@ void drops_pulls(float dt) {
         if (a.by == By::Thrown) { if (&who == &g_me) sound("pickup", nullptr); }   // not a gathering: throwing and fetching trains nothing
         else train_pickup(who);
         // What they threw goes back into the hand it left, if that is empty.
-        if (a.held && who.surv.hand() == engine::player::ToolUse::None) {
+        if (a.held && g_items[item].kind == engine::player::ItemKind::Tool && who.surv.hand() == engine::player::ToolUse::None) {
             equip_from_bag(item, who);
             if (&who == &g_me) hand_light_sync();       // a torch: its light in the hand the frame it stops being its own
         }
@@ -5387,7 +5394,164 @@ void guide_frame(float dt) {
 const float kCreatureMoveAfter = 0.75f;   // seconds from a blow landing to the end of its move
 
 void body_flames();
+// ARROWS IN A BODY (docs/adr-037): each fixed to the joint whose skin it went in at,
+// so it moves with the creature, falls with its body and goes when that bursts.
+struct BodyArrow {
+    uint32_t who = 0;       // the creature's id, and its body's once it is dead
+    uint64_t serial = 0;    // ids are given out again after a load, this is not
+    int   item = -1, joint = 0;
+    float local[12] = {};   // the arrow in that joint's skin matrix's frame
+    float t = 0.0f, stays_s = 0.0f;
+    uint32_t id = 0;        // the drop it was: the renderer's, for the motion vectors
+};
+std::vector<BodyArrow> g_body_arrows;
+const size_t kMaxBodyArrows = 40;
+const float kArrowFade = 1.0f;       // seconds, past stays_s
+
+void mul34(const float a[12], const float b[12], float o[12]) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + (c == 3 ? a[r * 4 + 3] : 0.0f);
+}
+// Where the skin of a live creature is along the flight that hit it, and that arrow
+// fixed there. False if it has no posed body to be in.
+bool body_arrow_in(uint32_t who, int item, const engine::Drops::Drop& d) {
+    const engine::mobs::Mob* m = g_creatures.find_live(who);
+    if (!m) return false;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m->kind)];
+    std::vector<float> S;
+    const engine::CharacterModel* M = nullptr;
+    if (K.quadruped()) {
+        const auto q = g_mob_quad.find(who);
+        if (q == g_mob_quad.end()) return false;
+        q->second.skin(m->pos, m->yaw, S);
+        M = g_kind_quad[size_t(m->kind)].get();
+    } else {
+        const auto a = g_mob_anim.find(who);
+        if (a == g_mob_anim.end()) return false;
+        a->second.skin(m->pos, m->yaw, S);
+        M = K.satyr() ? g_kind_quad[size_t(m->kind)].get() : &g_renderer.character().model();
+    }
+    if (!M || S.size() != M->joints.size() * 12 || M->vertices.empty()) return false;
+    std::vector<float> P(M->vertices.size() * 3);
+    for (size_t i = 0; i < M->vertices.size(); ++i) {
+        const engine::CharacterVertex& v = M->vertices[i];
+        for (int j = 0; j < 4; ++j) {
+            if (!v.weights[j]) continue;
+            const float* s = &S[size_t(v.joints[j]) * 12];
+            const float w = float(v.weights[j]) / 255.0f;
+            for (int r = 0; r < 3; ++r)
+                P[i * 3 + size_t(r)] += w * (s[r * 4] * v.pos[0] + s[r * 4 + 1] * v.pos[1] + s[r * 4 + 2] * v.pos[2] + s[r * 4 + 3]);
+        }
+    }
+    float dir[3];
+    const float y[3] = {0.0f, 1.0f, 0.0f};
+    engine::build::piece_dir(d.rot, y, dir);
+    float o[3];
+    for (int k = 0; k < 3; ++k) o[k] = d.tip0[k] - dir[k] * 0.5f;
+    // The first skin on that line; or, past the edge of it (what it is struck by is
+    // rounder than what is drawn), the skin nearest the line, and the arrow moved to it.
+    float best = 8.0f, near2 = 1e9f;
+    uint32_t at_v = 0;
+    bool met = false;
+    const size_t end = M->bald ? size_t(M->bald) : M->indices.size();
+    for (size_t t = 0; t + 2 < end; t += 3) {
+        const float* A = &P[size_t(M->indices[t]) * 3];
+        const float* B = &P[size_t(M->indices[t + 1]) * 3];
+        const float* C = &P[size_t(M->indices[t + 2]) * 3];
+        float e1[3], e2[3], s[3];
+        for (int k = 0; k < 3; ++k) { e1[k] = B[k] - A[k]; e2[k] = C[k] - A[k]; s[k] = o[k] - A[k]; }
+        const float h[3] = {dir[1] * e2[2] - dir[2] * e2[1], dir[2] * e2[0] - dir[0] * e2[2], dir[0] * e2[1] - dir[1] * e2[0]};
+        const float det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+        if (std::fabs(det) < 1e-12f) continue;
+        const float u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det;
+        const float q[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]};
+        const float w = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) / det;
+        const float l = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det;
+        if (u < 0.0f || w < 0.0f || u + w > 1.0f || l < 0.0f || l >= best) continue;
+        best = l;
+        met = true;
+        at_v = M->indices[t + (u > w && u > 1.0f - u - w ? 1 : w > 1.0f - u - w ? 2 : 0)];
+    }
+    float p[3];
+    if (met) {
+        for (int k = 0; k < 3; ++k) p[k] = o[k] + dir[k] * best;
+    } else {
+        for (size_t t = 0; t < end; ++t) {
+            const float* v = &P[size_t(M->indices[t]) * 3];
+            const float r[3] = {v[0] - o[0], v[1] - o[1], v[2] - o[2]};
+            const float l = r[0] * dir[0] + r[1] * dir[1] + r[2] * dir[2];
+            const float d2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2] - l * l;
+            if (d2 < near2) { near2 = d2; at_v = M->indices[t]; }
+        }
+        std::memcpy(p, &P[size_t(at_v) * 3], sizeof p);
+    }
+    const engine::CharacterVertex& v = M->vertices[at_v];
+    int j = 0;
+    for (int k = 1; k < 4; ++k) if (v.weights[k] > v.weights[j]) j = k;
+    BodyArrow a;
+    a.who = who;
+    a.serial = m->serial;
+    a.item = item;
+    a.id = d.id;
+    a.joint = int(v.joints[j]);
+    a.stays_s = d.stays_s;
+    float W[12];
+    const float reach = g_renderer.drops().held_reach(d.item);
+    for (int c = 0; c < 3; ++c) {
+        const float e[3] = {c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f};
+        float w[3];
+        engine::build::piece_dir(d.rot, e, w);
+        for (int r = 0; r < 3; ++r) W[r * 4 + c] = w[r];
+    }
+    for (int r = 0; r < 3; ++r) W[r * 4 + 3] = p[r] + dir[r] * (0.13f - reach);     // its head and a little more in
+    const float* s = &S[size_t(a.joint) * 12];
+    const float c0 = s[5] * s[10] - s[6] * s[9], c1 = s[6] * s[8] - s[4] * s[10], c2 = s[4] * s[9] - s[5] * s[8];
+    const float det = s[0] * c0 + s[1] * c1 + s[2] * c2;
+    if (std::fabs(det) < 1e-12f) return false;
+    float I[12] = {c0, s[2] * s[9] - s[1] * s[10], s[1] * s[6] - s[2] * s[5], 0, c1, s[0] * s[10] - s[2] * s[8], s[2] * s[4] - s[0] * s[6], 0,
+                   c2, s[1] * s[8] - s[0] * s[9], s[0] * s[5] - s[1] * s[4], 0};
+    for (float& x : I) x /= det;
+    for (int r = 0; r < 3; ++r) I[r * 4 + 3] = -(I[r * 4] * s[3] + I[r * 4 + 1] * s[7] + I[r * 4 + 2] * s[11]);
+    mul34(I, W, a.local);
+    if (g_body_arrows.size() >= kMaxBodyArrows) g_body_arrows.erase(g_body_arrows.begin());
+    g_body_arrows.push_back(a);
+    return true;
+}
+// Those in one body, placed by the skin it is about to be drawn with.
+struct ArrowDraw { float m[12]; int model; uint32_t id; float fade; };
+std::vector<ArrowDraw> g_arrow_draws;
+void body_arrows_place(uint32_t who, const std::vector<float>& skin, float fade) {
+    for (const BodyArrow& a : g_body_arrows) {
+        if (a.who != who || size_t(a.joint + 1) * 12 > skin.size() || size_t(a.item) >= g_thrown_models.size() || g_thrown_models[size_t(a.item)] < 0) continue;
+        ArrowDraw w;
+        mul34(&skin[size_t(a.joint) * 12], a.local, w.m);
+        w.model = g_thrown_models[size_t(a.item)];
+        w.id = a.id;
+        w.fade = (std::max)(fade, (a.t - a.stays_s) / kArrowFade);
+        g_arrow_draws.push_back(w);
+    }
+}
+// Older by dt; gone when their time is up, or what they were in is.
+void body_arrows_age(float dt) {
+    for (size_t i = 0; i < g_body_arrows.size();) {
+        BodyArrow& a = g_body_arrows[i];
+        a.t += dt;
+        bool there = a.t < a.stays_s + kArrowFade;
+        const engine::mobs::Mob* m = there ? g_creatures.find_live(a.who) : nullptr;
+        if (m && m->serial != a.serial) there = false;
+        if (there && !m) {
+            there = false;
+            for (const Corpse& c : g_corpses) there = there || c.id == a.who;
+        }
+        if (there) ++i;
+        else g_body_arrows.erase(g_body_arrows.begin() + std::ptrdiff_t(i));
+    }
+}
+
 void publish_creatures(float dt, const float from[3]) {
+    g_arrow_draws.clear();
+    body_arrows_age(dt);
     engine::CharacterRenderer& cr = g_renderer.character();
     if (!g_creatures_ok || !cr.can_draw()) return;
     const std::vector<engine::mobs::Mob>& live = g_creatures.live();
@@ -5498,6 +5662,7 @@ void publish_creatures(float dt, const float from[3]) {
             }
             tints.insert(tints.end(), K.tint, K.tint + 3);
         }
+        body_arrows_place(m.id, one, 0.0f);
         bones.insert(bones.end(), one.begin(), one.end());
         models.push_back(K.quadruped() || K.satyr() ? mi : 0);
         ids.push_back(m.serial);
@@ -5527,6 +5692,7 @@ void publish_creatures(float dt, const float from[3]) {
             at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
             k.anim.skin(at, k.yaw, one);
         }
+        body_arrows_place(k.id, one, k.fade);
         bones.insert(bones.end(), one.begin(), one.end());
         tints.insert(tints.end(), k.saddle, k.saddle + 3);
         models.push_back(k.model);
@@ -5569,6 +5735,15 @@ void publish_creatures(float dt, const float from[3]) {
         models.push_back(mi);
         ids.push_back((uint64_t(1) << 61) | uint64_t(d.id));
         fades.push_back(1.0f - d.fade);
+        ++drawn;
+    }
+    for (const ArrowDraw& a : g_arrow_draws) {
+        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        bones.insert(bones.end(), a.m, a.m + 12);
+        tints.insert(tints.end(), 3, 1.0f);
+        models.push_back(a.model);
+        ids.push_back((uint64_t(3) << 60) | uint64_t(a.id));
+        fades.push_back((std::max)(0.0f, (std::min)(1.0f, a.fade)));
         ++drawn;
     }
     // A clip it was striking with is dropped by a stagger; a blow its poise held
@@ -5801,6 +5976,8 @@ int held_item_now() {
     const int slot = g_surv.equipped();
     if (slot < 0) return -1;
     const engine::player::Slot& sl = g_surv.inventory().at(slot);
+    // A bow is in the LEFT hand (place_bow); the right has the arrow on its string.
+    if (!sl.empty() && g_items[sl.item].bow.has) return g_archer.on ? g_items.find(g_items[sl.item].bow.ammo) : -1;
     return sl.empty() ? -1 : sl.item;
 }
 bool held_in_hand() { return held_item_now() >= 0; }
@@ -5864,6 +6041,7 @@ void build_thrown_models() {
         }
         g_renderer.drops().set_held_body(d.id, hulls, d.thrown.mass_kg, d.thrown.float_kg_m3, hi[1] - mid[1],
                                          d.thrown.friction, d.thrown.bounce);
+        g_renderer.drops().set_held_stays(d.id, d.thrown.stays_s);
         if (!g_renderer.character().can_draw()) continue;
         std::string err;
         g_thrown_models[size_t(i)] = g_renderer.character().add_model(m, err);
@@ -5889,9 +6067,11 @@ void build_held_models() {
     for (size_t i = 0; i < g_items.size(); ++i) {
         const engine::player::HeldShape& h = g_items[int(i)].held;
         const engine::player::ShieldShape& sh = g_items[int(i)].wear.shield;
-        if (!h.has && !sh.has) continue;
+        const engine::player::BowStats& bw = g_items[int(i)].bow;
+        if (!h.has && !sh.has && !bw.has) continue;
         engine::CharacterModel m;
         if (sh.has) engine::build_shield(sh, m);
+        else if (bw.has) engine::build_bow(bw, m);
         else engine::build_held(h, m);
         std::string err;
         g_held_models[i] = g_renderer.character().add_model(m, err);
@@ -8714,6 +8894,11 @@ const engine::Move* move_now(float& u) {
         const int sh = shield_on_arm(g_me);
         return g_moves.find(sh >= 0 ? g_items[sh].wear.shield.move : g_surv.tuning().guard.move);
     }
+    if ((g_archer.on || g_archer.recovering()) && g_items.valid(g_archer.item)) {
+        const engine::Move* m = g_moves.find(g_items[g_archer.item].bow.move);
+        if (m) u = g_archer.on ? -1.0f + (m->drawn + 1.0f) * g_archer.draw : g_archer.after / g_archer.after_s;
+        return m;
+    }
     if (g_arm.on && g_items.valid(g_arm.item)) {
         const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
         const engine::Move* m = g_moves.find(t.move);
@@ -8881,6 +9066,7 @@ bool wear_player(engine::player::Player& p, float poise, float dx, float dz, flo
                    std::sin(p.yaw), std::cos(p.yaw));
     p.swing.clear();
     p.guard.lower();
+    p.bow = engine::player::BowDraw();
     if (here) g_anim.set_action_time(-1.0f);
     p.aim.cancel();
     p.arm = ThrowArm();
@@ -8990,6 +9176,7 @@ void dodge_frame(float dt, float wx, float wz, float speed) {
     g_swing.clear();
     g_anim.set_action_time(-1.0f);
     g_throw.cancel();
+    g_archer.down();
     g_dodge = DodgeRun();
     g_dodge.on = true;
     {   // a roll beats some of the fire out
@@ -9185,8 +9372,131 @@ void thrown_reach(engine::player::Player& who) {
     }
 }
 
+// --- the bow -----------------------------------------------------------------
+int bow_in_hand() {
+    if (!g_surv_ok || g_surv.equipped() < 0) return -1;
+    const engine::player::Slot& s = g_surv.inventory().at(g_surv.equipped());
+    return !s.empty() && g_items[s.item].bow.has ? s.item : -1;
+}
+bool bow_ready() {
+    return bow_in_hand() >= 0 && g_walk && g_captured && !g_paused && !g_surv.dead() && !body_locked() && !talk_open() &&
+           !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming && g_renderer.drops().ready();
+}
+// The left button down: an arrow on the string, if there is one and the strength.
+void bow_press() {
+    const int bow = bow_in_hand();
+    g_archer.want = g_archer.recovering();      // held on, it is drawn as soon as the arm is back
+    if (bow < 0 || !bow_ready() || g_archer.on || g_archer.recovering()) return;
+    const engine::player::BowStats& b = g_items[bow].bow;
+    const int arrow = g_items.find(b.ammo);
+    if (g_surv.inventory().count_of(arrow) < 1) { hud_say("No " + lower_case(g_items[arrow].name) + "s"); return; }
+    if (g_surv_run && !g_surv.spend(b.stamina)) { hud_say("Too tired to draw"); return; }
+    g_archer.begin(bow);
+    sound("bow_draw", g_feet);
+}
+// It leaves aimed at the point under the crosshair, as fast as the string was back,
+// and falls on the way. The machine it was loosed on says what it meets
+// (docs/adr-036 decision 4), as with anything thrown. Its drop, or 0.
+uint32_t bow_loose() {
+    const engine::player::BowStats& b = g_items[g_archer.item].bow;
+    const int arrow = g_items.find(b.ammo);
+    const engine::player::ThrowStats& t = g_items[arrow].thrown;
+    float from[3], vel[3], head[3];
+    throw_launch(t, g_archer.draw, from, vel, true);
+    chop_origin(head);
+    engine::Drops& D = g_renderer.drops();
+    const uint32_t id = D.throw_point(g_items[arrow].id, head, from, vel, g_clock.seconds());
+    if (id) {
+        g_surv.inventory().remove(arrow, 1);
+        g_surv.wear_hand(b.wear);
+        sound("bow_loose", from);
+    }
+    g_archer.loosed(b.recover_s);
+    return id;
+}
+void archer_frame(float dt) {
+    if (!g_archer.on) {
+        g_archer.update(dt, 1.0f);
+        if (g_archer.want && !g_archer.recovering()) bow_press();
+        return;
+    }
+    const int bow = bow_in_hand();
+    if (!bow_ready() || bow != g_archer.item) { g_archer.down(); return; }
+    const engine::player::BowStats& b = g_items[bow].bow;
+    if (g_archer.let_go) {
+        if (g_archer.draw >= b.least) bow_loose();
+        else g_archer.down();
+        return;
+    }
+    g_archer.update(dt, b.draw_s);
+    // Held all the way back it tires the arm, until there is nothing left to hold it.
+    if (g_archer.draw >= 1.0f && g_surv_run) {
+        g_surv.drain(b.hold_stamina * dt);
+        if (g_surv.stamina() <= 0.0f) g_archer.down();
+    }
+}
+void place_bow(bool show) {
+    const int bow = show ? bow_in_hand() : -1;
+    const int model = bow >= 0 && size_t(bow) < g_held_models.size() ? g_held_models[size_t(bow)] : -1;
+    float at[12], nock[12];
+    const bool on = model >= 0 && g_anim.bow_matrix(g_feet, g_char_yaw, g_items[bow].bow.brace_m, g_archer.on, at, nock);
+    g_renderer.character().set_bow(on ? model : -1, on ? at : nullptr, on ? nock : nullptr);
+}
+
 // A frame of what has been thrown, after the drops' own: what it hits, the
 // knock of it landing, the water putting a torch out, and its light.
+// THE STREAK behind what flies point first (docs/adr-037, engine/render/trails.h): the
+// places it has been, each with its age, drawn till the last of them has faded.
+struct Trail {
+    uint32_t id = 0;
+    float life = 0.4f, width = 0.04f;
+    bool  done = false;                          // it has landed
+    std::vector<std::array<float, 4> > at;       // where, and how long ago
+};
+std::vector<Trail> g_trails;
+void trail_to(uint32_t id, const float p[3], bool done) {
+    for (Trail& t : g_trails)
+        if (t.id == id && !t.done) { t.at.push_back({{p[0], p[1], p[2], 0.0f}}); t.done = done; return; }
+}
+void trails_frame(float dt) {
+    static std::vector<engine::TrailSegment> out;
+    out.clear();
+    for (Trail& t : g_trails) for (auto& p : t.at) p[3] += dt;
+    for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
+        if (!d.point || !d.flying) { if (d.stuck) trail_to(d.id, d.tip, true); continue; }
+        const int it = g_items.find(d.item);
+        if (it < 0 || g_items[it].thrown.trail_s <= 0.0f || !d.swept) continue;
+        bool had = false;
+        for (const Trail& t : g_trails) had = had || (t.id == d.id && !t.done);
+        if (!had) {
+            Trail t;
+            t.id = d.id;
+            t.life = g_items[it].thrown.trail_s;
+            t.width = g_items[it].thrown.trail_m;
+            t.at.push_back({{d.pos[0] - d.fly_v[0] * dt, d.pos[1] - d.fly_v[1] * dt, d.pos[2] - d.fly_v[2] * dt, dt}});
+            g_trails.push_back(t);
+        }
+        trail_to(d.id, d.pos, false);
+    }
+    for (size_t i = 0; i < g_trails.size();) {
+        Trail& t = g_trails[i];
+        // Its last place is as old as can be: over, wherever it went.
+        if (t.at.back()[3] >= t.life) { g_trails.erase(g_trails.begin() + std::ptrdiff_t(i)); continue; }
+        for (size_t k = 1; k < t.at.size(); ++k) {
+            const auto &a = t.at[k - 1], &b = t.at[k];
+            if (b[3] >= t.life) continue;
+            engine::TrailSegment s = {};
+            for (int c = 0; c < 3; ++c) { s.a[c] = a[size_t(c)]; s.b[c] = b[size_t(c)]; }
+            s.ka = (std::max)(0.0f, 1.0f - a[3] / t.life);
+            s.kb = 1.0f - b[3] / t.life;
+            s.width = t.width;
+            out.push_back(s);
+        }
+        ++i;
+    }
+    g_renderer.set_trails(out);
+}
+
 void thrown_frame(float dt) {
     engine::Drops& D = g_renderer.drops();
     if (!D.ready() || !g_surv_ok) return;
@@ -9229,7 +9539,7 @@ void thrown_frame(float dt) {
                                  g_physics.point_ray(a, b, n) >= 0.0f;
             D.note_look(d.id, held_up);
             const bool high = d.pos[1] - g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1]) > 2.6f;
-            if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f)) D.wake_held(d.id);
+            if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f && d.stays_s <= 0.0f)) D.wake_held(d.id);
             continue;
         }
         if (!d.flying && !d.swept) {
@@ -9266,7 +9576,11 @@ void thrown_frame(float dt) {
             blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
                           named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
             const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
-            D.spend_blow(d.id);
+            trail_to(d.id, at, true);
+            // An arrow stays in it, and goes where it goes (before the blow: a kill
+            // makes a body of it, which keeps its id).
+            if (t.stays_s > 0.0f && body_arrow_in(who, it, d)) D.take(d.id, 0);
+            else D.spend_blow(d.id);
             if (strike_creature(who, at, dir, blow)) {
                 wear(d, it, engine::player::kTouchFlesh, hide);
                 ++g_thrown_hits;
@@ -9304,6 +9618,7 @@ void thrown_frame(float dt) {
     }
     for (engine::player::Player* p : g_players) thrown_reach(*p);
     thrown_lights();
+    trails_frame(dt);
 }
 
 void die_and_wake();
@@ -9333,6 +9648,7 @@ void others_frame(float dt) {
             p->arm = ThrowArm();
             p->dodge = DodgeRun();
             p->guard = engine::player::Guard();
+            p->bow = engine::player::BowDraw();
             p->poise = engine::Poise();
             clear_player_afflictions(*p);
             tell(*p, bed ? "You wake in your bed" : "You wake where you began");
@@ -9382,6 +9698,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         g_arm = ThrowArm();
         g_dodge = DodgeRun();
         g_guard = engine::player::Guard();
+        g_archer = engine::player::BowDraw();
         g_poise = engine::Poise();
         clear_player_afflictions();
         drain_survival_messages();
@@ -9448,6 +9765,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (talk_open()) talk_next();
             // Aiming with the right button held: the click lets go.
             else if (g_throw.aiming()) g_want_throw = true;
+            // A bow: draw while it is down (docs/adr-037).
+            else if (bow_in_hand() >= 0) bow_press();
             // A thrown weapon: a click is its quick throw (docs/adr-027).
             else if (throw_quick_ready()) g_want_quick = true;
             else if (dig_in_hand()) { g_want_dig = true; g_dig_fill = false; g_dig_held = true; g_dig_timer = 0.0f; }
@@ -9455,6 +9774,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else g_want_chop = true;
             return 0;
         case WM_LBUTTONUP:
+            g_archer.let_go = g_archer.on;
+            g_archer.want = false;
             if (!g_dig_fill) g_dig_held = false;
             return 0;
         case WM_RBUTTONDOWN:
@@ -9468,6 +9789,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // fallback for a session with no UI at all: take the piece
             // back, which was this button's job before the menu existed.
             if (!g_captured) set_capture(hwnd, true);
+            else if (g_archer.on) g_archer.down();      // let down, the arrow kept
             else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_unbuild = true;
             // With a shield on the arm it is always the shield (docs/adr-037)...
@@ -11759,6 +12081,7 @@ void setup_ui(HWND hwnd) {
             p.poise_max = g_surv.poise_max();
             p.poise = (std::max)(0.0f, 1.0f - g_poise.worn / p.poise_max);
             p.staggered = g_poise.staggered();
+            p.draw = g_archer.on ? g_archer.draw : -1.0f;
             p.breath = g_surv.breath();
             p.max_breath = g_surv.max_breath();
             p.capabilities = g_surv.capabilities();
@@ -11769,6 +12092,7 @@ void setup_ui(HWND hwnd) {
                 case engine::player::ToolUse::Hammer: p.hand = "hammer"; break;
                 case engine::player::ToolUse::Weapon: p.hand = "weapon"; break;
                 case engine::player::ToolUse::Pick: p.hand = "pick"; break;
+                case engine::player::ToolUse::Bow: p.hand = "bow"; break;
                 default: break;
             }
             p.crouching = g_walk && g_crouch;
@@ -16479,6 +16803,7 @@ bool fall_clear(const std::vector<worldgen::TreeInstance>& all, size_t self, flo
 #include "engine/player/players_test.inl"
 
 #include "engine/player/block_test.inl"
+#include "engine/player/bow_test.inl"
 
 // --poise-test (docs/adr-033): poise worn and broken on both sides, through the
 // window's own blows. `--poise-stills <kind|player> [behind]` instead draws eight
@@ -30241,6 +30566,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool dodge_mode = hl.find("--dodge-test") != std::string::npos;
     const bool players_mode = hl.find("--players-test") != std::string::npos;
     const bool block_mode = hl.find("--block-test") != std::string::npos;
+    const bool bow_mode = hl.find("--bow-test") != std::string::npos;
     const bool poise_mode = hl.find("--poise-test") != std::string::npos || hl.find("--poise-stills") != std::string::npos;
     // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
     // elements' own positions. Headless like every other *-test.
@@ -30271,7 +30597,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || satyr_mode ||
-                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -35197,7 +35523,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || smoke_mode ||
+        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode ||
         progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
@@ -37552,6 +37878,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (bow_mode) {
+        const int r = run_bow_test(hwnd, hl);
+        g_loco.clear();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -50967,7 +51300,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // A sprint needs stamina (engine/player/survival.h); with none
             // left it is a jog until some has come back.
             const bool moving = mx != 0.0f || mz != 0.0f;
-            const bool sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && moving && !swimming && !g_throw.aiming() &&
+            const bool sprinting = (GetAsyncKeyState(VK_SHIFT) & 0x8000) && moving && !swimming && !g_throw.aiming() && !g_archer.on &&
                                    (!g_surv_run || g_surv.can_sprint());
             // Swimming and sprinting stand the player up; crouched is slow.
             if (swimming || (sprinting && !swing_holds_feet())) g_crouch = false;
@@ -50981,7 +51314,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 dodge_frame(float(dt), (sy * mz - cy * mx) / dl, (cy * mz + sy * mx) / dl, sp);
             }
             guard_frame(float(dt), sprinting);
-            if (g_guard.up) sp = (std::min)(sp, kWalkSpeed);
+            if (g_guard.up || g_archer.on) sp = (std::min)(sp, kWalkSpeed);
             if (feet_held()) { mx = mz = 0.0f; walk_moving = walk_sprinting = false; }
             const float ml = std::sqrt(mx * mx + mz * mz);
             if (ml > 1.0f) { mx /= ml; mz /= ml; }
@@ -51086,6 +51419,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         thrown_frame(float(dt));
         cpu.lap("drops, corpses, gore");
         build_frame(float(dt));
+        archer_frame(float(dt));
         throw_frame(float(dt));      // after the hammer's ghost: the arc is drawn as its marks are
         station_frame();
         talk_frame();

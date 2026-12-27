@@ -868,6 +868,7 @@ uint32_t Drops::throw_point(const std::string& item, const float hand[3], const 
     d.shape = Shape::Held;
     d.spawn_s = game_s;
     d.flying = d.point = true;
+    d.stays_s = held_[item].stays;
     for (int k = 0; k < 3; ++k) {
         d.pos[k] = d.prev[k] = pos[k];
         d.tip[k] = d.tip0[k] = hand[k];
@@ -908,7 +909,7 @@ void Drops::fly_point(Drop& d, float dt) {
         for (int k = 0; k < 3; ++k) d.tip[k] = d.tip0[k] + s[k] / l * t;
         const float into = -(n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]);
         const bool has_n = n[0] != 0.0f || n[1] != 0.0f || n[2] != 0.0f;
-        if (has_n && into < 0.2f) {
+        if (has_n && into < 0.2f && d.stays_s <= 0.0f) {
             float v[3];
             const float spin[3] = {dir[2] * 3.0f, 0.0f, -dir[0] * 3.0f};
             for (int k = 0; k < 3; ++k) {
@@ -1488,6 +1489,16 @@ void Drops::update(float dt, double game_s) {
             }
         }
     const double gone_at = double(tune_.despawn_days) * kDay;
+    size_t spent = 0;
+    Drop* oldest = nullptr;
+    for (Drop& d : d_) {
+        if (d.stays_s <= 0.0f || d.going || d.point) continue;
+        d.stood_s += dt;
+        if (d.stood_s > d.stays_s) { d.going = true; continue; }
+        ++spent;
+        if (!oldest || d.stood_s > oldest->stood_s) oldest = &d;
+    }
+    if (spent > kMaxSpent) oldest->going = true;
     // Nothing else moves and nothing ticks: a drop is a pose, a count and a
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
@@ -1527,7 +1538,7 @@ bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], flo
     bool found = false;
     float best = 1e30f;
     for (const Drop& d : d_) {
-        if (d.going || d.gib || d.pulled) continue;
+        if (d.going || d.gib || d.pulled || d.stays_s > 0.0f) continue;
         // Its middle: the pose is on the ground and the heap is about a
         // quarter of its own length tall; a branch lies flat, a stick long.
         const bool br = d.shape == Shape::Branch;
@@ -1668,10 +1679,10 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     uint32_t n = 0;
-    for (const Drop& d : d_) if (!d.going && !d.gib) ++n;
+    for (const Drop& d : d_) if (!d.going && !d.gib && d.stays_s <= 0.0f) ++n;
     std::fwrite(&n, 4, 1, f);
     for (const Drop& d : d_) {
-        if (d.going || d.gib) continue;
+        if (d.going || d.gib || d.stays_s > 0.0f) continue;
         const uint32_t len = uint32_t(d.item.size());
         std::fwrite(&len, 4, 1, f);
         std::fwrite(d.item.data(), 1, len, f);

@@ -291,6 +291,7 @@ function hud.set_hotbar_hidden(h)
 	hotbar_hidden = h
 end
 
+local last_draw
 function hud.update(paused)
 	if not doc then return end
 	if paused ~= hidden then
@@ -318,6 +319,17 @@ function hud.update(paused)
 			" &nbsp;&nbsp; [click] dig &nbsp; [right click] fill &nbsp; [, .] size</span>"))
 	else
 		set("dig", "")
+	end
+	-- The bow's draw: wide at rest, closed on the crosshair when it is all the way back.
+	set_class("draw", "on", p.draw >= 0)
+	if p.draw >= 0 then
+		local off = math.floor(6 + 26 * (1 - p.draw) + 0.5)
+		if off ~= last_draw then
+			last_draw = off
+			doc:GetElementById("dl").style.left = string.format("%ddp", -off - 2)
+			doc:GetElementById("dr").style.left = string.format("%ddp", off)
+		end
+		set_class("draw", "full", p.draw >= 1)
 	end
 	if hotbar_hidden then set("hotbar", "") else update_hotbar(p) end
 	update_vitals(p)

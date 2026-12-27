@@ -402,8 +402,8 @@ crouches. 12 stamina; no creature's blow lands from 0.05 to 0.38 s of its 0.65
 (`dodge_safe`; how far, how long and how safe is the LOAD's since ADR-033 phase 3). What asks whether the body is the player's asks `body_locked`, a
 swing's or a dodge's. `--dodge-test` is the guard.
 
-**ADR-037 (`docs/adr-037-block-shield-bow.md`, 2026-12-27) is the GUARD and the PARRY**
-and the SHIELD (built, not yet played; the bow is planned there). Hold the right
+**ADR-037 (`docs/adr-037-block-shield-bow.md`, 2026-12-27) is the GUARD and the PARRY**,
+the SHIELD and the BOW (built, not yet played). Hold the right
 button with a weapon that is not thrown: less damage and poise from the front 120 degrees,
 for stamina; raised within 0.2 s of the blow, a parry, 30 off the attacker's poise.
 `engine/player/guard.h` is the timing, `meet_guard` (main.cpp) what a creature's blow finds,
@@ -413,6 +413,14 @@ is the guard. **A shield is WORN**, a fifth slot (`kWearShield`), so weight, sav
 and mending are the garments'; ask `shield_on_arm(p)` whether it is on the arm (not the
 back, not broken) and `guard_with(p, g)` what somebody would hold up. It is not cloth:
 `place_shield` draws it, never `outfit_of`.
+
+**The BOW** is `ToolUse::Bow`, never swung: `g_archer` (`engine/player/bow.h`; `g_bow` is
+the SHIP'S spray), `archer_frame`, an item's `bow` block. Its arrow is a RESOURCE with `held`
+and `throw` blocks, so nothing may assume a `Shape::Held` drop is a tool or goes back into
+the hand. An arrow is never taken back: it stands where it hit for `stays_s`, or in the
+creature it hit, on a joint (`g_body_arrows`). The streak behind it is `Trails`
+(`engine/render/trails.h`, fed by `trails_frame`). `held_item_now` is the arrow while drawing; the bow is in the left hand
+(`place_bow`). `--bow-test` is the guard.
 
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
 STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built and played 2026-12-26; no hands slot).

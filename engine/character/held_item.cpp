@@ -372,6 +372,84 @@ void build_shield(const player::ShieldShape& s, CharacterModel& m) {
     m.height = R;
 }
 
+void build_bow(const player::BowStats& w, CharacterModel& m) {
+    m = CharacterModel();
+    CharacterJoint j;
+    j.name = "bow";
+    const float ib[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    std::memcpy(j.inv_bind, ib, sizeof ib);
+    m.joints.push_back(j);
+    Builder b(m);
+    const int bone = int(CharacterRenderer::kBowBone), nock = int(CharacterRenderer::kNockBone);
+    const float H = w.half_m, B = w.brace_m, kTip = 0.13f;     // the share of the draw a limb's end gives
+    auto along = [&](const std::vector<Builder::Ring>& r, int sides, const float c[3], int mat, float u_scale) {
+        const uint32_t cls = held_material_class(mat);
+        b.tube(r, sides, [&](int i, float, float, V3) {
+            Builder::Look lk;
+            lk.cls = cls;
+            std::memcpy(lk.rgb, c, sizeof lk.rgb);
+            lk.u = float(i) * u_scale;
+            return lk;
+        }, true, true);
+    };
+    auto limb = [&](float t) { return v3(0, 0, -(B + 0.01f) * std::pow(t, 1.9f)); };
+    {
+        std::vector<Builder::Ring> r;
+        const int n = 28;
+        for (int i = 0; i <= n; ++i) {
+            const float y = 2.0f * float(i) / float(n) - 1.0f, t = std::fabs(y);
+            Builder::Ring q;
+            q.c = limb(t);
+            q.c.y = y * H;
+            q.v = kX;
+            q.u = kZ;                            // flat across, deep at the grip
+            const float grip = 1.0f - smooth(0.0f, 0.16f, t);
+            q.ru = lerpf(0.0085f, 0.0045f, t) + 0.008f * grip;
+            q.rv = lerpf(0.0145f, 0.0065f, t) - 0.002f * grip;
+            q.j0 = bone;
+            q.j1 = nock;
+            q.w1 = kTip * t * t;
+            r.push_back(q);
+        }
+        along(r, 10, w.wood, player::kMatWood, 0.0f);
+    }
+    {   // the grip, bound
+        std::vector<Builder::Ring> r;
+        for (int i = 0; i <= 8; ++i) {
+            Builder::Ring q;
+            q.c = v3(0, -0.055f + 0.11f * float(i) / 8.0f, 0);
+            q.u = kZ;
+            q.v = kX;
+            q.ru = 0.0185f;
+            q.rv = 0.0148f;
+            q.j0 = q.j1 = bone;
+            r.push_back(q);
+        }
+        const float hide[3] = {0.3f, 0.19f, 0.11f};
+        along(r, 12, hide, player::kMatLeather, 0.11f / 8.0f / 0.007f);
+    }
+    for (int s = -1; s <= 1; s += 2) {           // the string, tip to nock, straight whatever the draw
+        std::vector<Builder::Ring> r;
+        V3 tip = limb(0.985f);
+        tip.y = float(s) * 0.985f * H;
+        const V3 mid = v3(0, 0, -B);
+        for (int i = 0; i <= 4; ++i) {
+            const float t = float(i) / 4.0f;
+            Builder::Ring q;
+            q.c = tip * (1.0f - t) + mid * t;
+            q.u = kZ;
+            q.v = kX;
+            q.ru = q.rv = 0.0024f;
+            q.j0 = bone;
+            q.j1 = nock;
+            q.w1 = lerpf(kTip, 1.0f, t);
+            r.push_back(q);
+        }
+        along(r, 6, w.cord, player::kMatLeather, 0.0f);
+    }
+    m.height = H;
+}
+
 void held_flame_point(const HeldShape& h, float out[3]) {
     out[0] = 0.0f;
     out[2] = 0.0f;

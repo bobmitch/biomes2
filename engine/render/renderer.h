@@ -39,6 +39,7 @@
 #include "engine/render/clouds.h"
 #include "engine/render/rain.h"
 #include "engine/render/lightning.h"
+#include "engine/render/trails.h"
 #include "engine/render/canopy.h"
 #include "engine/render/height_gi.h"
 #include "engine/render/near_field.h"
@@ -554,6 +555,8 @@ public:
     void set_fire_day(float k) { fire_day_ = k < 0.0f ? 0.0f : k; }
     float fire_day() const { return fire_day_; }
     float fire_gain() const;
+    // The streaks behind what is in flight (trails.h), all of them, every frame.
+    void set_trails(const std::vector<TrailSegment>& s) { trails_.set(s); }
     float local_fill() const { return local_fill_; }
     // How far towards the light the fill's visibility is tested from. 0 is
     // the direct light's own shadow, which is what ships: any reach at all
@@ -1566,6 +1569,7 @@ private:
     bool clouds_on_ = true;
     Rain rain_;
     Lightning lightning_;
+    Trails trails_;
     Strike strike_;
     bool flash_suppress_ = false;   // a still's warm-up frames, before a forced strike
     bool lightning_on_ = true;      // --no-lightning
@@ -1576,6 +1580,7 @@ private:
     unsigned strikes_seen_ = 0, ground_strikes_seen_ = 0;
     unsigned long long flash_frames_ = 0;
     void record_lightning();
+    void record_trails();
     bool rain_on_ = true;
     float rain_override_ = -1.0f;
     float wet_override_ = -1.0f;
