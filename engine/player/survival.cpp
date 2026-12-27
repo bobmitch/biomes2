@@ -263,7 +263,7 @@ float Survival::hit(float dmg, const DamageMix& types) {
         h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
         float u = float(h >> 8) / 16777216.0f;
         int part = 0;
-        while (part + 1 < kWearSlots && u >= table_->wear.body[part]) u -= table_->wear.body[part++];
+        while (part + 1 < kWearCloth && u >= table_->wear.body[part]) u -= table_->wear.body[part++];
         wear_garment(part, dmg);
     }
     return taken;
@@ -1059,7 +1059,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     pstate_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
-    int marked[kWearSlots] = {-1, -1, -1, -1};
+    int marked[kWearSlots] = {-1, -1, -1, -1, -1};
     while (std::fgets(line, sizeof line, f)) {
         char key[32] = "", id[96] = "";
         double v = 0.0;

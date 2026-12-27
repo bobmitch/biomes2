@@ -182,9 +182,9 @@ struct PlayerView {
     // CLOTHING: the item worn on the head, chest, legs and feet ("" none),
     // the armour and the weight of it all, the load that makes, and the
     // weights the lighter loads go up to.
-    std::string worn[4];
-    float worn_condition[4] = {1, 1, 1, 1};
-    std::string look[4];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
+    std::string worn[5];
+    float worn_condition[5] = {1, 1, 1, 1, 1};
+    std::string look[5];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
     float armor = 0.0f, weight = 0.0f;
     std::string load;
     std::vector<float> load_lines;
@@ -241,6 +241,7 @@ struct ItemView {
     // A garment: where it is worn ("head", "chest", "legs"), its armour,
     // its weight (kg) and the dB it adds to a step; a tool's share of a run with it in the hand; a tool or weapon: its damage and reach.
     std::string wear_slot;
+    float guard = -1.0f;       // the share of a blow that comes through it held up; under 0, it cannot be
     std::string builds;                    // in words: "bleeding 22"
     std::string types, takes;              // in words: how it hurts, what a garment turns or lets by
     bool wears = false;                    // it has a durability

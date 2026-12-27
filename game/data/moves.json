@@ -56,6 +56,20 @@
        "foot_l":   [[-1, 0, 0, 0], [-0.5, 0, 0.12, 0.12], [-0.08, 0, 0, 0.26], [0.5, 0, 0, 0.26], [0.78, 0, 0.04, 0.12], [1, 0, 0, 0]],
        "heel_r":   [[-1, 0], [-0.34, 10], [0, 26], [0.2, 38], [1, 0]]
      }},
+    {"id": "shield_guard", "_note": "The shield up in front (docs/adr-037), u as `guard`: the left side comes round, the forearm lies across the chest with the shield on it, and the right hand waits behind.",
+     "tracks": {
+      "hand": [[0, 0.3, -0.3, 0.06], [0.4, 0.3, -0.3, 0.0]],
+      "elbow": [[0, 0.6, -0.7, -1], [0.4, 0.6, -0.7, -1]],
+      "point": [[0, 0.45, 0.85, 0.2], [0.4, 0.45, 0.85, 0.05]],
+      "shoulder": [[0, -4, 0], [0.4, -8, 0]],
+      "twist": [[0, 24], [0.4, 14]],
+      "lean": [[0, 8], [0.4, -4]],
+      "off_hand": [[0, 0.16, -0.02, 0.25], [0.4, 0.12, 0.02, 0.17]],
+      "off_elbow": [[0, -1, -0.45, 0.9], [0.4, -1, -0.4, 0.6]],
+      "pelvis": [[0, 0, -0.06, 0], [0.4, 0, -0.08, -0.06]],
+      "foot_l": [[0, 0, 0, 0.14], [0.4, 0, 0, 0.14]],
+      "foot_r": [[0, 0.04, 0, -0.16], [0.4, 0.04, 0, -0.16]]
+     }},
     {"id": "guard", "_note": "A weapon held up in the way (docs/adr-037): u 0 the guard, 0.4 knocked back by a blow it met. Hilt low on the right, the thing across the face to the left, the other hand up behind it.",
      "tracks": {
       "hand": [[0, 0.18, -0.02, 0.42], [0.4, 0.16, 0.03, 0.27]],

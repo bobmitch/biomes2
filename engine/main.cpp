@@ -352,6 +352,11 @@ bool  swing_holds_feet();
 // is a weapon and not one that is thrown.
 engine::player::Guard& g_guard = g_me.guard;
 const engine::player::ToolStats* guard_tool(const engine::player::Player& p);
+// The shield worn, on the arm and whole: -1 with none, or with both hands on what
+// they hold, when it is on the back.
+int shield_on_arm(const engine::player::Player& p);
+// What somebody would hold up, if anything: the shield, else the weapon.
+bool guard_with(const engine::player::Player& p, engine::player::GuardStats& g);
 enum class Met { Body, Guard, Parry };   // what a blow found
 Met meet_guard(engine::player::Player& p, engine::mobs::Combat::Blow& b);
 uint64_t g_blocks = 0, g_parries = 0;    // this session, for the tests
@@ -422,6 +427,7 @@ void update_character(float dt, float t, float vx, float vz) {
     in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
     in.move = move_now(in.move_u);
+    in.shield_up = g_guard.up && shield_on_arm(g_me) >= 0;
     if (g_dodge.on) {
         in.body_clip = dodge_clip(in.body_t);
         in.crouch = false;
@@ -942,6 +948,7 @@ void explore_frame();
 bool explored_save(const std::string& character_path, std::string& err);
 void explored_load(const std::string& character_path);
 
+void place_shield(bool show);
 void publish_character() {
     // What is standing in the ground cover, pressed into the trample map
     // (trample.h): the player, the creatures near them, and every felled log
@@ -981,6 +988,7 @@ void publish_character() {
         const int model = item >= 0 && size_t(item) < g_held_models.size() ? g_held_models[size_t(item)] : -1;
         const bool held = model >= 0 && g_anim.held_matrix(g_feet, g_char_yaw, socket);
         g_renderer.character().set_held(held ? model : -1, held ? socket : nullptr);
+        place_shield(show);
         // A TORCH's flame is at its own drawn head (phase 3), and a little
         // over it: a light sits where a flame is brightest, half way up it.
         g_torch_head_ok = false;
@@ -5880,9 +5888,11 @@ void build_held_models() {
     std::string errs;
     for (size_t i = 0; i < g_items.size(); ++i) {
         const engine::player::HeldShape& h = g_items[int(i)].held;
-        if (!h.has) continue;
+        const engine::player::ShieldShape& sh = g_items[int(i)].wear.shield;
+        if (!h.has && !sh.has) continue;
         engine::CharacterModel m;
-        engine::build_held(h, m);
+        if (sh.has) engine::build_shield(sh, m);
+        else engine::build_held(h, m);
         std::string err;
         g_held_models[i] = g_renderer.character().add_model(m, err);
         if (g_held_models[i] >= 0) ++built;
@@ -5990,6 +6000,7 @@ void dress_player() {
                 if (g_surv.inventory().at(k).item == give) g_surv.use_slot(k);
         }
         for (int k = 0; k < engine::player::kWearSlots; ++k) worn[size_t(k)] = g_surv.shown(k);   // what it SHOWS, not what it is
+        worn[size_t(engine::player::kWearShield)] = -1;      // a thing carried, not cloth: place_shield
     }
     const Outfit& o = outfit_of(worn);
     g_renderer.character().set_player_worn(o.body, o.meshes);
@@ -8208,7 +8219,10 @@ void combat_frame(float dt) {
         engine::mobs::Combat::Blow b = struck;
         const auto& G = p->surv.tuning().guard;
         const Met met = meet_guard(*p, b);
-        const float builds = met == Met::Guard ? guard_tool(*p)->guard.damage : 1.0f;
+        engine::player::GuardStats with;
+        guard_with(*p, with);
+        const bool shield = shield_on_arm(*p) >= 0;
+        const float builds = met == Met::Guard ? with.damage : 1.0f;
         if (met != Met::Body) {
             p->guard.knock = 0.0f;
             const float at[3] = {p->feet[0] + 0.5f * std::sin(p->yaw), p->feet[1] + 1.3f, p->feet[2] + 0.5f * std::cos(p->yaw)};
@@ -8217,11 +8231,13 @@ void combat_frame(float dt) {
             sound(met == Met::Parry ? "parry" : "block", at);
             if (met == Met::Parry) {
                 ++g_parries;
-                parried.push_back({b.id, guard_tool(*p)->guard.parry, b.from[0] - p->feet[0], b.from[2] - p->feet[2]});
+                parried.push_back({b.id, with.parry, b.from[0] - p->feet[0], b.from[2] - p->feet[2]});
                 return;
             }
             ++g_blocks;
-            p->surv.wear_hand(G.wear);
+            // A shield takes what it stops, as a garment does.
+            if (shield) p->surv.wear_garment(engine::player::kWearShield, struck.damage);
+            else p->surv.wear_hand(G.wear);
         }
         // Through what they are wearing (Survival::hit). A falling tree is
         // NOT: its blow arrives a frame's growth at a time (felling.h), and
@@ -8695,7 +8711,8 @@ const engine::Move* move_now(float& u) {
     if (g_guard.up) {        // knocked back in a twentieth of a second, and up again over a quarter
         const float k = g_guard.knock;
         u = k < 0.05f ? 0.4f * k / 0.05f : (std::max)(0.0f, 0.4f * (1.0f - (k - 0.05f) / 0.25f));
-        return g_moves.find(g_surv.tuning().guard.move);
+        const int sh = shield_on_arm(g_me);
+        return g_moves.find(sh >= 0 ? g_items[sh].wear.shield.move : g_surv.tuning().guard.move);
     }
     if (g_arm.on && g_items.valid(g_arm.item)) {
         const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
@@ -8783,12 +8800,44 @@ const engine::player::ToolStats* guard_tool(const engine::player::Player& p) {
     const engine::player::ItemDef& d = g_items[s.item];
     return engine::player::swings(d.use) && !d.thrown.has ? &d.tool : nullptr;
 }
+int shield_on_arm(const engine::player::Player& p) {
+    if (!g_surv_ok) return -1;
+    const int it = p.surv.worn(engine::player::kWearShield);
+    if (it < 0 || p.surv.broken(it, p.surv.worn_wear(engine::player::kWearShield))) return -1;
+    if (&p == &g_me && g_physics.medium() == engine::Medium::Swimming) return -1;
+    const int slot = p.surv.equipped();
+    if (!engine::player::Inventory::valid(slot) || p.surv.inventory().at(slot).empty()) return it;
+    const engine::player::ItemDef& d = g_items[p.surv.inventory().at(slot).item];
+    return d.kind == engine::player::ItemKind::Tool && d.hands == engine::player::kHandsTwo ? -1 : it;
+}
+// Drawn on the forearm, or slung on the back while the hands are both busy.
+void place_shield(bool show) {
+    const int sh = show && g_surv_ok ? g_surv.shown(engine::player::kWearShield) : -1;
+    const int model = sh >= 0 && size_t(sh) < g_held_models.size() ? g_held_models[size_t(sh)] : -1;
+    float place[12];
+    const bool on = model >= 0 && g_anim.shield_matrix(g_feet, g_char_yaw, shield_on_arm(g_me) < 0, place);
+    g_renderer.character().set_shield(on ? model : -1, on ? place : nullptr);
+}
+bool guard_with(const engine::player::Player& p, engine::player::GuardStats& g) {
+    const int sh = shield_on_arm(p);
+    if (sh >= 0) {
+        // Not with the hammer or the jackhammer: the right button is theirs.
+        const engine::player::ToolUse u = p.surv.hand();
+        if (u == engine::player::ToolUse::Hammer || u == engine::player::ToolUse::Dig) return false;
+        g = g_items[sh].wear.shield.guard;
+        return true;
+    }
+    const engine::player::ToolStats* w = guard_tool(p);
+    if (w) g = w->guard;
+    return w != nullptr;
+}
 // Can this machine's player have one up? Never through anything the body is
 // committed to; `running`: a sprint drops it.
 bool guard_ready(bool running) {
+    engine::player::GuardStats any;
     return g_walk && g_captured && !g_paused && g_surv_run && !g_surv.dead() && !running && !body_locked() && !throw_arm_busy() &&
            !talk_open() && !raft_aboard() && !g_physics.character_held() && g_physics.medium() != engine::Medium::Swimming &&
-           guard_tool(g_me) != nullptr;
+           guard_with(g_me, any);
 }
 void guard_frame(float dt, bool running) {
     if (!g_captured) g_guard.release();      // the button went up over a panel
@@ -8800,13 +8849,13 @@ void guard_frame(float dt, bool running) {
 // The player struck is who judges it (docs/adr-036 decision 4), so all this asks
 // is what they are doing and where the blow came from.
 Met meet_guard(engine::player::Player& p, engine::mobs::Combat::Blow& b) {
-    const engine::player::ToolStats* w = p.guard.up ? guard_tool(p) : nullptr;
+    engine::player::GuardStats w;
     const auto& G = p.surv.tuning().guard;
-    if (!w || !engine::player::Guard::covers(p.yaw, b.from[0] - p.feet[0], b.from[2] - p.feet[2], G.arc_deg)) return Met::Body;
+    if (!p.guard.up || !guard_with(p, w) || !engine::player::Guard::covers(p.yaw, b.from[0] - p.feet[0], b.from[2] - p.feet[2], G.arc_deg)) return Met::Body;
     if (p.guard.parries(G.parry_s)) return Met::Parry;
-    if (!p.surv.spend(G.stamina * b.damage)) return Met::Body;      // no strength left to hold it
-    b.damage *= w->guard.damage;
-    b.poise *= w->guard.poise;
+    if (!p.surv.spend(G.stamina * w.stamina * b.damage)) return Met::Body;      // no strength left to hold it
+    b.damage *= w.damage;
+    b.poise *= w.poise;
     return Met::Guard;
 }
 
@@ -9421,7 +9470,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!g_captured) set_capture(hwnd, true);
             else if (dig_in_hand() || !g_surv_ok) { g_want_dig = true; g_dig_fill = g_surv_ok; g_dig_held = true; g_dig_timer = 0.0f; }
             else if (hammer_in_hand()) g_want_unbuild = true;
-            // A thing that can be thrown is AIMED while this is held.
+            // With a shield on the arm it is always the shield (docs/adr-037)...
+            else if (shield_on_arm(g_me) >= 0) g_guard.press();
+            // ... without, a thing that can be thrown is AIMED while this is held.
             else if (throw_ready() && !body_locked()) g_throw.begin();
             // ... and any other weapon is held up in the way (docs/adr-037).
             else if (guard_tool(g_me)) g_guard.press();
@@ -11783,12 +11834,14 @@ void setup_ui(HWND hwnd) {
                 v.takes = engine::damage_takes_words(d.wear.takes);
                 v.weight = d.wear.weight_kg;
                 v.noise = d.wear.noise_db;
+                if (d.wear.shield.has) v.guard = d.wear.shield.guard.damage;
             }
             if (d.kind == engine::player::ItemKind::Tool) {
                 v.hand_speed = g_surv.hand_speed(i);
                 v.damage = d.tool.flesh();      // to a creature; to wood too, for what cuts it
                 v.wood_damage = d.use == engine::player::ToolUse::Axe ? d.tool.damage : 0.0f;
                 v.poise = d.tool.poise;
+                if (engine::player::swings(d.use) && !d.thrown.has) v.guard = d.tool.guard.damage;
                 v.types = engine::damage_mix_words(d.tool.types);
                 for (int c = 0; c < engine::kConditions; ++c)
                     if (d.tool.builds[c] > 0.0f)
@@ -24665,7 +24718,7 @@ int run_craft_test() {
                 const char* light[] = {"wool_hood", "wool_tunic", "wool_leggings", "wool_wraps"};
                 float ha = 0.0f, hs = 0.0f, la = 0.0f, ls = 0.0f;
                 bool rows = wool >= 0 && SR.find("spear") >= 0;
-                for (int k = 0; k < engine::player::kWearSlots; ++k) {
+                for (int k = 0; k < engine::player::kWearCloth; ++k) {
                     const int a = SI.find(heavy[k]), b = SI.find(light[k]);
                     const int ra = SR.find(heavy[k]), rb = SR.find(light[k]);
                     rows = rows && a >= 0 && b >= 0 && ra >= 0 && rb >= 0 && SR[ra].station == "workbench" &&
@@ -24685,6 +24738,10 @@ int run_craft_test() {
                     check(sp.known(SR.find("leather_tunic")) && sp.known(SR.find("spear")),
                           "holding leather teaches the leather clothes and the spear");
                     check(!sp.known(SR.find("wool_tunic")), "... and not the wool ones");
+                    const int r_sh = SR.find("wooden_shield"), i_sh = SI.find("wooden_shield");
+                    check(r_sh >= 0 && sp.known(r_sh) && SR[r_sh].station == "workbench" && SI[i_sh].wear.slot == engine::player::kWearShield &&
+                              SI[i_sh].durability > 0.0f,
+                          "... and the wooden shield, at the workbench");
                     sp.give(wool, 4);
                     check(sp.known(SR.find("wool_tunic")), "holding wool teaches the wool clothes");
                     sp.set_at_station("workbench");

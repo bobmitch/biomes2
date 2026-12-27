@@ -12,6 +12,35 @@ namespace player {
 namespace {
 
 void held_keys(const jsonlite::Value& v, const std::string& who, std::initializer_list<const char*> ok);
+void parse_guard(const jsonlite::Value& g, const std::string& who, GuardStats& o) {
+    held_keys(g, who, {"damage", "poise", "parry", "stamina"});
+    if (g.has("damage")) o.damage = float(g.number("damage"));
+    if (g.has("poise")) o.poise = float(g.number("poise"));
+    if (g.has("parry")) o.parry = float(g.number("parry"));
+    if (g.has("stamina")) o.stamina = float(g.number("stamina"));
+    if (o.damage < 0.0f || o.damage > 1.0f || o.poise < 0.0f || o.poise > 1.0f || o.parry < 0.0f || o.stamina < 0.0f || o.stamina > 5.0f)
+        throw std::runtime_error(who + ": damage and poise are shares, 0 to 1, parry and stamina >= 0");
+}
+void parse_colour(const std::string& s, float out[4]);
+void parse_shield(const jsonlite::Value& v, const std::string& who, ShieldShape& o) {
+    held_keys(v, who, {"guard", "radius_m", "thick_m", "wood", "rim", "boss", "move"});
+    o.has = true;
+    if (v.has("guard")) parse_guard(v.at("guard"), who + ".guard", o.guard);
+    if (v.has("radius_m")) o.radius_m = float(v.number("radius_m"));
+    if (v.has("thick_m")) o.thick_m = float(v.number("thick_m"));
+    if (v.has("move")) o.move = v.string("move");
+    auto colour = [&](const char* k, float c[3]) {
+        if (!v.has(k)) return;
+        float x[4];
+        parse_colour(v.string(k), x);
+        for (int i = 0; i < 3; ++i) c[i] = x[i];
+    };
+    colour("wood", o.wood);
+    colour("rim", o.rim);
+    colour("boss", o.boss);
+    if (o.radius_m < 0.1f || o.radius_m > 0.6f || o.thick_m < 0.004f || o.thick_m > 0.06f)
+        throw std::runtime_error(who + ": radius_m is 0.1 to 0.6 and thick_m 0.004 to 0.06");
+}
 // A tool's `tool` block: what it does to a creature, and when (items.h).
 void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStats& out) {
     if (t.has("damage")) out.damage = float(t.number("damage"));
@@ -23,15 +52,7 @@ void parse_tool_stats(const jsonlite::Value& t, const std::string& who, ToolStat
     if (out.poise < 0.0f) throw std::runtime_error(who + ": tool poise >= 0");
     if (t.has("types")) parse_damage_mix(t.at("types"), who + ": tool types", out.types);
     if (t.has("builds")) parse_condition_row(t.at("builds"), who + ": tool builds", out.builds);
-    if (t.has("guard")) {
-        const jsonlite::Value& g = t.at("guard");
-        held_keys(g, who + ": tool guard", {"damage", "poise", "parry"});
-        if (g.has("damage")) out.guard.damage = float(g.number("damage"));
-        if (g.has("poise")) out.guard.poise = float(g.number("poise"));
-        if (g.has("parry")) out.guard.parry = float(g.number("parry"));
-        if (out.guard.damage < 0.0f || out.guard.damage > 1.0f || out.guard.poise < 0.0f || out.guard.poise > 1.0f || out.guard.parry < 0.0f)
-            throw std::runtime_error(who + ": tool guard damage and poise are shares, 0 to 1, and parry >= 0");
-    }
+    if (t.has("guard")) parse_guard(t.at("guard"), who + ": tool guard", out.guard);
     if (t.has("reach_m")) out.reach_m = float(t.number("reach_m"));
     if (t.has("tier")) out.tier = int(t.number("tier"));
     if (t.has("arc_deg")) out.arc_deg = float(t.number("arc_deg"));
@@ -370,6 +391,7 @@ const char* wear_slot_name(int slot) {
         case kWearChest: return "chest";
         case kWearLegs: return "legs";
         case kWearFeet: return "feet";
+        case kWearShield: return "shield";
         default: return "";
     }
 }
@@ -750,7 +772,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 const std::string sl = w.string("slot");
                 d.wear.slot = -1;
                 for (int k = 0; k < kWearSlots; ++k) if (sl == wear_slot_name(k)) d.wear.slot = k;
-                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest, legs or feet");
+                if (d.wear.slot < 0) throw std::runtime_error(d.id + ": wear.slot is head, chest, legs, feet or shield");
                 d.wear.armor = w.has("armor") ? float(w.number("armor")) : 0.0f;
                 // Weight took its place (docs/adr-033): refused, not ignored.
                 if (w.has("stamina_cost")) throw std::runtime_error(d.id + ": wear.stamina_cost is gone, give it a weight_kg");
@@ -763,6 +785,8 @@ bool ItemTable::load(const char* path, std::string& error) {
                 if (d.wear.weight_kg < 0.0f) throw std::runtime_error(d.id + ": wear.weight_kg must not be negative");
                 if (d.wear.noise_db < 0.0f || d.wear.noise_db > 20.0f) throw std::runtime_error(d.id + ": wear.noise_db is 0 to 20");
                 if (w.has("garment")) parse_garment(w.at("garment"), d.id, d.wear.look);
+                if (w.has("shield")) parse_shield(w.at("shield"), d.id + ": wear.shield", d.wear.shield);
+                if (d.wear.shield.has != (d.wear.slot == kWearShield)) throw std::runtime_error(d.id + ": a shield block and the shield slot go together");
                 d.stack = 1;
             }
             if (d.kind == ItemKind::Food) {

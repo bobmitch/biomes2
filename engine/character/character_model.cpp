@@ -1028,6 +1028,47 @@ void CharacterAnimator::solve_arm(int s, const float target[3], const float pole
     }
 }
 
+bool CharacterAnimator::shield_matrix(const float feet[3], float yaw, bool on_back, float out[12]) const {
+    if (!model_ || lower_[0] < 0 || hand_[0] < 0 || spine_[2] < 0) return false;
+    float c[3], n[3], y[3] = {0.0f, 1.0f, 0.0f};
+    const float ahead[3] = {0.0f, 0.0f, 1.0f}, X[3] = {1.0f, 0.0f, 0.0f};
+    if (on_back) {
+        // As the top of the spine has turned from its rest.
+        float q[4], inv[4], t[4], o[3];
+        joint_q(spine_[2], q);
+        qconj(model_->joints[size_t(spine_[2])].rest_q, inv);
+        qmul(q, inv, t);
+        const float back[3] = {0.0f, 0.0f, -1.0f}, off[3] = {0.0f, -0.02f, -0.185f};
+        qrot(t, back, n);
+        qrot(t, y, y);
+        qrot(t, off, o);
+        joint_p(spine_[2], c);
+        for (int k = 0; k < 3; ++k) c[k] += o[k];
+    } else {
+        float e[3], h[3], f[3];
+        joint_p(lower_[0], e);
+        joint_p(hand_[0], h);
+        for (int k = 0; k < 3; ++k) f[k] = h[k] - e[k];
+        vnorm(f);
+        // Square to the forearm, as near as that goes to out from the left side (+X)
+        // or, held up, to straight ahead: a forearm rolls that far by itself.
+        const float u = smooth(0.0f, 1.0f, shield_up_);
+        for (int k = 0; k < 3; ++k) n[k] = X[k] * (1.0f - u) + ahead[k] * u + (k == 0 ? 0.15f * u : 0.0f);
+        if (!vsquare(n, f)) { std::memcpy(n, X, sizeof n); vsquare(n, f); }
+        for (int k = 0; k < 3; ++k) c[k] = e[k] + (h[k] - e[k]) * 0.62f + n[k] * 0.06f;
+    }
+    if (!vsquare(y, n)) { std::memcpy(y, ahead, sizeof y); vsquare(y, n); }
+    float x[3];
+    vcross(y, n, x);
+    const float H[12] = {x[0], y[0], n[0], c[0], x[1], y[1], n[1], c[1], x[2], y[2], n[2], c[2]};
+    const float k = scale_, cs = std::cos(yaw) * k, sn = std::sin(yaw) * k;
+    const float W[12] = {cs, 0, sn, feet[0], 0, k, 0, feet[1] - k * drop_, -sn, 0, cs, feet[2]};
+    for (int r = 0; r < 3; ++r)
+        for (int q = 0; q < 4; ++q)
+            out[r * 4 + q] = W[r * 4] * H[q] + W[r * 4 + 1] * H[4 + q] + W[r * 4 + 2] * H[8 + q] + (q == 3 ? W[r * 4 + 3] : 0.0f);
+    return true;
+}
+
 void CharacterAnimator::apply_move(const LocomotionInput& in) {
     const float before = mv_w_;
     if (in.move) {
@@ -1044,6 +1085,7 @@ void CharacterAnimator::apply_move(const LocomotionInput& in) {
         mv_w_ = (std::max)(0.0f, mv_w_ - in.dt / 0.22f);
     }
     mv_mix_ = (std::max)(0.0f, mv_mix_ - in.dt / 0.14f);
+    shield_up_ = in.shield_up ? (std::min)(1.0f, shield_up_ + in.dt / 0.12f) : (std::max)(0.0f, shield_up_ - in.dt / 0.22f);
     item_q_[0] = item_q_[1] = item_q_[2] = 0.0f;
     item_q_[3] = 1.0f;
     item_t_[0] = item_t_[1] = item_t_[2] = 0.0f;

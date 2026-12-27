@@ -226,19 +226,19 @@ int l_player(lua_State* L) {
     }
     lua_setfield(L, -2, "capabilities");
     lua_newtable(L);
-    for (int k = 0; k < 4; ++k) {
+    for (int k = 0; k < 5; ++k) {
         lua_pushstring(L, p.worn[k].c_str());
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
     lua_setfield(L, -2, "worn");
     lua_newtable(L);
-    for (int k = 0; k < 4; ++k) {
+    for (int k = 0; k < 5; ++k) {
         lua_pushnumber(L, p.worn_condition[k]);
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
     lua_setfield(L, -2, "worn_condition");
     lua_newtable(L);
-    for (int k = 0; k < 4; ++k) {
+    for (int k = 0; k < 5; ++k) {
         lua_pushstring(L, p.look[k].c_str());
         lua_rawseti(L, -2, lua_Integer(k + 1));
     }
@@ -314,6 +314,8 @@ int l_item(lua_State* L) {
     set_num(L, "regen", v.regen);
     set_num(L, "duration", v.duration);
     set_str(L, "wear_slot", v.wear_slot);
+    lua_pushnumber(L, v.guard);
+    lua_setfield(L, -2, "guard");
     set_str(L, "types", v.types);
     set_str(L, "builds", v.builds);
     set_str(L, "takes", v.takes);

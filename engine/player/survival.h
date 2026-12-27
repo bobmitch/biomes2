@@ -429,8 +429,8 @@ private:
     float regen_timer_ = 0.0f;
     float since_use_ = 100.0f;
     int   equipped_ = -1;
-    int   worn_[kWearSlots] = {-1, -1, -1, -1};   // items, not slots
-    float worn_wear_[kWearSlots] = {0, 0, 0, 0};
+    int   worn_[kWearSlots] = {-1, -1, -1, -1, -1};   // items, not slots
+    float worn_wear_[kWearSlots] = {0, 0, 0, 0, 0};
     bool  broke_ = false;
     uint32_t blows_ = 0;               // taken, for where the next one lands
     std::string needs_mending(int item) const;

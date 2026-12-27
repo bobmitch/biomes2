@@ -148,6 +148,7 @@ struct LocomotionInput {
     float move_u = -1.0f;
     float aim_pitch = 0.0f;
     float held_mid = 0.0f;
+    bool  shield_up = false;   // the shield turned to the front, not out from the side (shield_matrix)
 };
 
 // What the last move solved came to, for a report.
@@ -218,6 +219,10 @@ public:
     // are in that frame. False with no clips or no right hand.
     bool held_matrix(const float feet[3], float yaw, float out[12]) const;
     const GripReport& grip_report() const { return grip_report_; }
+    // Where a shield is in the world (held_item.h's build_shield frame): strapped
+    // over the left forearm, facing out from the side, or the front while it is up;
+    // or, `on_back`, slung between the shoulders.
+    bool shield_matrix(const float feet[3], float yaw, bool on_back, float out[12]) const;
     // The largest angle, degrees, between the right fingers' local rotations
     // in this frame's pose and the fist's: 0 when the fist is held exactly.
     float fist_error_deg() const;
@@ -289,6 +294,7 @@ private:
     // from, and the right hand's fingers (hand_r's descendants) to hold it.
     bool  grip_ok_ = false;
     float grip_[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    float shield_up_ = 0.0f;   // 0 at the side to 1 in front
     GripReport grip_report_;
     AnimPose fist_;
     std::vector<uint8_t> right_fingers_mask_;

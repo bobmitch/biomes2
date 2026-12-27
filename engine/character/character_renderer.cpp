@@ -389,12 +389,14 @@ int CharacterRenderer::dressed_body(const std::vector<uint8_t>& hide, std::strin
     return add_model(m, error);
 }
 
-void CharacterRenderer::set_held(int model, const float* socket) {
+void CharacterRenderer::set_held(int model, const float* socket) { hold(0, model, socket); }
+void CharacterRenderer::set_shield(int model, const float* place) { hold(1, model, place); }
+void CharacterRenderer::hold(int k, int model, const float* socket) {
     const bool ok = visible_ && socket && model > 0 && size_t(model) < meshes_.size() &&
-                    meshes_[size_t(model)].indices > 0 && model_.joints.size() <= kHeldBone;
-    held_model_ = ok ? model : -1;
+                    meshes_[size_t(model)].indices > 0 && model_.joints.size() <= kOffBone;
+    held_model_[k] = ok ? model : -1;
     if (!ok) return;
-    std::memcpy(held_m_, socket, sizeof held_m_);
+    std::memcpy(held_m_[k], socket, sizeof held_m_[k]);
     // The item reaches past the joints' sphere: an axe held out is most of a
     // metre past the fist, and the local lights' cached faces key on the
     // bound (decision 6). The matrix carries the body's scale.
@@ -575,7 +577,7 @@ void CharacterRenderer::prepare(UINT frame) {
         t[11] = fade;      // r2.w: the share of its pixels thrown away
     };
     const float white[3] = {1.0f, 1.0f, 1.0f};
-    held_draw_[frame] = -1;
+    held_draw_[frame][0] = held_draw_[frame][1] = -1;
     if (visible_) {
         write(0, pose_.data(), model_.joints.size() * 12, white, 0.0f, &prev_pose_);
         drawn_[frame] = true;
@@ -583,25 +585,25 @@ void CharacterRenderer::prepare(UINT frame) {
         // What the hand holds: its record this frame, and last frame's in the
         // block's second half (motion vectors), or this frame's when it was
         // not held then or has jumped.
-        if (held_model_ >= 0) {
+        for (int k = 0; k < 2; ++k) {
+            if (held_model_[k] < 0) { prev_held_ok_[k] = false; continue; }
             float* dst = bones_cpu_[frame];
-            std::memcpy(dst + size_t(kHeldBone) * 12, held_m_, sizeof held_m_);
-            const float* last = held_m_;
-            if (prev_held_ok_) {
-                const float dx = prev_held_[3] - held_m_[3], dy = prev_held_[7] - held_m_[7],
-                            dz = prev_held_[11] - held_m_[11];
-                if (dx * dx + dy * dy + dz * dz < 16.0f) last = prev_held_;
+            const float* now = held_m_[k];
+            float* was = prev_held_[k];
+            std::memcpy(dst + size_t(held_bone(k)) * 12, now, sizeof held_m_[k]);
+            const float* last = now;
+            if (prev_held_ok_[k]) {
+                const float dx = was[3] - now[3], dy = was[7] - now[7], dz = was[11] - now[11];
+                if (dx * dx + dy * dy + dz * dz < 16.0f) last = was;
             }
-            std::memcpy(dst + size_t(kMaxJoints + kHeldBone) * 12, last, sizeof held_m_);
-            std::memcpy(prev_held_, held_m_, sizeof held_m_);
-            prev_held_ok_ = true;
-            held_draw_[frame] = held_model_;
-        } else {
-            prev_held_ok_ = false;
+            std::memcpy(dst + size_t(kMaxJoints + held_bone(k)) * 12, last, sizeof held_m_[k]);
+            std::memcpy(was, now, sizeof held_m_[k]);
+            prev_held_ok_[k] = true;
+            held_draw_[frame][k] = held_model_[k];
         }
     } else {
         prev_pose_.clear();
-        prev_held_ok_ = false;
+        prev_held_ok_[0] = prev_held_ok_[1] = false;
     }
     std::unordered_map<uint64_t, std::vector<float>> seen, sockets;
     held_model_of_[frame][0] = 0;
@@ -704,8 +706,9 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
             cmd->DrawIndexedInstanced(w.indices, 1, 0, 0, 0);
         }
         // What the hand holds, with the same block bound (ADR-025).
-        const int hm = b == 0 ? held_draw_[frame] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
-        if (hm >= 0 && size_t(hm) < meshes_.size()) {
+        for (int k = 0; k < (b == 0 ? 2 : 1); ++k) {
+            const int hm = b == 0 ? held_draw_[frame][k] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
+            if (hm < 0 || size_t(hm) >= meshes_.size()) continue;
             const Mesh& hmesh = meshes_[size_t(hm)];
             cmd->IASetVertexBuffers(0, 1, &hmesh.vbv);
             cmd->IASetIndexBuffer(&hmesh.ibv);
