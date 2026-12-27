@@ -49,6 +49,13 @@
      "description": "A stone point on a long haft, the grip bound in leather.",
      "cost": [{"item": "wood", "count": 4}, {"item": "stone", "count": 2}, {"item": "leather", "count": 1}]},
 
+    {"id": "bow", "name": "Bow", "item": "bow",
+     "station": "workbench", "category": "weapons",
+     "cost": [{"item": "wood", "count": 8}, {"item": "leather", "count": 3}]},
+    {"id": "arrow", "name": "Arrows", "item": "arrow", "count": 10,
+     "station": "workbench", "category": "weapons",
+     "cost": [{"item": "wood", "count": 3}, {"item": "stone", "count": 1}]},
+
     {"id": "hunting_knife", "name": "Hunting knife", "item": "hunting_knife",
      "station": "workbench", "category": "weapons",
      "_note": "Known once a goat horn is held (wood is held long before): the first horn off a goat teaches it.",

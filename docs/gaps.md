@@ -1310,8 +1310,8 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   hood to the head and shoulders; nothing swings or settles, and there is no cape.
   The neck has no slot (ADR-033 phase 6). A foot wrap's windings are soft, and boots make the footsteps bare feet do. Creatures and the hermit wear nothing. The
   first time a combination is put on is a hitch of ~120 ms, most of it the
-  hair's surface. There are no levels of detail (30-45k triangles a tunic, 21-36k a pair of boots or wraps). There is
-  no bow, no arrows and no feathers. Armour applies to creature blows
+  hair's surface. There are no levels of detail (30-45k triangles a tunic, 21-36k a pair of boots or wraps). There are
+  no feathers. Armour applies to creature blows
   only (a falling tree's per-frame blow is left alone on purpose). The
   tanning rack is drawn plainly, and a station's panel is the inventory's
   crafting column, not a UI of its own. [Survival; Building; Recipes,
@@ -3832,7 +3832,10 @@ difference; not run down.
 - **A thrown spear never crits**, though the spears skill's perk says a spear may.
 - **A spear sticks in stone as it does in wood**: what it met is not known.
 - **A spear in a creature falls at its feet** rather than staying in it.
-- **A bow is not built**: it wants ammunition and a draw that shows.
+- **The bow (2026-12-27)** has been seen only in stills. In first person only the
+  crosshair shows it is drawn. Arrows that hit a creature fall beside it, they do not
+  stay in it. Another player's bow is not drawn (nor is their shield). There is one bow and
+  one arrow; fire arrows are not built.
 - **The throw's clip is `Punch_Cross`**: the library has no throw, and the thing
   leaves on the click, not at a moment in the clip.
 - **Creatures neither hear it land nor mind the flame.**

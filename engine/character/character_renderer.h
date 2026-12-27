@@ -50,6 +50,8 @@ public:
     // as the body is. A model may have at most kHeldBone joints.
     static const UINT kHeldBone = kMaxJoints - 2;
     static const UINT kOffBone = kMaxJoints - 3;    // ... and a shield's, the same way
+    static const UINT kBowBone = kMaxJoints - 4;    // ... a bow's in the left hand
+    static const UINT kNockBone = kMaxJoints - 5;   // ... and the middle of its string, which bends the mesh
     // Heap slots of the two texture arrays: t49..t50, a range of the
     // terrain's table (Renderer::create_mesh_pipeline).
     static const UINT kSrvA = 110, kSrvB = 111;
@@ -75,6 +77,7 @@ public:
     // body's bound by the item's reach.
     void set_held(int model, const float* socket);
     void set_shield(int model, const float* place);
+    void set_bow(int model, const float* place, const float* nock);
     int held() const { return held_model_[0]; }
     // The body's bounding sphere this frame; false when nothing is drawn.
     bool bounds(float c[3], float& r) const;
@@ -184,12 +187,14 @@ private:
     // Motion vectors: each body's pose as last prepared (the player's, and
     // the creatures' by id), and this frame's ids.
     std::vector<float> prev_pose_;
-    // [0] the right hand's, [1] the shield.
-    static UINT held_bone(int k) { return k ? kOffBone : kHeldBone; }
+    // [0] the right hand's, [1] the shield, [2] the bow, [3] its string: a record
+    // and nothing drawn.
+    static const int kHolds = 4;
+    static UINT held_bone(int k) { return kHeldBone - UINT(k); }
     void hold(int k, int model, const float* socket);
-    int   held_model_[2] = {-1, -1}, held_draw_[kFrames][2] = {{-1, -1}, {-1, -1}};
-    float held_m_[2][12] = {}, prev_held_[2][12] = {};
-    bool  prev_held_ok_[2] = {false, false};
+    int   held_model_[kHolds] = {-1, -1, -1, -1}, held_draw_[kFrames][kHolds] = {{-1, -1, -1, -1}, {-1, -1, -1, -1}};
+    float held_m_[kHolds][12] = {}, prev_held_[kHolds][12] = {};
+    bool  prev_held_ok_[kHolds] = {false, false, false, false};
     std::unordered_map<uint64_t, std::vector<float>> prev_creature_;
     std::vector<uint64_t> creature_ids_;
     size_t creature_n_ = 0;

@@ -184,6 +184,7 @@ struct PlayerView {
     // weights the lighter loads go up to.
     std::string worn[5];
     float worn_condition[5] = {1, 1, 1, 1, 1};
+    float draw = -1.0f;    // how far back a bow's string is, 0 to 1; under 0, none is
     std::string look[5];   // what each SHOWS: "" what is worn, "-" nothing, or a garment's id
     float armor = 0.0f, weight = 0.0f;
     std::string load;

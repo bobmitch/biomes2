@@ -316,12 +316,38 @@ void parse_held(const jsonlite::Value& v, const std::string& id, HeldShape& h) {
     }
 }
 
+void parse_bow(const jsonlite::Value& v, const std::string& id, BowStats& b) {
+    const std::string who = id + ": bow";
+    held_keys(v, who, {"ammo", "draw_s", "least", "stamina", "hold_stamina", "recover_s", "wear", "move", "half_m", "brace_m", "wood", "cord"});
+    b.has = true;
+    b.ammo = v.string("ammo");      // checked against the table once it is whole
+    auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
+    num("draw_s", b.draw_s);
+    num("least", b.least);
+    num("stamina", b.stamina);
+    num("hold_stamina", b.hold_stamina);
+    num("recover_s", b.recover_s);
+    num("wear", b.wear);
+    num("half_m", b.half_m);
+    num("brace_m", b.brace_m);
+    if (v.has("move")) b.move = v.string("move");
+    for (int c = 0; c < 2; ++c) {
+        if (!v.has(c ? "cord" : "wood")) continue;
+        float x[4];
+        parse_colour(v.string(c ? "cord" : "wood"), x);
+        for (int k = 0; k < 3; ++k) (c ? b.cord : b.wood)[k] = x[k];
+    }
+    if (b.draw_s < 0.1f || b.draw_s > 5.0f || b.least < 0.0f || b.least > 1.0f || b.stamina < 0.0f || b.hold_stamina < 0.0f ||
+        b.recover_s <= 0.0f || b.wear < 0.0f || b.half_m < 0.2f || b.half_m > 1.2f || b.brace_m < 0.05f || b.brace_m > 0.3f)
+        throw std::runtime_error(who + ": draw_s 0.1 to 5, least 0 to 1, recover_s over 0, half_m 0.2 to 1.2, brace_m 0.05 to 0.3, the rest >= 0");
+}
+
 // An item's `throw` block (docs/adr-027), a closed set of keys as `held` is.
 void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t) {
     const std::string who = id + ": throw";
     held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "poise", "stamina", "mass_kg",
                        "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
-                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s"});
+                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s", "breaks", "keeps"});
     t.has = true;
     auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
     if (v.has("speed_ms")) {
@@ -348,6 +374,16 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     if (v.has("move")) t.move = v.string("move");
     if (t.draw_s < 0.0f || t.draw_s > 2.0f || t.release_s < 0.0f || t.release_s > 1.0f)
         throw std::runtime_error(who + ": draw_s is 0 to 2 seconds, release_s 0 to 1");
+    if (v.has("breaks")) {
+        const jsonlite::Value& b = v.at("breaks");
+        held_keys(b, who + ".breaks", {"ground", "solid", "flesh"});
+        if (b.has("ground")) t.breaks_ground = float(b.number("ground"));
+        if (b.has("solid")) t.breaks_solid = float(b.number("solid"));
+        if (b.has("flesh")) t.breaks_flesh = float(b.number("flesh"));
+        for (float c : {t.breaks_ground, t.breaks_solid, t.breaks_flesh})
+            if (c < 0.0f || c > 1.0f) throw std::runtime_error(who + ".breaks: chances, 0 to 1");
+    }
+    if (v.has("keeps")) t.keeps = v.boolean("keeps");
     if (v.has("auto_pickup")) t.auto_pickup = v.boolean("auto_pickup");
     if (v.has("damage_by_speed")) t.damage_by_speed = v.boolean("damage_by_speed");
     if (v.has("flight")) {
@@ -805,7 +841,10 @@ bool ItemTable::load(const char* path, std::string& error) {
                 else if (use == "hammer") d.use = ToolUse::Hammer;
                 else if (use == "weapon") d.use = ToolUse::Weapon;
                 else if (use == "pick") d.use = ToolUse::Pick;
-                else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer, weapon or pick");
+                else if (use == "bow") d.use = ToolUse::Bow;
+                else throw std::runtime_error(d.id + ": a tool's use is axe, torch, dig, hammer, weapon, pick or bow");
+                if (e.has("bow")) parse_bow(e.at("bow"), d.id, d.bow);
+                if (d.bow.has != (d.use == ToolUse::Bow)) throw std::runtime_error(d.id + ": a `bow` block and the use \"bow\" go together");
                 d.stack = 1;
                 if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
                 if (e.has("hands")) {
@@ -839,9 +878,15 @@ bool ItemTable::load(const char* path, std::string& error) {
             if (e.has("throw")) {
                 // It flies and lies as its own held mesh, so it must have one,
                 // and be a thing the hand can hold.
-                if (d.kind != ItemKind::Tool || !d.held.has)
+                // An ARROW is not: it flies point first, off a bow, and what a blow
+                // of it is is a `tool` block all the same.
+                if ((d.kind != ItemKind::Tool && d.kind != ItemKind::Resource) || !d.held.has)
                     throw std::runtime_error(d.id + ": only a tool with a `held` block can be thrown");
                 parse_throw(e.at("throw"), d.id, d.thrown);
+                if (d.kind == ItemKind::Resource) {
+                    if (!d.thrown.point) throw std::runtime_error(d.id + ": what a bow looses flies \"point\" first");
+                    if (e.has("tool")) parse_tool_stats(e.at("tool"), d.id, d.tool);
+                }
             }
             if (e.has("clue")) {
                 const jsonlite::Value& c = e.at("clue");
@@ -891,6 +936,9 @@ bool ItemTable::load(const char* path, std::string& error) {
         for (const ItemDef& d : items_)
             if (!d.tool.dig_item.empty() && find(d.tool.dig_item) < 0)
                 throw std::runtime_error(d.id + ": dig.yield names unknown item " + d.tool.dig_item);
+        for (const ItemDef& d : items_)
+            if (d.bow.has && (find(d.bow.ammo) < 0 || !(*this)[find(d.bow.ammo)].thrown.point))
+                throw std::runtime_error(d.id + ": bow.ammo '" + d.bow.ammo + "' is not an item with a point-first throw");
         for (const ItemDef& d : items_)
             if (!d.repair_item.empty() && find(d.repair_item) < 0)
                 throw std::runtime_error(d.id + ": repair names unknown item " + d.repair_item);

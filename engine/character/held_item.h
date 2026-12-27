@@ -31,6 +31,12 @@ void build_held(const player::HeldShape& h, CharacterModel& m);
 // CharacterRenderer::kOffBone (CharacterAnimator::shield_matrix places it).
 void build_shield(const player::ShieldShape& s, CharacterModel& m);
 
+// A bow's: its grip at the origin, limbs up and down +Y, its back (the way the arrow
+// goes) along +Z, the string brace_m behind. The limbs are on kBowBone; the middle
+// of the string is on kNockBone, which starts with the same matrix and is drawn back
+// along -Z, and the limbs' ends go a little way with it: that is what bends it.
+void build_bow(const player::BowStats& b, CharacterModel& m);
+
 // Where a TORCH's flame sits on its own mesh, in the socket's frame: the
 // middle of the top of its head (the top of the handle for any other head).
 void held_flame_point(const player::HeldShape& h, float out[3]);

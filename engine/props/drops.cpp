@@ -911,8 +911,9 @@ void Drops::fly_point(Drop& d, float dt) {
         if (has_n && into < 0.2f) {
             float v[3];
             const float spin[3] = {dir[2] * 3.0f, 0.0f, -dir[0] * 3.0f};
+            const float keep = (std::min)(0.45f, 14.5f / sp);      // the hardest spear's; an arrow at four times that was lost
             for (int k = 0; k < 3; ++k) {
-                v[k] = 0.45f * (d.fly_v[k] + 1.6f * into * sp * n[k]);
+                v[k] = keep * (d.fly_v[k] + 1.6f * into * sp * n[k]);
                 d.pos[k] = d.tip[k] - dir[k] * reach + n[k] * 0.08f;
             }
             come_loose(d, v, spin);
@@ -1492,7 +1493,7 @@ void Drops::update(float dt, double game_s) {
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
-        if (!d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at) d.going = true;
+        if (!d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && (d.shape != Shape::Held || !held_keeps(d.item)) && game_s - d.spawn_s > gone_at) d.going = true;
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
             if (d.fade <= 0.0f) {

@@ -27,6 +27,11 @@
 			background-color: #f6ecd8d0;
 			border: 1dp #000000a0;
 		}
+		/* a bow's draw: two ticks that close on the dot */
+		#draw { position: absolute; left: 50%; top: 50%; width: 0; height: 0; visibility: hidden; }
+		#draw.on { visibility: visible; }
+		#draw .tick { position: absolute; top: -8dp; width: 2dp; height: 16dp; background-color: #f6ecd8b0; }
+		#draw.full .tick { background-color: #ffb040; }
 		#prompt {
 			position: absolute;
 			left: 0;
@@ -305,6 +310,7 @@
 	<div id="plates"></div>
 	<div id="hurt"></div>
 	<div id="cross"></div>
+	<div id="draw"><div id="dl" class="tick"></div><div id="dr" class="tick"></div></div>
 	<div id="prompt"></div>
 	<div id="hotbar"></div>
 	<div id="msgs"></div>

@@ -222,6 +222,8 @@ public:
     void set_held_body(const std::string& item, const std::vector<PhysicsWorld::HullPart>& hulls, float mass, float kg_m3,
                        float reach, float friction, float bounce);
     float held_reach(const std::string& item) const;
+    void set_held_keeps(const std::string& item, bool keeps) { held_[item].keeps = keeps; }
+    bool held_keeps(const std::string& item) const { const auto h = held_.find(item); return h == held_.end() || h->second.keeps; }
     // Its shape swept through the world (PhysicsWorld::shape_sweep): the arc's.
     float held_sweep(const std::string& item, const float from[3], const float rot[4], const float dir[3], float len);
     // THROWS it point first from `pos`, the point swept from `hand` on the
@@ -378,6 +380,7 @@ private:
         std::vector<PhysicsWorld::HullPart> hulls;
         float mass = 1.0f, kg_m3 = 600.0f, reach = 0.0f, friction = 0.65f, bounce = 0.12f;
         int   sweep = -1;    // PhysicsWorld::keep_sweep_shape's
+        bool  keeps = true;  // never despawns: a weapon, not an arrow
     };
 
     void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
