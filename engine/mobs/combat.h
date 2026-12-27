@@ -60,6 +60,7 @@ public:
     // What a landed blow does to the player. `from` is the creature's feet.
     struct Blow {
         uint32_t id = 0;
+        int player = 1;            // whose (Target::player)
         int kind = -1;
         float damage = 0.0f;
         DamageMix types;
@@ -69,8 +70,9 @@ public:
     };
     using HitFn = std::function<void(const Blow&)>;
 
-    // The player, as a blow finds them.
+    // A player, as a blow finds them.
     struct Target {
+        int  player = 1;           // player::Player::id
         bool present = false;
         float feet[3] = {0, 0, 0};
         float chest = 1.2f;        // over the feet: what a blow and a ray aim at
@@ -79,10 +81,12 @@ public:
     void set_table(const CreatureTable* t) { table_ = t; }
 
     // Begin a swing: false if the kind cannot attack, or this one is still
-    // winding up or recovering. `target` is a creature's id, 0 the player
+    // winding up or recovering. `target` is a creature's id, or 0 for `player`
     // (ADR-017 decision 4): the blow lands on THAT, by the same windup,
     // reach and arc.
-    bool begin(const Mob& m, uint32_t target = 0);
+    bool begin(const Mob& m, uint32_t target = 0, int player = 1);
+    // The player a swing under way is for, 0 for none.
+    int  swinging_at(uint32_t id) const { const Swing* s = find(id); return s && s->windup > 0.0f && s->target == 0 ? s->player : 0; }
     // A blow that landed on a creature. Collected, not applied: the caller
     // removes what it kills, and that cannot happen while `update` walks
     // the live list. Drained by take_creature_blows().
@@ -104,8 +108,8 @@ public:
     // What a creature that PRESSES its blow (Attack::presses, docs/adr-035) does
     // with its body this frame of the windup: the way to turn to, and how fast to
     // go along its facing. False when it is making no such blow: its script's.
-    // `p` is where the player IS, a dodge's safe part or not.
-    bool drive(const Mob& m, const std::vector<Mob>& live, const Target& p, float& yaw, float& speed) const;
+    // `players` is where they ARE, a dodge's safe part or not.
+    bool drive(const Mob& m, const std::vector<Mob>& live, const std::vector<Target>& players, float& yaw, float& speed) const;
     // Leaps that came down since the last call, hit or miss: where, and the way it faced.
     struct Slam { uint32_t id; float pos[3]; float yaw; };
     std::vector<Slam> take_slams();
@@ -133,14 +137,18 @@ public:
 
     // A frame: windups and recoveries run on, blows that come due land.
     // Creatures that are no longer live are forgotten.
-    void update(float dt, const std::vector<Mob>& live, const Target& p, const HitFn& hit);
+    void update(float dt, const std::vector<Mob>& live, const std::vector<Target>& players, const HitFn& hit);
+    void update(float dt, const std::vector<Mob>& live, const Target& p, const HitFn& hit) {
+        update(dt, live, std::vector<Target>(1, p), hit);
+    }
 
     // WHAT THE PLAYER HAS BUILT, in the swing's way (ADR-009 decision 12:
     // "pieces become a target kind. One swing, one target, as now").
     // Combat knows nothing about `engine/build` and must not: the caller
     // is handed the blow's origin, its facing, its reach and its damage,
     // and says whether a piece took it. `player_d` is how far the player
-    // is -- less than zero if they are not a target at all -- so the
+    // is -- less than zero if they are not a target at all -- and `player`
+    // which one it was for (0: a creature), so the
     // caller can give the blow to whichever is NEARER and the same rule
     // holds for a creature as for the player's own axe.
     //
@@ -148,7 +156,7 @@ public:
     // door, with no line in any behaviour script: it already swings when
     // they are within reach, and reach does not know about walls.
     using BuildFn = std::function<bool(const float from[3], const float dir[3], float reach,
-                                       float damage, float player_d)>;
+                                       float damage, float player_d, int player)>;
     void set_build_probe(BuildFn f) { build_ = f; }
 
     // A blow at ONE creature, by id: takes `damage` off it; `died` says its
@@ -173,7 +181,8 @@ private:
         float recover = 0.0f;
         float whole = 0.0f;     // the windup it began with
         float since = 0.0f;     // seconds since the blow landed
-        uint32_t target = 0;    // a creature's id; 0 the player
+        uint32_t target = 0;    // a creature's id; 0 a player
+        int player = 1;         // ... and which
         float commit = 0.0f;    // commit_s
         float follow = 0.0f;    // of follow_s, left
         uint64_t serial = 0;    // whose (Mob::serial): an id is given out again

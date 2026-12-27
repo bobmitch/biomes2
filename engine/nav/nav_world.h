@@ -16,6 +16,7 @@
 
 #include "engine/nav/nav_tile.h"
 
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -52,8 +53,10 @@ public:
     void set_ready(ReadyFn r) { ready_fn_ = std::move(r); }
 
     // Main thread, every frame: integrate finished tiles, request the tiles
-    // within `radius` of (x, z) nearest first, drop those past radius + 96 m.
-    void update(float x, float z, float radius);
+    // within `radius` of anyone in `at` (x, z), nearest first, drop those past
+    // radius + 96 m of them all.
+    void update(const std::vector<std::array<float, 2> >& at, float radius);
+    void update(float x, float z, float radius) { update(std::vector<std::array<float, 2> >(1, std::array<float, 2>{{x, z}}), radius); }
     // Rebuild every tile the box touches; every tile (a load).
     void invalidate_box(const float lo[3], const float hi[3]);
     void invalidate_all();

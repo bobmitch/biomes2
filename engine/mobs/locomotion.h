@@ -21,6 +21,7 @@
 
 #include "engine/mobs/creatures.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <unordered_map>
@@ -81,7 +82,13 @@ public:
     Tuning& tuning() { return tuning_; }
 
     // A frame: tiers, paths, steering, movement. dt 0 (paused) moves nothing.
-    void update(float dt, std::vector<Mob>& live, const float player[3]);
+    // `near_to`: who creatures have a physics body beside. Only players with collision
+    // under them (docs/adr-036: a distant one has none until phase 3); a creature
+    // by anyone else goes along the mesh, as a distant one does.
+    void update(float dt, std::vector<Mob>& live, const std::vector<std::array<float, 3> >& near_to);
+    void update(float dt, std::vector<Mob>& live, const float player[3]) {
+        update(dt, live, std::vector<std::array<float, 3> >(1, std::array<float, 3>{{player[0], player[1], player[2]}}));
+    }
     // Until behaviour scripts exist (phase 5): a creature standing still
     // for 5-15 s walks to a random point of the mesh within 15 m of home.
     void wander(float dt, std::vector<Mob>& live, double now);

@@ -27,6 +27,7 @@
 
 #include "engine/mobs/creature_table.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -97,7 +98,7 @@ struct SpawnEnv {
     std::function<bool(float x, float z, float& y)> ground;
     // The blended weight of biome b at (x, z), 0..1.
     std::function<float(float x, float z, int biome)> biome_weight;
-    // Whether the player could see a body standing with these feet and head
+    // Whether any player could see a body standing with these feet and head
     // (in the view and a clear line to either).
     std::function<bool(const float feet[3], const float head[3])> visible;
     // The ground's gradient (rise over run) at (x, z), and whether a tree
@@ -117,9 +118,13 @@ public:
     void set_world(uint64_t field_id);
     void clear();
 
-    // A frame: wake and freeze zones round the player, run the spawn
-    // attempts that came due since the last call (game seconds `now`).
-    void update(double now, const float player[3], const SpawnEnv& env);
+    // A frame: wake and freeze zones round the players, wherever each is, run
+    // the spawn attempts that came due since the last call (game seconds `now`).
+    using Points = std::vector<std::array<float, 3> >;
+    void update(double now, const Points& players, const SpawnEnv& env);
+    void update(double now, const float player[3], const SpawnEnv& env) {
+        update(now, Points(1, std::array<float, 3>{{player[0], player[1], player[2]}}), env);
+    }
 
     ZoneKey zone_of(float x, float z) const;
     void zone_centre(const ZoneKey& k, float& x, float& z) const;
@@ -143,6 +148,9 @@ public:
     size_t active_zones() const { return active_.size(); }
     size_t zones() const { return zones_.size(); }
     int live_of_kind(int kind) const;
+    // ... of those the player at (x, z) has round them: what `max_active` caps, so
+    // two players apart each have a full country and two together share one.
+    int live_round(int kind, float x, float z) const;
     int in_zone(const ZoneKey& k, int kind) const;
     // For a test: a zone's remaining wait for rule r (game seconds), or -1.
     double zone_wait(const ZoneKey& k, int rule) const;
@@ -179,7 +187,7 @@ private:
     ZoneRec& record(const ZoneKey& k);
     void freeze(const ZoneKey& k);
     void thaw(const ZoneKey& k);
-    void try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, const float player[3], const SpawnEnv& env);
+    void try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, const Points& players, const SpawnEnv& env);
     uint64_t roll(const ZoneKey& k, uint64_t a, uint64_t b) const;
 
     const CreatureTable* table_ = nullptr;

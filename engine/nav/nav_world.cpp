@@ -92,7 +92,7 @@ void NavWorld::drop(const Key& k) {
     tiles_.erase(it);
 }
 
-void NavWorld::update(float x, float z, float radius) {
+void NavWorld::update(const std::vector<std::array<float, 2> >& at, float radius) {
     if (!mesh_) return;
     // Finished tiles in.
     std::vector<Result> done;
@@ -138,19 +138,31 @@ void NavWorld::update(float x, float z, float radius) {
 
     // What is wanted, nearest first.
     const int reach = int(std::ceil(radius / size_)) + 1;
-    const int cx = int(std::floor(x / size_)), cz = int(std::floor(z / size_));
     std::vector<std::pair<float, Key> > want;
-    for (int dz = -reach; dz <= reach; ++dz)
-        for (int dx = -reach; dx <= reach; ++dx) {
-            Key k;
-            k.x = cx + dx;
-            k.z = cz + dz;
-            // Distance from (x, z) to the zone's square.
-            const float x0 = float(k.x) * size_, z0 = float(k.z) * size_;
-            const float qx = (std::max)(x0, (std::min)(x, x0 + size_)), qz = (std::max)(z0, (std::min)(z, z0 + size_));
-            const float d = std::sqrt((qx - x) * (qx - x) + (qz - z) * (qz - z));
-            if (d <= radius) want.push_back(std::make_pair(d, k));
+    // From the nearest of them to the zone's square.
+    auto dist = [&](const Key& k) {
+        const float x0 = float(k.x) * size_, z0 = float(k.z) * size_;
+        float best = 1e30f;
+        for (const auto& p : at) {
+            const float qx = (std::max)(x0, (std::min)(p[0], x0 + size_)), qz = (std::max)(z0, (std::min)(p[1], z0 + size_));
+            best = (std::min)(best, std::sqrt((qx - p[0]) * (qx - p[0]) + (qz - p[1]) * (qz - p[1])));
         }
+        return best;
+    };
+    for (size_t i = 0; i < at.size(); ++i) {
+        const int cx = int(std::floor(at[i][0] / size_)), cz = int(std::floor(at[i][1] / size_));
+        for (int dz = -reach; dz <= reach; ++dz)
+            for (int dx = -reach; dx <= reach; ++dx) {
+                Key k;
+                k.x = cx + dx;
+                k.z = cz + dz;
+                const float d = dist(k);
+                if (d > radius) continue;
+                bool have = false;   // another's already
+                for (size_t j = 0; i > 0 && j < want.size() && !have; ++j) have = want[j].second.x == k.x && want[j].second.z == k.z;
+                if (!have) want.push_back(std::make_pair(d, k));
+            }
+    }
     std::sort(want.begin(), want.end(), [](const std::pair<float, Key>& a, const std::pair<float, Key>& b) {
         return a.first != b.first ? a.first < b.first : (a.second.z != b.second.z ? a.second.z < b.second.z
                                                                                     : a.second.x < b.second.x);
@@ -185,11 +197,8 @@ void NavWorld::update(float x, float z, float radius) {
     // Far tiles out (not while their job is out: the result finds no state
     // and is freed).
     std::vector<Key> far;
-    for (const auto& t : tiles_) {
-        const float x0 = float(t.first.x) * size_, z0 = float(t.first.z) * size_;
-        const float qx = (std::max)(x0, (std::min)(x, x0 + size_)), qz = (std::max)(z0, (std::min)(z, z0 + size_));
-        if (std::sqrt((qx - x) * (qx - x) + (qz - z) * (qz - z)) > radius + 96.0f) far.push_back(t.first);
-    }
+    for (const auto& t : tiles_)
+        if (dist(t.first) > radius + 96.0f) far.push_back(t.first);
     for (const Key& k : far) drop(k);
 
     stats_.tiles = 0;

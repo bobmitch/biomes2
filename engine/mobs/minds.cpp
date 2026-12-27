@@ -105,16 +105,16 @@ struct MindsApi {
         return 0;
     }
     static int player(lua_State* L) {
-        mob(L);
-        const Minds::Player& p = self(L)->player_;
-        if (!p.present) { lua_pushnil(L); return 1; }
-        return push3(L, p.feet);
+        const Mob& m = mob(L);
+        const Minds::Player* p = self(L)->player_for(m);
+        if (!p) { lua_pushnil(L); return 1; }
+        return push3(L, p->feet);
     }
     static int player_distance(lua_State* L) {
         const Mob& m = mob(L);
-        const Minds::Player& p = self(L)->player_;
-        if (!p.present) { lua_pushnil(L); return 1; }
-        const float dx = p.feet[0] - m.pos[0], dy = p.feet[1] - m.pos[1], dz = p.feet[2] - m.pos[2];
+        const Minds::Player* p = self(L)->player_for(m);
+        if (!p) { lua_pushnil(L); return 1; }
+        const float dx = p->feet[0] - m.pos[0], dy = p->feet[1] - m.pos[1], dz = p->feet[2] - m.pos[2];
         lua_pushnumber(L, std::sqrt(dx * dx + dy * dy + dz * dz));
         return 1;
     }
@@ -160,7 +160,8 @@ struct MindsApi {
     static int attack(lua_State* L) {
         const Mob& m = mob(L);
         Minds* M = self(L);
-        lua_pushboolean(L, M->combat_ && M->combat_->begin(m));
+        const Minds::Player* p = M->player_for(m);
+        lua_pushboolean(L, M->combat_ && M->combat_->begin(m, 0, p ? p->id : 1));
         return 1;
     }
     static int attacking(lua_State* L) {
@@ -416,10 +417,33 @@ const Minds::Mind* Minds::mind(uint32_t id) const {
     return it == minds_.end() ? nullptr : &it->second;
 }
 
-double Minds::unaware_s(const Mob& m) const {
+double Minds::unaware_s(const Mob& m, int player) const {
     const auto it = minds_.find(m.id);
     if (it == minds_.end() || it->second.serial != m.serial) return 1e9;
-    return clock_ - it->second.noticed;
+    double at = it->second.all_noticed;
+    for (const auto& n : it->second.noticed)
+        if (player == 0 || n.first == player) at = (std::max)(at, n.second);
+    return clock_ - at;
+}
+
+void Minds::notice(Mind& d, int player, double at) {
+    for (auto& n : d.noticed)
+        if (n.first == player) { n.second = at; return; }
+    d.noticed.push_back(std::make_pair(player, at));
+}
+
+const Minds::Player* Minds::player_for(const Mob& m) const {
+    const Mind* d = mind(m.id);
+    const Player* best = nullptr;
+    float bd = 0.0f;
+    for (const Player& p : players_) {
+        if (!p.present) continue;
+        if (d && d->who == p.id) return &p;
+        const float dx = p.feet[0] - m.pos[0], dy = p.feet[1] - m.pos[1], dz = p.feet[2] - m.pos[2];
+        const float q = dx * dx + dy * dy + dz * dz;
+        if (!best || q < bd) { best = &p; bd = q; }
+    }
+    return best;
 }
 
 // kinds[kind][hook](handle, ev): `nev` named numbers as an event table, or
@@ -484,7 +508,7 @@ void Minds::set_alight(Mob& m, bool on) {
     }
 }
 
-void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker) {
+void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker, int player) {
     static const char* const kHurt[] = {"damage", "health", "x", "y", "z", "dist"};
     Mind& d = minds_[m.id];
     if (d.serial != m.serial) { d = Mind(); d.serial = m.serial; }   // another creature had this id
@@ -494,15 +518,19 @@ void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker) {
     }
     // It knows where that came from, whether or not it can see them.
     for (int k = 0; k < 3; ++k) d.seen[k] = from[k];
-    if (attacker == 0) d.noticed = clock_;
+    if (attacker == 0) {
+        notice(d, player, clock_);
+        d.who = player;            // whoever strikes it has it
+        d.who_seen = d.struck = clock_;
+    }
     const float dx = from[0] - m.pos[0], dy = from[1] - m.pos[1], dz = from[2] - m.pos[2];
     const float ev[6] = {damage, m.health, from[0], from[1], from[2],
                          std::sqrt(dx * dx + dy * dy + dz * dz)};
     call(m.kind, "on_hurt", m, 6, ev, kHurt, "attacker", (long long)attacker);
 }
 
-void Minds::update(float dt, const Player& p, const ClearFn& clear) {
-    player_ = p;
+void Minds::update(float dt, const std::vector<Player>& players, const ClearFn& clear) {
+    players_ = players;
     if (!creatures_ || !table_) return;
     std::vector<Mob>& live = creatures_->live();
     // Forget what is no longer live.
@@ -533,15 +561,18 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
         ++d.ticks;
 
         if (d.alight) {
-            d.noticed = clock_;     // nobody creeps up on it either
+            d.all_noticed = clock_;     // nobody creeps up on it either
             call(int(table_->kinds.size()), "on_think", m, -1, &tick, nullptr);
             continue;
         }
         const CreatureKind& K = table_->kinds[size_t(m.kind)];
-        bool seeing = false, hearing = false;
         const uint32_t self_id = m.id;
-        float dist = 0.0f, db = perception::kSilent;
-        if (p.present) {
+        // How this creature finds one player.
+        struct Sense { const Player* p; bool seeing, hearing; float dist, db; };
+        auto sense = [&](const Player& p) {
+            Sense s = {&p, false, false, 0.0f, perception::kSilent};
+            bool& seeing = s.seeing;
+            float& dist = s.dist;
             const float eye[3] = {m.pos[0], m.pos[1] + eye_height(K.size), m.pos[2]};
             const float chest[3] = {p.feet[0], p.feet[1] + 1.2f, p.feet[2]};
             const float to[3] = {chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]};
@@ -573,11 +604,46 @@ void Minds::update(float dt, const Player& p, const ClearFn& clear) {
                 }
             }
             if (!seeing && perception::hears(p.level_db, dist, K.hear_range_m, K.hear_threshold_db)) {
-                hearing = true;
-                db = perception::level_at(p.level_db, dist);
+                s.hearing = true;
+                s.db = perception::level_at(p.level_db, dist);
+            }
+            return s;
+        };
+        // ... and which of them it minds (minds.h).
+        Sense it = {nullptr, false, false, 0.0f, perception::kSilent};
+        {
+            Sense on = it, seen = it, heard = it;
+            const int swinging = combat_ ? combat_->swinging_at(m.id) : 0;
+            for (const Player& p : players_) {
+                if (!p.present) continue;
+                const Sense s = sense(p);
+                if (s.seeing || s.hearing) notice(d, p.id, clock_);
+                if (p.id == (swinging ? swinging : d.who)) on = s;
+                if (s.seeing && (!seen.p || s.dist < seen.dist)) seen = s;
+                if (s.hearing && (!heard.p || s.db > heard.db)) heard = s;
+            }
+            // The one it is on: seen, or lost a moment ago and followed to where it was.
+            float on_dist = on.p ? on.dist : 0.0f;
+            const bool struck = clock_ - d.struck < double(kStruckS);
+            bool keep = on.p && (on.seeing || swinging || struck || clock_ - d.who_seen < double(kKeepS));
+            if (keep && !on.seeing) {
+                const float dx = d.seen[0] - m.pos[0], dz = d.seen[2] - m.pos[2];
+                on_dist = std::sqrt(dx * dx + dz * dz);
+            }
+            if (keep && !swinging && !struck && seen.p && seen.p != on.p && seen.dist < on_dist * kSwitchShare) keep = false;
+            it = keep ? on : (seen.p ? seen : (on.p && on.hearing ? on : (heard.p ? heard : on)));
+            if (it.seeing || it.hearing) {
+                d.who = it.p->id;
+                if (it.seeing) d.who_seen = clock_;
+            } else if (!keep) {
+                d.who = 0;
             }
         }
-        if (seeing || hearing) d.noticed = clock_;
+        static const Player kNoOne;
+        const Player& p = it.p ? *it.p : kNoOne;
+        const bool seeing = it.seeing, hearing = it.hearing;
+        float dist = it.dist;
+        const float db = it.db;
         if (seeing) {
             for (int k = 0; k < 3; ++k) d.seen[k] = p.feet[k];
             // How far they are TO ITS BLOW, which is what a script weighs

@@ -72,7 +72,16 @@ float Combat::windup_left(uint32_t id) const {
     return s && s->windup > 0.0f ? s->windup : 0.0f;
 }
 
-bool Combat::begin(const Mob& m, uint32_t target) {
+namespace {
+const Combat::Target kNobody;
+const Combat::Target& of(const std::vector<Combat::Target>& players, int id) {
+    for (const Combat::Target& t : players)
+        if (t.player == id) return t;
+    return kNobody;
+}
+}  // namespace
+
+bool Combat::begin(const Mob& m, uint32_t target, int player) {
     if (!table_ || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
     const CreatureKind::Attack& a = table_->kinds[size_t(m.kind)].attack;
     if (a.damage <= 0.0f) return false;
@@ -88,6 +97,7 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     s.whole = s.windup;
     s.since = 0.0f;
     s.target = target;
+    s.player = player;
     s.commit = a.commit_s;
     s.follow = 0.0f;
     s.yaw0 = m.yaw;
@@ -98,12 +108,13 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     return true;
 }
 
-bool Combat::drive(const Mob& m, const std::vector<Mob>& live, const Target& p, float& yaw, float& speed) const {
+bool Combat::drive(const Mob& m, const std::vector<Mob>& live, const std::vector<Target>& players, float& yaw, float& speed) const {
     const Swing* s = find(m.id);
     if (!table_ || !s || s->serial != m.serial || s->windup <= 0.0f || staggered(m.id) || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
     const CreatureKind& K = table_->kinds[size_t(m.kind)];
     const CreatureKind::Attack& a = K.attack;
     if (!a.presses()) return false;
+    const Target& p = of(players, s->player);
     yaw = m.yaw;
     speed = 0.0f;
     const float* at = s->target == 0 && p.present ? p.feet : nullptr;
@@ -175,7 +186,7 @@ bool Combat::wear(const Mob& m, float amount, float dx, float dz) {
     return true;
 }
 
-void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, const HitFn& hit) {
+void Combat::update(float dt, const std::vector<Mob>& live, const std::vector<Target>& players, const HitFn& hit) {
     if (!table_) return;
     for (auto& h : poise_) h.second.p.update(dt, table_->poise_back_s);
     for (const Mob& m : live) {
@@ -183,10 +194,11 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
         if (it == swings_.end()) continue;
         if (it->second.serial != m.serial) { swings_.erase(it); continue; }   // another creature had this id
         Swing& s = it->second;
+        const Target& p = of(players, s.player);
         s.follow = (std::max)(0.0f, s.follow - dt);
         if (s.windup <= 0.0f) s.since += dt;
         if (s.windup > 0.0f) {
-            const float* at = s.target == 0 ? p.feet : nullptr;
+            const float* at = s.target == 0 && &p != &kNobody ? p.feet : nullptr;
             if (s.target != 0)
                 for (const Mob& o : live)
                     if (o.id == s.target) { at = o.pos; break; }
@@ -241,7 +253,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 if (build_) {
                     const float from[3] = {m.pos[0], m.pos[1] + strike_height(K.size), m.pos[2]};
                     const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
-                    if (build_(from, dir, K.attack.reach_m, dmg, vd)) {
+                    if (build_(from, dir, K.attack.reach_m, dmg, vd, 0)) {
                         ++landed_;
                         continue;
                     }
@@ -284,7 +296,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 const float from[3] = {m.pos[0], m.pos[1] + strike_height(K.size), m.pos[2]};
                 const float dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                 if (build_(from, dir, K.attack.reach_m, dmg,
-                           lands ? player_d : -1.0f)) {
+                           lands ? player_d : -1.0f, s.player)) {
                     ++landed_;
                     continue;
                 }
@@ -293,6 +305,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 ++landed_;
                 Blow b;
                 b.id = m.id;
+                b.player = s.player;
                 b.kind = m.kind;
                 b.damage = dmg;
                 b.types = K.attack.types;

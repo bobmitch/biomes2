@@ -1,0 +1,312 @@
+// --players-test (docs/adr-036-multiplayer.md, phase 1): a SECOND PLAYER in the world,
+// put where the test wants them, and creatures minding both. Through creatures_frame,
+// the window's own path, wherever there is ground under it. build/players_test.txt.
+int run_players_test() {
+    std::remove("build/players_test.txt");
+    FILE* f = std::fopen("build/players_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    char buf[400];
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    using engine::mobs::Mob;
+    const float dt = 1.0f / 60.0f, aspect = 16.0f / 9.0f;
+    check(g_creatures_ok && g_minds_ok && g_nav_ok && g_surv_ok, "the creatures, their scripts, the navmesh and the items");
+    if (fails) { std::fclose(f); return fails; }
+    engine::mobs::Creatures& C = g_creatures;
+    const int satyr = g_creature_table.find("satyr");
+    C.clear();
+    g_walk = g_surv_run = g_captured = true;
+    new_game(12.0f);
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    load_world_for_test();
+
+    engine::player::Player two;
+    two.id = 2;
+    two.on_foot = true;
+    two.surv.init(&g_items);
+    two.surv.set_clock(&g_clock);
+    two.surv.new_character();
+    two.stealth.set_tuning(g_stealth.tuning());
+    g_players.push_back(&two);
+
+    float tsim = 0.0f, hold[3] = {0, 0, 0};
+    // Both standing where they are put, jogging as far as anyone hears, in daylight.
+    auto step = [&]() {
+        g_physics.place_character(hold[0], hold[1] + 0.05f, hold[2]);
+        step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+        tsim += dt;
+        engine::player::StealthInput si;
+        si.body = si.grounded = true;
+        si.speed = 5.0f;
+        si.lux = 50000.0f;
+        g_stealth.update(dt, si);
+        two.stealth.update(dt, si);
+        g_poise.update(dt, 5.0f);
+        two.poise.update(dt, 5.0f);
+        creatures_frame(dt, false, aspect);
+    };
+    for (int k = 0; k < 3; ++k) hold[k] = k == 0 ? g_spawn.x : k == 1 ? g_spawn.ground : g_spawn.z;
+    for (int i = 0; i < 60; ++i) step();
+    for (int k = 0; k < 3; ++k) hold[k] = g_feet[k];
+    const float home[3] = {g_feet[0], g_feet[1], g_feet[2]};
+    auto fresh = [&]() {
+        C.clear();
+        g_combat.clear();
+        g_loco.clear();
+        g_minds.clear();
+        g_poise = two.poise = engine::Poise();
+        two.dodge = DodgeRun();
+        new_game(12.0f);
+        two.surv.new_character();
+    };
+
+    // ---- A. which of them it minds, with nothing in the way ---------------------
+    std::fprintf(f, "\nA. which player a creature minds (minds.h: kSwitchShare %.1f, kKeepS %.0f s, kStruckS %.0f s)\n",
+                 engine::mobs::Minds::kSwitchShare, engine::mobs::Minds::kKeepS, engine::mobs::Minds::kStruckS);
+    {
+        fresh();
+        const uint32_t id = C.spawn_at(satyr, home, 0.0f, g_clock.seconds());
+        std::vector<engine::mobs::Minds::Player> ps = {minds_player(g_me), minds_player(two)};
+        // Straight ahead at `a` and `b` metres; negative, behind it. Its body is left out.
+        auto look = [&](float a, float b, float seconds, float db = -100.0f) {
+            for (float t = 0.0f; t < seconds; t += dt) {
+                Mob* m = C.find_live(id);
+                for (int k = 0; k < 3; ++k) m->pos[k] = home[k];
+                m->yaw = 0.0f;
+                const float d[2] = {a, b};
+                for (int k = 0; k < 2; ++k) {
+                    ps[size_t(k)].feet[0] = home[0] + (k ? 0.6f : -0.6f);
+                    ps[size_t(k)].feet[1] = home[1];
+                    ps[size_t(k)].feet[2] = home[2] + d[k];
+                    ps[size_t(k)].level_db = db;
+                }
+                g_minds.update(dt, ps, nullptr);
+            }
+            return g_minds.mind(id)->who;
+        };
+        check(look(10, 14, 2.2f) == 1, "at 10 and 14 m it minds the nearer, player 1");
+        check(look(10, 8, 2.2f) == 1, "player 2 comes to 8: it stays with 1");
+        check(look(10, 5, 2.2f) == 2, "... and to 5, half as far off: it goes for 2");
+        check(look(4, 5, 2.2f) == 2, "player 1 at 4 against 2's 5: it stays with 2");
+        {
+            Mob* m = C.find_live(id);
+            g_minds.hurt(*m, 1.0f, ps[0].feet, 0, 1);
+            check(g_minds.mind(id)->who == 1 && look(4, 5, 2.2f) == 1, "player 1 strikes it: it turns on 1");
+            g_minds.hurt(*C.find_live(id), 1.0f, ps[1].feet, 0, 2);
+            check(look(3, 14, 4.0f) == 2, "player 2 strikes it from 14 m with 1 at 3: it is 2's for four seconds");
+            check(look(3, 14, 3.0f) == 1, "... and once that is over goes back to the one beside it");
+        }
+        check(look(-20, 5, 2.0f) == 1, "player 1 out of its sight for 2 s: it follows them yet");
+        check(look(-20, 5, 2.5f) == 2, "... and past three, with 2 in plain view, it goes for 2");
+        look(-20, -20, 6.0f);
+        check(g_minds.mind(id)->who == 0, "neither seen nor heard: it minds nobody");
+        check(look(-15, -8, 2.2f, 60.0f) == 2, "both jogging behind it: it listens to the louder, player 2");
+        // What a sneak attack asks.
+        fresh();
+        const uint32_t id2 = C.spawn_at(satyr, home, 0.0f, g_clock.seconds());
+        for (int i = 0; i < 90; ++i) {
+            Mob* m = C.find_live(id2);
+            for (int k = 0; k < 3; ++k) m->pos[k] = home[k];
+            m->yaw = 0.0f;
+            ps[0].feet[2] = home[2] + 10.0f;
+            ps[1].feet[2] = home[2] - 10.0f;
+            ps[0].level_db = ps[1].level_db = -100.0f;
+            g_minds.update(dt, ps, nullptr);
+        }
+        const Mob& m = *C.find_live(id2);
+        check(g_minds.unaware_s(m, 1) < 1.5 && g_minds.unaware_s(m, 2) > 1e6 && g_minds.unaware_s(m) < 1.5,
+              "player 1 before it, player 2 behind it: it knows of 1 and not of 2, who may still sneak up on it");
+    }
+
+    // ---- B. fights -------------------------------------------------------------------
+    // Two places near the start, on the mesh, that see each other.
+    std::fprintf(f, "\nB. two satyrs, two players\n");
+    float there[3] = {0, 0, 0};
+    bool found = false;
+    for (int k = 0; k < 48 && !found; ++k) {
+        const float a = float(k) * 0.1308997f, d = 16.0f;
+        const float q[3] = {home[0] + d * std::sin(a), g_renderer.world().height(home[0] + d * std::sin(a), home[2] + d * std::cos(a)),
+                            home[2] + d * std::cos(a)}, ext[3] = {1.0f, 3.0f, 1.0f};
+        if (!g_nav.nearest(q, ext, engine::nav::kFlagWalk, there) || std::fabs(there[1] - home[1]) > 2.0f) continue;
+        const float e0[3] = {home[0], home[1] + 1.6f, home[2]}, e1[3] = {there[0], there[1] + 1.2f, there[2]};
+        if (!minds_clear(e0, e1)) continue;
+        // ... with clear ground 4 m short of either end for a satyr to come over.
+        found = true;
+        const float w = std::hypot(there[0] - home[0], there[2] - home[2]);
+        for (int e = 0; e < 2 && found; ++e) {
+            const float u = e ? 1.0f - 4.0f / w : 4.0f / w;
+            const float s0[3] = {home[0] + (there[0] - home[0]) * u, home[1] + (there[1] - home[1]) * u, home[2] + (there[2] - home[2]) * u};
+            const float tight[3] = {0.2f, 1.5f, 0.2f};
+            float on[3], len = 0.0f;
+            bool whole = false;
+            std::vector<float> way;
+            found = g_nav.nearest(s0, tight, engine::nav::kFlagWalk, on) && std::hypot(on[0] - s0[0], on[2] - s0[2]) < 0.1f &&
+                    g_nav.path(on, e ? there : home, engine::nav::kFlagWalk, way, &len, &whole) && whole && len < 4.5f;
+        }
+    }
+    check(found, "a second place 16 m off, in clear view, with a way to each over open ground");
+    if (found) {
+        const float ux = (there[0] - home[0]) / std::hypot(there[0] - home[0], there[2] - home[2]);
+        const float uz = (there[2] - home[2]) / std::hypot(there[0] - home[0], there[2] - home[2]);
+        const float to_two = std::atan2(ux, uz);
+        // One `d` metres short of a player on the line between them, facing them.
+        auto put = [&](const float at[3], float d, bool at_two) {
+            const float s = at_two ? -d : d;
+            float p[3] = {at[0] + ux * s, at[1], at[2] + uz * s};
+            const float ext[3] = {0.5f, 2.0f, 0.5f}, q[3] = {p[0], p[1], p[2]};
+            g_nav.nearest(q, ext, engine::nav::kFlagWalk, p);
+            return C.spawn_at(satyr, p, at_two ? to_two : to_two + 3.1415927f, g_clock.seconds());
+        };
+        auto stand = [&](const float at[3]) { for (int k = 0; k < 3; ++k) two.feet[k] = at[k]; };
+        stand(there);
+        {
+            fresh();
+            const uint32_t a = put(home, 4.0f, false), b = put(there, 4.0f, true);
+            const float h1 = g_surv.health(), h2 = two.surv.health();
+            int wa = 0, wb = 0;
+            for (int i = 0; i < 150; ++i) step();
+            if (const auto* m = g_minds.mind(a)) wa = m->who;
+            if (const auto* m = g_minds.mind(b)) wb = m->who;
+            std::snprintf(buf, sizeof buf, "each goes for its own: satyrs on players %d and %d; health %.1f -> %.1f and %.1f -> %.1f", wa, wb,
+                          h1, g_surv.health(), h2, two.surv.health());
+            check(wa == 1 && wb == 2 && g_surv.health() < h1 && two.surv.health() < h2, buf);
+        }
+        {
+            fresh();
+            put(there, 4.0f, true);
+            const float h1 = g_surv.health(), h2 = two.surv.health(), s2 = two.surv.stamina();
+            bool down = false, me = false;
+            for (int i = 0; i < 150; ++i) { step(); down = down || two.poise.staggered(); me = me || g_poise.staggered(); }
+            std::snprintf(buf, sizeof buf, "one on player 2 alone: they go %.1f -> %.1f, stamina %.0f -> %.0f, staggered %s; player 1 untouched at %.1f", h2,
+                          two.surv.health(), s2, two.surv.stamina(), down ? "yes" : "no", g_surv.health());
+            check(two.surv.health() < h2 && down && !me && g_surv.health() == h1 && two.surv.stamina() < s2, buf);
+        }
+        {
+            // The same blow, with player 2 in the safe part of a dodge all through it.
+            fresh();
+            put(there, 4.0f, true);
+            const float h2 = two.surv.health();
+            for (int i = 0; i < 150; ++i) {
+                two.dodge.on = true;
+                two.dodge.how.safe_s[0] = 0.0f;
+                two.dodge.how.safe_s[1] = 1.0f;
+                two.dodge.t = 0.5f;
+                step();
+            }
+            check(two.surv.health() == h2, "... and in the safe part of their own dodge it does not find them");
+            two.dodge = DodgeRun();
+        }
+        {
+            // Pulled off: it is on 2, and 1 strikes it.
+            fresh();
+            const uint32_t id = put(there, 4.0f, true);
+            for (int i = 0; i < 90; ++i) step();
+            const int before = g_minds.mind(id) ? g_minds.mind(id)->who : 0;
+            for (int i = 0; i < 120 && g_combat.winding_up(id); ++i) step();
+            if (Mob* m = C.find_live(id)) g_minds.hurt(*m, 1.0f, g_feet, 0, g_me.id);
+            float nearest = 1e9f;
+            for (int i = 0; i < 300; ++i) {
+                step();
+                if (const Mob* m = C.find_live(id)) nearest = (std::min)(nearest, std::hypot(m->pos[0] - home[0], m->pos[2] - home[2]));
+            }
+            const int after = g_minds.mind(id) ? g_minds.mind(id)->who : 0;
+            std::snprintf(buf, sizeof buf, "on player %d until 1 strikes it, then on %d: it crosses the 16 m to within %.1f m of them", before, after, nearest);
+            check(before == 2 && after == 1 && nearest < 3.0f, buf);
+        }
+    }
+
+    // ---- C. apart -------------------------------------------------------------------
+    std::fprintf(f, "\nC. two kilometres apart, a day of the world\n");
+    {
+        const engine::WorldGpu& wg = g_renderer.world();
+        const engine::mobs::SpawnRule& R = g_creature_table.spawns[0];
+        float far_at[3] = {0, 0, 0};
+        bool ok = false;
+        for (int k = 0; k < 4000 && !ok; ++k) {
+            const float a = float(k) * 2.399963f, d = 1500.0f + 0.35f * float(k);
+            const float x = home[0] + d * std::sin(a), z = home[2] + d * std::cos(a);
+            if (wg.height(x, z) < 6.0f || biome_weight_at(x, z, R.biome) < 0.9f || creature_slope(x, z) > 0.2f) continue;
+            int good = 0;
+            for (int b = 0; b < 8; ++b) {
+                const float px = x + 80.0f * std::sin(float(b) * 0.785398f), pz = z + 80.0f * std::cos(float(b) * 0.785398f);
+                good += wg.height(px, pz) > 2.0f && biome_weight_at(px, pz, R.biome) > R.min_weight;
+            }
+            if (good < 7) continue;
+            far_at[0] = x; far_at[1] = wg.height(x, z); far_at[2] = z;
+            ok = true;
+        }
+        check(ok, "a far place in the satyrs' own biome");
+        auto day = [&](int minutes) {
+            for (int i = 0; i < minutes; ++i) {
+                g_clock.advance(60.0);
+                engine::mobs::Creatures::Points at;
+                at.push_back({{home[0], home[1], home[2]}});
+                at.push_back({{two.feet[0], two.feet[1], two.feet[2]}});
+                C.update(g_clock.seconds(), at, creature_env(g_camera, aspect));
+            }
+        };
+        auto round = [&](const float p[3], float r) {
+            int n = 0;
+            for (const Mob& m : C.live()) n += std::hypot(m.pos[0] - p[0], m.pos[2] - p[2]) < r;
+            return n;
+        };
+        if (ok) {
+            fresh();
+            for (int k = 0; k < 3; ++k) two.feet[k] = far_at[k];
+            // Player 1 looks straight at that far place all day.
+            g_camera.x = home[0]; g_camera.y = home[1] + 1.6f; g_camera.z = home[2];
+            g_camera.yaw = std::atan2(far_at[0] - home[0], far_at[2] - home[2]);
+            g_camera.pitch = 0.0f;
+            // The navmesh comes to both.
+            for (int i = 0; i < 6000; ++i) {
+                MSG msg = {};
+                while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+                nav_frame();
+                if (i > 5 && g_nav.settled()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            check(g_nav.has_tile(home[0], home[2]) && g_nav.has_tile(far_at[0], far_at[2]), "there is navmesh under both");
+            day(24 * 60);
+            const int n1 = round(home, 230.0f), n2 = round(far_at, 230.0f), all = int(C.live().size());
+            const int s1 = C.live_round(satyr, home[0], home[2]), s2 = C.live_round(satyr, far_at[0], far_at[2]);
+            std::snprintf(buf, sizeof buf, "%.0f m apart: %d creatures live, %d round player 1 and %d round player 2; satyrs %d and %d of at most %d each",
+                          std::hypot(far_at[0] - home[0], far_at[2] - home[2]), all, n1, n2, s1, s2, R.max_active);
+            check(n1 > 0 && n2 > 0 && n1 + n2 == all && s1 <= R.max_active && s2 <= R.max_active, buf);
+            check(s1 + s2 > R.max_active, "... more satyrs than one player's country may hold: the cap is each one's own");
+            // They live, out there: a body on the mesh, no fall through ground nobody has.
+            for (int i = 0; i < 240; ++i) step();
+            int walkers = 0, off = 0;
+            for (const Mob& m : C.live()) {
+                if (std::hypot(m.pos[0] - far_at[0], m.pos[2] - far_at[2]) > 230.0f) continue;
+                if (const auto* b = g_loco.body(m.id)) walkers += b->close;
+                off += m.pos[1] < wg.height(m.pos[0], m.pos[2]) - 3.0f;
+            }
+            std::snprintf(buf, sizeof buf, "four seconds on, those by player 2 go along the mesh: %d physics bodies, %d under the ground", walkers, off);
+            check(walkers == 0 && off == 0, buf);
+            // Gone home: the far country freezes, the near one does not notice.
+            const int near_before = round(home, 230.0f);
+            for (int k = 0; k < 3; ++k) two.feet[k] = home[k];
+            step();
+            std::snprintf(buf, sizeof buf, "player 2 comes back: %d live out there, %zu frozen, %d still round player 1 (%d)", round(far_at, 230.0f),
+                          C.frozen_count(), round(home, 230.0f), near_before);
+            check(round(far_at, 230.0f) == 0 && C.frozen_count() > 0 && round(home, 230.0f) == near_before, buf);
+            // Together they share one country.
+            fresh();
+            two.feet[0] += 6.0f;
+            day(24 * 60);
+            std::snprintf(buf, sizeof buf, "side by side for a day: %d satyrs live, %d at most", C.live_of_kind(satyr), R.max_active);
+            check(C.live_of_kind(satyr) > 0 && C.live_of_kind(satyr) <= R.max_active, buf);
+        }
+    }
+
+    g_players.pop_back();
+    clear_player_afflictions(two);
+    C.clear();
+    std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
+    std::fclose(f);
+    return fails;
+}

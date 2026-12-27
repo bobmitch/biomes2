@@ -1,7 +1,7 @@
 # ADR-036: multiplayer
 
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
-the `Player` struct. Nothing else is built.
+the `Player` struct, and creatures minding several. Nothing else is built.
 
 ## Goal
 
@@ -141,10 +141,15 @@ Each phase leaves the game playable and every existing test passing.
    - **Built:** the clock is the world's (`progress/world_clock.h`; Survival ran it, so two
      characters would have run two days at once), and what is a person's is one struct
      (`player/player.h`). `g_feet`, `g_surv` and the rest are names for the local player's.
-   - Creatures: zones, spawning, the navmesh and bodies round everyone; each creature goes
-     for the nearest player it senses and stays with them unless another strikes it or
-     comes much nearer; a blow lands on that one.
-   - The rest (falling trees, loot, stations, what the scripts ask) and `--players-test`.
+   - **Built:** creatures. Zones, spawning, the navmesh and bodies go round everyone in
+     `g_players`; a kind's `max_active` is each player's own country's. A creature minds
+     ONE player, the nearest it sees, and keeps to them unless another comes within 0.6 of
+     their distance or strikes it; a strike holds it 5 s from any range, so a thrown spear
+     pulls one off a friend. A blow lands on that one, through their own armour, dodge and
+     poise. `--players-test` puts a second player in the world and is the guard.
+   - The rest: falling trees, loot, stations, dying, what the scripts ask.
+   - Known until phase 3: there is no ground for a player over 90 m from the host's, so
+     creatures by them go along the mesh with no body, and see through hills.
 2. **Block and the bow**, on that struct and by rule 4.
 3. **Split server and client**, with the queue in memory. Single player runs on it. No
    frame may cost more than it does now by over 0.5 ms.

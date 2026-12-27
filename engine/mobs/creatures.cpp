@@ -114,6 +114,14 @@ int Creatures::live_of_kind(int kind) const {
     return n;
 }
 
+int Creatures::live_round(int kind, float x, float z) const {
+    // Every zone awake for them ends inside this.
+    const float r = table_ ? table_->zones.release_m + table_->zones.size_m : 0.0f;
+    int n = 0;
+    for (const Mob& m : live_) n += m.kind == kind && std::hypot(m.pos[0] - x, m.pos[2] - z) <= r;
+    return n;
+}
+
 int Creatures::in_zone(const ZoneKey& k, int kind) const {
     int n = 0;
     for (const Mob& m : live_)
@@ -192,8 +200,8 @@ void Creatures::thaw(const ZoneKey& k) {
     it->second.frozen.clear();
 }
 
-void Creatures::update(double now, const float player[3], const SpawnEnv& env) {
-    if (!table_) return;
+void Creatures::update(double now, const Points& players, const SpawnEnv& env) {
+    if (!table_ || players.empty()) return;
     const ZoneTuning& zt = table_->zones;
     double dt = last_ < 0.0 ? 0.0 : now - last_;
     if (dt < 0.0) dt = 0.0;
@@ -202,18 +210,21 @@ void Creatures::update(double now, const float player[3], const SpawnEnv& env) {
     // Which zones are awake: centres within active_m, or within release_m
     // for those already awake.
     const int reach = int(std::ceil(zt.release_m / zt.size_m)) + 1;
-    const ZoneKey pz = zone_of(player[0], player[2]);
     std::vector<ZoneKey> want;
-    for (int dz = -reach; dz <= reach; ++dz)
-        for (int dx = -reach; dx <= reach; ++dx) {
-            ZoneKey k;
-            k.x = pz.x + dx;
-            k.z = pz.z + dz;
-            float cx, cz;
-            zone_centre(k, cx, cz);
-            const float d = std::sqrt((cx - player[0]) * (cx - player[0]) + (cz - player[2]) * (cz - player[2]));
-            if (d <= zt.active_m || (active(k) && d <= zt.release_m)) want.push_back(k);
-        }
+    for (const auto& p : players) {
+        const ZoneKey pz = zone_of(p[0], p[2]);
+        for (int dz = -reach; dz <= reach; ++dz)
+            for (int dx = -reach; dx <= reach; ++dx) {
+                ZoneKey k;
+                k.x = pz.x + dx;
+                k.z = pz.z + dz;
+                float cx, cz;
+                zone_centre(k, cx, cz);
+                const float d = std::sqrt((cx - p[0]) * (cx - p[0]) + (cz - p[2]) * (cz - p[2]));
+                if (d > zt.active_m && !(active(k) && d <= zt.release_m)) continue;
+                if (players.size() == 1 || std::find(want.begin(), want.end(), k) == want.end()) want.push_back(k);
+            }
+    }
     std::unordered_map<ZoneKey, bool, ZoneKeyHash> next;
     for (const ZoneKey& k : want) next[k] = true;
     std::vector<ZoneKey> leaving;
@@ -250,12 +261,12 @@ void Creatures::update(double now, const float player[3], const SpawnEnv& env) {
             // One attempt a call: a clock jump does not fire a burst.
             z.wait[r] += interval;
             if (z.wait[r] < 0.0) z.wait[r] = interval;
-            try_spawn(k, z, int(r), now, player, env);
+            try_spawn(k, z, int(r), now, players, env);
         }
     }
 }
 
-void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, const float player[3],
+void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, const Points& players,
                           const SpawnEnv& env) {
     const SpawnRule& R = table_->spawns[size_t(rule)];
     ++z.attempts;
@@ -267,13 +278,19 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
     ++stats_.rolls_won;
     const int n = R.group_min + int((h >> 8) % uint64_t(R.group_max - R.group_min + 1));
     const float size = table_->zones.size_m;
+    // Whose country this is: the player nearest the zone.
+    float zx, zz0;
+    zone_centre(k, zx, zz0);
+    const std::array<float, 3>* whose = &players[0];
+    for (const auto& p : players)
+        if (std::hypot(p[0] - zx, p[2] - zz0) < std::hypot((*whose)[0] - zx, (*whose)[2] - zz0)) whose = &p;
     // A HERD: the first member anywhere in the zone, the rest within
     // group_r of it (ADR-017 decision 7).
     bool led = false;
     float lead[3] = {0, 0, 0};
     std::vector<uint32_t> group;
     for (int g = 0; g < n; ++g) {
-        if (in_zone(k, R.kind) >= R.max_per_zone || live_of_kind(R.kind) >= R.max_active) {
+        if (in_zone(k, R.kind) >= R.max_per_zone || live_round(R.kind, (*whose)[0], (*whose)[2]) >= R.max_active) {
             ++stats_.capped;
             return;
         }
@@ -295,8 +312,12 @@ void Creatures::try_spawn(const ZoneKey& k, ZoneRec& z, int rule, double now, co
             float y = 0.0f;
             if (env.ground && !env.ground(x, zz, y)) continue;
             if (env.biome_weight && env.biome_weight(x, zz, R.biome) < R.min_weight) continue;
-            const float px = x - player[0], pz = zz - player[2];
-            if (px * px + pz * pz < R.min_player_m * R.min_player_m) continue;
+            bool beside = false;
+            for (const auto& p : players) {
+                const float px = x - p[0], pz = zz - p[2];
+                beside = beside || px * px + pz * pz < R.min_player_m * R.min_player_m;
+            }
+            if (beside) continue;
             if (env.slope) {
                 const float sl = env.slope(x, zz);
                 if (sl < R.slope_min || sl > R.slope_max) continue;
