@@ -269,10 +269,9 @@ struct ThrowStats {
     // go in release_s. No move: it goes on the click, and `anim` plays.
     std::string move;
     float draw_s = 0.2f, release_s = 0.08f;
-    // An ARROW'S: the chance it breaks, by what it ends in, and whether it is
-    // looked after for ever, as a weapon is, or goes with the other litter.
-    float breaks_ground = 0.0f, breaks_solid = 0.0f, breaks_flesh = 0.0f;
-    bool  keeps = true;
+    // An ARROW'S: once it has hit, it stays there this long and fades, and is never
+    // taken back (docs/adr-037). 0: it lies there till somebody comes for it.
+    float stays_s = 0.0f;
 };
 
 // A BOW (items.json `bow`, docs/adr-037 part 3): what it looses, and how. The

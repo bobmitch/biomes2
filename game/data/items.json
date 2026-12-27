@@ -387,13 +387,13 @@
        {"r": [0.68, 0.42, 0.79, 0.58], "c": "#4a2f1b"}
      ]},
     {"id": "arrow", "name": "Arrow", "stack": 50,
-     "description": "A straight shaft with a chipped stone point. Walk up to one to take it back, if it is whole.",
-     "_note": "Loosed by a bow, never thrown. throw.speed_ms goes by the draw (gravity here is 22: at 60 m/s it drops 0.7 m in 15 and 2.8 in 30), damage by the speed it hits at. breaks: the chance, by what it ends in. keeps false: it goes with the other litter after drops.despawn_days.",
+     "description": "A straight shaft with a chipped stone point. A bow looses it, and it is not used twice.",
+     "_note": "Loosed by a bow, never thrown. throw.speed_ms goes by the draw (gravity here is 22: at 60 m/s it drops 0.7 m in 15 and 2.8 in 30), damage by the speed it hits at. stays_s: how long it stands in what it hit, a creature included, before it fades; it is never taken back.",
      "held": {"haft": {"length_m": 0.72, "butt_m": 0.02, "radius_m": 0.0045, "taper": 1.0, "colour": "#b08a55"},
               "head": {"kind": "point", "at_m": 0.71, "length_m": 0.06, "width_m": 0.022, "thick_m": 0.006, "material": "stone", "colour": "#6e6c68"},
               "wraps": [{"at_m": 0.67, "length_m": 0.03, "colour": "#cdbb92"}, {"at_m": 0.0, "length_m": 0.02, "colour": "#cdbb92"}]},
      "throw": {"speed_ms": [20, 60], "loft_deg": 0, "flight": "point", "arc": false, "damage": 28, "poise": 10, "damage_by_speed": true, "mass_kg": 0.06,
-               "float_kg_m3": 600, "friction": 0.65, "bounce": 0.12, "auto_pickup": true, "breaks": {"ground": 0.08, "solid": 0.35, "flesh": 0.25}, "keeps": false},
+               "float_kg_m3": 600, "friction": 0.65, "bounce": 0.12, "stays_s": 60},
      "tool": {"types": {"pierce": 1}, "builds": {"bleed": 8}, "skill": "bows", "sneak_mult": 3.0},
      "drop_colour": "#b08a55", "drop_shape": "branch",
      "icon": [

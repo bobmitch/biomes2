@@ -347,7 +347,7 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     const std::string who = id + ": throw";
     held_keys(v, who, {"speed_ms", "charge_s", "loft_deg", "spin_rad_s", "damage", "poise", "stamina", "mass_kg",
                        "float_kg_m3", "friction", "bounce", "arc", "use_skill", "anim", "anim_s", "flight", "quick", "recover_s",
-                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s", "breaks", "keeps"});
+                       "auto_pickup", "damage_by_speed", "move", "draw_s", "release_s", "stays_s"});
     t.has = true;
     auto num = [&](const char* k, float& f) { if (v.has(k)) f = float(v.number(k)); };
     if (v.has("speed_ms")) {
@@ -374,16 +374,9 @@ void parse_throw(const jsonlite::Value& v, const std::string& id, ThrowStats& t)
     if (v.has("move")) t.move = v.string("move");
     if (t.draw_s < 0.0f || t.draw_s > 2.0f || t.release_s < 0.0f || t.release_s > 1.0f)
         throw std::runtime_error(who + ": draw_s is 0 to 2 seconds, release_s 0 to 1");
-    if (v.has("breaks")) {
-        const jsonlite::Value& b = v.at("breaks");
-        held_keys(b, who + ".breaks", {"ground", "solid", "flesh"});
-        if (b.has("ground")) t.breaks_ground = float(b.number("ground"));
-        if (b.has("solid")) t.breaks_solid = float(b.number("solid"));
-        if (b.has("flesh")) t.breaks_flesh = float(b.number("flesh"));
-        for (float c : {t.breaks_ground, t.breaks_solid, t.breaks_flesh})
-            if (c < 0.0f || c > 1.0f) throw std::runtime_error(who + ".breaks: chances, 0 to 1");
-    }
-    if (v.has("keeps")) t.keeps = v.boolean("keeps");
+    num("stays_s", t.stays_s);
+    if (t.stays_s < 0.0f || (t.stays_s > 0.0f && (!v.has("flight") || v.string("flight") != "point" || v.has("auto_pickup"))))
+        throw std::runtime_error(who + ": stays_s is seconds, for what flies point first and is not picked up");
     if (v.has("auto_pickup")) t.auto_pickup = v.boolean("auto_pickup");
     if (v.has("damage_by_speed")) t.damage_by_speed = v.boolean("damage_by_speed");
     if (v.has("flight")) {

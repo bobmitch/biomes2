@@ -44,6 +44,7 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
         archer_frame(dt);
         drops_frame(dt);
         thrown_frame(dt);
+        publish_creatures(dt, g_feet);
     };
     auto steps = [&](int n) { for (int i = 0; i < n; ++i) step(); };
     steps(90);
@@ -248,6 +249,23 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
         const float p[3] = {m->pos[0], m->pos[1] + h, m->pos[2]};
         aim(p);
     };
+    auto picture = [&](uint32_t id, const std::string& name) {
+        const Mob* m = g_creatures.find_live(id);
+        if (!m) return;
+        engine::Camera c = g_camera;
+        c.yaw = 0.9f;
+        c.pitch = -0.1f;
+        float fw[3], r[3], u[3];
+        c.basis(fw, r, u);
+        const float up = name[0] == 's' ? 1.1f : 0.6f;
+        c.x = m->pos[0] - fw[0] * 2.4f;
+        c.y = m->pos[1] + up - fw[1] * 2.4f;
+        c.z = m->pos[2] - fw[2] * 2.4f;
+        engine::ViewConstants v = {};
+        fill_view(c, g_res_w, g_res_h, 0.0f, v);
+        std::string err;
+        g_renderer.capture(v, ("build/bow_in_" + name + ".bmp").c_str(), err);
+    };
     float full = 0.0f, sneak = 0.0f, weak = 0.0f;
     {
         ready(5);
@@ -277,80 +295,102 @@ int run_bow_test(HWND hwnd, const std::string& cl) {
     {
         ready(9);
         const uint32_t id = put("satyr", 9.0f);
+        steps(5);
         g_minds.hurt(*g_creatures.find_live(id), 0.0f, g_feet, 0, g_me.id);
         int n = 0;
         while (n < 6 && g_creatures.find_live(id)) { at_chest(id, 1.1f); shoot(1.2f); steps(40); ++n; }
         std::snprintf(buf, sizeof buf, "a satyr that knows you is there falls to %d", n);
         check(n >= 2 && n <= 3, buf);
+        const bool body = !g_corpses.empty() && g_corpses.back().id == id;
+        check(body && int(g_arrow_draws.size()) == n && D.drops().empty(), "and falls with all of them in it (" + std::to_string(g_arrow_draws.size()) + ")");
+        for (int i = 0; i < 900 && !g_corpses.empty(); ++i) step();
+        step();
+        check(g_corpses.empty() && g_body_arrows.empty(), "which go when its body does");
+    }
+    for (const char* kind : {"satyr", "goat"}) {
+        ready(9);
+        const uint32_t id = put(kind, 8.0f);
+        steps(5);
+        Mob* m = g_creatures.find_live(id);
+        if (!m) { check(false, "a target"); continue; }
+        m->health = 1000.0f;
+        // Aimed once it is drawn, as a player does: the camera has gone over the shoulder.
+        down();
+        steps(60);
+        at_chest(id, kind[0] == 's' ? 1.1f : 0.7f);
+        up();
+        step();
+        steps(40);
+        const bool in = g_arrow_draws.size() == 1;
+        check(in, std::string("one stays in a ") + kind);
+        if (!in) continue;
+        auto local = [&](float o[3]) {      // where it is, in the creature's own frame
+            const Mob* q = g_creatures.find_live(id);
+            const float* a = g_arrow_draws[0].m;
+            const float d[3] = {a[3] - q->pos[0], a[7] - q->pos[1], a[11] - q->pos[2]}, c = std::cos(q->yaw), s = std::sin(q->yaw);
+            o[0] = c * d[0] - s * d[2]; o[1] = d[1]; o[2] = s * d[0] + c * d[2];
+        };
+        float a0[3], a1[3];
+        local(a0);
+        picture(id, std::string(kind) + "_0");
+        m = g_creatures.find_live(id);
+        m->pos[0] += 1.5f;
+        m->yaw += 1.2f;
+        steps(2);
+        local(a1);
+        const float off = std::sqrt((a1[0] - a0[0]) * (a1[0] - a0[0]) + (a1[1] - a0[1]) * (a1[1] - a0[1]) + (a1[2] - a0[2]) * (a1[2] - a0[2]));
+        std::snprintf(buf, sizeof buf, "it goes and turns with it (%.2f m off where it was in it)", off);
+        check(off < 0.12f && std::hypot(a0[0], a0[2]) < 1.2f, buf);
+        picture(id, std::string(kind) + "_1");
+        for (BodyArrow& a : g_body_arrows) a.t = a.stays_s + kArrowFade - 0.1f;
+        steps(10);
+        check(g_arrow_draws.empty(), "and is gone when its time is up");
     }
 
     std::fprintf(f, "\nD. where they end up\n");
     {
-        ready(40);
+        ready(50);
         g_surv_run = false;     // its strength is section A's
-        const uint64_t broke0 = g_arrows_broken;
-        const float mark[3] = {home[0], home[1] - 0.2f, home[2] + 3.5f};    // steep enough to stick
-        aim(mark);
         const float w0 = g_surv.inventory().at(g_surv.equipped()).wear;
-        for (int i = 0; i < 40; ++i) {
+        // At its feet, and flat along the ground, which a spear would skid off.
+        for (int i = 0; i < 12; ++i) {
+            const float mark[3] = {home[0], home[1] - 0.2f, home[2] + (i < 6 ? 3.5f : 14.0f)};
+            if (i % 6 == 0) aim(mark);
             shoot(0.9f);
             steps(int(B.recover_s / dt) + 2);
         }
-        steps(60);
+        steps(20);
         g_surv_run = true;
-        const int broke = int(g_arrows_broken - broke0), lie = int(D.drops().size());
-        std::snprintf(buf, sizeof buf, "of 40 into the ground %d broke and %d are there to take", broke, lie);
-        check(bag() == 0 && broke >= 1 && broke <= 12 && broke + lie == 40, buf);
+        int stuck = 0;
+        float far_m = 0.0f;
+        for (const Drops::Drop& d : D.drops()) {
+            stuck += d.stuck ? 1 : 0;
+            far_m = (std::max)(far_m, std::hypot(d.pos[0] - home[0], d.pos[2] - home[2]));
+        }
+        std::snprintf(buf, sizeof buf, "of 12 into the ground, steep and flat, %d stand where they hit, the furthest %.0f m off", stuck, far_m);
+        check(bag() == 38 && stuck == 12 && far_m < 25.0f, buf);
         const float w1 = g_surv.inventory().at(g_surv.equipped()).wear;
-        check(std::fabs((w1 - w0) * g_items[bow].durability - 40.0f * B.wear) < 0.5f, "and the bow is worn by each");
-        // Saved lying there, and read back.
+        check(std::fabs((w1 - w0) * g_items[bow].durability - 12.0f * B.wear) < 0.5f, "and the bow is worn by each");
+        {
+            engine::Drops::Pick pick;
+            const Drops::Drop& d = D.drops().front();
+            const float eye[3] = {d.pos[0], d.pos[1] + 1.5f, d.pos[2]}, straight[3] = {0.0f, -1.0f, 0.0f};
+            check(!D.aim(eye, straight, eye, 3.0f, -1.0f, pick), "E takes none");
+        }
+        for (int i = 0; i < 240; ++i) step(4.0f);
+        check(bag() == 38 && D.drops().size() == 12, "nor does walking over them");
         std::string err;
         bool mis = false;
-        D.save("build/bow_test_drops.bin", 0x27u, err);
-        D.clear();
-        D.load("build/bow_test_drops.bin", 0x27u, err, mis);
+        const bool wrote = D.save("build/bow_test_drops.bin", 0x27u, err);
+        const float stays = g_items[arrow].thrown.stays_s;
+        for (float t = 0.0f; t < stays + 5.0f; t += 0.25f) D.update(0.25f, g_clock.seconds());
+        check(D.drops().empty(), "and in " + std::to_string(int(stays)) + " s they are gone");
+        check(wrote && D.load("build/bow_test_drops.bin", 0x27u, err, mis) && D.drops().empty(), "a save keeps none " + err);
         std::remove("build/bow_test_drops.bin");
-        check(int(D.drops().size()) == lie, "a save keeps them lying there " + err);
-        for (int i = 0; i < 260; ++i) step(4.0f);
-        std::snprintf(buf, sizeof buf, "walked over, %d of %d are back in the bag, and the bow still in the hand", bag(), lie);
-        check(bag() >= lie * 3 / 4 && bow_in_hand() == bow, buf);
-    }
-    {   // Flat enough to skid: it must not be lost.
-        ready(12);
-        g_surv_run = false;
-        const float mark[3] = {home[0], home[1] - 0.2f, home[2] + 14.0f};
-        aim(mark);
-        for (int i = 0; i < 12; ++i) {
-            shoot(0.9f);
-            steps(int(B.recover_s / dt) + 2);
-        }
-        steps(180);
-        g_surv_run = true;
-        float far_m = 0.0f, under = 0.0f;
-        for (const Drops::Drop& d : D.drops()) {
-            far_m = (std::max)(far_m, std::hypot(d.pos[0] - home[0], d.pos[2] - home[2]));
-            const float dy = g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1] + 3.0f) - d.pos[1];
-            under = (std::max)(under, dy);
-            std::fprintf(f, "      %.1f m off, %.2f under, stuck %d, body %d\n", std::hypot(d.pos[0] - home[0], d.pos[2] - home[2]), dy, int(d.stuck), int(d.body != 0));
-        }
-        std::snprintf(buf, sizeof buf, "12 loosed flat at the ground 14 m off: %d lie there, the furthest %.0f m off, %.2f m under it at worst", int(D.drops().size()), far_m, under);
-        check(D.drops().size() >= 6 && far_m < 45.0f && under < 0.2f, buf);
-    }
-    {   // A friend's are left to them.
-        ready(3);
-        engine::player::Player two;
-        two.id = 2;
-        const float at[3] = {home[0], home[1] + 0.3f, home[2] + 0.4f}, v[3] = {0.0f, -8.0f, 1.0f};
-        const uint32_t id = D.throw_point("arrow", at, at, v, g_clock.seconds());
-        check(id != 0, "one can be loosed by somebody else");
-        D.set_thrower(id, 2);
-        g_players.push_back(&two);
-        two.on_foot = true;
-        two.feet[0] = home[0] + 60.0f; two.feet[1] = home[1]; two.feet[2] = home[2];
+        const float at[3] = {home[0], home[1] + 1.0f, home[2] + 2.0f}, v[3] = {0.0f, -20.0f, 5.0f};
+        for (int i = 0; i < 60; ++i) { D.throw_point("arrow", at, at, v, g_clock.seconds()); steps(6); }
         steps(90);
-        const bool left = bag() == 3;
-        g_players.pop_back();
-        check(left, "and is not yours for walking past it");
+        check(D.drops().size() <= Drops::kMaxSpent, "past " + std::to_string(Drops::kMaxSpent) + " the oldest go (" + std::to_string(D.drops().size()) + ")");
     }
     D.clear();
     g_creatures.clear();

@@ -42,7 +42,7 @@ public:
     // kMaxJoints -- what character.hlsl skins a second time for the body's
     // motion vectors (motion.hlsli).
     static const UINT kBlockRecords = 2 * kMaxJoints;
-    static const UINT kMaxBodies = 48;    // the player, 31 creatures, and things thrown from the hand (ADR-027)
+    static const UINT kMaxBodies = 128;    // the player, 31 creatures, and things thrown from the hand (ADR-027)
     // ADR-025: the record before the tint is what the body HOLDS -- the grip
     // socket's world matrix (CharacterAnimator::held_matrix) -- and a held
     // item's mesh weights every vertex to it, drawn with its body's block

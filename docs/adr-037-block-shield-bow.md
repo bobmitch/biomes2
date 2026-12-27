@@ -64,7 +64,7 @@ back). Guard: `--block-test`; `--block-test --block-stills <item>` with
    now, `kHeldBone` and `kOffBone`. The guard's pose is moves.json `shield_guard`; in every
    other clip the arm carries it as it swings.
 
-## 3. The bow (built 2026-12-27, not yet played)
+## 3. The bow (built and played 2026-12-27)
 
 - **Hold left to draw, let go to loose, right lets it down.** 0.8 s to fully back, 6
   stamina to begin and 4 a second held there. Under a quarter drawn nothing is loosed. A
@@ -74,14 +74,15 @@ back). Guard: `--block-test`; `--block-test --block-stills <item>` with
 - **No arc** (ADR-027): two ticks close on the crosshair. The arrow leaves for the point
   under it at 20 to 60 m/s by the draw and falls: 0.7 m in 15 and 2.8 in 30 (the world's
   gravity is 22).
-- **An arrow is an item with a `throw` row** and flies as the spear does (`fly_point`), so
-  it sticks, skids, floats and is taken back by walking to it. It is ammunition, never
-  equipped. It breaks 8% of the time in the ground, 35% in a trunk, rock or wall and 25% in
-  flesh, by a hash of its own id. Unlike a weapon it goes with the litter in the end
-  (`keeps` false).
+- **An arrow is an item with a `throw` row** and flies as the spear does (`fly_point`), but
+  it is SPENT (decided in play; they could be taken back at first). It sticks where it hits
+  at any angle, stands there `stays_s` (60 s) and fades. Nobody can take it, it is not
+  saved, and past 40 of them the oldest goes.
+- **One that hits a creature stays in it** (`body_arrow_in`, main.cpp): the flight is met
+  with the skin as posed that frame, and the arrow fixed to the joint it went in at, so it
+  moves with the creature, falls with its body and goes when that bursts.
 - 28 damage fully drawn, by the speed it hits at; three times that on a creature that has
   not noticed. `bows` is its skill. The bow wears a point an arrow.
-- **A skid is held to 14.5 m/s** whatever it came in at: at 45% of 60 an arrow slid 56 m.
 - **Two-handed**, so a shield is on the back, and a bow blocks nothing.
 - **Drawn in the LEFT hand** (`CharacterRenderer::set_bow`), the arrow in the right. The
   mesh is on two bone records, the bow's and its string's middle, and the string's is drawn

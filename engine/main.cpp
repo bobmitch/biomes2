@@ -5394,7 +5394,164 @@ void guide_frame(float dt) {
 const float kCreatureMoveAfter = 0.75f;   // seconds from a blow landing to the end of its move
 
 void body_flames();
+// ARROWS IN A BODY (docs/adr-037): each fixed to the joint whose skin it went in at,
+// so it moves with the creature, falls with its body and goes when that bursts.
+struct BodyArrow {
+    uint32_t who = 0;       // the creature's id, and its body's once it is dead
+    uint64_t serial = 0;    // ids are given out again after a load, this is not
+    int   item = -1, joint = 0;
+    float local[12] = {};   // the arrow in that joint's skin matrix's frame
+    float t = 0.0f, stays_s = 0.0f;
+    uint32_t id = 0;        // the drop it was: the renderer's, for the motion vectors
+};
+std::vector<BodyArrow> g_body_arrows;
+const size_t kMaxBodyArrows = 40;
+const float kArrowFade = 1.0f;       // seconds, past stays_s
+
+void mul34(const float a[12], const float b[12], float o[12]) {
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + (c == 3 ? a[r * 4 + 3] : 0.0f);
+}
+// Where the skin of a live creature is along the flight that hit it, and that arrow
+// fixed there. False if it has no posed body to be in.
+bool body_arrow_in(uint32_t who, int item, const engine::Drops::Drop& d) {
+    const engine::mobs::Mob* m = g_creatures.find_live(who);
+    if (!m) return false;
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m->kind)];
+    std::vector<float> S;
+    const engine::CharacterModel* M = nullptr;
+    if (K.quadruped()) {
+        const auto q = g_mob_quad.find(who);
+        if (q == g_mob_quad.end()) return false;
+        q->second.skin(m->pos, m->yaw, S);
+        M = g_kind_quad[size_t(m->kind)].get();
+    } else {
+        const auto a = g_mob_anim.find(who);
+        if (a == g_mob_anim.end()) return false;
+        a->second.skin(m->pos, m->yaw, S);
+        M = K.satyr() ? g_kind_quad[size_t(m->kind)].get() : &g_renderer.character().model();
+    }
+    if (!M || S.size() != M->joints.size() * 12 || M->vertices.empty()) return false;
+    std::vector<float> P(M->vertices.size() * 3);
+    for (size_t i = 0; i < M->vertices.size(); ++i) {
+        const engine::CharacterVertex& v = M->vertices[i];
+        for (int j = 0; j < 4; ++j) {
+            if (!v.weights[j]) continue;
+            const float* s = &S[size_t(v.joints[j]) * 12];
+            const float w = float(v.weights[j]) / 255.0f;
+            for (int r = 0; r < 3; ++r)
+                P[i * 3 + size_t(r)] += w * (s[r * 4] * v.pos[0] + s[r * 4 + 1] * v.pos[1] + s[r * 4 + 2] * v.pos[2] + s[r * 4 + 3]);
+        }
+    }
+    float dir[3];
+    const float y[3] = {0.0f, 1.0f, 0.0f};
+    engine::build::piece_dir(d.rot, y, dir);
+    float o[3];
+    for (int k = 0; k < 3; ++k) o[k] = d.tip0[k] - dir[k] * 0.5f;
+    // The first skin on that line; or, past the edge of it (what it is struck by is
+    // rounder than what is drawn), the skin nearest the line, and the arrow moved to it.
+    float best = 8.0f, near2 = 1e9f;
+    uint32_t at_v = 0;
+    bool met = false;
+    const size_t end = M->bald ? size_t(M->bald) : M->indices.size();
+    for (size_t t = 0; t + 2 < end; t += 3) {
+        const float* A = &P[size_t(M->indices[t]) * 3];
+        const float* B = &P[size_t(M->indices[t + 1]) * 3];
+        const float* C = &P[size_t(M->indices[t + 2]) * 3];
+        float e1[3], e2[3], s[3];
+        for (int k = 0; k < 3; ++k) { e1[k] = B[k] - A[k]; e2[k] = C[k] - A[k]; s[k] = o[k] - A[k]; }
+        const float h[3] = {dir[1] * e2[2] - dir[2] * e2[1], dir[2] * e2[0] - dir[0] * e2[2], dir[0] * e2[1] - dir[1] * e2[0]};
+        const float det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+        if (std::fabs(det) < 1e-12f) continue;
+        const float u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det;
+        const float q[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]};
+        const float w = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) / det;
+        const float l = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det;
+        if (u < 0.0f || w < 0.0f || u + w > 1.0f || l < 0.0f || l >= best) continue;
+        best = l;
+        met = true;
+        at_v = M->indices[t + (u > w && u > 1.0f - u - w ? 1 : w > 1.0f - u - w ? 2 : 0)];
+    }
+    float p[3];
+    if (met) {
+        for (int k = 0; k < 3; ++k) p[k] = o[k] + dir[k] * best;
+    } else {
+        for (size_t t = 0; t < end; ++t) {
+            const float* v = &P[size_t(M->indices[t]) * 3];
+            const float r[3] = {v[0] - o[0], v[1] - o[1], v[2] - o[2]};
+            const float l = r[0] * dir[0] + r[1] * dir[1] + r[2] * dir[2];
+            const float d2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2] - l * l;
+            if (d2 < near2) { near2 = d2; at_v = M->indices[t]; }
+        }
+        std::memcpy(p, &P[size_t(at_v) * 3], sizeof p);
+    }
+    const engine::CharacterVertex& v = M->vertices[at_v];
+    int j = 0;
+    for (int k = 1; k < 4; ++k) if (v.weights[k] > v.weights[j]) j = k;
+    BodyArrow a;
+    a.who = who;
+    a.serial = m->serial;
+    a.item = item;
+    a.id = d.id;
+    a.joint = int(v.joints[j]);
+    a.stays_s = d.stays_s;
+    float W[12];
+    const float reach = g_renderer.drops().held_reach(d.item);
+    for (int c = 0; c < 3; ++c) {
+        const float e[3] = {c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f};
+        float w[3];
+        engine::build::piece_dir(d.rot, e, w);
+        for (int r = 0; r < 3; ++r) W[r * 4 + c] = w[r];
+    }
+    for (int r = 0; r < 3; ++r) W[r * 4 + 3] = p[r] + dir[r] * (0.13f - reach);     // its head and a little more in
+    const float* s = &S[size_t(a.joint) * 12];
+    const float c0 = s[5] * s[10] - s[6] * s[9], c1 = s[6] * s[8] - s[4] * s[10], c2 = s[4] * s[9] - s[5] * s[8];
+    const float det = s[0] * c0 + s[1] * c1 + s[2] * c2;
+    if (std::fabs(det) < 1e-12f) return false;
+    float I[12] = {c0, s[2] * s[9] - s[1] * s[10], s[1] * s[6] - s[2] * s[5], 0, c1, s[0] * s[10] - s[2] * s[8], s[2] * s[4] - s[0] * s[6], 0,
+                   c2, s[1] * s[8] - s[0] * s[9], s[0] * s[5] - s[1] * s[4], 0};
+    for (float& x : I) x /= det;
+    for (int r = 0; r < 3; ++r) I[r * 4 + 3] = -(I[r * 4] * s[3] + I[r * 4 + 1] * s[7] + I[r * 4 + 2] * s[11]);
+    mul34(I, W, a.local);
+    if (g_body_arrows.size() >= kMaxBodyArrows) g_body_arrows.erase(g_body_arrows.begin());
+    g_body_arrows.push_back(a);
+    return true;
+}
+// Those in one body, placed by the skin it is about to be drawn with.
+struct ArrowDraw { float m[12]; int model; uint32_t id; float fade; };
+std::vector<ArrowDraw> g_arrow_draws;
+void body_arrows_place(uint32_t who, const std::vector<float>& skin, float fade) {
+    for (const BodyArrow& a : g_body_arrows) {
+        if (a.who != who || size_t(a.joint + 1) * 12 > skin.size() || size_t(a.item) >= g_thrown_models.size() || g_thrown_models[size_t(a.item)] < 0) continue;
+        ArrowDraw w;
+        mul34(&skin[size_t(a.joint) * 12], a.local, w.m);
+        w.model = g_thrown_models[size_t(a.item)];
+        w.id = a.id;
+        w.fade = (std::max)(fade, (a.t - a.stays_s) / kArrowFade);
+        g_arrow_draws.push_back(w);
+    }
+}
+// Older by dt; gone when their time is up, or what they were in is.
+void body_arrows_age(float dt) {
+    for (size_t i = 0; i < g_body_arrows.size();) {
+        BodyArrow& a = g_body_arrows[i];
+        a.t += dt;
+        bool there = a.t < a.stays_s + kArrowFade;
+        const engine::mobs::Mob* m = there ? g_creatures.find_live(a.who) : nullptr;
+        if (m && m->serial != a.serial) there = false;
+        if (there && !m) {
+            there = false;
+            for (const Corpse& c : g_corpses) there = there || c.id == a.who;
+        }
+        if (there) ++i;
+        else g_body_arrows.erase(g_body_arrows.begin() + std::ptrdiff_t(i));
+    }
+}
+
 void publish_creatures(float dt, const float from[3]) {
+    g_arrow_draws.clear();
+    body_arrows_age(dt);
     engine::CharacterRenderer& cr = g_renderer.character();
     if (!g_creatures_ok || !cr.can_draw()) return;
     const std::vector<engine::mobs::Mob>& live = g_creatures.live();
@@ -5505,6 +5662,7 @@ void publish_creatures(float dt, const float from[3]) {
             }
             tints.insert(tints.end(), K.tint, K.tint + 3);
         }
+        body_arrows_place(m.id, one, 0.0f);
         bones.insert(bones.end(), one.begin(), one.end());
         models.push_back(K.quadruped() || K.satyr() ? mi : 0);
         ids.push_back(m.serial);
@@ -5534,6 +5692,7 @@ void publish_creatures(float dt, const float from[3]) {
             at[1] -= 0.6f * (std::max)(0.0f, (k.t - (kCorpseLife - kCorpseSink)) / kCorpseSink);
             k.anim.skin(at, k.yaw, one);
         }
+        body_arrows_place(k.id, one, k.fade);
         bones.insert(bones.end(), one.begin(), one.end());
         tints.insert(tints.end(), k.saddle, k.saddle + 3);
         models.push_back(k.model);
@@ -5576,6 +5735,15 @@ void publish_creatures(float dt, const float from[3]) {
         models.push_back(mi);
         ids.push_back((uint64_t(1) << 61) | uint64_t(d.id));
         fades.push_back(1.0f - d.fade);
+        ++drawn;
+    }
+    for (const ArrowDraw& a : g_arrow_draws) {
+        if (drawn >= size_t(engine::CharacterRenderer::kMaxBodies - 1)) break;
+        bones.insert(bones.end(), a.m, a.m + 12);
+        tints.insert(tints.end(), 3, 1.0f);
+        models.push_back(a.model);
+        ids.push_back((uint64_t(3) << 60) | uint64_t(a.id));
+        fades.push_back((std::max)(0.0f, (std::min)(1.0f, a.fade)));
         ++drawn;
     }
     // A clip it was striking with is dropped by a stagger; a blow its poise held
@@ -5873,7 +6041,7 @@ void build_thrown_models() {
         }
         g_renderer.drops().set_held_body(d.id, hulls, d.thrown.mass_kg, d.thrown.float_kg_m3, hi[1] - mid[1],
                                          d.thrown.friction, d.thrown.bounce);
-        g_renderer.drops().set_held_keeps(d.id, d.thrown.keeps);
+        g_renderer.drops().set_held_stays(d.id, d.thrown.stays_s);
         if (!g_renderer.character().can_draw()) continue;
         std::string err;
         g_thrown_models[size_t(i)] = g_renderer.character().add_model(m, err);
@@ -9239,7 +9407,6 @@ uint32_t bow_loose() {
     engine::Drops& D = g_renderer.drops();
     const uint32_t id = D.throw_point(g_items[arrow].id, head, from, vel, g_clock.seconds());
     if (id) {
-        D.set_thrower(id, g_me.id);
         g_surv.inventory().remove(arrow, 1);
         g_surv.wear_hand(b.wear);
         sound("bow_loose", from);
@@ -9278,7 +9445,6 @@ void place_bow(bool show) {
 
 // A frame of what has been thrown, after the drops' own: what it hits, the
 // knock of it landing, the water putting a torch out, and its light.
-uint64_t g_arrows_broken = 0;    // this session, for the tests
 void thrown_frame(float dt) {
     engine::Drops& D = g_renderer.drops();
     if (!D.ready() || !g_surv_ok) return;
@@ -9292,18 +9458,6 @@ void thrown_frame(float dt) {
         if (!g_surv.broken(it, now)) { hard_on(it, cost); return; }
         sound("item_break", d.pos);
         hud_say("Your " + lower_case(def.name) + " is broken");
-    };
-    // An arrow that breaks is gone, with a splinter or two. By its own id, so
-    // everyone's machine would say the same of it.
-    auto snaps = [&](const engine::Drops::Drop& d, float chance, const float at[3]) {
-        uint32_t h = d.id * 2654435761u;
-        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
-        if (chance <= 0.0f || float(h >> 8) / 16777216.0f >= chance) return;
-        const float up[3] = {0.0f, 1.0f, 0.0f};
-        g_renderer.emit_particles("splinter", at, up);
-        sound("arrow_break", at);
-        D.take(d.id, 0);
-        ++g_arrows_broken;
     };
     static float look_t = 0.0f;
     look_t += dt;
@@ -9333,7 +9487,7 @@ void thrown_frame(float dt) {
                                  g_physics.point_ray(a, b, n) >= 0.0f;
             D.note_look(d.id, held_up);
             const bool high = d.pos[1] - g_renderer.ground_below(d.pos[0], d.pos[2], d.pos[1]) > 2.6f;
-            if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f)) D.wake_held(d.id);
+            if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f && d.stays_s <= 0.0f)) D.wake_held(d.id);
             continue;
         }
         if (!d.flying && !d.swept) {
@@ -9370,7 +9524,10 @@ void thrown_frame(float dt) {
             blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
                           named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
             const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
-            D.spend_blow(d.id);
+            // An arrow stays in it, and goes where it goes (before the blow: a kill
+            // makes a body of it, which keeps its id).
+            if (t.stays_s > 0.0f && body_arrow_in(who, it, d)) D.take(d.id, 0);
+            else D.spend_blow(d.id);
             if (strike_creature(who, at, dir, blow)) {
                 wear(d, it, engine::player::kTouchFlesh, hide);
                 ++g_thrown_hits;
@@ -9381,7 +9538,6 @@ void thrown_frame(float dt) {
                 }
             }
             if (d.lit) g_renderer.emit_particles("spark", at, dir);
-            snaps(d, t.breaks_flesh, at);
             continue;
         }
         if (d.swept) {
@@ -9398,7 +9554,6 @@ void thrown_frame(float dt) {
                 sound("throw_land", d.tip, 1.0f);
                 const float back[3] = {-lin[0] / speed, -lin[1] / speed + 0.6f, -lin[2] / speed};
                 g_renderer.emit_particles("grit", d.tip, back);
-                snaps(d, prop ? g_items[it].thrown.breaks_solid : g_items[it].thrown.breaks_ground, d.tip);
             }
             continue;
         }

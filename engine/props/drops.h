@@ -155,6 +155,9 @@ public:
         std::vector<player::Carried> contents;
         std::string owner;            // the character's name
         int   thrower = 0;            // set_thrower
+        // AN ARROW: it sticks at whatever angle it meets a thing, stays this many
+        // seconds and fades. Nobody can take it, and it is not saved.
+        float stays_s = 0.0f, stood_s = 0.0f;
         // A HELD thing's: burning (a torch), and whether its blow is spent.
         bool  lit = false;
         float wear = 0.0f;            // Slot::wear, kept through the air
@@ -222,8 +225,8 @@ public:
     void set_held_body(const std::string& item, const std::vector<PhysicsWorld::HullPart>& hulls, float mass, float kg_m3,
                        float reach, float friction, float bounce);
     float held_reach(const std::string& item) const;
-    void set_held_keeps(const std::string& item, bool keeps) { held_[item].keeps = keeps; }
-    bool held_keeps(const std::string& item) const { const auto h = held_.find(item); return h == held_.end() || h->second.keeps; }
+    void set_held_stays(const std::string& item, float s) { held_[item].stays = s; }
+    static const size_t kMaxSpent = 40;     // arrows standing about; past it the oldest goes
     // Its shape swept through the world (PhysicsWorld::shape_sweep): the arc's.
     float held_sweep(const std::string& item, const float from[3], const float rot[4], const float dir[3], float len);
     // THROWS it point first from `pos`, the point swept from `hand` on the
@@ -309,7 +312,7 @@ public:
     void cues(const float from[3], float reach, size_t max, std::vector<Cue>& out) const;
     // Every drop within's rule would take, wherever it is.
     static bool reachable(const Drop& d) {
-        return !d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && !d.item.empty() && d.count > 0;
+        return !d.going && !d.pulled && !d.gib && d.stays_s <= 0.0f && d.shape != Shape::Grave && !d.item.empty() && d.count > 0;
     }
     // THE PULL: a drop picked up FLIES to the player and goes into the bag
     // when it reaches the middle of them. `want` of it (<= 0: all) sets off
@@ -380,7 +383,7 @@ private:
         std::vector<PhysicsWorld::HullPart> hulls;
         float mass = 1.0f, kg_m3 = 600.0f, reach = 0.0f, friction = 0.65f, bounce = 0.12f;
         int   sweep = -1;    // PhysicsWorld::keep_sweep_shape's
-        bool  keeps = true;  // never despawns: a weapon, not an arrow
+        float stays = 0.0f;  // seconds it stays where it hit, an arrow; 0 for ever
     };
 
     void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
