@@ -31,6 +31,7 @@
 #include "engine/player/journal.h"
 #include "engine/player/recipes.h"
 #include "engine/player/skills.h"
+#include "engine/progress/world_clock.h"
 #include "engine/progress/world_state.h"
 
 #include <cstdint>
@@ -77,20 +78,20 @@ enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, AtStation, Missing, N
 class Survival {
 public:
     void init(const ItemTable* table);
-    // Base stats, the start inventory, day 1 at `hour`.
-    void new_game(float hour);
+    // The world's clock, which dates the journal's entries. Read, never moved: it
+    // is not a character's (progress/world_clock.h). None: everything at 0.
+    void set_clock(const progress::WorldClock* c) { clock_ = c; }
     // A new PERSON and nothing else: base stats, the start inventory, an
-    // empty journal and no records -- and the CLOCK UNTOUCHED, because a new
-    // character walking into an existing world takes that world's hour
-    // (ADR-015 decision 10). new_game is this plus setting the clock.
+    // empty journal and no records. The world's clock stands: a new character
+    // walking into an existing world takes its hour (ADR-015 decision 10).
     void new_character();
     // Everything carried, for a grave: every stack in the bag (equipped
     // included, as Valheim takes it) and everything worn, as (item id, count),
     // all of it left empty with nothing in hand.
     std::vector<Carried> strip_inventory();
 
-    // A frame of play: `dt` seconds (0 while paused). Advances the clock,
-    // the foods, regeneration, the drains, drowning and falls.
+    // A frame of play: `dt` seconds (0 while paused). The foods,
+    // regeneration, the drains, drowning and falls.
     void update(float dt, const Motion& m);
 
     // Stamina for an action: spends it and says true, or spends nothing.
@@ -293,17 +294,9 @@ public:
     float last_fall() const { return last_fall_; }    // metres, the last landing's
     float last_fall_damage() const { return last_fall_damage_; }
 
-    // The clock: game seconds since day 1 at 00:00.
-    double game_seconds() const { return clock_; }
-    void   set_game_seconds(double s) { clock_ = s < 0.0 ? 0.0 : s; }
-    void   advance_clock(double game_s) { set_game_seconds(clock_ + game_s); }
-    // A NIGHT'S SLEEP: the clock to `wake_s` and the health to its maximum.
-    // The foods are untouched -- they run down in seconds of play, not on
-    // the clock, so a night asleep costs none of them.
-    void   sleep_until(double wake_s);
-    int    day() const;      // 1, 2, ...
-    float  hour() const;     // 0..24
-    float  clock_rate() const;   // game seconds a second of play
+    // A NIGHT'S SLEEP: the health to its maximum. The foods are untouched --
+    // they run down in seconds of play, not on the clock the caller moves.
+    void   rest();
 
     Inventory& inventory() { return inv_; }
     const Inventory& inventory() const { return inv_; }
@@ -322,8 +315,7 @@ public:
     // NOT THE CLOCK. Two characters in one world share one day, so the
     // clock is the world's (saves.h writes it into world.txt) and a
     // character carried into a second world takes that world's hour, not
-    // the one it left. `clock_` still lives here because this is what
-    // advances it; only where it is SAVED moved. A save from before the
+    // the one it left. A save from before the
     // split has a `clock` line, which `load` does not apply and reports
     // through `legacy_clock` (negative when there is none) so the caller
     // reading an old flat build/ save can hand it to the world.
@@ -451,7 +443,8 @@ private:
     bool  free_materials_ = false;   // the debug dial above; never saved
     float peak_y_ = 0.0f;
     float last_fall_ = 0.0f, last_fall_damage_ = 0.0f;
-    double clock_ = 14.0 * 3600.0;
+    const progress::WorldClock* clock_ = nullptr;
+    double now() const { return clock_ ? clock_->seconds() : 0.0; }
     std::vector<MapMark> marks_;                 // every world's, saved together
     uint32_t next_mark_ = 1;
     std::set<std::pair<uint32_t, uint32_t>> discovered_;   // (world, site), every world's

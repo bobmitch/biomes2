@@ -1,6 +1,7 @@
 # ADR-036: multiplayer
 
-2026-12-27. Proposed. Phase 0 is measured, and it can be afforded; nothing else is built.
+2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
+the `Player` struct. Nothing else is built.
 
 ## Goal
 
@@ -136,7 +137,14 @@ Each phase leaves the game playable and every existing test passing.
 
 0. **Measure** server-side collision for 1, 4 and 8 players apart. Done.
 1. **Players as a list.** A `Player` struct; creatures, zones, combat and scripts take
-   several. A test puts a second, scripted player in the world.
+   several. A test puts a second, scripted player in the world. In three parts:
+   - **Built:** the clock is the world's (`progress/world_clock.h`; Survival ran it, so two
+     characters would have run two days at once), and what is a person's is one struct
+     (`player/player.h`). `g_feet`, `g_surv` and the rest are names for the local player's.
+   - Creatures: zones, spawning, the navmesh and bodies round everyone; each creature goes
+     for the nearest player it senses and stays with them unless another strikes it or
+     comes much nearer; a blow lands on that one.
+   - The rest (falling trees, loot, stations, what the scripts ask) and `--players-test`.
 2. **Block and the bow**, on that struct and by rule 4.
 3. **Split server and client**, with the queue in memory. Single player runs on it. No
    frame may cost more than it does now by over 0.5 ms.
