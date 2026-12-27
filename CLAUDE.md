@@ -466,7 +466,11 @@ game's navmesh does since 2026-12-27 (247 ms a tile at the spawn from 792, the s
 the rest are names for the LOCAL one's (`g_me`), kept so its code and the tests read as
 they did. Anything that must be right for somebody else takes a `Player` and uses none of
 them; the camera, keys, HUD and sound are the machine's and stay out of it. The clock is the
-WORLD'S (`g_clock`, `progress/world_clock.h`), not Survival's. Until it is built, new gameplay code keeps to
+WORLD'S (`g_clock`, `progress/world_clock.h`), not Survival's. **Creatures take everyone
+in `g_players`** (`Creatures`, `Minds`, `Combat`, `Locomotion`, `NavWorld`: each `update`
+has a list, and an overload for one that the tests use). A creature minds ONE player
+(minds.h: `kSwitchShare`, `kKeepS`, `kStruckS`), its scripts are told of no other, and
+`Combat::Blow::player` says whose blow it is. `--players-test` is the guard. Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least
 0.4 s of windup, and state that is a player's goes beside that player's other state,
 never in the renderer.

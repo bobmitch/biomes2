@@ -73,8 +73,9 @@ class Locomotion;
 
 class Minds {
 public:
-    // The player as perceived this frame.
+    // A player as perceived this frame.
     struct Player {
+        int   id = 1;               // player::Player::id
         bool  present = false;      // a body on the ground (not flying)
         float feet[3] = {0, 0, 0};
         float level_db = perception::kSilent;
@@ -98,11 +99,22 @@ public:
     perception::LightCurve& light() { return light_; }
 
     // A frame: perception and the hooks for every creature whose tick came.
-    void update(float dt, const Player& p, const ClearFn& clear);
+    //
+    // WHICH PLAYER a creature minds (docs/adr-036): the nearest it can see, and it
+    // keeps to them -- through the few seconds a trunk hides them, and while it is
+    // swinging at them -- unless another comes within kSwitchShare of their
+    // distance, or strikes it: whoever strikes it has it for kStruckS however far off,
+    // so a thrown spear pulls one off a friend. Seeing nobody, it hears the one it was on, else the
+    // loudest. Its script is told of that one player and of no other.
+    static constexpr float kSwitchShare = 0.6f;
+    static constexpr float kKeepS = 3.0f;
+    static constexpr float kStruckS = 5.0f;
+    void update(float dt, const std::vector<Player>& players, const ClearFn& clear);
+    void update(float dt, const Player& p, const ClearFn& clear) { update(dt, std::vector<Player>(1, p), clear); }
     // It has just been struck from `from`: on_hurt at once, not on its tick
     // (a creature that learns it is being hit a second later is a creature
     // you can kill from behind without it ever turning round).
-    void hurt(Mob& m, float damage, const float from[3], uint32_t attacker = 0);
+    void hurt(Mob& m, float damage, const float from[3], uint32_t attacker = 0, int player = 1);   // attacker 0: `player`
     // A blow has broken its poise (docs/adr-033): on_stagger(c), at once. The
     // stagger itself is the engine's; a script need not answer.
     void staggered(Mob& m) { call(m.kind, "on_stagger", m, 0, nullptr, nullptr); }
@@ -120,19 +132,25 @@ public:
         float since = 0.0f;         // seconds since the last
         bool  awake = false;        // on_wake called
         bool  seeing = false, hearing = false;
-        float seen[3] = {0, 0, 0};  // where the player was last seen
+        float seen[3] = {0, 0, 0};  // where they were last seen
         uint32_t ticks = 0;
         uint32_t rolls = 0;         // c:random()'s counter
         uint32_t creatures_seen = 0;  // on_see_creature calls, for the tests
         bool  alight = false;        // on_fire.lua has it
-        double noticed = -1e9;       // clock_ when it last saw, heard or was struck by the player
+        // clock_ when it last saw, heard or was struck by each player, by id; a
+        // creature alight is on its guard against them all.
+        std::vector<std::pair<int, double> > noticed;
+        double all_noticed = -1e9;
+        int    who = 0;              // the player it minds, 0 none
+        double who_seen = -1e9;      // clock_ when it last saw them
+        double struck = -1e9;        // ... and when they last struck it
         uint64_t serial = 0;         // whose (Mob::serial): another creature under the same id starts afresh
     };
     const Mind* mind(uint32_t id) const;
-    // How long since it last NOTICED the player -- saw, heard or was struck
-    // by them -- in seconds; a creature that never has is unaware for ever.
-    // What a sneak attack asks (ToolStats::sneak_mult).
-    double unaware_s(const Mob& m) const;
+    // How long since it last NOTICED `player` (0: any of them) -- saw, heard or
+    // was struck by them -- in seconds; a creature that never has is unaware for
+    // ever. What a sneak attack asks (ToolStats::sneak_mult).
+    double unaware_s(const Mob& m, int player = 0) const;
     size_t errors() const { return errors_; }
 
 private:
@@ -151,7 +169,10 @@ private:
     std::unordered_map<uint32_t, Mind> minds_;
     double clock_ = 0.0;   // seconds of update() so far
     perception::LightCurve light_;
-    Player player_;
+    std::vector<Player> players_;
+    // What c:player() means to it: the one it minds, else the nearest; null, none.
+    const Player* player_for(const Mob& m) const;
+    static void notice(Mind& d, int player, double at);
     size_t errors_ = 0;
     bool alarming_ = false;         // inside an alarm: on_alarm may not raise another
     ClearFn clear_;                 // this frame's, for creature sight

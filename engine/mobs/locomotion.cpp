@@ -56,7 +56,7 @@ void Locomotion::clear() {
     bodies_.clear();
 }
 
-void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3]) {
+void Locomotion::update(float dt, std::vector<Mob>& live, const std::vector<std::array<float, 3> >& near_to) {
     if (!table_) return;
     // Bodies of creatures no longer live (frozen, gone) go.
     std::unordered_map<uint32_t, bool> alive;
@@ -81,7 +81,8 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
         const unsigned short include = include_for(m.kind);
 
         // --- tier: physics near the player, the mesh further out
-        const float dp = hdist(m.pos, player);
+        float dp = 1e30f;
+        for (const auto& p : near_to) dp = (std::min)(dp, hdist(m.pos, p.data()));
         const bool want_near = physics_ && (b.close ? dp < tuning_.near_out : dp < tuning_.near_in);
         if (want_near && !b.close) {
             b.walker = physics_->add_walker(m.pos[0], m.pos[1] + 0.05f, m.pos[2]);
