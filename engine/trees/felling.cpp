@@ -1639,6 +1639,7 @@ void TreeFelling::shapes(std::vector<Shape>& out) const {
         const Stump& s = it->second;
         Shape st;
         st.id = s.id;
+        st.tree = s.id;
         st.capsule = false;
         st.a[0] = s.base[0]; st.a[1] = s.base[1] - 0.5f; st.a[2] = s.base[2];
         st.b[0] = s.base[0]; st.b[1] = s.base[1] + s.top; st.b[2] = s.base[2];
@@ -1655,6 +1656,7 @@ void TreeFelling::shapes(std::vector<Shape>& out) const {
         if (!physics_->body_pose(p.body, pos, rot, active)) continue;
         Shape lg;
         lg.id = p.key;
+        lg.tree = p.tree;
         lg.capsule = true;
         model_point(pos, rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], lg.a);
         model_point(pos, rot, p.scale, p.ax_hi[0], p.hi, p.ax_hi[1], lg.b);
@@ -1690,7 +1692,7 @@ bool TreeFelling::piece_state(uint32_t id, int& stage, float& health, float& max
 bool TreeFelling::roll_piece(uint32_t id, float speed) {
     Piece* best = nullptr;
     for (std::unordered_map<uint64_t, Piece>::iterator it = pieces_.begin(); it != pieces_.end(); ++it) {
-        if (it->second.tree != id || it->second.fading) continue;
+        if ((id && it->second.tree != id) || it->second.fading || !it->second.body) continue;
         if (!best || it->second.key < best->key) best = &it->second;
     }
     if (!best || !best->body) return false;
