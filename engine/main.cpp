@@ -19055,6 +19055,8 @@ int run_wildlife_test() {
                 const float q[3] = {a[0] - uz * side, a[1], a[2] + ux * side}, ext[3] = {1.0f, 4.0f, 1.0f};
                 float o[3] = {q[0], wg.height(q[0], q[2]), q[2]};
                 g_nav.nearest(q, ext, engine::nav::kFlagWalk, o);
+                // On the ground itself, as its physics body would have it this near.
+                o[1] = g_renderer.ground_below(o[0], o[2], o[1] + 2.0f) + 0.02f;
                 std::memcpy(at[i], o, sizeof o);
                 // Side on to the blow, as most kills land.
                 ids[i] = C.spawn_at(kinds[i], o, std::atan2(-uz, ux), noon);
@@ -20211,6 +20213,29 @@ int run_move_test() {
     settle_at(g_spawn.x, g_spawn.z);
     std::fprintf(f, "player at (%.1f, %.1f, %.1f); %s walks %.1f m/s, runs %.1f\n", player[0], player[1], player[2],
                  K.name.c_str(), K.walk_speed, K.run_speed);
+
+    // THE MESH LIES ON THE GROUND. Past the physics bodies a creature's feet are
+    // at the mesh's height, so where it stands off the ground they float.
+    {
+        std::vector<float> off;
+        float worst[3] = {0, 0, 0}, most = -1.0f, above = 0.0f;
+        for (float z = -80.0f; z <= 80.0f; z += 1.0f)
+            for (float x = -80.0f; x <= 80.0f; x += 1.0f) {
+                const float p[3] = {player[0] + x, wg.height(player[0] + x, player[2] + z), player[2] + z}, ext[3] = {0.05f, 3.0f, 0.05f};
+                float q[3];
+                if (!g_nav.nearest(p, ext, walk, q) || std::fabs(q[0] - p[0]) > 0.01f || std::fabs(q[2] - p[2]) > 0.01f) continue;
+                const float d = q[1] - g_renderer.ground_below(p[0], p[2], q[1] + 2.0f);
+                off.push_back(std::fabs(d));
+                if (std::fabs(d) > most) { most = std::fabs(d); above = d; std::memcpy(worst, q, sizeof worst); }
+            }
+        std::sort(off.begin(), off.end());
+        size_t far_off = 0;
+        for (float d : off) far_off += d > 0.3f;
+        const float share = off.empty() ? 1.0f : float(far_off) / float(off.size());
+        std::snprintf(buf, sizeof buf, "the mesh on the ground, %zu points within 80 m: %.2f m off at the median, %.2f at the 99th percentile, %.1f%% over 0.3 m; the worst "
+                      "%+.2f m at (%.1f, %.1f)", off.size(), off.empty() ? 0.0f : off[off.size() / 2], off.empty() ? 0.0f : off[off.size() * 99 / 100], 100.0f * share, above, worst[0], worst[2]);
+        check(off.size() > 1000 && share < 0.03f, buf);
+    }
 
     // A start and a goal: on the mesh, a complete path between them.
     float a[3] = {0, 0, 0}, b[3] = {0, 0, 0};

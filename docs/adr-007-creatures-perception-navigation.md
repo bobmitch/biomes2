@@ -182,7 +182,8 @@ built in the engine block like Jolt; worldgen and validate never see it.
   (padded where layer 6's overhang or a cave reaches) gives solid
   intervals, handed to Recast's `rcAddSpan`. Then its usual pipeline
   (filter ledges and low headroom, compact, regions, contours, polygons,
-  detail) makes a Detour tile. Overhangs, caves and dug ground come for
+  detail, every vertex then set to the surface where it is: Recast's own
+  corners stood up to a metre over a slope) makes a Detour tile. Overhangs, caves and dug ground come for
   free; no GPU readback, so the navmesh is not bound to the physics rings.
 - **One tile per zone**, built on a worker when the zone becomes active,
   cached while it stays near, rebuilt when an edit's generation reaches
