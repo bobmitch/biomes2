@@ -142,6 +142,9 @@ engine::player::Player* player_of(int id) {
         if (p->id == id) return p;
     return nullptr;
 }
+// What the capsule of somebody at another machine is; this one's is physics'.
+float body_height_of(const engine::player::Player& p);
+void tell(engine::player::Player& p, const std::string& m);
 engine::TreeFelling  g_felling;
 // What the player has broken out of the ore nodes (engine/rocks/mining.h),
 // saved with the world as mined.bin.
@@ -944,11 +947,17 @@ void publish_character() {
     footstep_frame();
     // ... and where they are standing for a tree to come down ON. Only on
     // foot: a flying camera is not a body and cannot be hit.
-    if (g_walk)
-        g_felling.set_player(g_feet, 2.0f * g_physics.character_half_extent(),
-                             g_physics.character_radius());
-    else
-        g_felling.clear_player();
+    std::vector<engine::TreeFelling::Body> under;
+    for (const engine::player::Player* p : g_players) {
+        if (!p->on_foot) continue;
+        engine::TreeFelling::Body b;
+        b.player = p->id;
+        for (int k = 0; k < 3; ++k) b.feet[k] = p->feet[k];
+        b.height = p == &g_me ? 2.0f * g_physics.character_half_extent() : body_height_of(*p);
+        b.radius = g_physics.character_radius();
+        under.push_back(b);
+    }
+    g_felling.set_players(under);
     g_last_feet[0] = g_feet[0];
     g_last_feet[1] = g_feet[2];
     g_have_last_feet = true;
@@ -1507,28 +1516,31 @@ engine::player::SkillTable g_skills;
 bool  g_skills_ok = false;
 
 // An action's skill's effect, neutral without skills.
-float action_effect(engine::player::Action a, engine::player::Effect e) {
+float action_effect(const engine::player::Player& p, engine::player::Action a, engine::player::Effect e) {
     if (!g_surv_ok || !g_skills_ok) return engine::player::effect_neutral(e);
-    return g_surv.skills().effect(g_surv.skill_for(a), e);
+    return p.surv.skills().effect(p.surv.skill_for(a), e);
 }
+float action_effect(engine::player::Action a, engine::player::Effect e) { return action_effect(g_me, a, e); }
 // A skill NAMED BY AN ITEM (a tool's skill or use_skill): its effect.
 float named_skill_effect(const std::string& id, engine::player::Effect e) {
     if (!g_surv_ok || !g_skills_ok || id.empty()) return engine::player::effect_neutral(e);
     return g_surv.skills().effect(g_surv.skill_id(id), e);
 }
-void train_action(engine::player::Action a, float xp) {
-    if (g_surv_ok && g_skills_ok) g_surv.train(g_surv.skill_for(a), xp);
+void train_action(engine::player::Player& p, engine::player::Action a, float xp) {
+    if (g_surv_ok && g_skills_ok) p.surv.train(p.surv.skill_for(a), xp);
 }
+void train_action(engine::player::Action a, float xp) { train_action(g_me, a, xp); }
 void train_named(const std::string& id, float xp) {
     if (g_surv_ok && g_skills_ok && !id.empty()) g_surv.train(g_surv.skill_id(id), xp);
 }
 // Picking something up -- by E, caught or by reach -- trains pick-up reach.
-void train_pickup() {
+void train_pickup(engine::player::Player& p) {
     // Every way into the bag -- E, a catch, the reach -- comes through here,
     // so it is where a pick-up is heard.
-    sound("pickup", nullptr);
-    if (g_skills_ok) train_action(engine::player::Action::Pickup, g_skills.xp_pickup);
+    if (&p == &g_me) sound("pickup", nullptr);
+    if (g_skills_ok) train_action(p, engine::player::Action::Pickup, g_skills.xp_pickup);
 }
+void train_pickup() { train_pickup(g_me); }
 // The swing count and the last swing's crit (for the reports and tests),
 // and the roll: a hash of the count, 0..1.
 uint64_t g_swing_count = 0;
@@ -1622,7 +1634,6 @@ std::string skills_unknown(const engine::player::SkillTable& sk, const engine::p
 }
 bool  g_recipes_ok = false;     // game/data/recipes.json too: crafting is on
 bool  g_surv_run = false;       // the window loop is running it
-float g_tree_hit_quiet = 10.0f; // seconds since a log last hit the player
 std::vector<std::string> g_hud_msgs;   // the HUD's message line, drained by the script
 std::string g_prompt;           // what E would do now
 // --- Progression and the save split (ADR-015 phase 5) ---------------------------
@@ -1985,6 +1996,15 @@ void hud_say(const std::string& m) {
     if (g_hud_msgs.size() > 32) g_hud_msgs.erase(g_hud_msgs.begin());
     std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s", m.c_str());
 }
+// ... for whichever player it is for.
+void tell(engine::player::Player& p, const std::string& m) {
+    if (&p == &g_me) { hud_say(m); return; }
+    p.said.push_back(m);
+    if (p.said.size() > 32) p.said.erase(p.said.begin());
+}
+float body_height_of(const engine::player::Player& p) {
+    return &p == &g_me ? g_physics.character_body_height() : p.crouch ? 1.2f : 1.7f;
+}
 
 void drain_survival_messages() {
     for (const std::string& m : g_surv.take_messages()) hud_say(m);
@@ -2141,7 +2161,7 @@ void toggle_walk() {
 // -- a drop the player cannot hold bounces off them like anything else.
 // Its own function so --combat-test drives what the window drives.
 bool bare_handed();
-bool equip_from_bag(int item);
+bool equip_from_bag(int item, engine::player::Player& p = g_me);
 uint64_t g_caught = 0;   // drops caught by touch this session (the reports)
 
 // THE PULL: everything picked up off the ground FLIES to the player, through
@@ -2149,42 +2169,71 @@ uint64_t g_caught = 0;   // drops caught by touch this session (the reports)
 // asked twice: as it sets off, with what is already on its way counted in, so
 // two things never set off for one place; and as it arrives, since a craft or a
 // berry can have filled it meanwhile -- then it falls beside them, a body again.
-void pull_target(float t[3]) {
-    if (g_walk) {
-        t[0] = g_feet[0]; t[1] = g_feet[1] + 0.55f * g_physics.character_body_height(); t[2] = g_feet[2];
+void pull_target(const engine::player::Player& p, float t[3]) {
+    if (p.on_foot || &p != &g_me) {
+        t[0] = p.feet[0]; t[1] = p.feet[1] + 0.55f * body_height_of(p); t[2] = p.feet[2];
     } else {
         t[0] = g_camera.x; t[1] = g_camera.y - 0.5f; t[2] = g_camera.z;
     }
 }
-int room_past_pulls(int item) {
-    engine::player::Inventory bag = g_surv.inventory();
+int room_past_pulls(int item, const engine::player::Player& p = g_me) {
+    engine::player::Inventory bag = p.surv.inventory();
     for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
-        if (!d.pulled) continue;
+        if (!d.pulled || d.puller != p.id) continue;
         const int it = g_items.find(d.item);
         if (it >= 0) bag.add(it, d.count);
     }
     return bag.room_for(item);
 }
 // Sets it off, `want` of it (0: all). False if it could not.
-bool pull_drop(uint32_t id, int want, engine::Drops::PullBy by) {
+bool pull_drop(uint32_t id, int want, engine::Drops::PullBy by, const engine::player::Player& p = g_me) {
     float t[3];
-    pull_target(t);
-    return g_renderer.drops().pull(id, want, t, by) != 0;
+    pull_target(p, t);
+    return g_renderer.drops().pull(id, want, t, by, p.id) != 0;
+}
+// The capsule a drop is measured from.
+void body_line(const engine::player::Player& p, float a[3], float b[3], float& r) {
+    r = g_physics.character_radius();
+    const float h = body_height_of(p);
+    for (int k = 0; k < 3; ++k) a[k] = b[k] = p.feet[k];
+    a[1] += r;
+    b[1] += (std::max)(h - r, r);
+}
+// What each player could take, given out: a thing two of them could goes to the
+// NEARER, if it fits in their bag.
+struct Within { engine::player::Player* p; std::vector<engine::Drops::Catch> got; };
+void share_out(const std::vector<Within>& all, engine::Drops::PullBy by) {
+    auto off = [](const engine::player::Player& p, uint32_t id) {
+        float t[3];
+        pull_target(p, t);
+        for (const engine::Drops::Drop& d : g_renderer.drops().drops())
+            if (d.id == id)
+                return (d.pos[0] - t[0]) * (d.pos[0] - t[0]) + (d.pos[1] - t[1]) * (d.pos[1] - t[1]) + (d.pos[2] - t[2]) * (d.pos[2] - t[2]);
+        return 1e30f;
+    };
+    for (const Within& w : all)
+        for (const engine::Drops::Catch& c : w.got) {
+            const int item = g_items.find(c.item);
+            if (item < 0 || room_past_pulls(item, *w.p) < c.count) continue;
+            bool theirs = true;
+            for (const Within& o : all)
+                if (o.p != w.p)
+                    for (const engine::Drops::Catch& k : o.got)
+                        if (k.id == c.id && room_past_pulls(item, *o.p) >= c.count && off(*o.p, c.id) < off(*w.p, c.id)) theirs = false;
+            if (theirs) pull_drop(c.id, 0, by, *w.p);
+        }
 }
 void drops_catch() {
-    if (!g_walk || !g_surv_ok || !g_renderer.drops().ready()) return;
-    const float r = g_physics.character_radius();
-    const float h = g_physics.character_body_height();
-    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
-    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
-    std::vector<engine::Drops::Catch> got;
-    g_renderer.drops().catches(a, b, r, got);
-    for (const engine::Drops::Catch& c : got) {
-        const int item = g_items.find(c.item);
-        if (item < 0) continue;
-        if (room_past_pulls(item) < c.count) continue;
-        pull_drop(c.id, 0, engine::Drops::PullBy::Catch);
+    if (!g_surv_ok || !g_renderer.drops().ready()) return;
+    std::vector<Within> all;
+    for (engine::player::Player* p : g_players) {
+        if (!p->on_foot) continue;
+        float a[3], b[3], r;
+        body_line(*p, a, b, r);
+        all.push_back({p, {}});
+        g_renderer.drops().catches(a, b, r, all.back().got);
     }
+    share_out(all, engine::Drops::PullBy::Catch);
 }
 
 void drops_pulls(float dt);
@@ -2244,21 +2293,18 @@ void drops_cue_frame(float dt) {
     }
 }
 void drops_reach() {
-    if (!g_walk || !g_surv_ok || !g_skills_ok || g_surv.dead() || !g_renderer.drops().ready()) return;
-    const float radius = action_effect(engine::player::Action::Pickup, engine::player::Effect::RadiusM);
-    if (radius <= 0.0f) return;
-    const float r = g_physics.character_radius();
-    const float h = g_physics.character_body_height();
-    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
-    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
-    std::vector<engine::Drops::Catch> got;
-    g_renderer.drops().within(a, b, r, radius, got);
-    for (const engine::Drops::Catch& c : got) {
-        const int item = g_items.find(c.item);
-        if (item < 0) continue;
-        if (room_past_pulls(item) < c.count) continue;
-        pull_drop(c.id, 0, engine::Drops::PullBy::Reach);
+    if (!g_surv_ok || !g_skills_ok || !g_renderer.drops().ready()) return;
+    std::vector<Within> all;
+    for (engine::player::Player* p : g_players) {
+        if (!p->on_foot || p->surv.dead()) continue;
+        const float radius = action_effect(*p, engine::player::Action::Pickup, engine::player::Effect::RadiusM);
+        if (radius <= 0.0f) continue;
+        float a[3], b[3], r;
+        body_line(*p, a, b, r);
+        all.push_back({p, {}});
+        g_renderer.drops().within(a, b, r, radius, all.back().got);
     }
+    share_out(all, engine::Drops::PullBy::Reach);
 }
 
 // A frame of everything on its way: moved, and what arrived put in the bag.
@@ -2266,31 +2312,34 @@ void drops_pulls(float dt) {
     using By = engine::Drops::PullBy;
     engine::Drops& D = g_renderer.drops();
     if (!D.ready() || !g_surv_ok || D.pulling() == 0) return;
-    float t[3];
-    pull_target(t);
+    std::vector<engine::Drops::Target> to(g_players.size());
+    for (size_t i = 0; i < to.size(); ++i) { to[i].player = g_players[i]->id; pull_target(*g_players[i], to[i].at); }
     static std::vector<engine::Drops::Arrival> got;
-    D.pulls(dt, t, got);
+    D.pulls(dt, to, got);
     for (const engine::Drops::Arrival& a : got) {
+        engine::player::Player& who = *player_of(a.player);
+        float t[3];
+        pull_target(who, t);
         const int item = g_items.find(a.item);
-        const int room = item >= 0 ? g_surv.inventory().room_for(item) : 0;
+        const int room = item >= 0 ? who.surv.inventory().room_for(item) : 0;
         const int n = room > 0 ? D.take(a.id, (std::min)(room, a.count)) : 0;
         if (n < a.count) {
             D.let_fall(a.id, t, g_physics.character_radius());
-            hud_say("Your inventory is full");
+            tell(who, "Your inventory is full");
         }
         if (n <= 0) continue;
-        g_surv.give(item, n, a.wear);
+        who.surv.give(item, n, a.wear);
         const std::string what = (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name;
-        if (a.by == By::Key) hud_say("+" + std::to_string(n) + " " + g_items[item].name);
-        else hud_say((a.by == By::Catch ? "Caught: " : "Picked up: ") + what);
-        if (a.by == By::Catch) ++g_caught;
-        if (a.by == By::Reach) ++g_reached;
-        if (a.by == By::Thrown) sound("pickup", nullptr);   // not a gathering: throwing and fetching trains nothing
-        else train_pickup();
+        if (a.by == By::Key) tell(who, "+" + std::to_string(n) + " " + g_items[item].name);
+        else tell(who, (a.by == By::Catch ? "Caught: " : "Picked up: ") + what);
+        if (&who == &g_me && a.by == By::Catch) ++g_caught;
+        if (&who == &g_me && a.by == By::Reach) ++g_reached;
+        if (a.by == By::Thrown) { if (&who == &g_me) sound("pickup", nullptr); }   // not a gathering: throwing and fetching trains nothing
+        else train_pickup(who);
         // What they threw goes back into the hand it left, if that is empty.
-        if (a.held && bare_handed()) {
-            equip_from_bag(item);
-            hand_light_sync();       // a torch: its light in the hand the frame it stops being its own
+        if (a.held && who.surv.hand() == engine::player::ToolUse::None) {
+            equip_from_bag(item, who);
+            if (&who == &g_me) hand_light_sync();       // a torch: its light in the hand the frame it stops being its own
         }
     }
 }
@@ -2804,6 +2853,11 @@ void build_frame(float dt) {
         std::vector<std::pair<std::string, int> > st;
         g_structures.stations_near(at, st);
         g_surv.set_stations(st);
+        for (engine::player::Player* p : g_players)
+            if (p != &g_me) {
+                g_structures.stations_near(p->feet, st);
+                p->surv.set_stations(st);
+            }
     }
     g_ghost = engine::build::Ghost();
     const int r = build_recipe_in_hand();
@@ -2879,7 +2933,7 @@ void build_place() {
     }
     hud_say("Built " + lower_case(pd.name));
     sound("build_place", g_ghost.pos);
-    if (g_progress_ok) g_progress.piece_placed(pd.id, g_ghost.pos, 1);
+    if (g_progress_ok) g_progress.piece_placed(pd.id, g_ghost.pos, g_me.id);
     // The navmesh is NOT told yet: stamping a building into it is phase 3
     // (ADR-009 decision 8), along with the near field and the sky-access
     // flood. Until then a creature walks through a wall.
@@ -3695,7 +3749,7 @@ bool interact_site() {
         return true;
     }
     if (m->verb == engine::progress::SiteVerb::Read) {
-        g_progress.tablet_read(*si, 1);
+        g_progress.tablet_read(*si, g_me.id);
         return true;
     }
     const int it = offering_in_bag(*m);
@@ -3705,7 +3759,7 @@ bool interact_site() {
     }
     if (g_surv.inventory().remove(it, 1) != 1) return true;
     hud_say("You lay a " + lower_case(g_items[it].name) + " at the " + lower_case(m->name));
-    g_progress.offering_placed(*si, g_items[it].id, 1);
+    g_progress.offering_placed(*si, g_items[it].id, g_me.id);
     return true;
 }
 
@@ -3883,11 +3937,12 @@ bool aim_station(uint32_t& id, const engine::build::PieceDef** def) {
 std::string& g_station_name = g_me.station_name;
 uint32_t& g_station_piece = g_me.station_piece;
 
-void leave_station() {
-    if (g_surv_ok) g_surv.set_at_station("");
-    g_station_name.clear();
-    g_station_piece = 0;
+void leave_station(engine::player::Player& p) {
+    if (g_surv_ok) p.surv.set_at_station("");
+    p.station_name.clear();
+    p.station_piece = 0;
 }
+void leave_station() { leave_station(g_me); }
 
 // E on a station: use it, and open the inventory on its crafting.
 void use_station(uint32_t id, const engine::build::PieceDef& d) {
@@ -3903,15 +3958,18 @@ void use_station(uint32_t id, const engine::build::PieceDef& d) {
 // Leave the station once it is gone or the player has walked off it: the
 // crafting panel is the station's, so it closes with it.
 void station_frame() {
-    if (!g_surv_ok || g_surv.at_station().empty()) return;
-    const engine::build::Placed* q = g_build_ok ? g_structures.find(g_station_piece) : nullptr;
-    const float dx = q ? q->pos[0] - g_feet[0] : 1e9f, dz = q ? q->pos[2] - g_feet[2] : 1e9f;
-    // Or once its cover has come down round it.
-    const std::string wants = q ? station_wants(q->id, g_pieces[int(q->type)]) : std::string();
-    if (!wants.empty()) hud_say("The " + lower_case(g_station_name) + " " + wants);
-    if (!q || !wants.empty() || !g_walk || dx * dx + dz * dz > kStationLeaveM * kStationLeaveM) {
-        leave_station();
-        if (g_ui.ready()) g_ui.run("inventory.close()");
+    if (!g_surv_ok) return;
+    for (engine::player::Player* p : g_players) {
+        if (p->surv.at_station().empty()) continue;
+        const engine::build::Placed* q = g_build_ok ? g_structures.find(p->station_piece) : nullptr;
+        const float dx = q ? q->pos[0] - p->feet[0] : 1e9f, dz = q ? q->pos[2] - p->feet[2] : 1e9f;
+        // Or once its cover has come down round it.
+        const std::string wants = q ? station_wants(q->id, g_pieces[int(q->type)]) : std::string();
+        if (!wants.empty()) tell(*p, "The " + lower_case(p->station_name) + " " + wants);
+        if (!q || !wants.empty() || !p->on_foot || dx * dx + dz * dz > kStationLeaveM * kStationLeaveM) {
+            leave_station(*p);
+            if (p == &g_me && g_ui.ready()) g_ui.run("inventory.close()");
+        }
     }
 }
 
@@ -4028,25 +4086,25 @@ std::string npc_name(uint32_t id);
 bool bare_handed();
 // The slot each thing was last thrown from, by item id: its hotkey, which the
 // next one takes over and which it comes back to (docs/adr-027).
-std::unordered_map<std::string, int> g_thrown_from;
+std::unordered_map<std::string, int>& g_thrown_from = g_me.thrown_from;
 // Puts one of this item into the hand, MOVED into the slot it was last thrown
 // from if that is empty: equipped where it lay in the bag, the hotbar had
 // nothing to mark and the hotkey was left empty. One lying in the bag proper
 // goes before one with a hotkey of its own. False if there is none.
-bool equip_from_bag(int item) {
+bool equip_from_bag(int item, engine::player::Player& p) {
     const int slots = engine::player::Inventory::kSlots, hotkeys = 8;
     int at = -1;
     for (int k = 0; k < slots && at < 0; ++k) {
         const int i = (k + hotkeys) % slots;
-        const engine::player::Slot& s = g_surv.inventory().at(i);
-        if (!s.empty() && s.item == item && !g_surv.broken(s.item, s.wear)) at = i;
+        const engine::player::Slot& s = p.surv.inventory().at(i);
+        if (!s.empty() && s.item == item && !p.surv.broken(s.item, s.wear)) at = i;
     }
     if (at < 0) return false;
-    const auto from = g_thrown_from.find(g_items[item].id);
-    if (from != g_thrown_from.end() && from->second != at && g_surv.inventory().at(from->second).empty() &&
-        g_surv.move_slot(at, from->second))
+    const auto from = p.thrown_from.find(g_items[item].id);
+    if (from != p.thrown_from.end() && from->second != at && p.surv.inventory().at(from->second).empty() &&
+        p.surv.move_slot(at, from->second))
         at = from->second;
-    if (g_surv.equipped() != at) g_surv.use_slot(at);
+    if (p.surv.equipped() != at) p.surv.use_slot(at);
     return true;
 }
 
@@ -4487,66 +4545,71 @@ uint64_t g_talks_heard = 0, g_talks_abandoned = 0;   // this session, for the te
 bool talk_open() { return g_talk.open; }
 
 // The line showing, copied into the journal so a missed one can be read again.
-void talk_note_line() {
-    const engine::progress::Conversation* c = g_dialogue.find(g_talk.id);
-    if (!c || !g_surv_ok || g_talk.line >= int(c->lines.size())) return;
-    g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Dialogue,
-                         c->speaker + ": " + c->lines[size_t(g_talk.line)], std::string(), false);
+void talk_note_line(engine::player::Player& p) {
+    const engine::progress::Conversation* c = g_dialogue.find(p.talk.id);
+    if (!c || !g_surv_ok || p.talk.line >= int(c->lines.size())) return;
+    p.surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Dialogue,
+                         c->speaker + ": " + c->lines[size_t(p.talk.line)], std::string(), false);
 }
 
 bool talk_start(int player, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
-    if (player != 1) { why = "no such player"; return false; }
+    engine::player::Player* p = player_of(player);
+    if (!p) { why = "no such player"; return false; }
     if (!g_dialogue_ok) { why = "dialogue.json did not load: " + g_dialogue_err; return false; }
     if (!g_dialogue.find(id)) { why = "dialogue.json has no conversation '" + id + "'"; return false; }
-    g_talk = Talk();
-    g_talk.open = true;
-    g_talk.id = id;
-    g_talk.player = player;
-    g_talk.creature = creature;
-    for (int k = 0; k < 3; ++k) g_talk.at[k] = at[k];
+    Talk& t = p->talk;
+    t = Talk();
+    t.open = true;
+    t.id = id;
+    t.player = player;
+    t.creature = creature;
+    for (int k = 0; k < 3; ++k) t.at[k] = at[k];
     if (creature && g_creatures_ok)
         if (const engine::mobs::Mob* m = g_creatures.find_live(creature))
-            for (int k = 0; k < 3; ++k) g_talk.at[k] = m->pos[k];
-    talk_note_line();
+            for (int k = 0; k < 3; ++k) t.at[k] = m->pos[k];
+    talk_note_line(*p);
     return true;
 }
 
-void guide_heard();   // the eagle's visit was heard: below, with the guide
-
-// `heard`: to its last line. Only then does the script hear of it.
-void talk_close(bool heard) {
-    if (!g_talk.open) return;
-    const Talk t = g_talk;
-    g_talk = Talk();
+void guide_heard();
+// Heard to the end, or left. Only a conversation HEARD tells the script.
+void talk_close(engine::player::Player& p, bool heard) {
+    if (!p.talk.open) return;
+    const Talk t = p.talk;
+    p.talk = Talk();
     if (!heard) { ++g_talks_abandoned; return; }
     ++g_talks_heard;
     if (t.guide) guide_heard();
     if (g_progress_ok) g_progress.dialogue_done(t.id, t.player, t.creature, t.at);
 }
+void talk_close(bool heard) { talk_close(g_me, heard); }
 
-// E or a click: the next line, or the end.
-void talk_next() {
-    if (!g_talk.open) return;
-    const engine::progress::Conversation* c = g_dialogue.find(g_talk.id);
-    if (!c) { talk_close(false); return; }   // reloaded away under it
-    if (g_talk.line + 1 >= int(c->lines.size())) { talk_close(true); return; }
-    ++g_talk.line;
-    talk_note_line();
+// The next line, or the end of it.
+void talk_next(engine::player::Player& p) {
+    if (!p.talk.open) return;
+    const engine::progress::Conversation* c = g_dialogue.find(p.talk.id);
+    if (!c) { talk_close(p, false); return; }   // reloaded away under it
+    if (p.talk.line + 1 >= int(c->lines.size())) { talk_close(p, true); return; }
+    ++p.talk.line;
+    talk_note_line(p);
 }
+void talk_next() { talk_next(g_me); }
 
-// Every frame: follow the speaker, and walking off abandons the conversation.
+// Walked away from, the speaker gone, or dead: over, and not heard.
 void talk_frame() {
-    if (!g_talk.open) return;
-    if (g_talk.creature) {
-        const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(g_talk.creature) : nullptr;
-        if (!m) { talk_close(false); return; }
-        for (int k = 0; k < 3; ++k) g_talk.at[k] = m->pos[k];
+    for (engine::player::Player* p : g_players) {
+        Talk& t = p->talk;
+        if (!t.open) continue;
+        if (t.creature) {
+            const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(t.creature) : nullptr;
+            if (!m) { talk_close(*p, false); continue; }
+            for (int k = 0; k < 3; ++k) t.at[k] = m->pos[k];
+        }
+        float at[3] = {p->feet[0], p->feet[1], p->feet[2]};
+        if (p == &g_me) player_at(at);
+        const float dx = at[0] - t.at[0], dz = at[2] - t.at[2], r = (std::max)(g_dialogue.leave_m(), t.leave);
+        if (dx * dx + dz * dz > r * r || (g_surv_ok && p->surv.dead())) talk_close(*p, false);
     }
-    float me[3];
-    player_at(me);
-    const float dx = me[0] - g_talk.at[0], dz = me[2] - g_talk.at[2],
-                r = (std::max)(g_dialogue.leave_m(), g_talk.leave);
-    if (dx * dx + dz * dz > r * r || (g_surv_ok && g_surv.dead())) talk_close(false);
 }
 
 // The npc E would talk to: a creature whose row is `npc`, within talk_m of
@@ -4625,7 +4688,7 @@ void talk_to(uint32_t id) {
         return;
     }
     const float at[3] = {m->pos[0], m->pos[1], m->pos[2]};
-    g_progress.npc_talk(g_creature_table.kinds[size_t(m->kind)].id, id, 1, at);
+    g_progress.npc_talk(g_creature_table.kinds[size_t(m->kind)].id, id, g_me.id, at);
 }
 
 // --- The navmesh (engine/nav, ADR-007 decision 4) ------------------------------
@@ -6910,7 +6973,7 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from, 0, g_me.id);
         // ...and the world's (ADR-015 decision 8): progression.lua hears
         // every death, by kind id, where it fell and who struck it.
-        creature_dies(id, 1);
+        creature_dies(id, g_me.id);
         hud_say(sneak ? "Sneak attack! " + name + " dies" : name + " dies");
     } else {
         if (g_minds_ok) g_minds.hurt(*m, tool.damage, from, 0, g_me.id);
@@ -6948,8 +7011,12 @@ void arrivals_frame() {
             if (g > feet[1] + 0.3f || g < feet[1] - 0.8f || g < g_renderer.world().table().sea_level) continue;
             const float chest[3] = {feet[0], feet[1] + 1.6f, feet[2]};
             if (!minds_clear(top, chest)) continue;
-            const float dx = feet[0] - g_feet[0], dz = feet[2] - g_feet[2];
-            if (dx * dx + dz * dz < 4.0f || player_could_see(g_camera, aspect, feet, head)) continue;
+            bool seen = player_could_see(g_camera, aspect, feet, head);
+            for (const engine::player::Player* p : g_players) {
+                const float dx = feet[0] - p->feet[0], dz = feet[2] - p->feet[2];
+                seen = seen || dx * dx + dz * dz < 4.0f || (p != &g_me && p->on_foot && other_could_see(*p, head));
+            }
+            if (seen) continue;
             const float face = std::atan2(a.at[0] - feet[0], a.at[2] - feet[2]);
             const uint32_t id = g_creatures.spawn_at(k, feet, face, g_surv_ok ? g_clock.seconds() : 0.0);
             g_arrivals.erase(g_arrivals.begin() + std::ptrdiff_t(i));
@@ -8310,33 +8377,30 @@ void build_damage_frame() {
 }
 
 void felling_hits_frame(float dt) {
-    const std::vector<engine::TreeFelling::PlayerHit>& hits = g_felling.player_hits();
-    float dmg = 0.0f;
-    int stage = 0;
-    for (size_t i = 0; i < hits.size(); ++i) {
-        dmg += hits[i].damage;
-        stage = hits[i].stage;
-    }
+    const std::vector<engine::TreeFelling::PlayerHit> hits = g_felling.player_hits();
     g_felling.clear_player_hits();
-    if (dmg <= 0.0f) { g_tree_hit_quiet += dt; return; }
-    if (g_surv.dead()) return;
-    g_surv.damage(dmg);
-    g_hurt = 1.0f;
-    // Blood at the chest. The HUD line is said once for a dozen frames of
-    // one tree bearing down (below), but the BLEEDING is not one event --
-    // it goes on as long as the weight does, which is what it should look
-    // like; the per-kind budget is what stops it piling up.
-    {
-        const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
+    for (engine::player::Player* p : g_players) {
+        float dmg = 0.0f;
+        int stage = 0;
+        for (const engine::TreeFelling::PlayerHit& h : hits)
+            if (h.player == p->id) { dmg += h.damage; stage = h.stage; }
+        if (dmg <= 0.0f) { p->tree_quiet += dt; continue; }
+        if (p->surv.dead()) continue;
+        p->surv.damage(dmg);
+        if (p == &g_me) g_hurt = 1.0f;
+        // Blood at the chest. The HUD line is said once for a dozen frames of
+        // one tree bearing down (below), but the BLEEDING is not one event --
+        // it goes on as long as the weight does, which is what it should look
+        // like; the per-kind budget is what stops it piling up.
+        const float chest[3] = {p->feet[0], p->feet[1] + 1.2f, p->feet[2]};
         const float up2[3] = {0.0f, 1.0f, 0.0f};
         g_renderer.emit_particles("blood", chest, up2);
+        // A tree bearing down on them hurts for a dozen frames running, and
+        // that is ONE thing happening: the health goes every frame, the line
+        // is said once.
+        if (p->tree_quiet > 0.75f) tell(*p, stage == 0 ? "A falling tree hits you" : "A log hits you");
+        p->tree_quiet = 0.0f;
     }
-    // A tree bearing down on them hurts for a dozen frames running, and
-    // that is ONE thing happening: the health goes every frame, the line
-    // is said once.
-    if (g_tree_hit_quiet > 0.75f)
-        hud_say(stage == 0 ? "A falling tree hits you" : "A log hits you");
-    g_tree_hit_quiet = 0.0f;
 }
 
 // A frame of the creatures: zones round the player wake and freeze, spawns
@@ -8848,6 +8912,7 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
     g_throw_wait = t.recover_s;
     const int slot = g_surv.equipped();
     D.set_wear(id, g_surv.inventory().at(slot).wear);
+    D.set_thrower(id, g_me.id);
     g_surv.inventory().take(slot, 1);
     g_thrown_from[g_items[item].id] = slot;
     if (g_surv.inventory().at(slot).empty()) {
@@ -8969,16 +9034,16 @@ void thrown_lights() {
 // again): within a metre of the body, or pick-up reach if that is further, once
 // its flight is over. Into the hand it left, if that is empty.
 const float kThrownNear = 1.0f;
-void thrown_reach() {
-    if (!g_walk || g_surv.dead()) return;
-    const float r = g_physics.character_radius(), h = g_physics.character_body_height();
-    const float a[3] = {g_feet[0], g_feet[1] + r, g_feet[2]};
-    const float b[3] = {g_feet[0], g_feet[1] + (std::max)(h - r, r), g_feet[2]};
-    const float near_m = (std::max)(kThrownNear, g_skills_ok ? action_effect(engine::player::Action::Pickup,
+void thrown_reach(engine::player::Player& who) {
+    if (!who.on_foot || who.surv.dead()) return;
+    float a[3], b[3], r;
+    body_line(who, a, b, r);
+    const float near_m = (std::max)(kThrownNear, g_skills_ok ? action_effect(who, engine::player::Action::Pickup,
                                                                           engine::player::Effect::RadiusM) : 0.0f);
     std::vector<std::pair<uint32_t, int> > got;
     for (const engine::Drops::Drop& d : g_renderer.drops().drops()) {
         if (d.shape != engine::Drops::Shape::Held || d.going || d.pulled || engine::Drops::untouched(d)) continue;
+        if (d.thrower && d.thrower != who.id && player_of(d.thrower)) continue;   // theirs, to come back for
         const int it = g_items.find(d.item);
         if (it < 0 || !g_items[it].thrown.auto_pickup) continue;
         const float along[3] = {0.0f, g_renderer.drops().held_reach(d.item), 0.0f}, back[3] = {0.0f, -along[1], 0.0f};
@@ -8988,7 +9053,7 @@ void thrown_reach() {
         if (engine::Drops::path_distance(p, q, a, b) - r <= near_m) got.push_back(std::make_pair(d.id, it));
     }
     for (const auto& g : got) {
-        if (room_past_pulls(g.second) >= 1) pull_drop(g.first, 0, engine::Drops::PullBy::Thrown);
+        if (room_past_pulls(g.second, who) >= 1) pull_drop(g.first, 0, engine::Drops::PullBy::Thrown, who);
     }
 }
 
@@ -9109,12 +9174,43 @@ void thrown_frame(float dt) {
             hud_say("The water puts the " + lower_case(g_items[it].name) + " out");
         }
     }
-    thrown_reach();
+    for (engine::player::Player* p : g_players) thrown_reach(*p);
     thrown_lights();
 }
 
 void die_and_wake();
 extern bool g_last_death_bed;
+bool lay_in_grave(engine::player::Player& p, float wake[3], bool& grave);
+void look_about(engine::player::Player& p);
+// Everyone who is NOT at this machine: their hunger and breath, dying, and the
+// sites they come near. What they press is theirs to send (ADR-036 phase 3).
+void others_frame(float dt) {
+    for (engine::player::Player* p : g_players) {
+        if (p == &g_me) continue;
+        engine::player::Motion m;
+        m.body = m.grounded = p->on_foot;
+        m.moving = p->speed > 0.3f;
+        m.crouching = p->crouch;
+        m.feet_y = p->feet[1];
+        p->surv.update(dt, m);
+        for (const std::string& s : p->surv.take_messages()) tell(*p, s);
+        if (p->surv.dead()) {
+            float wake[3];
+            bool grave = false;
+            const bool bed = lay_in_grave(*p, wake, grave);
+            for (int k = 0; k < 3; ++k) p->feet[k] = wake[k];
+            p->surv.respawn();
+            p->surv.reset_fall();
+            p->swing.clear();
+            p->arm = ThrowArm();
+            p->dodge = DodgeRun();
+            p->poise = engine::Poise();
+            clear_player_afflictions(*p);
+            tell(*p, bed ? "You wake in your bed" : "You wake where you began");
+        }
+        if (p->on_foot) look_about(*p);
+    }
+}
 // A frame of the player's survival in the window: the clock, the drains,
 // falls and drowning, death and the respawn, and the torch in hand.
 void survival_frame(float dt, bool moving, bool sprinting) {
@@ -9161,6 +9257,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         drain_survival_messages();
         hud_say(g_last_death_bed ? "You wake in your bed" : "You wake where you began");
     }
+    others_frame(dt);
     drain_survival_messages();
     hand_light_sync();
     // Every frame: the renderer moves the sun with it and integrates the
@@ -9835,9 +9932,9 @@ bool start_engine(const std::string& flags) {
 
 // Where a death wakes the player: their bed in this world, if a bed still
 // stands where they claimed it, else the world's spawn. True for the bed.
-bool wake_point(float out[3]) {
+bool wake_point(float out[3], engine::player::Player& p) {
     float bed[3];
-    if (g_surv_ok && g_build_ok && g_surv.bed(g_renderer.world().field_id(), bed)) {
+    if (g_surv_ok && g_build_ok && p.surv.bed(g_renderer.world().field_id(), bed)) {
         for (const engine::build::Placed& q : g_structures.pieces()) {
             if (int(q.type) >= g_pieces.size() || !g_pieces[int(q.type)].bed) continue;
             const float dx = q.pos[0] - bed[0], dy = q.pos[1] - bed[1], dz = q.pos[2] - bed[2];
@@ -9851,7 +9948,7 @@ bool wake_point(float out[3]) {
             return true;
         }
         // The bed is gone: so is the claim.
-        g_surv.clear_bed(g_renderer.world().field_id());
+        p.surv.clear_bed(g_renderer.world().field_id());
     }
     out[0] = g_spawn.x;
     out[1] = g_spawn.ground + 1.0f;
@@ -9863,25 +9960,30 @@ bool wake_point(float out[3]) {
 // fell, the map marks it, and they wake at their bed or the spawn with
 // nothing -- foods, health and stamina back at their base. The death
 // screen is the UI's, cued by g_deaths.
-void die_and_wake() {
+// Whoever it is: their grave, the mark on their map, and where they wake, in
+// `wake`. Returns whether that is their bed.
+bool lay_in_grave(engine::player::Player& p, float wake[3], bool& grave) {
     const uint32_t fid = g_renderer.world().field_id();
     const double now = g_clock.seconds();
-    g_last_death_grave = false;
+    grave = false;
     if (g_renderer.drops().ready()) {
-        g_renderer.drops().let_all_fall();      // what was on its way to them lies where they died
-        const std::vector<engine::player::Carried> stuff = g_surv.strip_inventory();
+        g_renderer.drops().let_all_fall(p.id);      // what was on its way to them lies where they died
+        const std::vector<engine::player::Carried> stuff = p.surv.strip_inventory();
         if (!stuff.empty()) {
-            g_renderer.drops().add_grave(g_char_name, stuff, g_feet, now);
-            g_last_death_grave = true;
+            g_renderer.drops().add_grave(&p == &g_me ? g_char_name : p.name, stuff, p.feet, now);
+            grave = true;
         }
     }
     // Where they fell, on the map (ADR-016 decision 3): the ENGINE's mark,
     // one a world, replaced each death, and not theirs to remove.
-    g_surv.remove_marks(fid, "death", engine::player::Survival::MarkBy::Engine);
-    g_surv.add_mark(fid, g_feet, g_last_death_grave ? "Your grave" : "Where you fell", "death",
+    p.surv.remove_marks(fid, "death", engine::player::Survival::MarkBy::Engine);
+    p.surv.add_mark(fid, p.feet, grave ? "Your grave" : "Where you fell", "death",
                     engine::player::Survival::MarkBy::Engine, 0);
+    return wake_point(wake, p);
+}
+void die_and_wake() {
     float wake[3];
-    g_last_death_bed = wake_point(wake);
+    g_last_death_bed = lay_in_grave(g_me, wake, g_last_death_grave);
     // Off any raft they died on (ADR-023): a passenger is held at the seat.
     g_rafts.leave();
     g_physics.set_character_held(false);
@@ -10042,7 +10144,7 @@ void sleep_now() {
     g_renderer.set_game_time(g_clock.seconds());
     g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone,
                          "You slept until morning", std::string(), false);
-    if (g_progress_ok) g_progress.slept(1);   // what a first night earns is the script's (ADR-022)
+    if (g_progress_ok) g_progress.slept(g_me.id);   // what a first night earns is the script's (ADR-022)
 }
 
 // A frame of a sleep, on the wall clock (the game is paused).
@@ -10264,7 +10366,7 @@ Enter enter_session(const std::string& world_in, const std::string& char_in, boo
     g_session.message.clear();
     // What this character is owed here (ADR-022): the script asks the eagle.
     g_guide.clear();
-    if (g_progress_ok) g_progress.session_start(1);
+    if (g_progress_ok) g_progress.session_start(g_me.id);
     // Saved at once, so a world or character made just now is on the menu's
     // lists even if the game dies before the first autosave.
     std::string serr;
@@ -11171,6 +11273,24 @@ void ensure_explored() {
 
 // Reveals round the player's feet whenever they have moved a step -- on
 // foot or swimming, never flying: the debug camera is not anybody.
+void discover_near(engine::player::Player& p) {
+    if (!g_surv_ok) return;
+    const uint32_t fid = g_renderer.world().field_id();
+    const float r = g_map_tuning.discover_m;
+    for (const engine::progress::SiteInfo& si : g_site_info) {
+        const float dx = si.x - p.feet[0], dz = si.z - p.feet[2];
+        if (dx * dx + dz * dz > r * r) continue;
+        if (!p.surv.discover(fid, si.id)) continue;
+        if (g_progress_ok) g_progress.site_discovered(si, p.id);
+    }
+}
+// ... once every few steps, for somebody at another machine.
+void look_about(engine::player::Player& p) {
+    if (std::hypot(p.feet[0] - p.looked[0], p.feet[2] - p.looked[1]) < g_map_tuning.explore_step_m) return;
+    p.looked[0] = p.feet[0];
+    p.looked[1] = p.feet[2];
+    discover_near(p);
+}
 void explore_frame() {
     if (!g_walk) {
         g_explore_have_last = false;
@@ -11187,16 +11307,7 @@ void explore_frame() {
     // ...and the sites they have come near (ADR-016 decision 3), on the
     // same step: ONCE per character per site, recorded whether or not the
     // script pins it, so a pin the player deletes does not come back.
-    if (g_surv_ok) {
-        const uint32_t fid = g_renderer.world().field_id();
-        const float r = g_map_tuning.discover_m;
-        for (const engine::progress::SiteInfo& si : g_site_info) {
-            const float dx = si.x - g_feet[0], dz = si.z - g_feet[2];
-            if (dx * dx + dz * dz > r * r) continue;
-            if (!g_surv.discover(fid, si.id)) continue;
-            if (g_progress_ok) g_progress.site_discovered(si, 1);
-        }
-    }
+    discover_near(g_me);
 }
 
 bool explored_save(const std::string& character_path, std::string& err) {
@@ -12510,34 +12621,45 @@ bool rocks_nearest(const std::string& kind, const float from[3], int n, float ma
     return true;
 }
 
+// Where a player is, for the story: the local one's camera when they are flying.
+bool where_is(int who, float out[3]) {
+    const engine::player::Player* p = player_of(who);
+    if (!p || (p != &g_me && !p->on_foot)) return false;
+    if (p == &g_me) player_at(out);
+    else for (int k = 0; k < 3; ++k) out[k] = p->feet[k];
+    return true;
+}
+engine::player::Survival* bag_of(int who) {
+    engine::player::Player* p = g_surv_ok ? player_of(who) : nullptr;
+    return p ? &p->surv : nullptr;
+}
+
 engine::progress::Verbs progression_verbs() {
     engine::progress::Verbs v;
     v.players_within = [](const float pos[3], float r) {
         std::vector<int> out;
-        float me[3];
-        player_at(me);
-        const float dx = me[0] - pos[0], dy = me[1] - pos[1], dz = me[2] - pos[2];
-        if (dx * dx + dy * dy + dz * dz <= r * r) out.push_back(1);
+        for (const engine::player::Player* p : g_players) {
+            float at[3];
+            if (!where_is(p->id, at)) continue;
+            const float dx = at[0] - pos[0], dy = at[1] - pos[1], dz = at[2] - pos[2];
+            if (dx * dx + dy * dy + dz * dz <= r * r) out.push_back(p->id);
+        }
         return out;
     };
-    v.player_pos = [](int who, float out[3]) {
-        if (who != 1) return false;
-        player_at(out);
-        return true;
-    };
+    v.player_pos = [](int who, float out[3]) { return where_is(who, out); };
     // THROUGH Survival::give, the one place a player comes to have held a
     // thing -- so a Gift is held, and teaches whatever it unlocks. What does
     // not fit is set down at their feet rather than lost.
     v.give = [](int who, const std::string& item, int count, std::string& why) {
-        if (who != 1) { why = "no such player"; return -1; }
         if (!g_surv_ok) { why = "no item table"; return -1; }
+        engine::player::Survival* S = bag_of(who);
+        if (!S) { why = "no such player"; return -1; }
         const int it = g_items.find(item);
         if (it < 0) { why = "items.json does not list '" + item + "'"; return -1; }
         if (count <= 0) return 0;
-        const int left = g_surv.give(it, count);
-        if (left > 0) {
-            float at[3];
-            player_at(at);
+        const int left = S->give(it, count);
+        float at[3];
+        if (left > 0 && where_is(who, at)) {
             g_renderer.drops().add(item, left, at, g_clock.seconds());
         }
         return count - left;
@@ -12563,18 +12685,20 @@ engine::progress::Verbs progression_verbs() {
     // On the CHARACTER, keyed by this world (decision 10's fourth row).
     v.mark = [](int who, const float pos[3], const std::string& label, const std::string& kind, uint32_t site,
                 bool own) {
-        if (who != 1 || !g_surv_ok) return;
+        engine::player::Survival* S = bag_of(who);
+        if (!S) return;
         const uint32_t fid = g_renderer.world().field_id();
         // A site already on the map is not marked twice -- a second clue
         // for one place, or discovery after a tablet named it.
-        if (site != 0 && g_surv.site_marked(fid, site)) return;
-        g_surv.add_mark(fid, pos, label, kind,
+        if (site != 0 && S->site_marked(fid, site)) return;
+        S->add_mark(fid, pos, label, kind,
                         own ? engine::player::Survival::MarkBy::Player : engine::player::Survival::MarkBy::Script, site);
-        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Discovery,
+        S->journal().add(g_clock.seconds(), engine::player::JournalCat::Discovery,
                              "Marked on your map: " + label, std::string(), true);
     };
     v.marked_site = [](int who, uint32_t site) {
-        return who == 1 && g_surv_ok && g_surv.site_marked(g_renderer.world().field_id(), site);
+        const engine::player::Survival* S = bag_of(who);
+        return S && S->site_marked(g_renderer.world().field_id(), site);
     };
     v.field_id = []() { return g_renderer.world().field_id(); };
     v.item_clue = [](const std::string& item, std::string& kind, std::string& pick) {
@@ -12585,19 +12709,20 @@ engine::progress::Verbs progression_verbs() {
         pick = g_items[i].clue_pick;
         return true;
     };
-    v.say = [](int who, const std::string& text) { if (who == 1) hud_say(text); };
+    v.say = [](int who, const std::string& text) { if (engine::player::Player* p = player_of(who)) tell(*p, text); };
     v.journal = [](int who, const std::string& text) {
-        if (who != 1 || !g_surv_ok) return;
-        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone, text, std::string(),
+        engine::player::Survival* S = bag_of(who);
+        if (S) S->journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone, text, std::string(),
                              true);
     };
     v.clock = []() { return g_surv_ok ? g_clock.seconds() : double(g_renderer.game_time()); };
     // ADR-022: what this character keeps about THIS world.
     v.player_state = [](int who) -> engine::progress::WorldState* {
-        if (who != 1 || !g_surv_ok) return nullptr;
-        return &g_surv.player_state(g_renderer.world().field_id());
+        engine::player::Survival* S = bag_of(who);
+        if (!S) return nullptr;
+        return &S->player_state(g_renderer.world().field_id());
     };
-    v.held = [](int who, const std::string& item) { return who == 1 && g_surv_ok && g_surv.held(item); };
+    v.held = [](int who, const std::string& item) { const engine::player::Survival* S = bag_of(who); return S && S->held(item); };
     v.rocks_nearest = [](const std::string& kind, const float from[3], int n, float max_m,
                          std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
         return rocks_nearest(kind, from, n, max_m, out, why);
@@ -12606,23 +12731,27 @@ engine::progress::Verbs progression_verbs() {
         return talk_start(who, id, creature, at, why);
     };
     v.guide_visit = [](int who, const std::string& id, std::string& why) {
-        if (who != 1) { why = "no such player"; return false; }
+        // He is seen by the one at this machine alone, so far (ADR-036 phase 5).
+        if (who != g_me.id) { why = "no such player here"; return false; }
         if (!g_guide_ok) { why = "guide.json did not load: " + g_guide_table_err; return false; }
         return g_guide.visit(who, id, why);
     };
     v.carries = [](int who, const std::string& item) {
-        const int i = who == 1 && g_surv_ok ? g_items.find(item) : -1;
-        return i >= 0 ? g_surv.inventory().count_of(i) : 0;
+        const engine::player::Survival* S = bag_of(who);
+        const int i = S ? g_items.find(item) : -1;
+        return i >= 0 ? S->inventory().count_of(i) : 0;
     };
     v.take = [](int who, const std::string& item, int count) {
-        const int i = who == 1 && g_surv_ok ? g_items.find(item) : -1;
+        engine::player::Survival* S = bag_of(who);
+        const int i = S ? g_items.find(item) : -1;
         if (i < 0 || count <= 0) return 0;
-        const int n = (std::min)(count, g_surv.inventory().count_of(i));
-        if (n > 0) g_surv.inventory().remove(i, n);
+        const int n = (std::min)(count, S->inventory().count_of(i));
+        if (n > 0) S->inventory().remove(i, n);
         return n;
     };
     v.explored = [](int who, const float pos[3]) {
-        return who == 1 && g_explored.size() > 0 && g_explored.at(pos[0], pos[2]) > 0.05f;
+        // Another player's map is at their machine: unexplored, as far as we know.
+        return who == g_me.id && g_explored.size() > 0 && g_explored.at(pos[0], pos[2]) > 0.05f;
     };
     v.remove_creature = [](uint32_t id) { return g_creatures_ok && g_creatures.remove(id); };
     v.arrive = [](const std::string& kind, const float pos[3]) {
@@ -12654,14 +12783,34 @@ engine::progress::Verbs progression_verbs() {
     return v;
 }
 
+void hear_gives(engine::player::Player& p) {
+    const int who = p.id;
+    p.surv.set_on_given([who](int item, int count) {
+        if (g_progress_ok && item >= 0 && item < int(g_items.size()))
+            g_progress.item_received(g_items[item].id, count, who);
+    });
+}
+// Somebody comes into this world, and goes. `p` is the caller's, and stays where
+// it is until leave_world.
+void join_world(engine::player::Player& p) {
+    p.surv.init(&g_items);
+    p.surv.set_clock(&g_clock);
+    p.surv.set_recipes(&g_recipes);
+    if (g_skills_ok) p.surv.set_skill_table(&g_skills);
+    p.stealth.set_tuning(g_stealth.tuning());
+    hear_gives(p);
+    g_players.push_back(&p);
+}
+void leave_world(engine::player::Player& p) {
+    if (g_renderer.drops().ready()) g_renderer.drops().let_all_fall(p.id);
+    clear_player_afflictions(p);
+    g_players.erase(std::remove(g_players.begin(), g_players.end(), &p), g_players.end());
+}
+
 void init_progression() {
     // Anything that enters the bag -- found, made, a Gift, a drop -- is an
     // event, which is how a CLUE item reveals (ADR-016 decision 3).
-    if (g_surv_ok)
-        g_surv.set_on_given([](int item, int count) {
-            if (g_progress_ok && item >= 0 && item < int(g_items.size()))
-                g_progress.item_received(g_items[item].id, count, 1);
-        });
+    if (g_surv_ok) hear_gives(g_me);
     const engine::WorldGpu& wg = g_renderer.world();
     const worldgen::SiteTable& st = wg.table().sites;
     g_site_info.clear();
@@ -14930,7 +15079,7 @@ int run_throw_test() {
             const engine::Drops::Drop* d = find(id);
             if (!d || !down) continue;
             const float s = std::hypot(d->pos[0] - at[0], d->pos[2] - at[2]);
-            std::fprintf(f, "      yaw %.2f: %.2f m along the ground from where it came down\n", g_camera.yaw, s);
+            std::fprintf(f, "      yaw %.2f: %.2f m along the ground from where it came down, %.2f m down it\n", g_camera.yaw, s, at[1] - d->pos[1]);
             slid += s;
             slid_most = (std::max)(slid_most, s);
             ++n;
@@ -14939,8 +15088,9 @@ int run_throw_test() {
         std::snprintf(buf, sizeof buf, "B1 the grass: pressed on %d of %d frames in the air and %d of %d on the ground", air_pressed, air,
                       ground_pressed, ground);
         check(air > 40 && air_pressed == 0 && ground > 0 && ground_pressed == ground, buf);
-        std::snprintf(buf, sizeof buf, "B1 having come down, it goes %.2f m on average, %.2f at most", n ? slid / float(n) : 0.0f, slid_most);
-        check(n >= 3 && slid_most < 5.0f, buf);
+        std::snprintf(buf, sizeof buf, "B1 all four came to rest, %.2f m on average from where they came down, %.2f at most", n ? slid / float(n) : 0.0f, slid_most);
+        // How far is the hill's business here; section L asks it on the level.
+        check(n == 4 && slid_most < 12.0f, buf);
     }
 
     // B2. The hand is empty, the light went with it and is no longer carried.
@@ -15224,10 +15374,26 @@ int run_throw_test() {
         auto wait = [&](float s) { for (float u = 0.0f; u < s; u += dt) tick(); };
         auto to_rest = [&]() { for (int i = 0; i < 600 && D.flying() > 0; ++i) tick(); };
 
+        // How squarely a quick throw from here meets what it ends in: 1 head on, 0
+        // along it. Under kSkid (drops.cpp, twelve degrees) it skids off.
+        const float kSkid = 0.2f;
+        auto bite = [&](const ThrowArc& a) {
+            const size_t c = a.p.size();
+            if (!a.landed || a.creature || c < 6) return -1.0f;
+            float dir[3], p0[3], p1[3], n[3] = {0, 0, 0}, l = 0.0f;
+            for (int q = 0; q < 3; ++q) { dir[q] = a.p[c - 3 + size_t(q)] - a.p[c - 6 + size_t(q)]; l += dir[q] * dir[q]; }
+            l = std::sqrt(l);
+            if (l < 1e-4f) return -1.0f;
+            for (int q = 0; q < 3; ++q) { dir[q] /= l; p0[q] = a.end[q] - dir[q] * 0.5f; p1[q] = a.end[q] + dir[q] * 0.5f; }
+            if (g_physics.point_ray(p0, p1, n) < 0.0f) return -1.0f;
+            return -(n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]);
+        };
+
         // G1. A click with no aim: 75% of the hardest speed, it ends where that
-        // path does, stuck in by its point.
+        // path does, stuck in by its point -- unless it met it too flat, and then
+        // it skids. Within 0.05 of the line, bumpy ground may answer either way.
         float worst = 0.0f;
-        int stuck = 0, thrown = 0;
+        int stuck = 0, thrown = 0, square = 0, wrong = 0;
         bool speeds = true, along = true;
         for (int k = 0; k < 6; ++k) {
             D.clear();
@@ -15263,7 +15429,14 @@ int run_throw_test() {
                 if (d->stuck) { in = true; for (int q = 0; q < 3; ++q) tip[q] = d->tip[q]; break; }
                 tick();
             }
-            if (!in) continue;
+            const float b = bite(a);
+            square += b > kSkid + 0.05f;
+            const bool amiss = in ? b < kSkid - 0.05f : b > kSkid + 0.05f;
+            wrong += amiss;
+            if (!in) {
+                std::fprintf(f, "      yaw %.2f: skids off, met at %.2f\n", g_camera.yaw, b);
+                continue;
+            }
             ++stuck;
             const float off = std::sqrt((tip[0] - a.end[0]) * (tip[0] - a.end[0]) + (tip[1] - a.end[1]) * (tip[1] - a.end[1]) +
                                         (tip[2] - a.end[2]) * (tip[2] - a.end[2]));
@@ -15271,8 +15444,9 @@ int run_throw_test() {
             std::fprintf(f, "      yaw %.2f: stuck %.2f m out, %.2f m from its path's end\n", g_camera.yaw,
                          std::sqrt((tip[0] - from[0]) * (tip[0] - from[0]) + (tip[2] - from[2]) * (tip[2] - from[2])), off);
         }
-        std::snprintf(buf, sizeof buf, "G1 %d of %d quick throws stuck in, at worst %.2f m from their path's end", stuck, thrown, worst);
-        check(thrown >= 3 && stuck >= thrown - 1 && stuck >= 2 && worst < 0.25f, buf);
+        std::snprintf(buf, sizeof buf, "G1 %d of %d quick throws stuck in, at worst %.2f m from their path's end; %d met it squarely, %d did not do as their angle says",
+                      stuck, thrown, worst, square, wrong);
+        check(thrown >= 5 && square >= 3 && wrong == 0 && worst < 0.25f, buf);
         check(speeds, "G1 every one left at 75% of the hardest speed");
         check(along, "G1 and flew point first");
 
@@ -15334,7 +15508,7 @@ int run_throw_test() {
             throw_arc(from, vel, a, D.held_reach("spear"));
             const float gx = a.end[0] - home[0], gz = a.end[2] - home[2];
             if (!a.landed || std::fabs(a.end[1] - g_renderer.ground_below(a.end[0], a.end[2], a.end[1] + 0.5f)) > 0.2f ||
-                gx * gx + gz * gz < 16.0f || a.end[1] < 1.5f) continue;
+                gx * gx + gz * gz < 16.0f || a.end[1] < 1.5f || bite(a) < kSkid + 0.1f) continue;
             id = throw_release(true);
         }
         to_rest();
@@ -15451,8 +15625,9 @@ int run_throw_test() {
                 if (!inv.at(i).empty() && inv.at(i).item == spear) (first < 0 ? first : second) = i;
             const bool set = second >= 0 && g_surv.move_slot(first, 3) && g_surv.move_slot(second, 20);
             if (bare_handed() || g_surv.equipped() != 3) g_surv.use_slot(3);
+            // Down at the ground, where it sticks: G7b counts one landing.
             g_camera.yaw = 0.4f;
-            g_camera.pitch = -0.12f;
+            g_camera.pitch = -0.4f;
             place_walk_camera(0.0f);
             const uint32_t a = throw_release(true);
             std::snprintf(buf, sizeof buf, "G7 thrown from hotkey 4, the one in the bag moves to it and is in hand (slot %d, bag slot empty %d)",
@@ -15642,6 +15817,57 @@ int run_throw_test() {
         sweep(2, 1.0f / 60.0f, kSprintSpeed, "at a sprint", lost, n, top_ms);
         std::snprintf(buf, sizeof buf, "S %d torches thrown at a sprint, %d lost, the fastest %.1f m/s", n, lost, top_ms);
         check(n >= 12 && lost == 0 && top_ms < 45.0f, buf);
+        g_nav_ok = nav;
+        g_renderer.set_vsync(vs);
+    }
+    // L. How far a torch goes once it is down, on ground cut LEVEL for it: at the
+    // start it is thrown over whatever slope the world has there. Last, since it digs.
+    {
+        std::fprintf(f, "\nL. down on the level\n");
+        const bool nav = g_nav_ok, vs = g_renderer.vsync();
+        g_nav_ok = false;
+        g_renderer.set_vsync(false);
+        const float half = 15.0f, r = 6.0f;
+        float lo = 1e30f;
+        for (float z = -half; z <= half; z += 2.0f)
+            for (float x = -half; x <= half; x += 2.0f)
+                lo = (std::min)(lo, g_renderer.ground_below(home[0] + x, home[2] + z, home[1] + 12.0f));
+        for (float z = -half; z <= half; z += 2.0f)
+            for (float x = -half; x <= half; x += 2.0f) g_renderer.dig(home[0] + x, lo + r, home[2] + z, r, -4.0f, 1);
+        g_physics.place_character(home[0], lo + 0.3f, home[2]);
+        for (int i = 0; i < 240; ++i) frame();
+        stand(home[0], lo + 0.3f, home[2], 60);
+        float far_m = 0.0f, sum = 0.0f, rough = 0.0f;
+        int n = 0;
+        for (int k = 0; k < 6; ++k) {
+            D.clear();
+            equip_item("torch");
+            g_camera.yaw = 0.4f + 1.0472f * float(k);
+            g_camera.pitch = 0.1f;
+            for (int i = 0; i < 120; ++i) tick();
+            hold(0.6f);
+            const uint32_t id = throw_release();
+            float at[3] = {0, 0, 0};
+            bool down = false;
+            for (int i = 0; i < 900 && D.flying() > 0; ++i) {
+                tick();
+                const engine::Drops::Drop* d = find(id);
+                if (!d || !d->flying) break;
+                if (d->grounded && !down) { down = true; for (int c = 0; c < 3; ++c) at[c] = d->pos[c]; }
+            }
+            const engine::Drops::Drop* d = find(id);
+            if (!d || !down) continue;
+            const float s = std::hypot(d->pos[0] - at[0], d->pos[2] - at[2]);
+            rough = (std::max)(rough, std::fabs(g_renderer.ground_below(d->pos[0], d->pos[2], lo + 2.0f) - lo));
+            std::fprintf(f, "      yaw %.2f: down %.2f m out, %.2f m on from there\n", g_camera.yaw,
+                         std::hypot(at[0] - home[0], at[2] - home[2]), s);
+            far_m = (std::max)(far_m, s);
+            sum += s;
+            ++n;
+        }
+        std::snprintf(buf, sizeof buf, "L having come down on the level (within %.2f m), it goes %.2f m on average, %.2f at most", rough,
+                      n ? sum / float(n) : 0.0f, far_m);
+        check(n >= 5 && rough < 0.3f && far_m < 5.0f, buf);
         g_nav_ok = nav;
         g_renderer.set_vsync(vs);
     }
@@ -16083,6 +16309,36 @@ int run_dodge_test(const std::string& cl) {
     return fails;
 }
 
+// For the tests that fell a tree.
+// THE WAY A TREE LEANS, which is the way a cut one goes over
+// (felling.cpp's topple_lean). False if it stands too straight to
+// say.
+bool tree_lean(const worldgen::TreeInstance& t, float& ux, float& uz) {
+    float q[4];
+    engine::tree_standing_rotation(t, q);
+    // up rotated by q: v + 2w(q x v) + 2 q x (q x v), v = +y
+    const float tx = -2.0f * q[2], tz = 2.0f * q[0];   // 2 (q x up)
+    const float lx = q[3] * tx + q[1] * tz, lz = q[3] * tz - q[1] * tx;
+    const float l = std::sqrt(lx * lx + lz * lz);
+    if (l < 0.01f) return false;
+    ux = lx / l; uz = lz / l;
+    return true;
+}
+// THE WHOLE FALL CLEAR: no other trunk within `side` metres of the
+// line it comes down along, over its height and a little more. A
+// trunk in that corridor turns the falling tree aside or holds it up
+// off the ground for good; crowns carry no collision.
+bool fall_clear(const std::vector<worldgen::TreeInstance>& all, size_t self, float ux, float uz,
+                     float length, float side) {
+    for (size_t j = 0; j < all.size(); ++j) {
+        if (j == self) continue;
+        const float ex = all[j].x - all[self].x, ez = all[j].z - all[self].z;
+        const float along = ex * ux + ez * uz;
+        if (along < -1.0f || along > length + 2.0f) continue;
+        if (std::fabs(-ex * uz + ez * ux) < side) return false;
+    }
+    return true;
+}
 #include "engine/player/players_test.inl"
 
 // --poise-test (docs/adr-033): poise worn and broken on both sides, through the
@@ -19834,7 +20090,7 @@ int run_wildlife_test() {
                         secs += h;
                         if (const engine::Drops::Drop* q = one(id)) {
                             float t[3];
-                            pull_target(t);
+                            pull_target(g_me, t);
                             last_gap = std::sqrt((q->pos[0] - t[0]) * (q->pos[0] - t[0]) + (q->pos[2] - t[2]) * (q->pos[2] - t[2]));
                             closing = closing && (run || last_gap <= prev + 1e-4f);
                             prev = last_gap;
@@ -28199,6 +28455,10 @@ int run_survival_test(HWND hwnd) {
             const float at[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z + 3.0f};
             const float rot[4] = {0, 0, 0, 1};
             g_renderer.set_game_time(t0);
+            // Dry, whatever the weather does on the day it is relit: in the rain a
+            // fire in the open will not light. The rain has its own checks below.
+            const float rain_was = g_renderer.rain_override();
+            g_renderer.set_rain(0.0f);
             const uint32_t id = g_structures.place(type, at, rot, t0, true);
             check(id != 0, "a campfire goes up");
             build_world_changed();   // as build_place does: the grass under it goes
@@ -28287,6 +28547,7 @@ int run_survival_test(HWND hwnd) {
             g_structures.clear();
             build_lights_frame();
             g_renderer.set_game_time(t0);
+            g_renderer.set_rain(rain_was);
 
             // RAIN: through the frame's own fires_rain_frame, a thirtieth of a
             // second at a time, in full rain unless said.
@@ -44097,35 +44358,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             return pass ? 0 : 1;
         }
 
-        // THE WAY A TREE LEANS, which is the way a cut one goes over
-        // (felling.cpp's topple_lean). False if it stands too straight to
-        // say.
-        auto tree_lean = [](const worldgen::TreeInstance& t, float& ux, float& uz) -> bool {
-            float q[4];
-            engine::tree_standing_rotation(t, q);
-            // up rotated by q: v + 2w(q x v) + 2 q x (q x v), v = +y
-            const float tx = -2.0f * q[2], tz = 2.0f * q[0];   // 2 (q x up)
-            const float lx = q[3] * tx + q[1] * tz, lz = q[3] * tz - q[1] * tx;
-            const float l = std::sqrt(lx * lx + lz * lz);
-            if (l < 0.01f) return false;
-            ux = lx / l; uz = lz / l;
-            return true;
-        };
-        // THE WHOLE FALL CLEAR: no other trunk within `side` metres of the
-        // line it comes down along, over its height and a little more. A
-        // trunk in that corridor turns the falling tree aside or holds it up
-        // off the ground for good; crowns carry no collision.
-        auto fall_clear = [](const std::vector<worldgen::TreeInstance>& all, size_t self, float ux, float uz,
-                             float length, float side) -> bool {
-            for (size_t j = 0; j < all.size(); ++j) {
-                if (j == self) continue;
-                const float ex = all[j].x - all[self].x, ez = all[j].z - all[self].z;
-                const float along = ex * ux + ez * uz;
-                if (along < -1.0f || along > length + 2.0f) continue;
-                if (std::fabs(-ex * uz + ez * ux) < side) return false;
-            }
-            return true;
-        };
 
         // A tree: nearest to spawn with a trunk worth felling, a clear place
         // to stand beside it, and ROOM TO COME DOWN AND BE WALKED INTO.

@@ -470,7 +470,10 @@ WORLD'S (`g_clock`, `progress/world_clock.h`), not Survival's. **Creatures take 
 in `g_players`** (`Creatures`, `Minds`, `Combat`, `Locomotion`, `NavWorld`: each `update`
 has a list, and an overload for one that the tests use). A creature minds ONE player
 (minds.h: `kSwitchShare`, `kKeepS`, `kStruckS`), its scripts are told of no other, and
-`Combat::Blow::player` says whose blow it is. `--players-test` is the guard. Until it is built, new gameplay code keeps to
+`Combat::Blow::player` says whose blow it is. **So does the rest of the world**: trees,
+loot (`share_out`), stations, talking, dying and every script verb go by the player's id
+(`player_of`, `bag_of`); a message goes through `tell(p, ...)`, never `hud_say`, unless it
+is the local one's by nature; an event passes `p.id`, never 1. `--players-test` is the guard. Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least
 0.4 s of windup, and state that is a player's goes beside that player's other state,
 never in the renderer.

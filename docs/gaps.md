@@ -2437,6 +2437,10 @@ What is recorded here because it constrains OTHER work:
   simulation for its two shutters now. Every other still of something
   that lives a second or two has the same problem and nobody has
   looked. [Particles and smoke]
+- **`--fell` fails about three runs in ten** (4 of 15 on 2026-12-27, before the
+  several-players work, 5 of 15 after it): phase 11 has no piece left to roll, or
+  phase 8's jog shifts a half less than twice what it shifts the bole. A failure is
+  worth a second run before it is believed.
 - **Only felled wood can throw anything on impact** (and no longer
   dust: a landing raises turf and soil, and nothing at all under
   `kTurfJoules`, where the dust used to be). The rule is the energy

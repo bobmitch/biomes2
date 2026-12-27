@@ -1260,7 +1260,7 @@ void Drops::set_middle(Drop& d, const float c[3]) const {
     for (int k = 0; k < 3; ++k) d.pos[k] += c[k] - m[k];
 }
 
-uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by) {
+uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by, int player) {
     size_t i = 0;
     while (i < d_.size() && d_[i].id != id) ++i;
     if (i == d_.size() || !reachable(d_[i])) return 0;
@@ -1279,6 +1279,7 @@ uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by) {
     d.body = 0;
     d.flying = d.point = d.stuck = d.swept = d.grounded = false;
     d.pulled = true;
+    d.puller = player;
     d.by = by;
     d.pull_t = 0.0f;
     centre_of(d, d.pull_from);
@@ -1288,11 +1289,15 @@ uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by) {
     return d.id;
 }
 
-void Drops::pulls(float dt, const float target[3], std::vector<Arrival>& out) {
+void Drops::pulls(float dt, const std::vector<Target>& targets, std::vector<Arrival>& out) {
     out.clear();
     for (size_t i = 0; i < d_.size(); ++i) {
         Drop& d = d_[i];
         if (!d.pulled) continue;
+        const float* target = nullptr;
+        for (const Target& t : targets)
+            if (t.player == d.puller) target = t.at;
+        if (!target) { let_fall(d.id); continue; }
         float s = 0.0f;
         for (int k = 0; k < 3; ++k) s += (target[k] - d.pull_from[k]) * (target[k] - d.pull_from[k]);
         if (s > kPullLost * kPullLost) { let_fall(d.id); continue; }
@@ -1308,6 +1313,7 @@ void Drops::pulls(float dt, const float target[3], std::vector<Arrival>& out) {
         d.shrink = 1.0f - (1.0f - tune_.pull_shrink) * e;
         if (u < 1.0f) continue;
         Arrival a;
+        a.player = d.puller;
         a.id = d.id;
         a.item = d.item;
         a.count = d.count;
@@ -1357,9 +1363,13 @@ void Drops::let_fall(uint32_t id, const float* target, float body_r) {
     }
 }
 
-void Drops::let_all_fall() {
+void Drops::let_all_fall(int player) {
     for (size_t i = 0; i < d_.size(); ++i)
-        if (d_[i].pulled) let_fall(d_[i].id);
+        if (d_[i].pulled && d_[i].puller == player) let_fall(d_[i].id);
+}
+void Drops::set_thrower(uint32_t id, int player) {
+    for (Drop& d : d_)
+        if (d.id == id) d.thrower = player;
 }
 
 size_t Drops::pulling() const {

@@ -117,14 +117,11 @@ bool topple_lean(const float rot[4], float out[3]) {
 const uint32_t kMagic = 0x45455254u;   // "TREE"
 const uint32_t kFormat = 3u;           // 1: logs. 2: unused. 3: stumps and pieces.
 
-// The player, in `Piece::struck`. Tree ids are 32 bits and piece keys start
-// one above this (`next_piece_` is pre-incremented), so it is the one value
-// in the map that can never be either.
-const uint64_t kPlayerKey = 0x100000000ull;
-// A BUILT PIECE'S KEY in the same peak-load map. A piece id is 32 bits
-// and a tree's key is its own 32, so the player sits above both and the
-// pieces above that -- no two kinds of target can collide.
-const uint64_t kBuildKey = 0x200000000ull;
+// WHAT A FALLING THING HAS STRUCK, in `Piece::struck`: one map for every kind of
+// target, so each kind has 32 bits of its own. A tree's key is its id; a log's
+// counts up from 0x100000000 (`next_piece_`); then what is built, and players.
+const uint64_t kBuildKey = 0x200000000ull;    // + the piece's id
+const uint64_t kPlayerKey = 0x300000000ull;   // + the player's id
 
 }  // namespace
 
@@ -495,9 +492,11 @@ void TreeFelling::publish() {
 }
 
 void TreeFelling::set_player(const float feet[3], float height, float radius) {
-    for (int k = 0; k < 3; ++k) player_[k] = feet[k];
-    player_h_ = height;
-    player_r_ = radius > 0.05f ? radius : 0.05f;
+    Body b;
+    for (int k = 0; k < 3; ++k) b.feet[k] = feet[k];
+    b.height = height;
+    b.radius = radius;
+    bodies_.assign(1, b);
 }
 
 // Has anything touched this tree ABOVE its bole since the last step? The
@@ -1192,8 +1191,7 @@ void TreeFelling::impacts_frame() {
         // exactly: the mass the body met AT the contact, the closing
         // speed there, the graze floor and the peak-load rule, so a tree
         // that brushes a roof costs it nothing and one that comes down on
-        // it goes through. The key is the piece's id, which cannot
-        // collide with kPlayerKey or with a tree's.
+        // it goes through.
         for (size_t bi = 0; bi < build_targets_.size(); ++bi) {
             const BuildTarget& bt = build_targets_[bi];
             // The capsule the segment test wants: along the longest axis,
@@ -1250,17 +1248,19 @@ void TreeFelling::impacts_frame() {
             bh->damage += (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
             peak = h.energy;
         }
-        if (player_h_ > 0.1f) {
-            const float foot = (std::min)(player_r_, 0.45f * player_h_);
-            const float c[3] = {player_[0], player_[1] + foot, player_[2]};
-            const float d[3] = {player_[0], player_[1] + player_h_ - foot, player_[2]};
+        for (const Body& who : bodies_) {
+            if (who.height <= 0.1f) continue;
+            const float r = (std::max)(who.radius, 0.05f);
+            const float foot = (std::min)(r, 0.45f * who.height);
+            const float c[3] = {who.feet[0], who.feet[1] + foot, who.feet[2]};
+            const float d[3] = {who.feet[0], who.feet[1] + who.height - foot, who.feet[2]};
             Hit h;
-            if (strike(c, d, player_r_, h)) {
-                float& peak = p.struck[kPlayerKey];
+            if (strike(c, d, r, h)) {
+                float& peak = p.struck[kPlayerKey + uint64_t(who.player)];
                 if (h.energy > peak) {
                     PlayerHit* ph = nullptr;
                     for (size_t i = player_hits_.size(); i-- > 0;)
-                        if (player_hits_[i].tree == p.tree && player_hits_[i].stage == p.stage) {
+                        if (player_hits_[i].tree == p.tree && player_hits_[i].stage == p.stage && player_hits_[i].player == who.player) {
                             ph = &player_hits_[i];
                             break;
                         }
@@ -1268,6 +1268,7 @@ void TreeFelling::impacts_frame() {
                         if (player_hits_.size() > 32) player_hits_.erase(player_hits_.begin());
                         player_hits_.push_back(PlayerHit());
                         ph = &player_hits_.back();
+                        ph->player = who.player;
                         ph->tree = p.tree;
                         ph->stage = p.stage;
                     }
