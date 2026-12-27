@@ -299,9 +299,49 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
     s.pmesh = rcAllocPolyMesh();
     if (!s.pmesh || !rcBuildPolyMesh(&ctx, *s.cset, 6, *s.pmesh)) { error = "poly mesh"; return false; }
     s.dmesh = rcAllocPolyMeshDetail();
-    if (!s.dmesh || !rcBuildPolyMeshDetail(&ctx, *s.pmesh, *s.chf, kCs * 6.0f, kCh, *s.dmesh)) {
+    if (!s.dmesh || !rcBuildPolyMeshDetail(&ctx, *s.pmesh, *s.chf, kCs * 2.0f, kCh, *s.dmesh)) {
         error = "detail mesh";
         return false;
+    }
+    // ON THE GROUND. Recast puts a contour's corner at the HIGHEST of the four
+    // cells that meet there and a detail point at the height of one cell, whose
+    // middle is a quarter metre off, so on a slope the mesh stood up to a metre
+    // over the ground, and a creature past the physics bodies stood on it. Each
+    // vertex is set to the surface where it is: between its four cells' middles,
+    // of each the span nearest its own height (obstacles and other floors are not).
+    {
+        const rcCompactHeightfield& H = *s.chf;
+        auto surface = [&](float x, float z, float& y) {
+            const float gx = (x - H.bmin[0]) / H.cs - 0.5f, gz = (z - H.bmin[2]) / H.cs - 0.5f;
+            const int x0 = int(std::floor(gx)), z0 = int(std::floor(gz));
+            float sum = 0.0f, wsum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                const int cx = x0 + (k & 1), cz = z0 + (k >> 1);
+                const float fx = gx - float(x0), fz = gz - float(z0);
+                const float w1 = ((k & 1) ? fx : 1.0f - fx) * ((k >> 1) ? fz : 1.0f - fz);
+                if (cx < 0 || cz < 0 || cx >= H.width || cz >= H.height || w1 <= 1e-4f) continue;
+                const rcCompactCell& cell = H.cells[cx + cz * H.width];
+                float best = 1e30f, by = 0.0f;
+                for (unsigned i = cell.index; i < cell.index + cell.count; ++i) {
+                    const float sy = H.bmin[1] + float(H.spans[i].y) * H.ch;
+                    if (std::fabs(sy - y) < best) { best = std::fabs(sy - y); by = sy; }
+                }
+                if (best > 1.0f) continue;
+                sum += w1 * by;
+                wsum += w1;
+            }
+            if (wsum > 0.0f) y = sum / wsum;
+        };
+        for (int i = 0; i < s.dmesh->nverts; ++i) {
+            float* v = &s.dmesh->verts[i * 3];
+            surface(v[0], v[2], v[1]);
+        }
+        for (int i = 0; i < s.pmesh->nverts; ++i) {
+            unsigned short* v = &s.pmesh->verts[i * 3];
+            float y = s.pmesh->bmin[1] + float(v[1]) * s.pmesh->ch;
+            surface(s.pmesh->bmin[0] + float(v[0]) * s.pmesh->cs, s.pmesh->bmin[2] + float(v[2]) * s.pmesh->cs, y);
+            v[1] = (unsigned short)(std::max)(0, int(std::floor((y - s.pmesh->bmin[1]) / s.pmesh->ch + 0.5f)));
+        }
     }
     out.polys = s.pmesh->npolys;
     if (s.pmesh->npolys > 0) {

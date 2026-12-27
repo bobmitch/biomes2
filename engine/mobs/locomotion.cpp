@@ -254,6 +254,10 @@ void Locomotion::update(float dt, std::vector<Mob>& live, const float player[3])
                 m.pos[0] += gx * k;
                 m.pos[2] += gz * k;
                 m.pos[1] = b.swimming ? sea_ - tuning_.float_depth : m.pos[1] + (q[1] - m.pos[1]) * k;
+                // The mesh's height HERE: easing towards the one a metre on cut
+                // across every hump and hollow between, by up to 0.6 m.
+                float here[3];
+                if (!b.swimming && k < 1.0f && nav_->move_along(m.pos, m.pos, include, here) && std::fabs(here[1] - m.pos[1]) < 1.0f) m.pos[1] = here[1];
             }
             b.grounded = !b.swimming;
         }
