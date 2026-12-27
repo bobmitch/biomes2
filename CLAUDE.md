@@ -454,6 +454,13 @@ SLASH, PIERCE AND BLUNT, and FIRE, BLEEDING AND BURNING, all built and played; f
 - `--craft-test` C, `--combat-test` 1b to 3, `--throw-test` G7b. `--worn-out <0..1>` wears
   what `--give` gave, `--at-station workbench` opens the tab in a still.
 
+**ADR-036 (`docs/adr-036-multiplayer.md`, 2026-12-27) is MULTIPLAYER**, proposed,
+nothing built: 4 players with one hosting, later a dedicated server for 8, and single
+player on the same server through memory. Until it is built, new gameplay code keeps to
+three of its rules: the player being hit judges the blow, a new attack has at least
+0.4 s of windup, and state that is a player's goes beside that player's other state,
+never in the renderer.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.

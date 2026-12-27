@@ -1,0 +1,164 @@
+# ADR-036: multiplayer
+
+2026-12-27. Proposed. Nothing here is built.
+
+## Goal
+
+Co-op for **4: one player hosting, three friends**. Later a **dedicated server for up
+to 8**. No PvP: if it is ever wanted it is another server or another mode. **Single
+player runs on the same server**, in the same process, with no network.
+
+## What went wrong elsewhere
+
+| Problem | What we do |
+| --- | --- |
+| **Valheim: the first player into an area simulates it**, and the server only relays. One bad connection makes it bad for everyone there, and that player notices least [1][2]. | The host simulates every creature. That job never moves to a player (1). |
+| **Valheim: a parry that works alone misses in co-op.** The blow travels from the creature's owner to the server to you, and the window is timed on arrival [3]. | The player being hit judges the blow, against what their own screen shows (4). |
+| **Valheim: items lost** when a station changed owner or filled up while the item was on its way; creatures left unkillable by a change of owner [2]. | One owner. An item leaves the bag only when the host says yes (6). |
+| **Valheim: a fixed send limit** (reported as 64 KB/s) delays chests and buildings while players still move smoothly [4]. | Send by priority and measured bandwidth, not a constant (7). |
+| **Valheim: every terrain edit was a network object**; a patch rewrote it for "fewer network instances" [5]. | A dig is one small operation in an ordered log (5). |
+| **Valheim: everyone must be in bed**; several mods exist to undo it [6]. | Half, with an option for all (9). |
+| **Valheim: items duplicated** by restoring an old character file [7]. | Accepted among friends; world and characters save together, so it cannot happen by accident (8). |
+| **Enshrouded: one player finishes the quests for all**, some of them offline [8]. | Events are the world's, knowledge is each character's (9). |
+| **Enshrouded, Minecraft: the local server lags its own host** [9][10]. | The server has a time budget, measured from the first phase (2). |
+
+[2] and [3] are modders' accounts; [1], [4], [6], [7], [9] and [10] are reports by
+players, server hosts and mod pages; only [5] quotes the developer. [8] was read as a
+headline and summary. They agree on the mechanisms, but none is a post-mortem.
+
+## Decisions
+
+### 1. The host owns the world, always
+Creatures, drops, trees, buildings, digs, fires, the clock, the weather and the story
+are decided in one place. No area or creature is ever handed to a player. Two things
+are a player's own: **their body**, and **the vessel they are steering** (taken and
+given back by an explicit request, at the tiller). Anyone aboard is sent relative to it.
+
+### 2. One game, in two halves, and single player uses both
+`server` (simulation, no graphics) and `client` (input, camera, drawing, UI, sound)
+talk **only by messages**.
+
+- Alone, or on the host's machine, messages are moved through a queue in memory: no
+  socket, no encoding, no waiting. Over a network the same messages are encoded.
+- The server steps at a fixed 60 Hz (the game steps by frame time today). The local
+  client gets every step; a remote one about 20 updates a second, drawn slightly in
+  the past and interpolated.
+- The generated world is read-only and shared. The client never reads anything else of
+  the server's, even in the same process.
+- **What keeps this true is the build**: the server is a library that cannot include
+  the renderer or D3D12, and a windowless executable links it, on Linux in CI too. That
+  executable becomes the dedicated server.
+- A debug switch puts the local queue through encoding, delay and loss, so ordinary
+  play can exercise the network path.
+- A menu pauses the world only while nobody else is in it.
+
+### 3. You move your own body
+Your machine runs your character as now, so walking, jumping, dodging and swimming
+never wait. The host checks only for the absurd (speed, distance), and trusts friends.
+
+### 4. Hits: you judge what your own screen shows
+- **Hitting a creature**: the attacker's machine runs the swing and reports who was hit
+  and where. The host checks reach and that the creature lives, then applies damage,
+  poise, conditions and death. The spark and sound are immediate; health is the host's.
+- **Being hit**: the host runs the creature and sends its windup, its aim and when it
+  commits. The victim's machine plays that and decides, *when it sees the blow land*:
+  hit, dodged or (later) blocked. The host waits for the answer. None within a second is
+  a miss.
+- The full timing window is therefore each player's, whatever their ping. The cost is
+  that a friend may see a blow land on you that you dodged. In co-op that is the right
+  way to be wrong.
+- Long windups and committed swings (ADR-031, 035) already hide most delay. **New
+  attacks keep at least 0.4 s of windup.**
+
+### 5. The world is sent as a seed and what changed
+- A joiner needs the seed and generator version (the terrain is identical across
+  machines), then changes, nearest first. Play starts when the ground round them is in;
+  the loading screen waits for the host's word, not a timer.
+- A **dig** is sent as centre and radius. The host orders digs and everyone applies them
+  in that order. The digger sees theirs at once. Bricks are compared by hash and re-sent
+  if they differ.
+- The sea, wind and weather are functions of seed and clock: only the clock is sent.
+- Particles, wakes, gore, ragdolls and hair are each machine's own.
+- A different game version, generator or data table is refused, saying which.
+
+### 6. Anything that can be lost is a request and an answer
+Picking up, feeding a fire, cooking, crafting at a station, building and taking down.
+The host does it once and answers; a refusal leaves the item in the bag. Requests carry
+an id, so one sent twice counts once.
+
+### 7. The connection
+- **GameNetworkingSockets** (Valve, BSD), behind our own small interface: direct IP and
+  LAN first. For release, the Steam version of the same API, for invites and relays
+  that need no open ports. A relay only when a direct route fails: Enshrouded is reported
+  to relay even games on one LAN.
+- Two kinds of message: reliable and ordered (events, requests) and newest-only
+  (positions). Big things (joining, a crater) go in pieces and never hold up either.
+- Each player is sent what is near them, by importance. Target: **under 32 KB/s a player
+  in normal play**, so a host with three friends needs about 1 Mbit/s up. A guess to test.
+- Everything from the network is treated as hostile: lengths and ids are checked.
+
+### 8. Saves
+- The **world** is the host's and stops when they leave. "Export a copy" hands the world
+  folder to a friend; the two copies then go separate ways. No host migration.
+- **Characters** stay on each player's machine and may enter any world. When the host
+  saves, everyone saves, so a crash returns world and characters to the same moment. A
+  dedicated server may later keep characters itself, as a setting.
+
+### 9. The rules of play
+
+| | |
+| --- | --- |
+| Sleep | The night passes with **half** the players in bed. World option: all. |
+| Story | An event happens once a world. What it teaches is earned by being there or by visiting after; someone who joins late can always catch up. The smith's quest already works so. |
+| Creatures | Tougher for each further player near. Done by dividing damage they take, so it changes smoothly as people come and go. Not their own damage. |
+| Loot | Lies in the world for anyone. A boss's Gift and trophy go to everyone near. |
+| Friendly fire | **Off**: nothing a friend does hurts you: a swing, a throw, a tree they felled. Your own tree still does. World option: on. |
+| Building | Anyone may build on, repair or take down anything. A bed is its claimant's. |
+| Graves | Only their owner can empty one. |
+| Map | Explored ground and marks are personal; a ping is seen by all. Friends show on the map unless they turn it off. |
+
+## What is hard
+
+1. **The host has no ground under a distant friend.** Collision comes from meshes the
+   GPU makes round the camera. The server must build its own near each player, on the
+   CPU, from the field and the edits, as the navmesh does. That costs ~335 ms a 64 m
+   tile on a worker. **Measured first: if it is too dear the plan changes.**
+2. **One player is assumed everywhere.** `g_surv` alone is used 980 times; creatures
+   perceive one player, zones wake round one, and target 0 means "the player".
+3. **The renderer holds the game's state**: edits, drops, forage, trees, rocks, weather.
+   It has to move out before a server can exist.
+4. **Up to 8 sets** of zones, navmesh and collision on one machine. Overlap is shared;
+   the worst case is everyone apart.
+
+## Order
+
+Each phase leaves the game playable and every existing test passing.
+
+0. **Measure** server-side collision for 1, 4 and 8 players apart.
+1. **Players as a list.** A `Player` struct; creatures, zones, combat and scripts take
+   several. A test puts a second, scripted player in the world.
+2. **Block and the bow**, on that struct and by rule 4.
+3. **Split server and client**, with the queue in memory. Single player runs on it. No
+   frame may cost more than it does now by over 0.5 ms.
+4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
+   This is the point to decide whether to go on.
+5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
+6. **Steam**, then the **dedicated server for 8**.
+
+## Not here
+
+PvP, host migration, more than 8 players, anti-cheat, voice, text chat, crossplay.
+
+## Sources
+
+[1] [xgamingserver, Valheim network issues](https://xgamingserver.com/docs/valheim/troubleshooting-network) ·
+[2] [ValheimCommunityPatch](https://thunderstore.io/c/valheim/p/MidnightMods/ValheimCommunityPatch/v/0.43.1/) ·
+[3] [CoopParryFix](https://thunderstore.io/c/valheim/p/Ageous27/CoopParryFix/) ·
+[4] [J. A. Chambers, send limits](https://jamesachambers.com/revisiting-fixing-valheim-lag-modifying-send-receive-limits/) ·
+[5] [PC Gamer, patch 0.150.3](https://www.pcgamer.com/valheim-patch-overhauls-terrain-buffs-hoe) ·
+[6] [NowYouSleep](https://thunderstore.io/c/valheim/p/Hex_Viking/NowYouSleep/) ·
+[7] [Steam forum, item transfer](https://steamcommunity.com/app/892970/discussions/0/3105766250707064244) ·
+[8] [GamesRadar, Enshrouded](https://www.gamesradar.com/enshrouded-players-frustrated-to-discover-that-one-player-can-progress-quests-for-everyone-on-the-survival-rpgs-16-person-servers-even-if-youre-not-actually-online) ·
+[9] [Steam forum, Enshrouded](https://steamcommunity.com/app/1203620/discussions/0/591768952135252287) ·
+[10] [Mojang MC-118106](https://mojira.dev/MC-118106) ·
+[GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets)
