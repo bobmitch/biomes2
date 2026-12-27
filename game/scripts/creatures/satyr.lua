@@ -8,10 +8,10 @@
 --   APPROACH  SEES the player (its 45 degree cone, 50 m x their visibility x
 --             the light): walks towards them
 --   CHASE     sees them within 40 m: runs
---   ATTACK    reaches them (just inside its own reach): stops, faces them
---             and swings -- a windup, a blow that lands only if they are
---             still in reach and in front of it, then its recovery. They
---             step clear and it comes on again. A kind with no attack
+--   ATTACK    reaches them (just inside its own reach) and swings, turning
+--             and coming on at them through the windup (its row's
+--             `advance`, docs/adr-035); planted a moment after the blow,
+--             then it closes again while it recovers. A kind with no attack
 --             stares instead (STARE), which is what this did before.
 --   HURT      being struck turns it on whoever did it, wherever it was
 --             looking (on_hurt)
@@ -78,8 +78,8 @@ function M.on_see(c, ev)
 		c:face(ev.x, ev.z)
 		if s == STARE then return end
 		if c:attacking() then
-			-- Committed to this swing: it does not shuffle during a windup,
-			-- which is what makes stepping out of it work.
+			-- The blow has its body: how it turns and comes on meanwhile is
+			-- the row's (`advance`, docs/adr-035).
 			c:stop()
 		elseif ev.dist <= reach then
 			c:stop()
@@ -87,7 +87,7 @@ function M.on_see(c, ev)
 		else
 			-- Drifted to the edge of its reach: step back in rather than
 			-- stand there while they stand just out of it.
-			c:move_to(ev.x, ev.y, ev.z, "walk")
+			c:move_to(ev.x, ev.y, ev.z, "run")
 		end
 		return
 	end

@@ -396,10 +396,11 @@ void QuadAnimator::bind(const CharacterModel* m, const QuadRig& rig) {
     finish_globals();
 }
 
-void QuadAnimator::trigger_action(float windup) {
+void QuadAnimator::trigger_action(float windup, float leap) {
     if (dead()) return;
     action_t_ = 0.0f;
     action_windup_ = windup > 0.05f ? windup : 0.05f;
+    action_leap_ = leap < 0.05f ? 0.05f : (leap > 0.8f * action_windup_ ? 0.8f * action_windup_ : leap);
 }
 
 void QuadAnimator::die() {
@@ -482,6 +483,7 @@ void QuadAnimator::update(const LocomotionInput& in, int hint) {
     const float mv = smooth(0.05f, 0.35f, speed);
     still_t_ = speed < 0.1f ? still_t_ + dt : 0.0f;
 
+    float gait_leg[4][2];
     for (int l = 0; l < 4; ++l) {
         float hip = 0.0f, knee = 0.0f;
         for (int g = 0; g < 3; ++g) {
@@ -509,6 +511,8 @@ void QuadAnimator::update(const LocomotionInput& in, int hint) {
             knee += gait_w_[g] * k;
         }
         pose_leg(l, hip * mv, knee * mv);
+        gait_leg[l][0] = hip * mv;
+        gait_leg[l][1] = knee * mv;
     }
     // The body: a bob twice a stride at the walk and trot, a rock fore and
     // aft at the gallop.
@@ -541,25 +545,38 @@ void QuadAnimator::update(const LocomotionInput& in, int hint) {
     } else {
         yaw_t = 0.25f * std::sin(clock_ * 0.37f) * std::sin(clock_ * 0.61f + 1.0f);
     }
-    // The butt of the head: down and back over the windup, a lunge, then up.
+    // Its blow: up on its hind legs, forelegs folded and chin tucked, and down
+    // with everything as the windup ends.
+    bool rearing = false;
+    float hop = 0.0f;
     if (action_t_ >= 0.0f) {
         action_t_ += dt;
-        const float W = action_windup_;
-        if (action_t_ < W) {
-            const float k = smooth(0.0f, W, action_t_);
-            neck_t = 0.5f * k;
-            head_t = 0.55f * k;
-            root_off_[2] = -0.10f * Lg * k;
-        } else if (action_t_ < W + 0.18f) {
-            const float k = smooth(W, W + 0.18f, action_t_);
-            neck_t = lerpf(0.5f, 0.2f, k);
-            head_t = 0.55f;
-            root_off_[2] = lerpf(-0.10f, 0.20f, k) * Lg;
-        } else if (action_t_ < W + 0.75f) {
-            const float k = smooth(W + 0.18f, W + 0.75f, action_t_);
-            neck_t = lerpf(0.2f, neck_t, k);
-            head_t = lerpf(0.55f, head_t, k);
-            root_off_[2] = lerpf(0.20f, 0.0f, k) * Lg;
+        const float t = action_t_, W = action_windup_, up_s = W - action_leap_;
+        if (t < W + 0.6f) {
+            rearing = true;
+            const float up = smooth(0.0f, (std::min)(0.8f * up_s, 0.32f), t);   // up at once, then held there
+            const float fall = clamp01((t - up_s) / action_leap_), down = fall * fall;
+            const float hit = t < W ? 0.0f : 1.0f - smooth(0.0f, 0.45f, t - W);   // the ground giving it back
+            const float w = smooth(0.0f, 0.12f, t) * (1.0f - smooth(W + 0.3f, W + 0.6f, t));
+            const float pitch = 1.0f * up * (1.0f - down);
+            hop = 0.30f * Lg * std::sin(kPi * fall);
+            qaxis(1, 0, 0, -pitch, q);
+            set(rig_.hips, q);
+            qaxis(1, 0, 0, -0.18f * up * (1.0f - down) + 0.10f * hit, q);
+            set(rig_.chest, q);
+            const float tuck = up * (1.0f - down);
+            for (int l = 0; l < 4; ++l) {
+                // The hind legs stay under it as the barrel goes up over them;
+                // the forelegs paw, one a little higher, and reach out to land.
+                const float side = (l & 1) ? 1.0f : 0.8f;
+                const float hip = l >= 2 ? 0.92f * pitch + 0.35f * std::sin(kPi * fall) - 0.10f * hit
+                                         : -0.55f * tuck * side - 0.35f * std::sin(kPi * fall);
+                const float knee = l >= 2 ? 0.22f * tuck + 0.30f * hit : 1.05f * tuck * side + 0.38f * hit;
+                pose_leg(l, lerpf(gait_leg[l][0], hip, w), lerpf(gait_leg[l][1], knee, w));
+            }
+            neck_t = lerpf(0.30f * up, 0.55f, down) * (t < W ? 1.0f : hit);
+            head_t = lerpf(0.55f * up, 0.60f, down) * (t < W ? 1.0f : hit);
+            root_off_[1] *= 1.0f - w;
         } else {
             action_t_ = -1.0f;
         }
@@ -578,7 +595,7 @@ void QuadAnimator::update(const LocomotionInput& in, int hint) {
         root_roll_ = 0.22f * k * std::sin(1.2f + stagger_ * 7.0f);
         for (int l = 0; l < 4; ++l) pose_leg(l, ((l < 2 ? -0.42f : 0.10f) * way - 0.05f) * k, 0.30f * k);
     }
-    const float ease = clamp01(dt * (stagger_ >= 0.0f ? 16.0f : action_t_ >= 0.0f ? 12.0f : 2.5f));
+    const float ease = clamp01(dt * (stagger_ >= 0.0f ? 16.0f : action_t_ >= 0.0f ? 18.0f : 2.5f));
     neck_now_ += (neck_t - neck_now_) * ease;
     head_now_ += (head_t - head_now_) * ease;
     qaxis(0, 1, 0, yaw_t, a);
@@ -596,6 +613,19 @@ void QuadAnimator::update(const LocomotionInput& in, int hint) {
     qaxis(0, 1, 0, 0.35f * std::sin(clock_ * 2.7f) * (1.0f - mv) + 0.1f * mv, q);
     set(rig_.tail, q);
     finish_globals();
+    if (rearing) {
+        // Stood on whichever hoof is lowest, the hind ones where they were.
+        float low = 1e9f, back = 0.0f;
+        for (int l = 0; l < 4; ++l) {
+            const float* g = &global_m_[size_t(rig_.leg[l][3]) * 12];
+            const float* r = model_->joints[size_t(rig_.leg[l][3])].rest_p;
+            low = (std::min)(low, g[7] - r[1]);
+            if (l >= 2) back += 0.5f * (g[11] - r[2]);
+        }
+        root_off_[1] += hop - low;
+        root_off_[2] -= back * (1.0f - clamp01((action_t_ - action_windup_) / 0.3f));
+        finish_globals();
+    }
 }
 
 void QuadAnimator::finish_globals() {

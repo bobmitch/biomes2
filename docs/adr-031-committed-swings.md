@@ -25,7 +25,7 @@ and jump all the way through, so a badly judged attack cost nothing.
    air the body flies on as it was going. A swimmer's or a passenger's feet are not
    held, only their aim.
 5. **Nothing the player does ends a swing early.** Dying does.
-6. **Creatures commit too** (the same day). For the last `commit_s` of its windup
+6. *(Superseded by ADR-035: creatures track and come on now.)* **Creatures commit too** (the same day). For the last `commit_s` of its windup
    (creatures.json `attack`) a creature may neither turn nor walk, whatever its script
    asks, and for 0.3 s past the blow (`Combat::committed`, `Locomotion::held`). Before
    that it follows its mark. Scripts call `c:face` every tick they see the player, so

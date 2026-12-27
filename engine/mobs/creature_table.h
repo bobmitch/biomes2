@@ -85,6 +85,18 @@ struct CreatureKind {
         // and its feet are set, whatever its script asks, so stepping round it
         // is a miss. Before that it follows its mark.
         float commit_s = 0.35f;
+        float follow_s = 0.3f;     // ... and this long past the blow it stands planted: the opening
+        // PRESSING (docs/adr-035). Until commit_s it turns to its mark every
+        // frame, and with `advance` (1 its walk, 2 its run) goes on at them
+        // through the whole windup. 0: it stands.
+        int   advance = 0;
+        // A LEAP: from a standstill, leap_m along its facing over the last
+        // leap_s of the windup, and down on them.
+        float leap_m = 0.0f, leap_s = 0.22f;
+        // The width it may turn within, about the way it faced as it began;
+        // whoever is out of that as the blow lands is not hit.
+        float track_deg = 360.0f;
+        bool presses() const { return advance > 0 || leap_m > 0.0f; }
         // A move of moves.json its body makes of it (docs/adr-030), on the blow's
         // own clock; none: the library's one swing.
         std::string move;

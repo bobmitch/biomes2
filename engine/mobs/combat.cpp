@@ -76,8 +76,11 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     if (!table_ || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
     const CreatureKind::Attack& a = table_->kinds[size_t(m.kind)].attack;
     if (a.damage <= 0.0f) return false;
+    const Swing* old = find(m.id);
+    if (old && old->serial != m.serial) swings_.erase(m.id);
     if (busy(m.id) || staggered(m.id)) return false;
     Swing& s = swings_[m.id];
+    s.serial = m.serial;
     // A windup of zero would land in this same frame's update, which is
     // fine: the player simply has no telegraph.
     s.windup = a.windup_s > 0.0f ? a.windup_s : 1e-6f;
@@ -87,8 +90,54 @@ bool Combat::begin(const Mob& m, uint32_t target) {
     s.target = target;
     s.commit = a.commit_s;
     s.follow = 0.0f;
+    s.yaw0 = m.yaw;
+    s.seen = false;
+    s.vel[0] = s.vel[1] = 0.0f;
+    for (int k = 0; k < 3; ++k) s.pos0[k] = m.pos[k];
     started_.push_back(m.id);
     return true;
+}
+
+bool Combat::drive(const Mob& m, const std::vector<Mob>& live, const Target& p, float& yaw, float& speed) const {
+    const Swing* s = find(m.id);
+    if (!table_ || !s || s->serial != m.serial || s->windup <= 0.0f || staggered(m.id) || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
+    const CreatureKind& K = table_->kinds[size_t(m.kind)];
+    const CreatureKind::Attack& a = K.attack;
+    if (!a.presses()) return false;
+    yaw = m.yaw;
+    speed = 0.0f;
+    const float* at = s->target == 0 && p.present ? p.feet : nullptr;
+    if (s->target != 0)
+        for (const Mob& o : live)
+            if (o.id == s->target) { at = o.pos; break; }
+    const float dx = at ? at[0] - m.pos[0] : 0.0f, dz = at ? at[2] - m.pos[2] : 0.0f;
+    const float d = std::sqrt(dx * dx + dz * dz);
+    if (at && d > 1e-3f && s->windup > s->commit) {
+        const float half = a.track_deg * 0.5f * 0.017453293f;
+        float off = std::atan2(dx + s->vel[0] * s->commit, dz + s->vel[1] * s->commit) - s->yaw0;
+        off -= 6.2831853f * std::floor((off + 3.14159265f) / 6.2831853f);
+        yaw = s->yaw0 + (std::max)(-half, (std::min)(half, off));
+    }
+    if (a.leap_m > 0.0f) {
+        // Not through whoever it comes down on.
+        const float body = 0.9f;
+        if (s->windup <= a.leap_s) speed = a.leap_m / a.leap_s * (at ? (std::min)(1.0f, (std::max)(0.0f, (d - body) / 0.2f)) : 1.0f);
+        return true;
+    }
+    // To half a metre inside its reach, not on top of them; and not off the
+    // way it happens to face while it is still turning.
+    if (at && d > 1e-3f) {
+        const float near_m = (std::max)(0.8f, a.reach_m - 0.5f);
+        const float facing = (dx * std::sin(m.yaw) + dz * std::cos(m.yaw)) / d;
+        speed = (a.advance >= 2 ? K.run_speed : K.walk_speed) * (std::min)(1.0f, (std::max)(0.0f, (d - near_m) / 0.25f)) * (std::max)(0.0f, facing);
+    }
+    return true;
+}
+
+std::vector<Combat::Slam> Combat::take_slams() {
+    std::vector<Slam> out;
+    out.swap(slams_);
+    return out;
 }
 
 const Poise* Combat::poise(uint32_t id) const {
@@ -132,10 +181,21 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
     for (const Mob& m : live) {
         const auto it = swings_.find(m.id);
         if (it == swings_.end()) continue;
+        if (it->second.serial != m.serial) { swings_.erase(it); continue; }   // another creature had this id
         Swing& s = it->second;
         s.follow = (std::max)(0.0f, s.follow - dt);
         if (s.windup <= 0.0f) s.since += dt;
         if (s.windup > 0.0f) {
+            const float* at = s.target == 0 ? p.feet : nullptr;
+            if (s.target != 0)
+                for (const Mob& o : live)
+                    if (o.id == s.target) { at = o.pos; break; }
+            if (at && dt > 0.0f) {
+                const float k = 1.0f - std::exp(-dt / 0.05f);
+                for (int c = 0; c < 2 && s.seen; ++c) s.vel[c] += ((at[c * 2] - s.at[c * 2]) / dt - s.vel[c]) * k;
+                for (int c = 0; c < 3; ++c) s.at[c] = at[c];
+                s.seen = true;
+            }
             s.windup -= dt;
             if (s.windup > 0.0f) continue;
             // The blow lands. Still in reach, and still faced?
@@ -145,7 +205,14 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
             const float knock = K.attack.poise * table_->level(m.stars).poise;
             s.windup = 0.0f;
             s.recover = K.attack.recover_s;
-            s.follow = kFollowThrough;
+            s.follow = K.attack.follow_s;
+            if (K.attack.leap_m > 0.0f) slams_.push_back({m.id, {m.pos[0], m.pos[1], m.pos[2]}, m.yaw});
+            // Got round it as it began: out of the width it may turn within.
+            auto outside = [&](const float at[3]) {
+                if (K.attack.track_deg >= 360.0f) return false;
+                const float x = at[0] - s.pos0[0], z = at[2] - s.pos0[2], h = std::sqrt(x * x + z * z);
+                return h > 1e-4f && (x * std::sin(s.yaw0) + z * std::cos(s.yaw0)) / h < std::cos(K.attack.track_deg * 0.5f * 0.017453293f);
+            };
             bool lands = false;
             float player_d = -1.0f;
             // A blow aimed at a CREATURE (ADR-017 decision 4): the same
@@ -169,7 +236,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                         const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                         hit = (fwd[0] * to[0] + fwd[2] * to[2]) / h >= std::cos(K.attack.arc_deg * 0.5f * 0.017453293f);
                     }
-                    if (hit) vd = d;
+                    if (hit && !outside(v->pos)) vd = d;
                 }
                 if (build_) {
                     const float from[3] = {m.pos[0], m.pos[1] + strike_height(K.size), m.pos[2]};
@@ -203,7 +270,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const Target& p, con
                 const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
                 const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
                 player_d = d;
-                lands = d <= K.attack.reach_m;
+                lands = d <= K.attack.reach_m && !outside(p.feet);
                 if (lands && h > 1e-4f) {
                     const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                     const float dot = (fwd[0] * to[0] + fwd[2] * to[2]) / h;
@@ -324,6 +391,7 @@ std::vector<uint32_t> Combat::take_flinched() {
 void Combat::clear() {
     poise_.clear();
     staggered_.clear();
+    slams_.clear();
     flinched_.clear();
     swings_.clear();
     started_.clear();

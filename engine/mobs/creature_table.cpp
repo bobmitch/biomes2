@@ -307,6 +307,19 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
                 anum("arc_deg", k.attack.arc_deg);
                 anum("stamina", k.attack.stamina);
                 anum("commit_s", k.attack.commit_s);
+                anum("follow_s", k.attack.follow_s);
+                anum("leap_m", k.attack.leap_m);
+                anum("leap_s", k.attack.leap_s);
+                anum("track_deg", k.attack.track_deg);
+                if (a.has("advance")) {
+                    const std::string g = a.string("advance");
+                    if (g != "walk" && g != "run") throw std::runtime_error(k.id + ": attack advance is walk or run");
+                    k.attack.advance = g == "run" ? 2 : 1;
+                }
+                if (k.attack.follow_s < 0.0f || k.attack.leap_m < 0.0f || k.attack.track_deg <= 0.0f || k.attack.track_deg > 360.0f)
+                    throw std::runtime_error(k.id + ": attack follow_s and leap_m >= 0, track_deg in (0, 360]");
+                if (k.attack.leap_m > 0.0f && (k.attack.advance || k.attack.leap_s <= 0.0f || k.attack.leap_s > k.attack.windup_s))
+                    throw std::runtime_error(k.id + ": a leap is from a standstill (no advance), its leap_s in (0, windup_s]");
                 if (a.has("move")) k.attack.move = a.string("move");
                 if (a.has("commit_s") && (k.attack.commit_s < 0.0f || k.attack.commit_s > k.attack.windup_s))
                     throw std::runtime_error(k.id + ": attack commit_s is 0 to windup_s");

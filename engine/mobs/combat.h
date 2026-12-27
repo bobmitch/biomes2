@@ -101,7 +101,14 @@ public:
     // windup, and a moment past the blow, so what stepped round it has its
     // flank and not its face.
     bool committed(uint32_t id) const;
-    static constexpr float kFollowThrough = 0.3f;
+    // What a creature that PRESSES its blow (Attack::presses, docs/adr-035) does
+    // with its body this frame of the windup: the way to turn to, and how fast to
+    // go along its facing. False when it is making no such blow: its script's.
+    // `p` is where the player IS, a dodge's safe part or not.
+    bool drive(const Mob& m, const std::vector<Mob>& live, const Target& p, float& yaw, float& speed) const;
+    // Leaps that came down since the last call, hit or miss: where, and the way it faced.
+    struct Slam { uint32_t id; float pos[3]; float yaw; };
+    std::vector<Slam> take_slams();
     // The blow as a MOVE's clock has it (moves.h): -1 as the windup begins, 0 as
     // it lands, 1 `after_s` later. False when it is making none.
     bool swing_u(uint32_t id, float after_s, float& u) const;
@@ -168,7 +175,13 @@ private:
         float since = 0.0f;     // seconds since the blow landed
         uint32_t target = 0;    // a creature's id; 0 the player
         float commit = 0.0f;    // commit_s
-        float follow = 0.0f;    // of kFollowThrough, left
+        float follow = 0.0f;    // of follow_s, left
+        uint64_t serial = 0;    // whose (Mob::serial): an id is given out again
+        float yaw0 = 0.0f, pos0[3] = {0, 0, 0};   // as it began
+        // How fast whoever it is for is going: it aims where they will be once
+        // it is set, so only a change of mind after that steps out of it.
+        float at[3] = {0, 0, 0}, vel[2] = {0, 0};
+        bool  seen = false;
     };
     std::vector<CreatureBlow> creature_blows_;
     const Swing* find(uint32_t id) const;
@@ -179,6 +192,7 @@ private:
     std::unordered_map<uint32_t, Held> poise_;
     std::vector<uint32_t> staggered_, flinched_;
     std::vector<uint32_t> started_;
+    std::vector<Slam> slams_;
     uint64_t landed_ = 0, missed_ = 0;
     BuildFn  build_;
 };
