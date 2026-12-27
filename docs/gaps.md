@@ -459,9 +459,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   the procedural leaf pattern's arithmetic, and is now a baked mask --
   -2.1 ms of tree work on bob1's hut view). Willows not looked at; 16 variants
   a category may show as repeats on a large flat crown. [Trees]
-- **`--build-test` 31c is flaky**: two identical captures differ on ~108k
-  pixels, and one run read 67k changed pixels at -7.1% of the frame where
-  every other read 131k at -4.6%. [Building]
 - **A tree LOD budget was built and dropped** (2026-12-13): scaling the LOD
   switch distances by the mesh trees' screen area saved ~1 ms in a dense
   wood and was judged not worth moving detail with the view. [Trees]
@@ -1682,8 +1679,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
 - **Committed swings (ADR-031) and the dodge (ADR-032) have not been played**, and
   there is no block to go with them. Whether a 0.33 s safe window is
   generous or mean against windups of 0.6 to 1 s is a guess.
-- **`--build-test` fails 3, 25f and 31c** on 5df4465 as well as now: the hut's reverb,
-  and two pictures that no longer hold still between captures. Not looked into.
 - **Nothing SHOWS a creature committing**: its windup looks the same before and after,
   so the moment to step is learnt by its timing alone.
 - **`--satyr-test`'s hillside check fails** (65 of 71 placements seen), the same before
@@ -2443,10 +2438,6 @@ What is recorded here because it constrains OTHER work:
   simulation for its two shutters now. Every other still of something
   that lives a second or two has the same problem and nobody has
   looked. [Particles and smoke]
-- **`--fell` fails about three runs in ten** (4 of 15 on 2026-12-27, before the
-  several-players work, 5 of 15 after it): phase 11 has no piece left to roll, or
-  phase 8's jog shifts a half less than twice what it shifts the bole. A failure is
-  worth a second run before it is believed.
 - **Only felled wood can throw anything on impact** (and no longer
   dust: a landing raises turf and soil, and nothing at all under
   `kTurfJoules`, where the dust used to be). The rule is the energy
@@ -2611,38 +2602,6 @@ What is recorded here because it constrains OTHER work:
 - **The ghost keeps the procedural grain**: it is washed green or red and
   half transparent, and a scan under that would cost the same and show
   little. One line in `build_renderer.cpp` gives it the row if wanted.
-
-## ADR-015 phase 1: `--build-test` 26b, the room's darkening ratio
-
-`--build-test` 26b reads RED since generator_version 23 and the surface
-cache is not the reason. The hut's room is 1.8x darker on its ambient
-target with the trace than without it, against a bar of 2x; before the
-inverted world it read 2.1x, which is how little headroom the bar had.
-
-What is established:
-
-- **The cache works.** The two captures side by side show the traced room
-  plainly darker, and the other half of the same check -- the OUTSIDE of
-  that wall, 2.1% apart -- passes, which is the assertion no volume could
-  make.
-- **The bar is in SQRT-SPACE.** `post_debug 7` writes `sqrt(ambient)/16`
-  with no exposure in it, so a ratio of means taken from it is the square
-  root of a ratio of light: 1.8x here is **3.25x in nits**, and the bar's
-  "half" is a quarter of the light.
-- **The site got brighter and more open.** The spawn moved from a closed
-  birch wood to a rim island, and the room has a DOORWAY by construction
-  (every other section needs one). The camera looks at the wall opposite
-  it, so a brighter outside puts more light on the subject. The room's
-  un-cached ambient mean went 136 -> 244 with the world.
-- Two plausible causes were measured and are NOT it: the stepped deck
-  (levelling it moved the mean 137.6 -> 135.4) and clipping (there is no
-  exposure to clip).
-
-Not fixed here, because the honest fixes are a change to ADR-012's guard
-rather than to ADR-015's world: give 26b a SEALED subject of its own so
-it measures the cache rather than the doorway, or state the bar in light
-rather than in the square root of it. Retuning the threshold to make a
-world change look green is the one thing not to do.
 
 ## ADR-015 phase 1: `--leak-test`'s flame-wander check
 
@@ -2933,27 +2892,6 @@ which is the shape the layer was given for exactly this.
 Measured, the tint does reach the shader: boulders tinted blue move 218
 pixels by up to 80 levels in a frame with three rocks drawn.
 
-
-## `--build-test` 31c is intermittent
-
-31c -- "the drawn hole is where the GI's is", the window check -- failed
-once in four runs of the same binary on the same commit, with nothing
-changed between them. The failing run reported **112,602 pixels differing
-from the same wall solid, of which 95,179 moved between two IDENTICAL
-captures**: the drift is most of the signal, so the check is measuring
-the weather as much as the window.
-
-31c already holds the clouds and the ambient field off, for exactly this
-reason, and it is not enough -- the sea, the grass and the sun's own
-clock still move at this site. The fix is the one the other three guards
-in this section want: a subject whose surroundings the test chooses,
-rather than whatever the spawn happens to provide. Pinning the weather
-(`--sea-state`, `--wind`) and the clock for the pair would be the cheap
-half of it.
-
-Seen 2026-12-08, alongside the five `--build-test` failures that are red
-at generator_version 23 and 24 alike (verified by rebuilding at 23: the
-same five, at the same site).
 
 ## ADR-015 phase 4: the sites' GPU path (BUILT; what it costs and what is left)
 
@@ -3255,6 +3193,9 @@ phase B digs its own ceiling, and the ground-dependent failures are gone
 on every seed tried: seed 0 **5 -> 1**, seed 1 **0**, seed 7 **4 -> 2**
 (`BIOMES_BUILD_PAD=0` is the A/B). What survives is world-independent and
 NOT retuned:
+
+(Both of these were mended on seed 0 on 2026-12-27, "The failing tests, mended"; seed 7 has
+not been run since.)
 
 - **25f** (seed 0, 816,691 of 921,600 pixels bit-identical, worst 7
   levels against a bound of 2). The drift floor is 0, so the two captures
@@ -3972,3 +3913,29 @@ world under the player with no screen.
 - **A burst's chunk can still fall through the ground** (`--wildlife-test` W13, 0 or 1
   of 49; it was 1 to 4 before chunks were started clear of it). It sinks "in water"
   below sea level and never settles, out of sight, until its 20 s are up.
+
+## The failing tests, mended (2026-12-27)
+
+`--build-test`, `--float-test`, `--guide-test`, `--dive-test`, `--fell` and `--fell-chain`
+are green on seed 0. What was wrong, since each kind will come back:
+
+- **The site or the hour had moved, and the test had been built on it.** 31c's wall stood
+  behind a rise that hid half the window (it hangs in the air now); the float and dive tests
+  ran in whatever weather the hour brought, once a near-storm (they pin a sea of 0.3 unless
+  given `--sea-state`); `--fell-chain` needs a blow that is HELD, which the wood at the new
+  start never gave its one tree (it drops a second).
+- **It judged what it had said it would not.** `--fell` 8 still asked how far a piece slid.
+- **It took something else for its subject**: a thin tree the swing also felled, in `--fell` 8;
+  a log that phase 9's tree had broken up, in phase 11.
+- **It asked for what the game no longer does**: the goat has not hunted satyrs since they
+  took the mimic's place in its meadows.
+- 26b's bar is in LIGHT (under half), not its square root; 25f allows ten stray pixels. A cache
+  2% off moves 32,000.
+- **One fault was the game's: a floating body was dragged against STILL water**, so it was
+  held back from every wave. `float_bodies` gives the drag the water's own rise at the
+  surface, gone by a metre down. In a storm a trunk keeps within 0.15 m of the sea's trains
+  where it was 0.45.
+
+Left: **a carcass wallows 2 to 3 m under in a storm** (`--float-test --sea-state 0.71`). At
+980 kg/m^3 it has almost nothing to rise with once a crest has gone over it. It bursts within
+seconds, so nobody has seen it.

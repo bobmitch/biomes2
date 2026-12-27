@@ -1512,9 +1512,18 @@ void PhysicsWorld::float_bodies(float dt) {
                 } else {
                     asleep_surf_.erase(key);
                 }
-                if (push)
+                if (push) {
+                    // The drag is against the WATER, which goes up and down with the wave:
+                    // against still water it holds a body back from every crest, and in a
+                    // storm one that only just floats was dragged 2 m under (as a swimmer
+                    // once was). As the surface over it has moved since the last step.
+                    const std::unordered_map<uint32_t, float>::const_iterator was_at = wet_.find(key);
+                    // Gone by a metre down: what is sinking sinks through still water.
+                    const float near_top = (std::max)(0.0f, (std::min)(1.0f, 1.0f - (surf - cy)));
+                    const float rise = was_at == wet_.end() ? 0.0f : near_top * (surf - was_at->second) / dt;
                     b.ApplyBuoyancyImpulse(total, sub, cob, factor, buoy_.linear_drag, buoy_.angular_drag,
-                                           JPH::Vec3::sZero(), gravity, dt);
+                                           JPH::Vec3(0.0f, (std::max)(-4.0f, (std::min)(4.0f, rise)), 0.0f), gravity, dt);
+                }
             }
             if (now) {
                 WaterBody wb;

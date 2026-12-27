@@ -310,6 +310,7 @@ public:
     // Debris is left out: it is gone in seconds and not worth a rebuild.
     struct Shape {
         uint64_t id = 0;
+        uint32_t tree = 0;      // the one it was
         bool capsule = false;
         float a[3] = {0, 0, 0}, b[3] = {0, 0, 0};
         float r = 0.0f;
@@ -353,7 +354,7 @@ public:
         int firewood_rounds = 0, splinters = 0, bark_flakes = 0, sawdust = 0;   // a log into rounds
     };
     const FxStats& fx() const { return fx_; }
-    // For --fell: set this tree's first piece ROLLING at `speed` m/s across
+    // For --fell: set this tree's (0: any tree's) first piece ROLLING at `speed` m/s across
     // its own length, spinning to match, as a kick down a slope would.
     bool roll_piece(uint32_t id, float speed);
     void reset_fx() { fx_ = FxStats(); }

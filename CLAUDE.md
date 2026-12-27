@@ -8425,7 +8425,7 @@ behaviour scripts): every phase of the ADR.**
   TERRITORIAL, not hostile** (`goat.lua`'s `PROVOKE_M` 5): the player
   within 5 m and seen or heard, or a blow, sets it off; once after them it
   follows at any range while it senses them; past 5 m it grazes on whatever
-  it sees. Satyrs and foreign creatures it still hunts on sight. The horn
+  it sees. Foreign creatures it still hunts on sight, satyrs only if one strikes it. The horn
   teaches the **hunting knife** (2 wood and a horn at a workbench, the
   `knives` skill): 10 damage, 2.2 m, a 60 degree wedge, on the punch's own
   `Punch_Jab` (impact 0.22 s, recover 0.12), and a tool's `sneak_mult` --
