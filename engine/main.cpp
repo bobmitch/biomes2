@@ -14930,7 +14930,7 @@ int run_throw_test() {
             const engine::Drops::Drop* d = find(id);
             if (!d || !down) continue;
             const float s = std::hypot(d->pos[0] - at[0], d->pos[2] - at[2]);
-            std::fprintf(f, "      yaw %.2f: %.2f m along the ground from where it came down\n", g_camera.yaw, s);
+            std::fprintf(f, "      yaw %.2f: %.2f m along the ground from where it came down, %.2f m down it\n", g_camera.yaw, s, at[1] - d->pos[1]);
             slid += s;
             slid_most = (std::max)(slid_most, s);
             ++n;
@@ -14939,8 +14939,9 @@ int run_throw_test() {
         std::snprintf(buf, sizeof buf, "B1 the grass: pressed on %d of %d frames in the air and %d of %d on the ground", air_pressed, air,
                       ground_pressed, ground);
         check(air > 40 && air_pressed == 0 && ground > 0 && ground_pressed == ground, buf);
-        std::snprintf(buf, sizeof buf, "B1 having come down, it goes %.2f m on average, %.2f at most", n ? slid / float(n) : 0.0f, slid_most);
-        check(n >= 3 && slid_most < 5.0f, buf);
+        std::snprintf(buf, sizeof buf, "B1 all four came to rest, %.2f m on average from where they came down, %.2f at most", n ? slid / float(n) : 0.0f, slid_most);
+        // How far is the hill's business here; section L asks it on the level.
+        check(n == 4 && slid_most < 12.0f, buf);
     }
 
     // B2. The hand is empty, the light went with it and is no longer carried.
@@ -15224,10 +15225,26 @@ int run_throw_test() {
         auto wait = [&](float s) { for (float u = 0.0f; u < s; u += dt) tick(); };
         auto to_rest = [&]() { for (int i = 0; i < 600 && D.flying() > 0; ++i) tick(); };
 
+        // How squarely a quick throw from here meets what it ends in: 1 head on, 0
+        // along it. Under kSkid (drops.cpp, twelve degrees) it skids off.
+        const float kSkid = 0.2f;
+        auto bite = [&](const ThrowArc& a) {
+            const size_t c = a.p.size();
+            if (!a.landed || a.creature || c < 6) return -1.0f;
+            float dir[3], p0[3], p1[3], n[3] = {0, 0, 0}, l = 0.0f;
+            for (int q = 0; q < 3; ++q) { dir[q] = a.p[c - 3 + size_t(q)] - a.p[c - 6 + size_t(q)]; l += dir[q] * dir[q]; }
+            l = std::sqrt(l);
+            if (l < 1e-4f) return -1.0f;
+            for (int q = 0; q < 3; ++q) { dir[q] /= l; p0[q] = a.end[q] - dir[q] * 0.5f; p1[q] = a.end[q] + dir[q] * 0.5f; }
+            if (g_physics.point_ray(p0, p1, n) < 0.0f) return -1.0f;
+            return -(n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]);
+        };
+
         // G1. A click with no aim: 75% of the hardest speed, it ends where that
-        // path does, stuck in by its point.
+        // path does, stuck in by its point -- unless it met it too flat, and then
+        // it skids. Within 0.05 of the line, bumpy ground may answer either way.
         float worst = 0.0f;
-        int stuck = 0, thrown = 0;
+        int stuck = 0, thrown = 0, square = 0, wrong = 0;
         bool speeds = true, along = true;
         for (int k = 0; k < 6; ++k) {
             D.clear();
@@ -15263,7 +15280,14 @@ int run_throw_test() {
                 if (d->stuck) { in = true; for (int q = 0; q < 3; ++q) tip[q] = d->tip[q]; break; }
                 tick();
             }
-            if (!in) continue;
+            const float b = bite(a);
+            square += b > kSkid + 0.05f;
+            const bool amiss = in ? b < kSkid - 0.05f : b > kSkid + 0.05f;
+            wrong += amiss;
+            if (!in) {
+                std::fprintf(f, "      yaw %.2f: skids off, met at %.2f\n", g_camera.yaw, b);
+                continue;
+            }
             ++stuck;
             const float off = std::sqrt((tip[0] - a.end[0]) * (tip[0] - a.end[0]) + (tip[1] - a.end[1]) * (tip[1] - a.end[1]) +
                                         (tip[2] - a.end[2]) * (tip[2] - a.end[2]));
@@ -15271,8 +15295,9 @@ int run_throw_test() {
             std::fprintf(f, "      yaw %.2f: stuck %.2f m out, %.2f m from its path's end\n", g_camera.yaw,
                          std::sqrt((tip[0] - from[0]) * (tip[0] - from[0]) + (tip[2] - from[2]) * (tip[2] - from[2])), off);
         }
-        std::snprintf(buf, sizeof buf, "G1 %d of %d quick throws stuck in, at worst %.2f m from their path's end", stuck, thrown, worst);
-        check(thrown >= 3 && stuck >= thrown - 1 && stuck >= 2 && worst < 0.25f, buf);
+        std::snprintf(buf, sizeof buf, "G1 %d of %d quick throws stuck in, at worst %.2f m from their path's end; %d met it squarely, %d did not do as their angle says",
+                      stuck, thrown, worst, square, wrong);
+        check(thrown >= 5 && square >= 3 && wrong == 0 && worst < 0.25f, buf);
         check(speeds, "G1 every one left at 75% of the hardest speed");
         check(along, "G1 and flew point first");
 
@@ -15334,7 +15359,7 @@ int run_throw_test() {
             throw_arc(from, vel, a, D.held_reach("spear"));
             const float gx = a.end[0] - home[0], gz = a.end[2] - home[2];
             if (!a.landed || std::fabs(a.end[1] - g_renderer.ground_below(a.end[0], a.end[2], a.end[1] + 0.5f)) > 0.2f ||
-                gx * gx + gz * gz < 16.0f || a.end[1] < 1.5f) continue;
+                gx * gx + gz * gz < 16.0f || a.end[1] < 1.5f || bite(a) < kSkid + 0.1f) continue;
             id = throw_release(true);
         }
         to_rest();
@@ -15451,8 +15476,9 @@ int run_throw_test() {
                 if (!inv.at(i).empty() && inv.at(i).item == spear) (first < 0 ? first : second) = i;
             const bool set = second >= 0 && g_surv.move_slot(first, 3) && g_surv.move_slot(second, 20);
             if (bare_handed() || g_surv.equipped() != 3) g_surv.use_slot(3);
+            // Down at the ground, where it sticks: G7b counts one landing.
             g_camera.yaw = 0.4f;
-            g_camera.pitch = -0.12f;
+            g_camera.pitch = -0.4f;
             place_walk_camera(0.0f);
             const uint32_t a = throw_release(true);
             std::snprintf(buf, sizeof buf, "G7 thrown from hotkey 4, the one in the bag moves to it and is in hand (slot %d, bag slot empty %d)",
@@ -15642,6 +15668,57 @@ int run_throw_test() {
         sweep(2, 1.0f / 60.0f, kSprintSpeed, "at a sprint", lost, n, top_ms);
         std::snprintf(buf, sizeof buf, "S %d torches thrown at a sprint, %d lost, the fastest %.1f m/s", n, lost, top_ms);
         check(n >= 12 && lost == 0 && top_ms < 45.0f, buf);
+        g_nav_ok = nav;
+        g_renderer.set_vsync(vs);
+    }
+    // L. How far a torch goes once it is down, on ground cut LEVEL for it: at the
+    // start it is thrown over whatever slope the world has there. Last, since it digs.
+    {
+        std::fprintf(f, "\nL. down on the level\n");
+        const bool nav = g_nav_ok, vs = g_renderer.vsync();
+        g_nav_ok = false;
+        g_renderer.set_vsync(false);
+        const float half = 15.0f, r = 6.0f;
+        float lo = 1e30f;
+        for (float z = -half; z <= half; z += 2.0f)
+            for (float x = -half; x <= half; x += 2.0f)
+                lo = (std::min)(lo, g_renderer.ground_below(home[0] + x, home[2] + z, home[1] + 12.0f));
+        for (float z = -half; z <= half; z += 2.0f)
+            for (float x = -half; x <= half; x += 2.0f) g_renderer.dig(home[0] + x, lo + r, home[2] + z, r, -4.0f, 1);
+        g_physics.place_character(home[0], lo + 0.3f, home[2]);
+        for (int i = 0; i < 240; ++i) frame();
+        stand(home[0], lo + 0.3f, home[2], 60);
+        float far_m = 0.0f, sum = 0.0f, rough = 0.0f;
+        int n = 0;
+        for (int k = 0; k < 6; ++k) {
+            D.clear();
+            equip_item("torch");
+            g_camera.yaw = 0.4f + 1.0472f * float(k);
+            g_camera.pitch = 0.1f;
+            for (int i = 0; i < 120; ++i) tick();
+            hold(0.6f);
+            const uint32_t id = throw_release();
+            float at[3] = {0, 0, 0};
+            bool down = false;
+            for (int i = 0; i < 900 && D.flying() > 0; ++i) {
+                tick();
+                const engine::Drops::Drop* d = find(id);
+                if (!d || !d->flying) break;
+                if (d->grounded && !down) { down = true; for (int c = 0; c < 3; ++c) at[c] = d->pos[c]; }
+            }
+            const engine::Drops::Drop* d = find(id);
+            if (!d || !down) continue;
+            const float s = std::hypot(d->pos[0] - at[0], d->pos[2] - at[2]);
+            rough = (std::max)(rough, std::fabs(g_renderer.ground_below(d->pos[0], d->pos[2], lo + 2.0f) - lo));
+            std::fprintf(f, "      yaw %.2f: down %.2f m out, %.2f m on from there\n", g_camera.yaw,
+                         std::hypot(at[0] - home[0], at[2] - home[2]), s);
+            far_m = (std::max)(far_m, s);
+            sum += s;
+            ++n;
+        }
+        std::snprintf(buf, sizeof buf, "L having come down on the level (within %.2f m), it goes %.2f m on average, %.2f at most", rough,
+                      n ? sum / float(n) : 0.0f, far_m);
+        check(n >= 5 && rough < 0.3f && far_m < 5.0f, buf);
         g_nav_ok = nav;
         g_renderer.set_vsync(vs);
     }
@@ -28199,6 +28276,10 @@ int run_survival_test(HWND hwnd) {
             const float at[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z + 3.0f};
             const float rot[4] = {0, 0, 0, 1};
             g_renderer.set_game_time(t0);
+            // Dry, whatever the weather does on the day it is relit: in the rain a
+            // fire in the open will not light. The rain has its own checks below.
+            const float rain_was = g_renderer.rain_override();
+            g_renderer.set_rain(0.0f);
             const uint32_t id = g_structures.place(type, at, rot, t0, true);
             check(id != 0, "a campfire goes up");
             build_world_changed();   // as build_place does: the grass under it goes
@@ -28287,6 +28368,7 @@ int run_survival_test(HWND hwnd) {
             g_structures.clear();
             build_lights_frame();
             g_renderer.set_game_time(t0);
+            g_renderer.set_rain(rain_was);
 
             // RAIN: through the frame's own fires_rain_frame, a thirtieth of a
             // second at a time, in full rain unless said.
