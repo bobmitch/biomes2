@@ -42,6 +42,7 @@
 //               has changed (ADR-015 phase 0); build/reload.txt says what
 // ---------------------------------------------------------------------------
 #include "engine/render/renderer.h"
+#include "engine/player/player.h"
 #include "engine/render/cpu_profile.h"
 #include "engine/render/water_wave.h"
 #include "engine/render/weather.h"
@@ -124,6 +125,16 @@ namespace {
 engine::Renderer  g_renderer;
 engine::Camera    g_camera;
 engine::PhysicsWorld g_physics;
+// THE PLAYER AT THIS MACHINE (engine/player/player.h, docs/adr-036). What is a
+// person's is one struct, so there can be several; the names g_feet, g_surv,
+// g_swing and the rest are this one's members. Code that has to be right for
+// somebody else takes a Player and uses none of them. The camera, the keys, the
+// HUD and the sound are the machine's, and are not in it.
+using engine::player::Afflicted;
+using engine::player::DodgeRun;
+using engine::player::Talk;
+using engine::player::ThrowArm;
+engine::player::Player g_me;
 engine::TreeFelling  g_felling;
 // What the player has broken out of the ore nodes (engine/rocks/mining.h),
 // saved with the world as mined.bin.
@@ -132,14 +143,14 @@ uint64_t g_ore_strikes = 0, g_ore_chunks = 0;   // this session, for the tests
 // Where the player starts: worldgen::find_spawn, the most central point well
 // inside the calmest biome. Every mode that starts "at spawn" starts here.
 worldgen::SpawnPoint g_spawn;
-bool  g_walk = false;
+bool& g_walk = g_me.on_foot;
 bool  g_want_chop = false;
 // THROWING what is in the hand (docs/adr-027): the aim -- held on the right
 // button -- and a click to let go. The rest is throw_frame's.
-engine::player::ThrowAim g_throw;
+engine::player::ThrowAim& g_throw = g_me.aim;
 bool  g_want_throw = false;
 bool  g_want_quick = false;     // a left click with no aim: the item's quick throw
-float g_throw_wait = 0.0f;      // seconds before the next throw (its recover_s)
+float& g_throw_wait = g_me.throw_wait;      // seconds before the next throw (its recover_s)
 bool  g_want_pick = false;   // E: pick up what the crosshair is on (a glowing mushroom)
 bool  g_want_save = false, g_want_load = false;
 // F8: a snapshot -- everything needed to stand exactly here again
@@ -196,7 +207,7 @@ float g_dig_timer = 0.0f;
 // The capsule's feet, read back from Jolt each frame. Kept here so the camera
 // and the raymarch's capsule agree with what physics actually did, rather than
 // with what was asked for.
-float g_feet[3] = {0.0f, 0.0f, 0.0f};
+float (&g_feet)[3] = g_me.feet;
 // Where the mesh shapes handed to physics actually are, and whether their
 // vertices lie on the isosurface. If a shape is not the terrain, nothing about
 // Jolt's behaviour will explain why the character goes through it.
@@ -275,9 +286,9 @@ float jog_speed();
 float sprint_speed();
 float g_cam_dist = 4.5f;        // wanted, metres; 0 is first person
 float g_cam_dist_now = 4.5f;    // after collision, eased back out
-float g_char_yaw = 0.0f;        // the character's facing, Camera's convention
-float g_char_speed = 0.0f;      // horizontal, m/s, from what physics did
-bool  g_crouch = false;         // crouched (Left Ctrl toggles, on land; ADR-007)
+float& g_char_yaw = g_me.yaw;        // the character's facing, Camera's convention
+float& g_char_speed = g_me.speed;      // horizontal, m/s, from what physics did
+bool& g_crouch = g_me.crouch;         // crouched (Left Ctrl toggles, on land; ADR-007)
 float g_prev_feet[3] = {0.0f, 0.0f, 0.0f};
 bool  g_have_prev_feet = false;
 std::vector<float> g_bones;
@@ -329,26 +340,18 @@ bool  swing_locked();
 bool  swing_holds_feet();
 // THE DODGE (docs/adr-032): crouch at a jog or a sprint rolls the way the
 // player is going. Once begun it is as committed as a swing.
-struct DodgeRun {
-    bool  on = false;
-    float t = 0.0f, dist = 0.0f, dir[2] = {0.0f, 1.0f}, yaw = 0.0f;
-    float again = 0.0f;       // before the next, s
-    bool  pressed = false;    // crouch went down, not yet judged
-    float want = 0.0f;        // a dodge asked for while it could not start, kept this long
-    bool  strike = false;     // a swing asked for in it, for when it is over
-    engine::player::PlayerTuning::Dodge how;   // the load's, as it began
-} g_dodge;
+engine::player::DodgeRun& g_dodge = g_me.dodge;
 // POISE (docs/adr-033): what blows have worn off the player's, and the stagger
 // when it is gone. Nothing the player asks for is done in one.
-engine::Poise g_poise;
-bool  g_stagger_strike = false;   // a swing asked for as it ends
+engine::Poise& g_poise = g_me.poise;
+bool& g_stagger_strike = g_me.stagger_strike;   // a swing asked for as it ends
 bool  body_locked();          // a swing's, a dodge's or a stagger's
 bool  feet_held();            // ... and the walk with it
 bool  dodge_safe();           // no blow finds the player
 const char* dodge_clip(float& t);
 float swing_yaw();
 float swing_pitch();
-float g_lunge_speed = 0.0f;       // m/s a thrust added to the walk this frame
+float& g_lunge_speed = g_me.lunge_speed;       // m/s a thrust added to the walk this frame
 
 // After physics has moved the capsule: the character's speed, facing and
 // pose. (vx, vz) is the velocity asked for, which decides the facing.
@@ -1480,7 +1483,14 @@ uint32_t g_build_placed = 0;    // the last piece put down (reports)
 std::unordered_map<uint32_t, int> g_build_recipe_of;
 const float kBuildReach = 5.0f;
 bool g_want_build = false, g_want_unbuild = false;
-engine::player::Survival  g_surv;
+engine::player::Survival& g_surv = g_me.surv;
+// The WORLD'S clock, one however many are in it.
+engine::progress::WorldClock g_clock;
+// A fresh GAME: a new character, at this hour of day 1.
+void new_game(float hour) {
+    g_surv.new_character();
+    g_clock.set(double(hour) * 3600.0);
+}
 bool  g_surv_ok = false;        // game/data/items.json loaded
 
 // --- Skills (docs/adr-019-skills.md) ------------------------------------
@@ -1636,10 +1646,10 @@ bool  g_torch_in_hand = false;  // the equipped torch, as last handed to the ren
 // The player as creatures hear and see them (engine/player/stealth.h,
 // docs/adr-007-*): crouch (Left Ctrl toggles, on land), and this frame's
 // noisy events, gathered where they happen and handed over once a frame.
-engine::player::Stealth g_stealth;
+engine::player::Stealth& g_stealth = g_me.stealth;
 bool  g_ev_jumped = false, g_ev_swung = false, g_ev_punched = false, g_ev_dug = false;
-bool  g_stealth_air = false;    // airborne last frame (a landing ends it)
-float g_stealth_peak = 0.0f;    // the feet's highest point since leaving the ground
+bool& g_stealth_air = g_me.stealth_air;    // airborne last frame (a landing ends it)
+float& g_stealth_peak = g_me.stealth_peak;    // the feet's highest point since leaving the ground
 
 // --- Sound (engine/audio, docs/adr-020-audio.md) -------------------------------
 // The EVENT TABLE (game/data/audio.json) loads in every mode, because the
@@ -1983,7 +1993,7 @@ void drain_survival_messages() {
 // the nudge. The strength is set for the step about to run and the lean is
 // read from the step before it, which is a frame of lag on a ramp that takes
 // the best part of a second.
-float g_heave = 0.0f;        // 0 a nudge .. 1 a full heave
+float& g_heave = g_me.heave;        // 0 a nudge .. 1 a full heave
 float g_heave_mass = 0.0f;   // what it was last leaning on, kg, for a report
 // A log you can just about roll: the weight heave_cost is quoted at.
 const float kHeaveRefMass = 400.0f;
@@ -2834,14 +2844,14 @@ void build_place() {
             return;
         }
         g_build_turn = 0;
-        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Build,
+        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Build,
                              "Launched a raft.", std::string(), true);
         hud_say("Launched the raft");
         sound("build_place", g_ghost.pos);
         return;
     }
     const uint32_t id = g_structures.place(g_ghost.type, g_ghost.pos, g_ghost.rot,
-                                           g_surv.game_seconds(), g_ghost.grounded);
+                                           g_clock.seconds(), g_ghost.grounded);
     if (!id) {
         g_surv.refund(r);
         hud_say("Cannot build there");
@@ -2857,7 +2867,7 @@ void build_place() {
     g_build_turn = 0;
     const engine::build::PieceDef& pd = g_pieces[g_ghost.type];
     if (pd.station.is) {
-        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Build,
+        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Build,
                              "Raised a " + lower_case(pd.name) + ".", std::string(), true);
     }
     hud_say("Built " + lower_case(pd.name));
@@ -3863,8 +3873,8 @@ bool aim_station(uint32_t& id, const engine::build::PieceDef** def) {
 
 // The station being used: its piece's name for the panel's title, and the
 // piece, so walking away from it leaves it (station_frame).
-std::string g_station_name;
-uint32_t g_station_piece = 0;
+std::string& g_station_name = g_me.station_name;
+uint32_t& g_station_piece = g_me.station_piece;
 
 void leave_station() {
     if (g_surv_ok) g_surv.set_at_station("");
@@ -3955,7 +3965,7 @@ bool cook_use(uint32_t id, const engine::build::PieceDef& d) {
             // No room: it goes down beside the spit rather than vanishing.
             const engine::build::Placed* q = g_structures.find(id);
             if (q && g_renderer.drops().ready())
-                g_renderer.drops().add(done, left, q->pos, g_surv_ok ? g_surv.game_seconds() : 0.0);
+                g_renderer.drops().add(done, left, q->pos, g_surv_ok ? g_clock.seconds() : 0.0);
         }
         hud_say("+1 " + g_items[item].name + (left > 0 ? " (inventory full: set down)" : ""));
         return true;
@@ -3980,7 +3990,7 @@ void cook_spill_at(uint32_t id) {
     if (!q || !g_renderer.drops().ready()) return;
     const float at[3] = {q->pos[0], q->pos[1], q->pos[2]};
     for (const std::string& item : g_structures.cook_spill(id))
-        g_renderer.drops().add(item, 1, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
+        g_renderer.drops().add(item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0);
 }
 
 // ADR-017 decision 6: a spit's foods name items, and the tables load
@@ -4449,7 +4459,7 @@ bool  g_mob_wander = true;                   // the stand-in behaviour for kinds
 engine::mobs::Minds g_minds;                 // perception and the Lua behaviours
 bool  g_minds_ok = false;
 engine::mobs::Combat g_combat;               // blows: windups, what lands, what the axe hits
-engine::player::Swing g_swing;               // the player's own: it lands at the clip's impact
+engine::player::Swing& g_swing = g_me.swing; // the player's own: it lands at the clip's impact
 float g_hurt = 0.0f;                         // the screen's red, 1 at a blow, fading over kHurtFade
 const float kHurtFade = 0.8f;                // seconds
 uint32_t g_killed = 0;                       // creatures killed this session (the reports)
@@ -4464,17 +4474,7 @@ uint32_t g_killed = 0;                       // creatures killed this session (t
 engine::progress::DialogueTable g_dialogue;
 bool g_dialogue_ok = false;
 std::string g_dialogue_err;
-struct Talk {
-    bool open = false;
-    std::string id;           // the conversation
-    int line = 0;             // the line showing, 0-based
-    uint32_t creature = 0;    // who speaks; 0 for a place
-    float at[3] = {0, 0, 0};  // where the speaker stands, followed while it lives
-    int player = 1;
-    bool guide = false;       // Aetos Dios speaking (ADR-022 phase 4)
-    float leave = 0.0f;       // how far off abandons it, if more than leave_m
-};
-Talk g_talk;
+engine::player::Talk& g_talk = g_me.talk;
 uint64_t g_talks_heard = 0, g_talks_abandoned = 0;   // this session, for the tests
 
 bool talk_open() { return g_talk.open; }
@@ -4483,7 +4483,7 @@ bool talk_open() { return g_talk.open; }
 void talk_note_line() {
     const engine::progress::Conversation* c = g_dialogue.find(g_talk.id);
     if (!c || !g_surv_ok || g_talk.line >= int(c->lines.size())) return;
-    g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Dialogue,
+    g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Dialogue,
                          c->speaker + ": " + c->lines[size_t(g_talk.line)], std::string(), false);
 }
 
@@ -5925,7 +5925,7 @@ bool strike_sapling(uint32_t id, int species, const float dir[3]) {
         const float ox = to[0] * ca - to[1] * sa, oz = to[0] * sa + to[1] * ca;
         const float at[3] = {s.pos[0] + ox * 0.7f, s.pos[1], s.pos[2] + oz * 0.7f};
         if (g_renderer.drops().ready())
-            g_renderer.drops().add(sp.item, 1, at, g_surv_ok ? g_surv.game_seconds() : 0.0,
+            g_renderer.drops().add(sp.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0,
                                    engine::Drops::Shape::Branch);
         else if (item >= 0 && g_surv_ok)
             g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
@@ -5969,7 +5969,7 @@ bool strike_bush(uint64_t id, const float point[3], const float dir[3], float da
     for (int k = 0; k < b.gives; ++k) {
         const float at[3] = {b.foot[0] + side[0] * (0.25f + 0.3f * float(k)), b.foot[1], b.foot[2] + side[1] * (0.25f + 0.3f * float(k))};
         if (g_renderer.drops().ready())
-            g_renderer.drops().add(K.item, 1, at, g_surv_ok ? g_surv.game_seconds() : 0.0, engine::Drops::Shape::Branch);
+            g_renderer.drops().add(K.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0, engine::Drops::Shape::Branch);
         else if (item >= 0 && g_surv_ok)
             g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
     }
@@ -6096,7 +6096,7 @@ int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
             const float spin[3] = {(u - 0.5f) * 2.0f * sp, (v - 0.5f) * sp, (w - 0.5f) * 2.0f * sp};
             const float at[3] = {mid[0] + std::sin(bearing) * rad * 0.5f, mid[1],
                                  mid[2] + std::cos(bearing) * rad * 0.5f};
-            g_renderer.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            g_renderer.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
             ++thrown;
         }
     }
@@ -6538,18 +6538,8 @@ bool wear_creature(engine::mobs::Mob& m, float poise, float dx, float dz) {
 // HOW WELL THE WEAPON SUITS WHAT IT STRUCK (docs/adr-034), said once a session
 // for each kind and each verdict: which weapon to bring is meant to be learned.
 // --- BLEEDING AND BURNING (engine/conditions.h) ----------------------------
-struct Afflicted {
-    engine::Afflictions a;
-    uint64_t serial = 0;        // whose it is: ids are handed out again
-    uint32_t light = 0;         // the fire on them
-    float drip = 0.0f;
-    float flame = 0.0f;         // how high the fire on them stands, 0..1
-    float was[3] = {0, 0, 0}, vel[3] = {0, 0, 0};
-    bool flamed = false;
-    uint32_t key = 0;           // the light's id, kept past it
-};
 std::unordered_map<uint32_t, Afflicted> g_afflicted;   // creatures, by id
-Afflicted g_player_afflicted;
+engine::player::Afflicted& g_player_afflicted = g_me.afflicted;
 
 // A blow's share of building them on a creature: `k` times what the tool or the
 // attack `builds`, by how well the blow suits what it struck.
@@ -6721,7 +6711,7 @@ float rain_on(const float feet[3], float h) {
     return g_physics.static_ray(head, up, 25.0f, n) < 0.0f ? rain : 0.0f;
 }
 
-extern float g_walk_v[2];
+extern float (&g_walk_v)[2];
 uint64_t g_condition_kills = 0;     // this session (the tests)
 void conditions_frame(float dt) {
     if (dt <= 0.0f || !g_surv_ok) return;
@@ -6915,7 +6905,7 @@ void arrivals_frame() {
             const float dx = feet[0] - g_feet[0], dz = feet[2] - g_feet[2];
             if (dx * dx + dz * dz < 4.0f || player_could_see(g_camera, aspect, feet, head)) continue;
             const float face = std::atan2(a.at[0] - feet[0], a.at[2] - feet[2]);
-            const uint32_t id = g_creatures.spawn_at(k, feet, face, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            const uint32_t id = g_creatures.spawn_at(k, feet, face, g_surv_ok ? g_clock.seconds() : 0.0);
             g_arrivals.erase(g_arrivals.begin() + std::ptrdiff_t(i));
             if (id && g_progress_ok) g_progress.creature_arrived(a.kind, id, feet);
             return;
@@ -7062,7 +7052,7 @@ void build_piece_down(uint32_t id, const float where[3], float fuel_left = -1.0f
     const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
     for (size_t c = 0; c < r.cost.size(); ++c) {
         const int n = returned_count(r, c, fuel_left);
-        if (n > 0) g_renderer.drops().add(r.cost[c].item, n, where, g_surv.game_seconds());
+        if (n > 0) g_renderer.drops().add(r.cost[c].item, n, where, g_clock.seconds());
     }
 }
 
@@ -7120,7 +7110,7 @@ bool build_prefab(const std::string& id, const float pos[3], float yaw_deg,
         p[1] = pp.ground ? g_renderer.ground_below(p[0], p[2], probe) + pp.at[1] : deck + pp.at[1];
         const float h = (yaw_deg + pp.yaw_deg) * 3.14159265f / 360.0f;
         const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
-        const uint32_t pid = g_structures.place(pp.type, p, q, g_surv_ok ? g_surv.game_seconds() : 0.0,
+        const uint32_t pid = g_structures.place(pp.type, p, q, g_surv_ok ? g_clock.seconds() : 0.0,
                                                 pp.ground || std::fabs(pp.at[1]) < 0.01f);
         if (!pid) {
             for (uint32_t m : made) g_structures.remove(m);
@@ -7537,7 +7527,7 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
         const float vel[3] = {-fwd[0] * 2.2f + fwd[2] * side, 3.2f + up[1] * 0.2f * float(c & 1), -fwd[2] * 2.2f - fwd[0] * side};
         const float spin[3] = {5.0f, 3.0f * side, 4.0f};
         if (g_items.find(k->item) >= 0)
-            g_renderer.drops().throw_out(k->item, n, pos, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            g_renderer.drops().throw_out(k->item, n, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
         ++g_ore_chunks;
         g_renderer.emit_particles("grit", pos, up);
     }
@@ -7709,7 +7699,7 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
             const float pos[3] = {a.hit_pos[0] - fwd[0] * 0.3f, a.hit_pos[1] + 0.3f, a.hit_pos[2] - fwd[2] * 0.3f};
             const float vel[3] = {-fwd[0] * 1.8f, 3.0f, -fwd[2] * 1.8f};
             const float spin[3] = {4.0f, 2.0f, 3.0f};
-            g_renderer.drops().throw_out(tool.dig_item, 1, pos, vel, spin, g_surv_ok ? g_surv.game_seconds() : 0.0);
+            g_renderer.drops().throw_out(tool.dig_item, 1, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
             ++g_pick_dig_yields;
         }
     }
@@ -8295,7 +8285,7 @@ void creatures_frame(float dt, bool paused, float aspect) {
     const float player[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
                              g_walk ? g_feet[2] : g_camera.z};
     if (!paused) {
-        const double now = g_surv_ok ? g_surv.game_seconds() : double(g_renderer.time_of_day()) * 3600.0;
+        const double now = g_surv_ok ? g_clock.seconds() : double(g_renderer.time_of_day()) * 3600.0;
         g_creatures.update(now, player, creature_env(g_camera, aspect));
         g_minds.update(dt, minds_player(), minds_clear);
         combat_frame(dt);
@@ -8522,15 +8512,7 @@ std::unordered_map<uint32_t, uint32_t> g_thrown_light;   // drop id -> light id
 // THE ARM BEHIND A THROW AND A THRUST (docs/adr-030). A click starts it and
 // the thing leaves the hand when the arm has come through (`left`, seconds);
 // then the follow-through. Session state: nothing here is saved.
-struct ThrowArm {
-    float draw = 0.0f;        // 0 the arm down, 1 fully drawn: aiming
-    bool  on = false;         // thrown, not yet let go
-    bool  quick = false;
-    int   item = -1;
-    float charge = 0.0f, t = 0.0f, len = 0.0f, u0 = -1.0f;
-    float follow = -1.0f, follow_s = 0.0f;   // seconds since it left the hand
-    std::string move;         // of the follow-through: the hand is empty by then
-} g_arm;
+engine::player::ThrowArm& g_arm = g_me.arm;
 
 bool throw_hand_empty() { return g_arm.follow >= 0.0f && g_arm.follow < 0.7f * g_arm.follow_s; }
 bool throw_arm_busy() { return g_arm.on || g_arm.follow >= 0.0f; }
@@ -8648,8 +8630,8 @@ bool wear_player(float poise, float dx, float dz) {
 // The way the body had on the press: on the ground it runs out over a tenth of
 // a second or so, in the air it carries on until the feet are down.
 const float kCommitSkid = 0.10f;
-float g_walk_v[2] = {0.0f, 0.0f};      // what was last asked of physics
-float g_commit_v[2] = {0.0f, 0.0f};
+float (&g_walk_v)[2] = g_me.walk_v;      // what was last asked of physics
+float (&g_commit_v)[2] = g_me.commit_v;
 void commit_frame(float dt, float& vx, float& vz, bool& jump) {
     const bool was = g_poise.staggered();
     const float u0 = g_poise.u();
@@ -8783,9 +8765,9 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
     float head[3];
     chop_origin(head);
     engine::Drops& D = g_renderer.drops();
-    const uint32_t id = t.point ? D.throw_point(g_items[item].id, head, from, vel, g_surv.game_seconds())
+    const uint32_t id = t.point ? D.throw_point(g_items[item].id, head, from, vel, g_clock.seconds())
                                 : D.throw_held(g_items[item].id, from, rot, vel, spin,
-                                               g_items[item].use == engine::player::ToolUse::Torch, g_surv.game_seconds());
+                                               g_items[item].use == engine::player::ToolUse::Torch, g_clock.seconds());
     if (!id) return 0;
     g_throw_wait = t.recover_s;
     const int slot = g_surv.equipped();
@@ -9090,8 +9072,9 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     spark_frame(dt);
     flame_frame(dt);
     smoke_frame(dt);
+    g_clock.run(dt);
     g_surv.update(dt, m);
-    if (g_time_lapse && dt > 0.0f) g_surv.advance_clock(double(dt) * 360.0);   // H: an hour every ten seconds
+    if (g_time_lapse && dt > 0.0f) g_clock.advance(double(dt) * 360.0);   // H: an hour every ten seconds
     if (g_surv.dead()) {
         die_and_wake();
         g_swing.clear();          // a swing in flight dies with them
@@ -9106,8 +9089,8 @@ void survival_frame(float dt, bool moving, bool sprinting) {
     hand_light_sync();
     // Every frame: the renderer moves the sun with it and integrates the
     // sky's light only as often as that shows (update_sky).
-    g_renderer.set_time_of_day(g_surv.hour());
-    g_renderer.set_game_time(g_surv.game_seconds());
+    g_renderer.set_time_of_day(g_clock.hour());
+    g_renderer.set_game_time(g_clock.seconds());
 }
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -9314,7 +9297,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Shift for five minutes at a time.
             if (wp == VK_PRIOR || wp == VK_NEXT) {
                 const float step = (GetKeyState(VK_SHIFT) & 0x8000) ? 5.0f / 60.0f : 0.5f;
-                if (g_surv_run) g_surv.advance_clock(double(wp == VK_PRIOR ? step : -step) * 3600.0);
+                if (g_surv_run) g_clock.advance(double(wp == VK_PRIOR ? step : -step) * 3600.0);
                 else g_renderer.set_time_of_day(g_renderer.time_of_day() + (wp == VK_PRIOR ? step : -step));
                 return 0;
             }
@@ -9473,7 +9456,7 @@ bool save_world(const std::string& dir, std::string& err) {
     m.seed = engine::WorldGpu::world_seed;
     m.generator = worldgen::kGeneratorVersion;
     m.field_id = fid;
-    m.clock = g_surv_ok ? g_surv.game_seconds() : double(g_renderer.game_time());
+    m.clock = g_surv_ok ? g_clock.seconds() : double(g_renderer.game_time());
     m.has_clock = true;
     // Bodies are not saved: loot one still owes comes out now, so a save
     // between a kill and its burst does not lose it (thrown drops save
@@ -9527,7 +9510,7 @@ WorldLoad load_world(const std::string& dir) {
             return r;
         }
         if (m.has_clock) {
-            if (g_surv_ok) g_surv.set_game_seconds(m.clock);
+            if (g_surv_ok) g_clock.set(m.clock);
             g_renderer.set_game_time(m.clock);
             r.any = true;
         }
@@ -9725,7 +9708,7 @@ void load_game() {
     double legacy_clock = -1.0;
     const bool c = load_character("build/player.txt", cerr, &legacy_clock);
     if (c && legacy_clock >= 0.0) {
-        g_surv.set_game_seconds(legacy_clock);
+        g_clock.set(legacy_clock);
         g_renderer.set_game_time(legacy_clock);
     }
     hud_say(w.any || c ? "Loaded the old flat save in build/ (F6 now writes build/saves/)" : "Nothing to load");
@@ -9806,7 +9789,7 @@ bool wake_point(float out[3]) {
 // screen is the UI's, cued by g_deaths.
 void die_and_wake() {
     const uint32_t fid = g_renderer.world().field_id();
-    const double now = g_surv.game_seconds();
+    const double now = g_clock.seconds();
     g_last_death_grave = false;
     if (g_renderer.drops().ready()) {
         g_renderer.drops().let_all_fall();      // what was on its way to them lies where they died
@@ -9926,7 +9909,7 @@ uint32_t enemy_near_bed(uint32_t bed) {
 // Why a sleep in `bed` cannot happen now, or empty when it can.
 std::string sleep_refusal(uint32_t bed) {
     if (!g_surv_ok) return "No one to sleep";
-    const float h = g_surv.hour();
+    const float h = g_clock.hour();
     const bool night = h < g_items.sleep_latest_hour ||            // after midnight, before 03:00
                        (h >= 12.0f && sun_down(h));                // after sundown
     if (!night) {
@@ -9947,7 +9930,7 @@ std::string sleep_refusal(uint32_t bed) {
 
 // The game second they wake: the next sleep_wake_hour.
 double sleep_wake_seconds() {
-    const double now = g_surv.game_seconds();
+    const double now = g_clock.seconds();
     double wake = std::floor(now / 86400.0) * 86400.0 + double(g_items.sleep_wake_hour) * 3600.0;
     if (wake <= now) wake += 86400.0;
     return wake;
@@ -9973,13 +9956,15 @@ bool try_sleep(uint32_t bed) {
 
 // The night passes, while the screen is dark.
 void sleep_now() {
-    const double before = g_surv.game_seconds();
-    g_surv.sleep_until(sleep_wake_seconds());
-    const float rate = g_surv.clock_rate();
-    if (rate > 0.0f) g_clock_skip += (g_surv.game_seconds() - before) / double(rate);
-    g_renderer.set_time_of_day(g_surv.hour());
-    g_renderer.set_game_time(g_surv.game_seconds());
-    g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Milestone,
+    const double before = g_clock.seconds();
+    const double wake = sleep_wake_seconds();
+    if (wake > g_clock.seconds()) g_clock.set(wake);
+    g_surv.rest();
+    const float rate = g_clock.rate();
+    if (rate > 0.0f) g_clock_skip += (g_clock.seconds() - before) / double(rate);
+    g_renderer.set_time_of_day(g_clock.hour());
+    g_renderer.set_game_time(g_clock.seconds());
+    g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone,
                          "You slept until morning", std::string(), false);
     if (g_progress_ok) g_progress.slept(1);   // what a first night earns is the script's (ADR-022)
 }
@@ -10170,8 +10155,8 @@ Enter enter_session(const std::string& world_in, const std::string& char_in, boo
         if (wl.mismatch) { err = "cannot load " + world + ": " + wl.err; return Enter::Refused; }
     } else {
         // A new world starts at the clock block's hour, before dawn.
-        g_surv.set_game_seconds(double(g_items.start_hour) * 3600.0);
-        g_renderer.set_game_time(g_surv.game_seconds());
+        g_clock.set(double(g_items.start_hour) * 3600.0);
+        g_renderer.set_game_time(g_clock.seconds());
     }
     const std::string cp = engine::saves::character_path(ch);
     if (engine::saves::file_exists(cp)) {
@@ -11436,8 +11421,8 @@ void setup_ui(HWND hwnd) {
             p.since_stamina = g_surv.since_stamina_use();
             p.dead = g_surv.dead();
             p.walking = g_walk;
-            p.day = g_surv.day();
-            p.hour = g_surv.hour();
+            p.day = g_clock.day();
+            p.hour = g_clock.hour();
             p.equipped = g_surv.equipped() + 1;
             for (int k = 0; k < engine::player::kWearSlots; ++k)
                 if (g_surv.worn(k) >= 0) {
@@ -11844,11 +11829,14 @@ bool reload_items(std::string& note) {
         // It was never up (a broken table at startup): a fresh game rather
         // than a remap, since there is no live state to carry.
         g_surv.init(&g_items);
+        g_surv.set_clock(&g_clock);
+        g_clock.set_day_length(g_items.day_length_s);
         g_surv.set_recipes(&g_recipes);
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
     } else {
         g_surv.remap_items(previous);           // rule 2: the bag, by id
         g_surv.set_recipes(&g_recipes);         // resizes known_ and re-derives it
+        g_clock.set_day_length(g_items.day_length_s);
     }
     // Skills ride with the items (a tool names its skills): read again,
     // into the table in place, the character's levels read back by id. A
@@ -12474,7 +12462,7 @@ engine::progress::Verbs progression_verbs() {
         if (left > 0) {
             float at[3];
             player_at(at);
-            g_renderer.drops().add(item, left, at, g_surv.game_seconds());
+            g_renderer.drops().add(item, left, at, g_clock.seconds());
         }
         return count - left;
     };
@@ -12482,7 +12470,7 @@ engine::progress::Verbs progression_verbs() {
         if (!g_creatures_ok) return 0;
         const int k = g_creature_table.find(kind);
         if (k < 0) return 0;
-        return g_creatures.spawn_at(k, pos, 0.0f, g_surv_ok ? g_surv.game_seconds() : 0.0);
+        return g_creatures.spawn_at(k, pos, 0.0f, g_surv_ok ? g_clock.seconds() : 0.0);
     };
     v.crater = [](const float pos[3], float radius, float depth, bool bolt, bool blast) {
         return breach_strike(pos[0], pos[2], 2.0f * radius, depth, false, bolt, blast).started;
@@ -12506,7 +12494,7 @@ engine::progress::Verbs progression_verbs() {
         if (site != 0 && g_surv.site_marked(fid, site)) return;
         g_surv.add_mark(fid, pos, label, kind,
                         own ? engine::player::Survival::MarkBy::Player : engine::player::Survival::MarkBy::Script, site);
-        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Discovery,
+        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Discovery,
                              "Marked on your map: " + label, std::string(), true);
     };
     v.marked_site = [](int who, uint32_t site) {
@@ -12524,10 +12512,10 @@ engine::progress::Verbs progression_verbs() {
     v.say = [](int who, const std::string& text) { if (who == 1) hud_say(text); };
     v.journal = [](int who, const std::string& text) {
         if (who != 1 || !g_surv_ok) return;
-        g_surv.journal().add(g_surv.game_seconds(), engine::player::JournalCat::Milestone, text, std::string(),
+        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone, text, std::string(),
                              true);
     };
-    v.clock = []() { return g_surv_ok ? g_surv.game_seconds() : double(g_renderer.game_time()); };
+    v.clock = []() { return g_surv_ok ? g_clock.seconds() : double(g_renderer.game_time()); };
     // ADR-022: what this character keeps about THIS world.
     v.player_state = [](int who) -> engine::progress::WorldState* {
         if (who != 1 || !g_surv_ok) return nullptr;
@@ -14592,7 +14580,7 @@ int run_throw_test() {
     g_surv_run = true;
     const bool was_captured = g_captured;
     g_captured = true;
-    g_surv.new_game(22.0f);
+    new_game(22.0f);
     g_renderer.set_time_of_day(22.0f);
     g_renderer.set_carried_torch(false);
     g_cam_dist = g_cam_dist_now = 4.5f;
@@ -14610,6 +14598,7 @@ int run_throw_test() {
             engine::player::Motion mo;      // at rest: the stamina comes back between throws
             mo.body = mo.grounded = true;
             mo.feet_y = g_feet[1];
+            g_clock.run(dt);
             g_surv.update(dt, mo);
         }
         hand_light_sync();
@@ -14958,7 +14947,7 @@ int run_throw_test() {
             const float a = float(k) * 0.3926991f;
             const float x = home[0] + std::sin(a) * 6.0f, z = home[2] + std::cos(a) * 6.0f;
             const float S[3] = {x, g_renderer.ground_below(x, z, home[1] + 4.0f), z};
-            const uint32_t id = g_creatures.spawn_at(sheep, S, a, g_surv.game_seconds(), 0);
+            const uint32_t id = g_creatures.spawn_at(sheep, S, a, g_clock.seconds(), 0);
             for (int i = 0; i < 20; ++i) tick();
             equip_item("torch");
             g_camera.yaw = a;
@@ -15152,7 +15141,7 @@ int run_throw_test() {
     {
         const engine::player::ThrowStats& t = g_items[spear].thrown;
         g_throw.cancel();
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
         g_renderer.set_time_of_day(12.0f);
         D.clear();
         stand(home[0], home[1] + 1.0f, home[2], 240);
@@ -15222,7 +15211,7 @@ int run_throw_test() {
                 const float a = float(k) * 0.3926991f;
                 const float x = home[0] + std::sin(a) * 5.0f, z = home[2] + std::cos(a) * 5.0f;
                 const float S[3] = {x, g_renderer.ground_below(x, z, home[1] + 4.0f), z};
-                const uint32_t id = g_creatures.spawn_at(sheep, S, a + 1.5708f, g_surv.game_seconds(), 0);
+                const uint32_t id = g_creatures.spawn_at(sheep, S, a + 1.5708f, g_clock.seconds(), 0);
                 g_creatures.find_live(id)->health = 500.0f;      // to live through all of it
                 for (int i = 0; i < 20; ++i) tick();
                 equip_item("spear");
@@ -15604,7 +15593,7 @@ int run_commit_test() {
     float tsim = 0.0f;
     g_creatures.clear();
     g_walk = g_surv_run = g_captured = true;
-    g_surv.new_game(12.0f);
+    new_game(12.0f);
     g_cam_dist = g_cam_dist_now = 4.5f;
     g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
     load_world_for_test();
@@ -15683,7 +15672,7 @@ int run_commit_test() {
         for (int s = 0; s < 2; ++s) {              // one ahead, one behind
             const float k = s ? -1.6f : 1.6f, x = g_feet[0] + fx * k, z = g_feet[2] + fz * k;
             const float p[3] = {x, g_renderer.ground_below(x, z, g_feet[1] + 2.0f), z};
-            id[s] = g_creatures.spawn_at(kind, p, yaw, g_surv.game_seconds(), 0);
+            id[s] = g_creatures.spawn_at(kind, p, yaw, g_clock.seconds(), 0);
             if (engine::mobs::Mob* mob = g_creatures.find_live(id[s])) mob->health = 200.0f;
         }
         if (c == 0) start_swing(hand_tool());
@@ -15741,7 +15730,7 @@ int run_dodge_test(const std::string& cl) {
     float tsim = 0.0f;
     g_creatures.clear();
     g_walk = g_surv_run = g_captured = true;
-    g_surv.new_game(12.0f);
+    new_game(12.0f);
     g_cam_dist = g_cam_dist_now = 4.5f;
     g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
     load_world_for_test();
@@ -15774,7 +15763,7 @@ int run_dodge_test(const std::string& cl) {
         g_swing.clear();
         g_dodge = DodgeRun();
         g_crouch = false;
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
         g_physics.place_character(home[0], home[1] + 0.2f, home[2]);
         for (int i = 0; i < 40; ++i) step(0.0f, 0.0f, 0.0f);
     };
@@ -15929,7 +15918,7 @@ int run_dodge_test(const std::string& cl) {
             g_creatures.clear();
             g_combat.clear();
             const float p[3] = {home[0], home[1], home[2] + 1.3f};
-            const uint32_t id = g_creatures.spawn_at(kind, p, 3.1415927f, g_surv.game_seconds(), 0);
+            const uint32_t id = g_creatures.spawn_at(kind, p, 3.1415927f, g_clock.seconds(), 0);
             const float full = g_surv.health();
             if (const engine::mobs::Mob* m = g_creatures.find_live(id)) g_combat.begin(*m);
             const float lead = c >= 4 ? 0.34f : c == 1 ? D.safe_s[1] + 0.12f : 0.5f * (D.safe_s[0] + D.safe_s[1]);
@@ -16042,7 +16031,7 @@ int run_poise_test(const std::string& cl) {
     float tsim = 0.0f;
     g_creatures.clear();
     g_walk = g_surv_run = g_captured = true;
-    g_surv.new_game(12.0f);
+    new_game(12.0f);
     g_cam_dist = g_cam_dist_now = 4.5f;
     g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
     load_world_for_test();
@@ -16070,7 +16059,7 @@ int run_poise_test(const std::string& cl) {
         g_dodge = DodgeRun();
         g_poise = engine::Poise();
         g_crouch = false;
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
         g_camera.yaw = g_char_yaw = 0.0f;
         g_camera.pitch = -0.1f;
         g_physics.place_character(home[0], home[1] + 0.2f, home[2]);
@@ -16079,7 +16068,7 @@ int run_poise_test(const std::string& cl) {
     // One of `kind` `d` metres along `yaw` from the player, facing them.
     auto put = [&](const char* kind, float d, float yaw = 0.0f, int stars = 0) {
         const float p[3] = {g_feet[0] + d * std::sin(yaw), g_feet[1], g_feet[2] + d * std::cos(yaw)};
-        return g_creatures.spawn_at(g_creature_table.find(kind), p, yaw + 3.1415927f, g_surv.game_seconds(), stars);
+        return g_creatures.spawn_at(g_creature_table.find(kind), p, yaw + 3.1415927f, g_clock.seconds(), stars);
     };
     auto wear = [&](std::initializer_list<const char*> ids) {
         for (const char* id : ids) {
@@ -16343,7 +16332,7 @@ int run_poise_test(const std::string& cl) {
                     m->pos[2] = g_feet[2] + 1.6f * std::cos(y);
                     if (t > 0.8f * float(k)) g_combat.begin(*m);
                 }
-            g_surv.sleep_until(g_surv.game_seconds());   // health back to its maximum
+            g_surv.rest();   // health back to its maximum
             step(0.0f, 0.0f, 0.0f);
             const bool now = g_poise.staggered();
             down += now;
@@ -16729,7 +16718,7 @@ int run_combat_test() {
     float tsim = 0.0f;
     g_walk = true;
     g_surv_run = true;
-    g_surv.new_game(12.0f);
+    new_game(12.0f);
     g_physics.place_character(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z);
     for (int i = 0; i < 20000; ++i) {
         MSG msg = {};
@@ -16792,6 +16781,7 @@ int run_combat_test() {
             mo.body = true;
             mo.grounded = true;
             mo.feet_y = g_feet[1];
+            g_clock.run(dt);
             g_surv.update(dt, mo);
             g_minds.update(dt, minds_player(), minds_clear);
             combat_frame(dt);
@@ -17668,7 +17658,7 @@ int run_combat_test() {
             // check -- which is about the CATCH -- measuring the other rule.
             const bool skills_were = g_skills_ok;
             g_skills_ok = false;
-            const uint32_t tid = DR.throw_out("raw_mutton", 1, from, vel, spin, g_surv.game_seconds());
+            const uint32_t tid = DR.throw_out("raw_mutton", 1, from, vel, spin, g_clock.seconds());
             float t = 0.0f;
             bool gone = false;
             float closest = 1.0e9f, closest_t = -1.0f, feet_moved = 0.0f;
@@ -17714,7 +17704,7 @@ int run_combat_test() {
             const float short_to[3] = {player[0] + 2.5f, player[1], player[2]};
             const float vel2[3] = {(short_to[0] - from[0]) / T0, (short_to[1] - from[1]) / T0 + 4.905f * T0, 0.0f};
             const uint64_t caught1 = g_caught;
-            DR.throw_out("raw_mutton", 1, from, vel2, spin, g_surv.game_seconds());
+            DR.throw_out("raw_mutton", 1, from, vel2, spin, g_clock.seconds());
             for (float u = 0.0f; u < 4.0f && DR.flying() > 0; u += dt) tick();
             std::snprintf(buf, sizeof buf, "E4 one that lands short is not caught: catches %llu -> %llu, %zu lying",
                           (unsigned long long)caught1, (unsigned long long)g_caught, DR.drops().size());
@@ -17728,7 +17718,7 @@ int run_combat_test() {
             float fwd0[3] = {1.0f, 0.0f, 0.0f};
             const float at5[3] = {player[0] + 1.6f, player[1] + 1.0f, player[2]};
             const float up5[3] = {0.0f, 3.0f, 0.0f};
-            const uint32_t eid = DR.throw_out("raw_mutton", 1, at5, up5, spin, g_surv.game_seconds());
+            const uint32_t eid = DR.throw_out("raw_mutton", 1, at5, up5, spin, g_clock.seconds());
             for (int k = 0; k < 9; ++k) tick();      // 0.15 s: rising still
             bool airborne = false;
             float c5[3] = {0, 0, 0};
@@ -17754,7 +17744,7 @@ int run_combat_test() {
             // E6. A SAVE MID-FLIGHT: it loads flying and falls.
             const float at6[3] = {player[0] + 4.0f, player[1] + 3.0f, player[2] + 4.0f};
             const float zero[3] = {0.0f, 0.0f, 0.0f};
-            DR.throw_out("raw_mutton", 1, at6, zero, zero, g_surv.game_seconds());
+            DR.throw_out("raw_mutton", 1, at6, zero, zero, g_clock.seconds());
             for (int k = 0; k < 6; ++k) tick();
             std::string err;
             const float y_saved = DR.drops().empty() ? 0.0f : DR.drops()[0].pos[1];
@@ -17906,7 +17896,7 @@ int run_combat_test() {
         }
         // F6. The player: standing still, running, burning, in wool, in a fire.
         auto player_loses = [&](int c, float speed) {
-            g_surv.new_game(12.0f);
+            new_game(12.0f);
             clear_player_afflictions();
             float b[engine::kConditions] = {0, 0};
             b[c] = 1000.0f;
@@ -17927,7 +17917,7 @@ int run_combat_test() {
         std::snprintf(buf, sizeof buf, "F6 bleeding takes %.1f standing still, %.1f walking, %.1f at a jog; fire %.1f (of %.0f)", s1, s2, s3, s4, base);
         check(std::fabs(s1 - pb / T3.bleed_still) < 0.1f && std::fabs(s2 - pb) < 0.1f && std::fabs(s3 - pb * T3.bleed_run) < 0.2f && std::fabs(s4 - pf) < 0.1f, buf);
         {
-            g_surv.new_game(12.0f);
+            new_game(12.0f);
             clear_player_afflictions();
             const int tunic = g_items.find("wool_tunic");
             g_surv.give(tunic, 1);
@@ -17940,7 +17930,7 @@ int run_combat_test() {
             check(base - g_surv.health() > s4 + 0.5f && std::fabs(lost - T3.burn_garment_s * T3.row[bu].time_s) < 0.2f, buf);
         }
         if (g_build_ok) {
-            g_surv.new_game(12.0f);
+            new_game(12.0f);
             clear_player_afflictions();
             const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             const float at[3] = {g_feet[0], g_feet[1], g_feet[2]};
@@ -17960,7 +17950,7 @@ int run_combat_test() {
         for (const char* kind : {"satyr", "amalthea", "goat", "cyclops", "satyr_lord", "cyclops_warden"}) {
             const int k9 = g_creature_table.find(kind);
             const bool minds = g_creature_table.kinds[size_t(k9)].on_fire != engine::mobs::OnFire::Fight;
-            g_surv.new_game(12.0f);
+            new_game(12.0f);
             clear_player_afflictions();
             g_walk = true;
             const uint32_t id = put(kind, 5000.0f);
@@ -18107,7 +18097,7 @@ int run_wildlife_test() {
     }
     g_walk = true;
     g_surv_run = true;
-    g_surv.new_game(12.0f);
+    new_game(12.0f);
     g_physics.place_character(g_spawn.x, g_spawn.ground + 1.0f, g_spawn.z);
     for (int i = 0; i < 20000; ++i) {
         MSG msg = {};
@@ -18167,6 +18157,7 @@ int run_wildlife_test() {
             mo.body = true;
             mo.grounded = true;
             mo.feet_y = g_feet[1];
+            g_clock.run(dt);
             g_surv.update(dt, mo);
             g_minds.update(dt, minds_player(), minds_clear);
             combat_frame(dt);
@@ -18262,7 +18253,7 @@ int run_wildlife_test() {
     {
         C.clear();
         g_combat.clear();
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
         present = true;
         speed = 1.4f;   // a walk: 50 dB, seen in daylight from well past 15 m
         float at[3];
@@ -18300,7 +18291,7 @@ int run_wildlife_test() {
                       std::fabs((h0 - g_surv.health()) - T.kinds[size_t(mouf)].attack.damage) < 0.5f, buf);
             check(butts_seen.count(id) != 0, "W4b its body played the butt (the windup is SEEN, decision 5)");
         }
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
     }
 
     // ---- W5. a goat and a satyr, the player away ----------------------------
@@ -18598,7 +18589,7 @@ int run_wildlife_test() {
                 if (g_pieces[int(q.type)].fuelled()) fire2 = q.id;
             }
             g_structures.cook_spill(spit2);
-            g_surv.new_game(12.0f);
+            new_game(12.0f);
             const int raw_i = g_items.find(R.raw), done_i = g_items.find(R.cooked);
             g_surv.give(raw_i, 1);
             cook_use(spit2, SD);
@@ -18756,7 +18747,7 @@ int run_wildlife_test() {
             build_world_changed();
             const engine::build::Placed* bq = g_structures.find(bed);
             if (bq) g_surv.set_bed(g_renderer.world().field_id(), bq->pos);
-            g_surv.set_game_seconds(5.0 * 86400.0 + 23.0 * 3600.0);
+            g_clock.set(5.0 * 86400.0 + 23.0 * 3600.0);
             const int satyr = C.table()->find("satyr");
             const float at10[3] = {bp[0] + 10.0f, bp[1], bp[2]};
             const float at25[3] = {bp[0] + 25.0f, bp[1], bp[2]};
@@ -18765,7 +18756,7 @@ int run_wildlife_test() {
             std::vector<uint32_t> room;
             {
                 const float by[3] = {bp[0], bp[1], bp[2] + 3.0f};
-                const uint32_t f0 = g_structures.place(fire_t, by, q0, g_surv.game_seconds());
+                const uint32_t f0 = g_structures.place(fire_t, by, q0, g_clock.seconds());
                 const struct { int sides; bool roof, ok; const char* what; } cases[] = {
                     {0, false, false, "in the open"}, {4, false, false, "four walls, no roof"},
                     {0, true, false, "a roof, no walls"}, {2, true, false, "a roof and two walls"},
@@ -18784,28 +18775,28 @@ int run_wildlife_test() {
             {
                 const float far_at[3] = {bp[0], bp[1], bp[2] + 10.5f}, near_at[3] = {bp[0], bp[1], bp[2] + 9.5f};
                 check(sleep_refusal(bed).find("cold") != std::string::npos, "W10b no fire: \"" + sleep_refusal(bed) + "\"");
-                const uint32_t f1 = g_structures.place(fire_t, far_at, q0, g_surv.game_seconds());
+                const uint32_t f1 = g_structures.place(fire_t, far_at, q0, g_clock.seconds());
                 check(!sleep_refusal(bed).empty(), "W10b a campfire 10.5 m off is too far");
                 g_structures.remove(f1);
-                const uint32_t f2 = g_structures.place(fire_t, near_at, q0, g_surv.game_seconds());
+                const uint32_t f2 = g_structures.place(fire_t, near_at, q0, g_clock.seconds());
                 check(sleep_refusal(bed).empty(), "W10b one 9.5 m off is near enough");
-                g_structures.douse(f2, g_surv.game_seconds());
+                g_structures.douse(f2, g_clock.seconds());
                 check(!sleep_refusal(bed).empty(), "W10b and gone out it warms nobody");
                 g_structures.remove(f2);
             }
             const float warm_at[3] = {bp[0], bp[1], bp[2] + 3.0f};
-            const uint32_t warm = g_structures.place(fire_t, warm_at, q0, g_surv.game_seconds());
+            const uint32_t warm = g_structures.place(fire_t, warm_at, q0, g_clock.seconds());
             check(bed_is_mine(bed) && sleep_refusal(bed).empty(), "W10b the claimed bed at 23:00, nothing near: sleep allowed");
-            C.spawn_at(satyr, at10, 0.0f, g_surv.game_seconds());
+            C.spawn_at(satyr, at10, 0.0f, g_clock.seconds());
             const std::string why = sleep_refusal(bed);
             const bool refused = !try_sleep(bed) && !sleeping();
             check(refused && why.find("enemy nearby") != std::string::npos,
                   "W10b a satyr 10 m from the bed: \"" + why + "\"");
             C.clear();
-            C.spawn_at(satyr, at25, 0.0f, g_surv.game_seconds());
+            C.spawn_at(satyr, at25, 0.0f, g_clock.seconds());
             check(sleep_refusal(bed).empty(), "W10b a satyr 25 m off: sleep allowed");
             C.clear();
-            C.spawn_at(sheep, at10, 0.0f, g_surv.game_seconds());
+            C.spawn_at(sheep, at10, 0.0f, g_clock.seconds());
             check(sleep_refusal(bed).empty(), "W10b a sheep 10 m off is no enemy: sleep allowed");
             C.clear();
             test_unshelter(room);
@@ -19293,7 +19284,7 @@ int run_wildlife_test() {
                 const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
                 const float meat_at[3] = {a[0] + fx / fl * 1.2f, a[1] + 0.5f, a[2] + fz / fl * 1.2f};
                 // Wood, which a sheep never drops, so it cannot merge into the kill's own loot.
-                const uint32_t meat = g_renderer.drops().add("wood", 1, meat_at, g_surv.game_seconds());
+                const uint32_t meat = g_renderer.drops().add("wood", 1, meat_at, g_clock.seconds());
                 float meat0[3] = {0, 0, 0};
                 for (const engine::Drops::Drop& d : g_renderer.drops().drops())
                     if (d.id == meat) std::memcpy(meat0, d.pos, sizeof meat0);
@@ -19666,7 +19657,7 @@ int run_wildlife_test() {
             g_feet[0] = player[0]; g_feet[1] = player[1]; g_feet[2] = player[2];
             g_renderer.drops().clear();
             const int wool = g_items.find("wool");
-            const double gs = g_surv.game_seconds();
+            const double gs = g_clock.seconds();
             const float rx = fz, rz = -fx;
             const float at_near[3] = {player[0] + rx * 0.3f, player[1] + 0.5f, player[2] + rz * 0.3f};
             const float at_far[3] = {player[0] + fx * 3.0f, player[1] + 0.5f, player[2] + fz * 3.0f};
@@ -19740,7 +19731,7 @@ int run_wildlife_test() {
                 };
                 auto put = [&](const char* item, int n, float m) {
                     const float at[3] = {player[0] + fx * m, player[1] + 0.5f, player[2] + fz * m};
-                    return D.add(item, n, at, g_surv.game_seconds());
+                    return D.add(item, n, at, g_clock.seconds());
                 };
                 g_surv.inventory().clear();
                 g_surv.skills().set(pick, 100);
@@ -19860,7 +19851,7 @@ int run_wildlife_test() {
                 g_surv.skills().set(pick, 0);
                 const int wood = g_items.find("wood");
                 const float at[3] = {player[0] + fx * 1.4f, player[1] + 0.5f, player[2] + fz * 1.4f};
-                const uint32_t bid = g_renderer.drops().add("wood", 3, at, g_surv.game_seconds());
+                const uint32_t bid = g_renderer.drops().add("wood", 3, at, g_clock.seconds());
                 float bc[3] = {at[0], at[1], at[2]};
                 bool solid = false;
                 for (const engine::Drops::Drop& d : g_renderer.drops().drops())
@@ -19905,7 +19896,7 @@ int run_wildlife_test() {
     {
         C.clear();
         g_combat.clear();
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
         const int kn = g_items.find("hunting_knife");
         check(kn >= 0, "W15 the hunting knife is in items.json");
         float at[3];
@@ -19980,7 +19971,7 @@ int run_wildlife_test() {
             crouch = false;
         }
         C.clear();
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
     }
 
     // ---- W16. the cyclops: three times the size, half the time ----------------
@@ -19992,7 +19983,7 @@ int run_wildlife_test() {
         C.clear();
         g_combat.clear();
         corpses_clear();
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
         const int cyc = T.find("cyclops");
         check(cyc >= 0, "W16 creatures.json has a cyclops");
         float at[3];
@@ -20142,7 +20133,7 @@ int run_wildlife_test() {
         }
         C.clear();
         corpses_clear();
-        g_surv.new_game(12.0f);
+        new_game(12.0f);
     }
 
     std::snprintf(buf, sizeof buf, "no script errors (%zu; build/creature_log.txt)", g_minds.errors());
@@ -21181,8 +21172,8 @@ int run_progress_test(const char* cmdline) {
         g_progress_ok = g_progress.init(sp, &g_site_meanings, &g_site_info, &g_world_state, progression_verbs(), e);
         check(g_progress_ok, "the fixture script loads " + e);
         g_world_state.clear();
-        g_surv.new_game(14.0f);
-        g_surv.set_game_seconds(2.0 * 86400.0 + 10.0 * 3600.0);
+        new_game(14.0f);
+        g_clock.set(2.0 * 86400.0 + 10.0 * 3600.0);
         const int berry = g_items.find("strawberry");
         g_surv.give(berry, 2);
         const bool was_captured = g_captured, was_paused = g_paused;
@@ -21252,7 +21243,7 @@ int run_progress_test(const char* cmdline) {
             check(false, "creatures.json has a satyr to kill");
         } else {
             const float at[3] = {g_feet[0], g_feet[1], g_feet[2] + 1.6f};
-            const uint32_t id = g_creatures.spawn_at(kind, at, 3.14159f, g_surv.game_seconds());
+            const uint32_t id = g_creatures.spawn_at(kind, at, 3.14159f, g_clock.seconds());
             const size_t live0 = g_creatures.live().size();
             engine::mobs::Mob* m = g_creatures.find_live(id);
             float eye[3] = {g_feet[0], g_feet[1] + 1.6f, g_feet[2]};
@@ -21303,7 +21294,7 @@ int run_progress_test(const char* cmdline) {
         init_progression();
         check(g_sites_ok && g_progress_ok, "they load " + g_site_err + g_progress_err);
         g_world_state.clear();
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         const int off = g_items.find("satyr_offering");
         if (shrine && off >= 0) {
             g_surv.give(off, 1);
@@ -21353,8 +21344,8 @@ int run_progress_test(const char* cmdline) {
               "back to the starting world: no state, nothing dug " + r.err);
         g_renderer.dig(pax, g_renderer.world().height(pax, paz) - 1.0f, paz, 2.5f, -4.0f, 1);
         name_state("A");
-        g_surv.new_game(14.0f);
-        g_surv.set_game_seconds(clock_a);
+        new_game(14.0f);
+        g_clock.set(clock_a);
         g_surv.give(g_items.find("strawberry"), 7);
         g_surv.give(g_items.find("satyr_offering"), 2);
         const float mk[3] = {pax, 0.0f, paz};
@@ -21370,7 +21361,7 @@ int run_progress_test(const char* cmdline) {
         // World B: the same seed, its own folder, its own history.
         load_world(pristine);
         g_renderer.dig(pbx, g_renderer.world().height(pbx, pbz) - 1.0f, pbz, 2.5f, -4.0f, 1);
-        g_surv.set_game_seconds(clock_b);
+        g_clock.set(clock_b);
         name_state("B");
         const bool saved_b = save_world(wb, err);
         check(saved_b, "world B saves " + err);
@@ -21380,7 +21371,7 @@ int run_progress_test(const char* cmdline) {
         // neither A's nor B's first, or "B's state" would pass by standing
         // still (it did, against a mutant that never read world_state.txt).
         name_state("elsewhere");
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         check(item_count("strawberry") == 0, "(a fresh character holds no strawberries)");
         r = load_world(wb);
         std::string cerr;
@@ -21390,15 +21381,15 @@ int run_progress_test(const char* cmdline) {
               "the character's INVENTORY came with it (7 strawberries, 2 offerings)");
         check(g_surv.held("satyr_offering") && g_surv.held("strawberry"), "and its HELD SET");
         std::snprintf(buf, sizeof buf, "the CLOCK is B's (day %.0f, %.1f h), not A's and not the character's",
-                      std::floor(g_surv.game_seconds() / 86400.0),
-                      std::fmod(g_surv.game_seconds(), 86400.0) / 3600.0);
-        check(std::fabs(g_surv.game_seconds() - clock_b) < 1.0, buf);
+                      std::floor(g_clock.seconds() / 86400.0),
+                      std::fmod(g_clock.seconds(), 86400.0) / 3600.0);
+        check(std::fabs(g_clock.seconds() - clock_b) < 1.0, buf);
         check(ws_text("w.name") == "B", "the WORLD STATE is B's: w.name = " + ws_text("w.name"));
         check(dug_at(pbx, pbz, 1.0f) && !dug_at(pax, paz, 1.0f), "the EDITS are B's: its hole, not A's");
 
         // Back to A: the world moves, the character does not.
         r = load_world(wa);
-        check(std::fabs(g_surv.game_seconds() - clock_a) < 1.0 && ws_text("w.name") == "A" &&
+        check(std::fabs(g_clock.seconds() - clock_a) < 1.0 && ws_text("w.name") == "A" &&
                   dug_at(pax, paz, 1.0f) && !dug_at(pbx, pbz, 1.0f),
               "world A comes back as A: its clock, its state, its hole");
         check(item_count("strawberry") == 7, "and loading a world leaves the character alone");
@@ -21413,7 +21404,7 @@ int run_progress_test(const char* cmdline) {
         am.clock = 123.0;
         engine::saves::write_world_meta(alien, am, err);
         r = load_world(alien);
-        check(r.mismatch && r.meta && ws_text("w.name") == "A" && std::fabs(g_surv.game_seconds() - clock_a) < 1.0,
+        check(r.mismatch && r.meta && ws_text("w.name") == "A" && std::fabs(g_clock.seconds() - clock_a) < 1.0,
               "a world.txt naming another field id is REFUSED, nothing changed: " + r.err);
 
         // A pre-split save's clock is reported, never applied.
@@ -21422,9 +21413,10 @@ int run_progress_test(const char* cmdline) {
         double lc = -1.0;
         engine::player::Survival probe;
         probe.init(&g_items);
-        probe.new_game(3.0f);
-        check(probe.load(legacy.c_str(), cerr, &lc) && std::fabs(lc - 1234.5) < 1e-3 &&
-                  std::fabs(probe.game_seconds() - 3.0 * 3600.0) < 1e-3,
+        probe.new_character();
+        const double clock_now = g_clock.seconds();
+        probe.set_clock(&g_clock);
+        check(probe.load(legacy.c_str(), cerr, &lc) && std::fabs(lc - 1234.5) < 1e-3 && g_clock.seconds() == clock_now,
               "an old player.txt's clock is reported (for the world), not applied");
     }
     {
@@ -21445,7 +21437,7 @@ int run_progress_test(const char* cmdline) {
         check(all && engine::saves::file_exists(engine::saves::character_path(g_char_name)),
               "F6 wrote " + wd + "/ and " + engine::saves::character_path(g_char_name) + missing);
         name_state("changed");
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         load_game();
         check(ws_text("w.name") == "F6" && item_count("strawberry") == 7, "F9 read both back");
         g_world_name = was_w;
@@ -21491,7 +21483,7 @@ int run_progress_test(const char* cmdline) {
         std::fprintf(f, "%s", rep.c_str());
         check(code == 0 && !rep.empty(), "the second process passed (exit " + std::to_string(code) + ")");
         // ... and the character comes back from that world with both worlds' marks.
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         std::string cerr;
         const bool c = load_character(root + "/characters/hero_back.txt", cerr);
         const std::vector<engine::player::Survival::MapMark> here = g_surv.marks(fid);
@@ -21533,11 +21525,11 @@ int run_progress_carry(const char* cmdline) {
     }
     // This world's own history -- after new_game, which is a fresh GAME and
     // so sets the clock too.
-    g_surv.new_game(14.0f);
+    new_game(14.0f);
     const float px = g_spawn.x + 20.0f, pz = g_spawn.z;
     g_renderer.dig(px, g_renderer.world().height(px, pz) - 1.0f, pz, 2.5f, -4.0f, 1);
     const double clock_c = 3.0 * 86400.0 + 6.0 * 3600.0;
-    g_surv.set_game_seconds(clock_c);
+    g_clock.set(clock_c);
     engine::progress::WorldState::Value v;
     v.type = engine::progress::WorldState::Value::String;
     v.str = "C";
@@ -21552,7 +21544,7 @@ int run_progress_carry(const char* cmdline) {
     check(loaded, "the character from the first seed loads " + cerr);
     check(item_count("strawberry") == 7 && item_count("satyr_offering") == 2 && g_surv.held("satyr_offering"),
           "with its inventory and its held set");
-    check(std::fabs(g_surv.game_seconds() - clock_c) < 1.0, "and THIS world's clock, untouched");
+    check(std::fabs(g_clock.seconds() - clock_c) < 1.0, "and THIS world's clock, untouched");
     check(ws_text("w.name") == "C" && dug_at(px, pz, 1.0f), "and this world's state and edits, untouched");
     check(g_surv.marks(fid).empty() && g_surv.mark_count() == 1,
           "world A's mark is kept on the character and not shown in this world");
@@ -21682,7 +21674,7 @@ int run_session_test(HWND hwnd) {
         const std::string said = request_play(r);
         check(said.empty() && g_session.active && !g_session.front_end && !g_session.pristine,
               "the regenerated world is entered: '" + said + "'");
-        check(std::fabs(g_surv.game_seconds() - double(g_items.start_hour) * 3600.0) < 1.0,
+        check(std::fabs(g_clock.seconds() - double(g_items.start_hour) * 3600.0) < 1.0,
               "at the fresh world's hour (the start hour)");
         {
             engine::Weather& wx = g_renderer.weather();
@@ -21725,7 +21717,7 @@ int run_session_test(HWND hwnd) {
         check(bt >= 0 && g_pieces[bt].bed, "pieces.json has a bed");
         const float bp[3] = {g_spawn.x + 3.0f, g_spawn.ground, g_spawn.z - 4.0f};
         const float q[4] = {0, 0, 0, 1};
-        bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_surv.game_seconds()) : 0;
+        bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_clock.seconds()) : 0;
         const engine::build::Placed* pl = g_structures.find(bed_id);
         if (pl) g_surv.set_bed(fid, pl->pos);   // what E on it does
         check(bed_id != 0 && bed_is_mine(bed_id), "a bed placed and claimed");
@@ -21735,8 +21727,8 @@ int run_session_test(HWND hwnd) {
         {
             const double day0 = 4.0 * 86400.0;
             auto at = [&](double h) {
-                g_surv.set_game_seconds(day0 + h * 3600.0);
-                g_renderer.set_game_time(g_surv.game_seconds());
+                g_clock.set(day0 + h * 3600.0);
+                g_renderer.set_game_time(g_clock.seconds());
             };
             const bool was_pause = g_paused;
             g_paused = false;
@@ -21771,27 +21763,27 @@ int run_session_test(HWND hwnd) {
             g_clock_skip = 0.0;
             const bool began = try_sleep(bed_id);
             check(began && sleeping() && g_paused, "at 22:30 E on their own bed lies them down, paused");
-            const double clock_down = g_surv.game_seconds();
+            const double clock_down = g_clock.seconds();
             int frames = 0;
             bool dark_before_jump = true;
             while (sleeping() && frames < 1000) {
-                const double c0 = g_surv.game_seconds();
+                const double c0 = g_clock.seconds();
                 sleep_frame(1.0f / 30.0f);
-                if (g_surv.game_seconds() != c0 && g_sleep.dark < 0.999f) dark_before_jump = false;
+                if (g_clock.seconds() != c0 && g_sleep.dark < 0.999f) dark_before_jump = false;
                 ++frames;
             }
             const double want = day0 + 86400.0 + double(g_items.sleep_wake_hour) * 3600.0;
             char sb[200];
             std::snprintf(sb, sizeof sb, "they wake on day %d at %.2f h (wanted day %d 06:00), %d frames, unpaused",
-                          g_surv.day(), double(g_surv.hour()), int(want / 86400.0) + 1, frames);
-            check(!sleeping() && !g_paused && std::fabs(g_surv.game_seconds() - want) < 1.0 &&
-                      g_surv.game_seconds() > clock_down,
+                          g_clock.day(), double(g_clock.hour()), int(want / 86400.0) + 1, frames);
+            check(!sleeping() && !g_paused && std::fabs(g_clock.seconds() - want) < 1.0 &&
+                      g_clock.seconds() > clock_down,
                   sb);
             check(dark_before_jump, "the clock moves only once the screen is dark");
             // The WEATHER's clock (the loop's `t`, real seconds of play) moves
             // by the night's worth of play: 7.5 game hours over the day's rate.
             {
-                const double night = (want - clock_down) / double(g_surv.clock_rate());
+                const double night = (want - clock_down) / double(g_clock.rate());
                 const double skip = g_clock_skip;
                 engine::Weather& wx = g_renderer.weather();
                 // A morning an hour of play later, against the evening: the
@@ -21806,7 +21798,7 @@ int run_session_test(HWND hwnd) {
                 std::snprintf(sb, sizeof sb,
                               "the weather's clock jumps %.1f s of play with the night (%.1f s wanted, %.0fx the "
                               "game clock); the storm dial moves up to %.2f over such a jump",
-                              skip, night, double(g_surv.clock_rate()), double(moved));
+                              skip, night, double(g_clock.rate()), double(moved));
                 check(std::fabs(skip - night) < 0.01 && skip > 300.0 && moved > 0.05f, sb);
                 g_clock_skip = 0.0;
             }
@@ -21823,11 +21815,11 @@ int run_session_test(HWND hwnd) {
             at(1.5);
             check(try_sleep(bed_id), "at 01:30 too");
             for (int k = 0; k < 1000 && sleeping(); ++k) sleep_frame(1.0f / 30.0f);
-            check(std::fabs(g_surv.game_seconds() - (day0 + double(g_items.sleep_wake_hour) * 3600.0)) < 1.0,
+            check(std::fabs(g_clock.seconds() - (day0 + double(g_items.sleep_wake_hour) * 3600.0)) < 1.0,
                   "and from 01:30 they wake at 06:00 the same morning");
             // Another bed is not theirs to sleep in: E claims it instead.
             const float bp2[3] = {bp[0] + 4.0f, bp[1], bp[2]};
-            const uint32_t other = g_structures.place(bt, bp2, q, g_surv.game_seconds());
+            const uint32_t other = g_structures.place(bt, bp2, q, g_clock.seconds());
             at(23.0);
             check(other != 0 && !try_sleep(other) && !sleeping(), "an unclaimed bed is not slept in");
             g_structures.remove(other);
@@ -21876,22 +21868,20 @@ int run_session_test(HWND hwnd) {
         check(!g_last_death_bed && !g_surv.bed(fid, b), "with the bed taken down they wake at the spawn and the claim goes");
         check(g_renderer.drops().graves() == 1 && grave_items() == 18, "(a grave of 18 stays where they fell)");
         // A new person in a world keeps the world's hour.
-        const double clock = g_surv.game_seconds();
+        const double clock = g_clock.seconds();
         engine::player::Survival probe;
         probe.init(&g_items);
         probe.set_recipes(&g_recipes);
-        probe.set_game_seconds(3.0 * 86400.0 + 7.0 * 3600.0);
+        probe.set_clock(&g_clock);
         probe.new_character();
-        check(std::fabs(probe.game_seconds() - (3.0 * 86400.0 + 7.0 * 3600.0)) < 1e-6,
-              "a new character does not move the world's clock (new_game does)");
-        (void)clock;
+        check(g_clock.seconds() == clock, "a new character does not move the world's clock (new_game does)");
     }
 
     // --- D. the save, atomically ------------------------------------------------------
     std::fprintf(f, "\nD. a save is written beside the last and swapped in, keeping one backup\n");
     const double clock_d = 2.0 * 86400.0 + 10.0 * 3600.0;
     {
-        g_surv.set_game_seconds(clock_d);
+        g_clock.set(clock_d);
         g_renderer.set_game_time(clock_d);
         g_surv.give(g_items.find("wood"), 2);
         std::string err;
@@ -22004,7 +21994,7 @@ int run_session_carry(const char* cmdline) {
         r.character = "hero";
         const std::string said = request_play(r);
         check(said.empty() && g_session.active, "  entered in place: '" + said + "'");
-        check(std::fabs(g_surv.game_seconds() - (2.0 * 86400.0 + 10.0 * 3600.0)) < 1.0, "  at the saved hour, day 3 10:00");
+        check(std::fabs(g_clock.seconds() - (2.0 * 86400.0 + 10.0 * 3600.0)) < 1.0, "  at the saved hour, day 3 10:00");
         check(item_count("wood") == 2 && item_count("stone") == 0, "  with the saved bag (2 wood)");
         check(g_renderer.drops().graves() == 1 && grave_items() == 18, "  and the grave of 18 where they fell");
         check(std::fabs(g_snap_feet[0] - (g_spawn.x + 6.0f)) < 0.01f && std::fabs(g_snap_feet[2] - (g_spawn.z + 3.0f)) < 0.01f &&
@@ -22020,7 +22010,7 @@ int run_session_carry(const char* cmdline) {
         check(said.empty() && g_session.active, "  a new world of this seed made and entered: '" + said + "'");
         check(item_count("wood") == 2 && g_surv.held("stone"), "  the character brought its bag and what it has held");
         check(g_surv.marks(fid).empty(), "  and none of the first world's marks show here");
-        check(std::fabs(g_surv.game_seconds() - double(g_items.start_hour) * 3600.0) < 1.0, "  at the new world's start hour");
+        check(std::fabs(g_clock.seconds() - double(g_items.start_hour) * 3600.0) < 1.0, "  at the new world's start hour");
         check(g_renderer.drops().graves() == 0, "  and no grave: that is in the other world");
     }
     std::fprintf(f, "  carry %d: %s, %d failure%s\n", phase, check.fails ? "FAIL" : "PASS", check.fails,
@@ -23156,7 +23146,7 @@ int run_skills_test() {
             Survival a;
             a.init(&I);
             a.set_skill_table(&T);
-            a.new_game(8.0f);
+            a.new_character();
             a.skills().set(run, 37, 0.6f);
             a.skills().set(fast, 4, 0.25f);
             check(a.save("build/skills_test_char.txt", err), "a character with skills saves " + err);
@@ -23168,7 +23158,7 @@ int run_skills_test() {
             Survival b;
             b.init(&I);
             b.set_skill_table(&T);
-            b.new_game(8.0f);
+            b.new_character();
             const bool lok = b.load("build/skills_test_char.txt", err);
             std::snprintf(buf, sizeof buf, "loaded back: run %d + %.2f, fast %d + %.2f", b.skills().level(run), b.skills().progress(run),
                           b.skills().level(fast), b.skills().progress(fast));
@@ -23226,7 +23216,7 @@ int run_skills_test() {
             Survival s;
             s.init(&I);
             s.set_skill_table(&S);
-            s.new_game(8.0f);
+            s.new_character();
             s.journal().take_toasts();
             Motion m;
             m.body = m.moving = m.sprinting = m.grounded = true;
@@ -24019,7 +24009,7 @@ int run_craft_test() {
     Survival s;
     s.init(&T);
     s.set_recipes(&R);
-    s.new_game(8.0f);
+    s.new_character();
 
     // Discovery is a property of MATERIALS (decision 3).
     check(!s.known(r_mallet) && !s.known(r_spade), "knowing nothing at the start");
@@ -24133,7 +24123,7 @@ int run_craft_test() {
         Survival r2;
         r2.init(&T);
         r2.set_recipes(&R);
-        r2.new_game(8.0f);
+        r2.new_character();
         check(r2.load(kSave, e2), "... and loads back " + e2);
         check(r2.held("wood") && r2.held("stone") && r2.held("mallet"), "the held set came back");
         check(r2.known(r_mallet) && r2.known(r_spade), "the recipes are known again");
@@ -24151,7 +24141,7 @@ int run_craft_test() {
         Survival r3;
         r3.init(&T);
         r3.set_recipes(&R2);
-        r3.new_game(8.0f);
+        r3.new_character();
         check(r3.load(kSave, e2), "the OLD save loads against it " + e2);
         const int r_late = R2.find("late");
         check(r3.known(r_late), "a recipe added after the save was written is known retroactively");
@@ -24173,7 +24163,7 @@ int run_craft_test() {
             Survival sp;
             sp.init(&SI);
             sp.set_recipes(&SR);
-            sp.new_game(14.0f);
+            sp.new_character();
             const int r_hammer = SR.find("hammer"), r_club = SR.find("club");
             check(r_hammer >= 0 && r_club >= 0, "the hammer and the club are in the table");
             check(!sp.known(r_hammer), "a new game does not know the hammer yet");
@@ -24321,7 +24311,7 @@ int run_craft_test() {
             Survival p;
             p.init(&W);
             p.set_recipes(&WR);
-            p.new_game(8.0f);
+            p.new_character();
             auto near_to = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
             p.give(hatchet, 1);
             p.use_slot(0);
@@ -24394,7 +24384,7 @@ int run_craft_test() {
             Survival q;
             q.init(&W);
             q.set_recipes(&WR);
-            q.new_game(0.0f);
+            q.new_character();
             check(q.load("build/craft_test_wear.txt", e) && near_to(q.worn_wear(kWearChest), 0.9f), "worn through a save " + e);
             q.take_off(kWearChest);
             bool kept = false;
@@ -24531,7 +24521,7 @@ int run_guide_test() {
     std::fprintf(f, "\nB. player state: per character, per world, through a save\n");
     {
         using V = engine::progress::WorldState::Value;
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         V b; b.type = V::Bool; b.b = true;
         V n; n.type = V::Number; n.num = 2.5;
         V s; s.type = V::String; s.str = "a few words";
@@ -24551,7 +24541,7 @@ int run_guide_test() {
                   po->get("other.world")->str == "a few words",
               "it comes back through the character's save, typed, each world's apart " + e);
         check(!ps || !ps->get("other.world"), "another world's keys are not this one's");
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
     }
 
     // --- C. rocks.nearest ----------------------------------------------------
@@ -24611,7 +24601,7 @@ int run_guide_test() {
     const bool was_cap = g_captured, was_pause = g_paused, was_walk = g_walk;
     g_captured = true;
     g_paused = false;
-    g_surv.new_game(14.0f);
+    new_game(14.0f);
     stand_at(g_spawn.x, g_spawn.z);
     g_camera.pitch = 0.0f;
     float fwd[3], right[3], up[3];
@@ -24619,7 +24609,7 @@ int run_guide_test() {
     const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
     float hat[3] = {g_feet[0] + 2.2f * fwd[0] / fl, 0.0f, g_feet[2] + 2.2f * fwd[2] / fl};
     hat[1] = g_renderer.ground_below(hat[0], hat[2], g_feet[1] + 5.0f);
-    const uint32_t hermit = hk >= 0 ? g_creatures.spawn_at(hk, hat, 0.0f, g_surv.game_seconds()) : 0u;
+    const uint32_t hermit = hk >= 0 ? g_creatures.spawn_at(hk, hat, 0.0f, g_clock.seconds()) : 0u;
     check(hermit != 0, num("the hermit stands 2.2 m in front of the player, at (%.1f, %.1f, %.1f)", hat[0], hat[1], hat[2]));
     const engine::progress::Conversation* rebuke = g_dialogue.find("hermit_rebuke");
     const engine::progress::Conversation* copper = g_dialogue.find("hermit_copper");
@@ -24772,7 +24762,7 @@ int run_guide_test() {
         if (hut) {
             std::fprintf(f, "  the hut's site %u at (%.1f, %.1f, %.1f)\n", hut->id, hut->x, hut->y, hut->z);
             g_world_state.clear();
-            g_surv.new_game(14.0f);
+            new_game(14.0f);
             const size_t before = g_structures.pieces().size();
             const uint64_t prefab0 = g_prefab_pieces;
             const std::string bkey = "built." + std::to_string(hut->id);
@@ -24820,7 +24810,7 @@ int run_guide_test() {
             check(hm && hk >= 0 && hm->kind == hk && fd >= 2.5f && fd < 4.5f,
                   num("the hermit is put down beside his fire, not in it (%.1f m from it)", fd));
             // The fire never burns down: full now, and a hundred days on.
-            const double now = g_surv.game_seconds();
+            const double now = g_clock.seconds();
             g_structures.tick_fuel(now + 100.0 * 86400.0);
             const engine::build::PieceDef* fdef = fire ? &g_pieces[fire->type] : nullptr;
             check(fire && fdef && !fire->out && g_structures.fuel_left(a_fire, now + 100.0 * 86400.0) >= float(fdef->fuel_max),
@@ -25059,7 +25049,7 @@ int run_guide_test() {
         const float hour0 = g_renderer.time_of_day();
         g_renderer.set_time_of_day(11.0f);
         g_world_state.clear();
-        g_surv.new_game(11.0f);
+        new_game(11.0f);
         g_guide.clear();
         g_guide_bodies.clear();
         g_guide_drawn = false;
@@ -25161,16 +25151,16 @@ int run_guide_test() {
             const int bt = g_pieces.find("bed");
             const float bp[3] = {g_feet[0] + 3.0f, g_feet[1], g_feet[2]};
             const float q[4] = {0, 0, 0, 1};
-            const uint32_t bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_surv.game_seconds()) : 0;
+            const uint32_t bed_id = bt >= 0 ? g_structures.place(bt, bp, q, g_clock.seconds()) : 0;
             if (const engine::build::Placed* pl = g_structures.find(bed_id)) g_surv.set_bed(fid, pl->pos);
             const float wp[3] = {bp[0] + 2.5f, bp[1], bp[2]};
             const uint32_t warm = g_structures.place(g_pieces.find("campfire"), wp, q, 3.0 * 86400.0);
-            const double secs0 = g_surv.game_seconds(), skip0 = g_clock_skip;
+            const double secs0 = g_clock.seconds(), skip0 = g_clock_skip;
             const bool paused0 = g_paused;
             auto night = [&](double day) {
                 g_paused = false;
-                g_surv.set_game_seconds(day * 86400.0 + 22.0 * 3600.0);
-                g_renderer.set_time_of_day(g_surv.hour());
+                g_clock.set(day * 86400.0 + 22.0 * 3600.0);
+                g_renderer.set_time_of_day(g_clock.hour());
                 // The room stands for the night alone: the eagle wants open sky.
                 std::vector<uint32_t> room = test_shelter(bp, 4, true);
                 const bool slept = try_sleep(bed_id);
@@ -25180,7 +25170,7 @@ int run_guide_test() {
             };
             const bool slept = night(3.0);
             check(slept && g_guide.queued("rested") && pstate("guide.pending.rested") && shrine_marks() == 0,
-                  num("the first night slept (it is %.1f h): he is promised, and nothing is marked yet", g_surv.hour()));
+                  num("the first night slept (it is %.1f h): he is promised, and nothing is marked yet", g_clock.hour()));
             const float t_r = run(150.0f, perched);
             std::string said_r;
             check(t_r > 0.0f && t_r < 120.0f && landed_ok(said_r),
@@ -25196,7 +25186,7 @@ int run_guide_test() {
             g_structures.remove(warm);
             g_structures.remove(bed_id);
             build_world_changed();
-            g_surv.set_game_seconds(secs0);
+            g_clock.set(secs0);
             g_renderer.set_time_of_day(12.0f);
             g_clock_skip = skip0;
             g_paused = paused0;
@@ -25455,7 +25445,7 @@ int run_smith_test() {
     g_creatures.clear();
 
     std::fprintf(f, "A. copper is only rock\n");
-    g_surv.new_game(14.0f);
+    new_game(14.0f);
     g_surv.give(stone, 1);
     g_surv.give(wood, 1);
     g_surv.give(horn, 1);
@@ -25472,7 +25462,7 @@ int run_smith_test() {
     stand_at(g_spawn.x, g_spawn.z);
     float at[3] = {g_feet[0] + 2.0f, 0.0f, g_feet[2]};
     at[1] = g_renderer.ground_below(at[0], at[2], g_feet[1] + 5.0f);
-    const uint32_t him = g_creatures.spawn_at(g_creature_table.find("hermit"), at, 0.0f, g_surv.game_seconds());
+    const uint32_t him = g_creatures.spawn_at(g_creature_table.find("hermit"), at, 0.0f, g_clock.seconds());
     face(at[0], at[2]);
     pick_up();
     check(talk_open() && g_talk.id == "hermit_copper", "he tells where the copper is first, though they carry some (" + g_talk.id + ")");
@@ -25549,7 +25539,7 @@ int run_smith_test() {
     const float eye0[3] = {gate[0], camp->y, gate[1]};
     g_walk = true;
     stand_at(gate[0], gate[1]);
-    g_creatures.update(g_surv.game_seconds(), eye0, creature_env(g_camera, 1.7f));
+    g_creatures.update(g_clock.seconds(), eye0, creature_env(g_camera, 1.7f));
     int guards = 0;
     for (const engine::mobs::Mob& m : g_creatures.live())
         if (g_creature_table.kinds[size_t(m.kind)].id == "satyr" && std::hypot(m.pos[0] - camp->x, m.pos[2] - camp->z) < 14.0f) ++guards;
@@ -25675,7 +25665,7 @@ int run_smith_test() {
     stand_at(g_spawn.x, g_spawn.z);
     const float q0[4] = {0, 0, 0, 1};
     const float fp[3] = {g_feet[0] + 5.0f, g_renderer.ground_below(g_feet[0] + 5.0f, g_feet[2], g_feet[1] + 10.0f), g_feet[2]};
-    const uint32_t furnace = g_structures.place(g_pieces.find("furnace"), fp, q0, g_surv.game_seconds());
+    const uint32_t furnace = g_structures.place(g_pieces.find("furnace"), fp, q0, g_clock.seconds());
     build_world_changed();
     g_progress.piece_placed("furnace", fp, 1);
     check(furnace && g_arrivals.size() == 1, "built, he is on his way");
@@ -25714,7 +25704,7 @@ int run_smith_test() {
         g_creatures.clear();
         const bool ld = g_world_state.load(p.c_str(), fid, e, mis) && g_creatures.load(m.c_str(), e);
         const float me[3] = {g_feet[0], g_feet[1], g_feet[2]};
-        g_creatures.update(g_surv.game_seconds(), me, creature_env(g_camera, 1.7f));
+        g_creatures.update(g_clock.seconds(), me, creature_env(g_camera, 1.7f));
         check(sv && ld && ws("smith.free") && g_creatures.find_live(ws_id("smith.id")), "saved and loaded, he is still at the furnace " + e);
         g_surv.new_character();
         check(!g_surv.has_capability("forge"), "a new character knows nothing of the forge");
@@ -25780,7 +25770,7 @@ int run_boss_test() {
     check(g_items.find("naiads_breath") >= 0 && g_items.find("satyr_horns") >= 0 && g_items.find("satyr_offering") >= 0,
           "items.json has the Gift, the trophy and the offering");
     {
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         const int r = g_recipes.find("satyr_offering");
         g_surv.give(g_items.find("wood"), 1);
         g_surv.give(g_items.find("strawberry"), 1);
@@ -25796,7 +25786,7 @@ int run_boss_test() {
     const float td = tablet ? std::hypot(tablet->x - g_spawn.x, tablet->z - g_spawn.z) : -1.0f;
     check(tablets == 1 && td >= 12.0f && td <= 80.0f, num("one tablet in the world, %.0f m from the spawn (12-80)", td));
     if (tablet) {
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         const bool was = g_captured;
         g_captured = true;
         stand_at(tablet->x + 2.0f, tablet->z);
@@ -25818,7 +25808,7 @@ int run_boss_test() {
     const int off = g_items.find("satyr_offering");
     uint32_t boss = 0;
     if (shrine && off >= 0) {
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         g_surv.give(off, 2);
         const bool was = g_captured;
         g_captured = true;
@@ -25876,7 +25866,7 @@ int run_boss_test() {
         return g_creatures.find_live(id) == nullptr;
     };
     if (boss != 0 && shrine) {
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         int swings = 0;
         const int bores0 = g_bores_started;
         const bool dead = kill_from(boss, 2.0f, swings);
@@ -25947,7 +25937,7 @@ int run_boss_test() {
         // E. AGAIN, FROM OUTSIDE THE RADIUS: a second Lord at the same shrine,
         // killed from 60 m. No Gift (they held none: a fresh character),
         // and no second breach.
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         g_surv.give(off, 1);
         const bool was = g_captured;
         g_captured = true;
@@ -26277,7 +26267,7 @@ int run_map_test(HWND hwnd) {
         if (!shrine) {
             check(false, "this world has a satyr shrine");
         } else {
-            g_surv.new_game(14.0f);
+            new_game(14.0f);
             const float R = g_map_tuning.discover_m;
             // D1. DISCOVERY: within discover_m, once.
             stand_at(shrine->x + R + 10.0f, shrine->z);
@@ -26296,7 +26286,7 @@ int run_map_test(HWND hwnd) {
             // D3. A CLUE: the shipping scrap, through Survival::give -- the
             // path a find, a craft or a Gift takes.
             const int scrap = g_items.find("shrine_map_scrap");
-            g_surv.new_game(14.0f);
+            new_game(14.0f);
             std::vector<float> seen_before;
             const std::vector<engine::progress::SiteInfo>& all = g_site_info;
             for (const engine::progress::SiteInfo& si : all) seen_before.push_back(g_explored.at(si.x, si.z));
@@ -26317,7 +26307,7 @@ int run_map_test(HWND hwnd) {
                 check(same_ground, "the reveal explores nothing: they know where, not the way");
                 // D4. Seeded: the same clue in a fresh character is the same
                 // site; a second one skips what is already marked.
-                g_surv.new_game(14.0f);
+                new_game(14.0f);
                 g_surv.give(scrap, 1);
                 uint32_t again = 0;
                 for (const auto& m : marks_now()) if (m.site) again = m.site;
@@ -26346,7 +26336,7 @@ int run_map_test(HWND hwnd) {
                            "end\n"
                            "return P\n");
                 std::string e;
-                g_surv.new_game(14.0f);
+                new_game(14.0f);
                 g_walk = true;
                 g_feet[0] = g_spawn.x; g_feet[2] = g_spawn.z;
                 const bool up = g_progress.init(sp, &g_site_meanings, &g_site_info, &g_world_state, progression_verbs(), e);
@@ -26368,14 +26358,14 @@ int run_map_test(HWND hwnd) {
             // D6. The save: marks with their kinds and owners, and what has
             // been discovered, beside the character.
             {
-                g_surv.new_game(14.0f);
+                new_game(14.0f);
                 stand_at(shrine->x + 5.0f, shrine->z);           // a pin, the player's
                 if (scrap >= 0) g_surv.give(scrap, 1);           // a mark, the script's
                 const std::vector<engine::player::Survival::MapMark> before = marks_now();
                 const std::string cp = "build/map_test_save/marks.txt";
                 std::string e;
                 const bool saved = save_character(cp, e);
-                g_surv.new_game(14.0f);
+                new_game(14.0f);
                 const bool loaded = load_character(cp, e);
                 const std::vector<engine::player::Survival::MapMark> after = marks_now();
                 bool same = before.size() == after.size() && before.size() >= 2;
@@ -27153,7 +27143,7 @@ int run_bush_test() {
     if (have && have2 && wood >= 0) {
         const bool was_run = g_surv_run;
         g_surv_run = true;
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         auto look_at = [&](float px, float py, float pz, float back, float up_m) {
             // From the uphill side, so no rise of the ground is in the way.
             float gx = wg.height(px + 1.0f, pz) - wg.height(px - 1.0f, pz), gz = wg.height(px, pz + 1.0f) - wg.height(px, pz - 1.0f);
@@ -27325,14 +27315,21 @@ int run_survival_test(HWND hwnd) {
         const int A = T.find("a"), B = T.find("b"), C = T.find("c"), D = T.find("d"), AXE = T.find("axe");
         Survival s;
         s.init(&T);
-        s.new_game(8.0f);
+        engine::progress::WorldClock day;
+        day.set_day_length(T.day_length_s);
+        day.set(8.0 * 3600.0);
+        s.set_clock(&day);
+        s.new_character();
         Motion idle;
         auto run = [&](float secs, const Motion& m) {
-            for (float t = 0.0f; t < secs - 1e-4f; t += 0.1f) s.update((std::min)(0.1f, secs - t), m);
+            for (float t = 0.0f; t < secs - 1e-4f; t += 0.1f) {
+                day.run((std::min)(0.1f, secs - t));
+                s.update((std::min)(0.1f, secs - t), m);
+            }
         };
         check(s.health() == 25.0f && s.max_health() == 25.0f && s.stamina() == 50.0f, "a new game: 25 health, 50 stamina");
         check(s.inventory().at(0).item == AXE, "the axe starts in slot 1");
-        check(s.day() == 1 && close_to(s.hour(), 8.0, 1e-3), "day 1, 08:00");
+        check(day.day() == 1 && close_to(day.hour(), 8.0, 1e-3), "day 1, 08:00: a new character does not move it");
         s.give(A, 3);
         check(s.inventory().at(1).item == A && s.inventory().at(1).count == 3, "three A land in slot 2 (the first free)");
         s.use_slot(1);
@@ -27346,8 +27343,8 @@ int run_survival_test(HWND hwnd) {
             const float v = s.food_value(s.foods()[0]);
             check(close_to(v, std::pow(0.49, 0.3), 2e-3) && close_to(s.max_health(), 25 + 10 * v, 1e-3),
                   num("51 s of 100: value %.3f ((0.49)^0.3 = %.3f), max health %.2f", v, std::pow(0.49, 0.3), s.max_health()));
-            check(close_to(s.day(), 1, 0) && close_to(s.hour(), 8.0 + 51.0 * 48.0 / 3600.0, 1e-3),
-                  num("the clock ran 48x: %.4f h (%.4f)", s.hour(), 8.0 + 51.0 * 48.0 / 3600.0));
+            check(close_to(day.day(), 1, 0) && close_to(day.hour(), 8.0 + 51.0 * 48.0 / 3600.0, 1e-3),
+                  num("the clock ran 48x: %.4f h (%.4f)", day.hour(), 8.0 + 51.0 * 48.0 / 3600.0));
         }
         s.use_slot(1);
         check(s.foods().size() == 1 && close_to(s.food_share(s.foods()[0]), 1.0, 1e-4) && s.inventory().at(1).count == 1,
@@ -27461,17 +27458,21 @@ int run_survival_test(HWND hwnd) {
             const bool saved = s.save("build/survival_test_player.txt", e2);
             Survival r;
             r.init(&T);
-            r.new_game(0.0f);
+            r.new_character();
             const bool loaded2 = r.load("build/survival_test_player.txt", e2);
             bool same = saved && loaded2 && close_to(r.health(), s.health(), 1e-3) && close_to(r.stamina(), s.stamina(), 1e-3) &&
                         r.foods().size() == s.foods().size();
             for (int i = 0; i < Inventory::kSlots && same; ++i)
                 same = r.inventory().at(i).item == s.inventory().at(i).item && r.inventory().at(i).count == s.inventory().at(i).count;
             check(same, "a player save loads back as it was " + e2);
-            // ...and WITHOUT the clock, which is the world's since ADR-015
-            // decision 10: the reader keeps the hour it had (new_game's 0).
-            check(close_to(r.game_seconds(), 0.0, 1e-2) && std::fabs(s.game_seconds()) > 1.0,
-                  "the character save does not carry the clock (the world's)");
+            // ...and WITHOUT the clock, which is the world's (ADR-015 decision 10).
+            bool has_clock = false;
+            if (FILE* pf = std::fopen("build/survival_test_player.txt", "r")) {
+                char pl[512];
+                while (std::fgets(pl, sizeof pl, pf)) has_clock = has_clock || std::strncmp(pl, "clock", 5) == 0;
+                std::fclose(pf);
+            } else has_clock = true;
+            check(!has_clock, "the character save does not carry the clock (the world's)");
         }
 
         // --- A1b. clothing: armour, and the stamina it costs ---------------
@@ -27486,7 +27487,7 @@ int run_survival_test(HWND hwnd) {
                   "meet at half (8 vs 2 -> 6, 8 vs 6 -> 2.67, 10 vs 5 -> 5)");
             Survival w;
             w.init(&T);
-            w.new_game(8.0f);
+            w.new_character();
             const int LIGHT = T.find("light"), HEAVY = T.find("heavy"), HAT = T.find("hat");
             check(LIGHT >= 0 && HEAVY >= 0 && HAT >= 0 && T[HEAVY].kind == engine::player::ItemKind::Wear &&
                       T[HEAVY].wear.slot == kWearChest && T[HEAVY].stack == 1,
@@ -27539,7 +27540,7 @@ int run_survival_test(HWND hwnd) {
                 // Feet are a part like the rest, through a save too.
                 Survival v;
                 v.init(&T);
-                v.new_game(8.0f);
+                v.new_character();
                 const char* ids[] = {"hat", "light", "boot"};
                 for (const char* id : ids) {
                     v.give(T.find(id), 1);
@@ -27551,7 +27552,7 @@ int run_survival_test(HWND hwnd) {
                 v.save("build/survival_test_worn5.txt", e5);
                 Survival u;
                 u.init(&T);
-                u.new_game(0.0f);
+                u.new_character();
                 check(u.load("build/survival_test_worn5.txt", e5) && u.worn(engine::player::kWearFeet) == v.worn(engine::player::kWearFeet) && close_to(u.armor(), 3.25, 1e-4),
                       "and all of it back through a save " + e5);
             }
@@ -27585,7 +27586,7 @@ int run_survival_test(HWND hwnd) {
                 }
                 Survival o;
                 o.init(&T);
-                o.new_game(0.0f);
+                o.new_character();
                 std::string eo;
                 check(o.load("build/survival_test_oldworn.txt", eo) && o.worn(kWearHead) == HAT && o.worn(kWearChest) == LIGHT && o.inventory().at(5).empty() &&
                           o.inventory().at(9).empty() && o.worn(engine::player::kWearLegs) < 0 && o.inventory().at(3).item == HEAVY,
@@ -27595,7 +27596,7 @@ int run_survival_test(HWND hwnd) {
             const bool saved3 = w.save("build/survival_test_worn.txt", e3);
             Survival r3;
             r3.init(&T);
-            r3.new_game(0.0f);
+            r3.new_character();
             const bool loaded3 = r3.load("build/survival_test_worn.txt", e3);
             check(saved3 && loaded3 && r3.worn(kWearHead) == HAT && r3.worn(kWearChest) == LIGHT && r3.inventory().count_of(HAT) == 0 && r3.inventory().count_of(HEAVY) == 1 && close_to(r3.armor(), 3, 1e-4),
                   "what is worn comes back through a save " + e3);
@@ -27608,7 +27609,7 @@ int run_survival_test(HWND hwnd) {
             check(!w.set_look(kWearChest, "hat") && !w.set_look(kWearChest, "nothing") && w.look(kWearChest) == "heavy",
                   "a hat is no look for a chest, nor is an id the table has not got");
             const bool saved4 = w.save("build/survival_test_worn.txt", e3);
-            r3.new_game(0.0f);
+            r3.new_character();
             const bool fresh = r3.look(kWearHead).empty() && r3.look(kWearChest).empty();
             const bool loaded4 = r3.load("build/survival_test_worn.txt", e3);
             check(saved4 && loaded4 && fresh && r3.look(kWearHead) == "-" && r3.shown(kWearHead) == -1 && r3.shown(kWearChest) == HEAVY,
@@ -27648,7 +27649,7 @@ int run_survival_test(HWND hwnd) {
         const int GIFT = T.find("gift");
         Survival w;
         w.init(&T);
-        w.new_game(8.0f);
+        w.new_character();
         Motion under;
         under.body = true;
         under.swimming = true;
@@ -27686,7 +27687,7 @@ int run_survival_test(HWND hwnd) {
         const bool saved = w.save("build/survival_test_breath.txt", e2);
         Survival r;
         r.init(&T);
-        r.new_game(0.0f);
+        r.new_character();
         const bool loaded = r.load("build/survival_test_breath.txt", e2);
         check(saved && loaded && r.has_capability("dive"), "and it comes back through a save " + e2);
         const float rh = r.health();
@@ -27923,7 +27924,7 @@ int run_survival_test(HWND hwnd) {
     }
     const int wood = g_items.find("wood");
     if (have_sapling && g_surv_ok && wood >= 0) {
-        g_surv.new_game(14.0f);
+        new_game(14.0f);
         g_renderer.set_game_time(t0);
         check(g_surv.inventory().count_of(wood) == 0 && bare_handed(), "a new game: no wood, and empty hands");
         // Stand 1.1 m off the sapling at eye height, looking at its stem.
@@ -28999,7 +29000,7 @@ int run_survival_test(HWND hwnd) {
     }
     if (g_surv_ok) {
         // The HUD over the world: two foods eaten, a few things carried.
-        g_surv.new_game(16.5f);
+        new_game(16.5f);
         const int straw = g_items.find("strawberry"), mush = g_items.find("glow_mushroom");
         if (straw >= 0) { g_surv.give(straw, 7); g_surv.eat(straw); }
         if (mush >= 0) { g_surv.give(mush, 3); g_surv.eat(mush); }
@@ -30209,6 +30210,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         std::string rerr;
         if (g_surv_ok) {
             g_surv.init(&g_items);
+        g_surv.set_clock(&g_clock);
+        g_clock.set_day_length(g_items.day_length_s);
             // ADR-025: the grip socket the animator worked out from this
             // pack's fist (at bind), and each tool's mesh to hold in it.
             if (FILE* sf = std::fopen("build/startup.txt", "a")) {
@@ -30243,7 +30246,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // before dawn so the world is travelled inwards from a lit
             // shore, while every headless mode keeps 14 and every measured
             // baseline in CLAUDE.md with it.
-            g_surv.new_game(g_items.start_hour);
+            new_game(g_items.start_hour);
             g_stealth.set_tuning(stealth_tuning(g_items.stealth));
         }
         // What a felled tree is worth and what it takes to break up, even
@@ -30658,7 +30661,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 const int got = std::sscanf(c2.c_str() + dp + 7, "%63s %f %f %d", item, &x, &z, &count);
                 if (got < 3 || !g_renderer.drops().ready()) continue;
                 const float at[3] = {x, g_renderer.ground_below(x, z, g_renderer.world().height(x, z) + 20.0f) + 0.3f, z};
-                g_renderer.drops().add(item, count < 1 ? 1 : count, at, g_surv_ok ? g_surv.game_seconds() : 0.0);
+                g_renderer.drops().add(item, count < 1 ? 1 : count, at, g_surv_ok ? g_clock.seconds() : 0.0);
                 ++dropped;
             }
             g_renderer.drops().finish_pops();
@@ -38135,7 +38138,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float dy = gnd(dx, dz);
             const float dpos[3] = {dx, dy, dz};
             const float drot[4] = {0, 0, 0, 1};
-            const uint32_t d0 = g_structures.place(t_floor, dpos, drot, g_surv.game_seconds());
+            const uint32_t d0 = g_structures.place(t_floor, dpos, drot, g_clock.seconds());
             const engine::build::PieceDef& dd = g_pieces[t_floor];
             // SQUARE TO THE WORLD, because the facing carries over from
             // the last piece put down and the sections before this one
@@ -38220,7 +38223,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     if (std::fabs(dg.pos[2] - at2[2]) > worst_gap)
                         worst_gap = std::fabs(dg.pos[2] - at2[2]);
                     laid.push_back(g_structures.place(dg.type, dg.pos, dg.rot,
-                                                      g_surv.game_seconds(), dg.grounded));
+                                                      g_clock.seconds(), dg.grounded));
                     for (int k = 0; k < 3; ++k) at2[k] = dg.pos[k];
                 }
                 std::snprintf(buf, sizeof buf,
@@ -38264,7 +38267,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float wy = gnd(wx, wz);
             const float wpos[3] = {wx, wy, wz};
             const float wrot[4] = {0, 0, 0, 1};
-            const uint32_t wid = g_structures.place(t_wall, wpos, wrot, g_surv.game_seconds(), true);
+            const uint32_t wid = g_structures.place(t_wall, wpos, wrot, g_clock.seconds(), true);
             int wall_recipe = -1;
             for (size_t i = 0; i < g_build_menu.size(); ++i)
                 if (g_recipes[g_build_menu[i]].piece == g_pieces[t_wall].id)
@@ -38398,7 +38401,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 for (int k = 0; k < 3; ++k) p[k] = mid[k] - 0.5f * (pd.lo[k] + pd.hi[k]);
                 if (by_bottom) p[1] = bot - pd.lo[1];
                 const float rot[4] = {0, 0, 0, 1};
-                return g_structures.place(type, p, rot, g_surv.game_seconds(), false);
+                return g_structures.place(type, p, rot, g_clock.seconds(), false);
             };
             const engine::build::PieceDef& fd = g_pieces[t_floor];
             const float fz = head[2] + 2.0f;
@@ -38895,7 +38898,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float fy = gnd(fx, fz);
             const float fpos[3] = {fx, fy, fz};
             const float frot[4] = {0, 0, 0, 1};
-            const uint32_t fid = g_structures.place(t_floor, fpos, frot, g_surv.game_seconds());
+            const uint32_t fid = g_structures.place(t_floor, fpos, frot, g_clock.seconds());
             check(fid != 0, "a floor to stand walls on");
             if (fid) {
                 const engine::build::PieceDef& fd = g_pieces[t_floor];
@@ -39010,8 +39013,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const float wpos[3] = {bx, by, bz};
             const float fpos2[3] = {bx + 5.0f, gnd(bx + 5.0f, bz), bz};
             const float ident[4] = {0, 0, 0, 1};
-            const uint32_t wid = g_structures.place(t_wall, wpos, ident, g_surv.game_seconds());
-            const uint32_t f2id = g_structures.place(t_floor, fpos2, ident, g_surv.game_seconds());
+            const uint32_t wid = g_structures.place(t_wall, wpos, ident, g_clock.seconds());
+            const uint32_t f2id = g_structures.place(t_floor, fpos2, ident, g_clock.seconds());
             check(wid != 0 && f2id != 0, "a 2x2 wall and a 2x2 floor to halve");
             const Case cases[2] = {
                 // A panel along the 2 m wall's TOP edge: its foot on the
@@ -39104,7 +39107,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float py = gnd(px, pz);
                 const float ppos[3] = {px, py, pz};
                 const float ident[4] = {0, 0, 0, 1};
-                const uint32_t pid = g_structures.place(t_post, ppos, ident, g_surv.game_seconds());
+                const uint32_t pid = g_structures.place(t_post, ppos, ident, g_clock.seconds());
                 check(pid != 0, "a post standing on the ground");
                 // A beam in hand, aimed at the post's HEAD and then at its
                 // SIDE. Its own long axis is model x, so turning that by
@@ -39139,7 +39142,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float fy = gnd(fx, fz);
                     const float fp[3] = {fx, fy, fz};
                     const uint32_t fid2 =
-                        g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
+                        g_structures.place(t_floor, fp, ident, g_clock.seconds());
                     engine::build::Aim pa;
                     pa.type = t_post;
                     pa.station = "workbench";
@@ -39334,13 +39337,13 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float dy = gnd(dx, dz);
                 const float fp[3] = {dx, dy, dz};
                 const float ft = g_pieces[t_floor].thickness;
-                const uint32_t fid = g_structures.place(t_floor, fp, ident, g_surv.game_seconds());
+                const uint32_t fid = g_structures.place(t_floor, fp, ident, g_clock.seconds());
                 const float pl[3] = {dx - 1.0f, dy + ft, dz};
                 const float pr[3] = {dx + 1.0f, dy + ft, dz};
-                const uint32_t p1 = g_structures.place(t_post3, pl, ident, g_surv.game_seconds());
-                const uint32_t p2 = g_structures.place(t_post3, pr, ident, g_surv.game_seconds());
+                const uint32_t p1 = g_structures.place(t_post3, pl, ident, g_clock.seconds());
+                const uint32_t p2 = g_structures.place(t_post3, pr, ident, g_clock.seconds());
                 const float bp[3] = {dx, dy + ft + g_pieces[t_post3].h, dz};
-                const uint32_t bm = g_structures.place(t_beam3, bp, ident, g_surv.game_seconds());
+                const uint32_t bm = g_structures.place(t_beam3, bp, ident, g_clock.seconds());
                 check(fid && p1 && p2 && bm, "a floor, two posts 2 m apart and a beam across them");
                 // Walk at it from -z, straight through the gap. update()
                 // takes a WORLD velocity, not forward and strafe.
@@ -39378,7 +39381,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float rx = site[0] + 14.0f, rz = site[2] + 10.0f;
                 const float ry = gnd(rx, rz) + 1.4f;
                 const float rp[3] = {rx, ry, rz};
-                const uint32_t rid = g_structures.place(t_roof3, rp, ident, g_surv.game_seconds());
+                const uint32_t rid = g_structures.place(t_roof3, rp, ident, g_clock.seconds());
                 check(rid != 0, "a roof, its eave 1.4 m up and its ridge 3.4 m");
                 g_physics.place_character(rx, gnd(rx, rz + 3.5f) + 1.0f, rz + 3.5f);
                 for (int i = 0; i < 30; ++i) {
@@ -39432,10 +39435,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float wl[3] = {ex - 1.0f, mid, ez}, wr[3] = {ex + 1.0f, mid, ez};
                 const float rp[3] = {ex, mid + g_pieces[t_wall3].h, ez};
                 const uint32_t ids[4] = {
-                    g_structures.place(t_floor, fp, ident, g_surv.game_seconds()),
-                    g_structures.place(t_wall3, wl, yaw90, g_surv.game_seconds()),
-                    g_structures.place(t_wall3, wr, yaw90, g_surv.game_seconds()),
-                    g_structures.place(t_roof3, rp, ident, g_surv.game_seconds())};
+                    g_structures.place(t_floor, fp, ident, g_clock.seconds()),
+                    g_structures.place(t_wall3, wl, yaw90, g_clock.seconds()),
+                    g_structures.place(t_wall3, wr, yaw90, g_clock.seconds()),
+                    g_structures.place(t_roof3, rp, ident, g_clock.seconds())};
                 const float drop = g_pieces[t_roof3].thickness * std::sqrt(2.0f);
                 const float head = (mid + g_pieces[t_wall3].h - drop) - (ey + ft);
                 g_physics.place_character(ex, ey + ft + 0.05f, ez - 2.4f);
@@ -39462,10 +39465,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float fp[3] = {cx, cy, cz}, fp2[3] = {cx, cy, cz + 2.0f}, fp0[3] = {cx, cy, cz - 2.0f};
                 const float bp[3] = {cx, cy + ft + 1.35f, cz};
                 const uint32_t ids[4] = {
-                    g_structures.place(t_floor, fp0, ident, g_surv.game_seconds()),
-                    g_structures.place(t_floor, fp, ident, g_surv.game_seconds()),
-                    g_structures.place(t_floor, fp2, ident, g_surv.game_seconds()),
-                    g_structures.place(t_beam3, bp, ident, g_surv.game_seconds())};
+                    g_structures.place(t_floor, fp0, ident, g_clock.seconds()),
+                    g_structures.place(t_floor, fp, ident, g_clock.seconds()),
+                    g_structures.place(t_floor, fp2, ident, g_clock.seconds()),
+                    g_structures.place(t_beam3, bp, ident, g_clock.seconds())};
                 g_physics.set_character_crouched(false);
                 g_physics.place_character(cx, cy + ft + 0.05f, cz - 2.5f);
                 walk_z(0.0f, 30, nullptr);
@@ -39545,7 +39548,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // prove the arithmetic and not the snapping.
                 const float first[3] = {want[0][0] + 0.5f, want[0][1], want[0][2] + 0.5f};
                 uint32_t made[4] = {0, 0, 0, 0};
-                made[0] = g_structures.place(t_r1, first, ident, g_surv.game_seconds());
+                made[0] = g_structures.place(t_r1, first, ident, g_clock.seconds());
                 engine::build::Aim ra;
                 ra.type = t_r1;
                 ra.station = "workbench";
@@ -39591,7 +39594,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     std::fprintf(f, "   roof %d %-34s %s at (%.3f, %.3f, %.3f)\n", c + 1, what[c],
                                  rg.snapped ? "snapped" : "FREE", rg.pos[0], rg.pos[1], rg.pos[2]);
                     if (!rg.snapped) continue;
-                    made[c + 1] = g_structures.place(t_r1, rg.pos, rg.rot, g_surv.game_seconds());
+                    made[c + 1] = g_structures.place(t_r1, rg.pos, rg.rot, g_clock.seconds());
                 }
                 int up = 0;
                 for (int c = 0; c < 4; ++c) if (made[c]) ++up;
@@ -39644,7 +39647,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float cx2 = site[0] - 34.0f, cz2 = site[2] - 10.0f;
                 const float cy2 = gnd(cx2, cz2) + 3.0f;
                 const float cp[3] = {cx2, cy2, cz2};
-                const uint32_t c1 = g_structures.place(t_r1, cp, ident, g_surv.game_seconds());
+                const uint32_t c1 = g_structures.place(t_r1, cp, ident, g_clock.seconds());
                 const engine::build::PieceDef& cd2 = g_pieces[t_r1];
                 const float crise = cd2.rise > 0.0f ? cd2.rise : cd2.h;
                 float base4[4][3];
@@ -39712,7 +39715,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float px = site[0] - 30.0f, pz = site[2] - 16.0f;
                 const float py = gnd(px, pz) + 3.0f;
                 const float pp[3] = {px, py, pz};
-                const uint32_t pid = g_structures.place(t_r2, pp, ident, g_surv.game_seconds());
+                const uint32_t pid = g_structures.place(t_r2, pp, ident, g_clock.seconds());
                 float big4[4][3];
                 plate_of(t_r2, pp, ident, big4);
                 // Its +x edge, as a line: corner 1 (low) to corner 2 (high).
@@ -39804,8 +39807,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float half[4] = {0, 1, 0, 0};     // a half turn about y
                 const float wa[3] = {gx, gy, gz - 1.0f};
                 const float wb[3] = {gx, gy, gz + 1.0f};
-                const uint32_t w1 = g_structures.place(t_p12, wa, ident, g_surv.game_seconds());
-                const uint32_t w2 = g_structures.place(t_p12, wb, half, g_surv.game_seconds());
+                const uint32_t w1 = g_structures.place(t_p12, wa, ident, g_clock.seconds());
+                const uint32_t w2 = g_structures.place(t_p12, wb, half, g_clock.seconds());
                 const engine::build::PieceDef& wd2 = g_pieces[t_p12];
                 engine::build::Aim ga;
                 ga.type = t_r1;
@@ -39835,7 +39838,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     std::fprintf(f, "   a roof on wall %d: %s, its own up is (%.2f, %.2f, %.2f)\n",
                                  c, gg2.snapped ? "snapped" : "FREE", up_w[0], up_w[1], up_w[2]);
                     if (gg2.snapped) rr[c] = g_structures.place(t_r1, gg2.pos, gg2.rot,
-                                                                g_surv.game_seconds());
+                                                                g_clock.seconds());
                 }
                 float ridge_gap = 99.0f;
                 if (rr[0] && rr[1]) {
@@ -39869,7 +39872,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float sx = site[0] - 16.0f, sz = site[2] - 16.0f;
                 const float sy = gnd(sx, sz) + 3.0f;
                 const float sp[3] = {sx, sy, sz};
-                const uint32_t s1 = g_structures.place(t_r27, sp, ident, g_surv.game_seconds());
+                const uint32_t s1 = g_structures.place(t_r27, sp, ident, g_clock.seconds());
                 const engine::build::PieceDef& sd = g_pieces[t_r27];
                 const float pitch = std::atan2(sd.rise, sd.h) * 57.29578f;
                 engine::build::Aim sa;
@@ -39888,7 +39891,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 uint32_t s2 = 0;
                 float seam = 99.0f;
                 if (sg.snapped) {
-                    s2 = g_structures.place(t_r27, sg.pos, sg.rot, g_surv.game_seconds());
+                    s2 = g_structures.place(t_r27, sg.pos, sg.rot, g_clock.seconds());
                     float a4[4][3], b4[4][3];
                     plate_of(t_r27, sp, ident, a4);
                     plate_of(t_r27, sg.pos, sg.rot, b4);
@@ -39944,7 +39947,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float oy = gnd(ox, oz);
                 const float op[3] = {ox, oy, oz};
                 const uint32_t sid = g_structures.place(cases[c].type, op, ident,
-                                                        g_surv.game_seconds());
+                                                        g_clock.seconds());
                 engine::build::Aim fa2;
                 fa2.type = t_f1;
                 fa2.station = "workbench";
@@ -40001,10 +40004,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float lo_p[3] = {gx2, gy2, gz2};
                 const float ident2[4] = {0, 0, 0, 1};
                 const uint32_t low = g_structures.place(t_p12b, lo_p, ident2,
-                                                        g_surv.game_seconds(), true);
+                                                        g_clock.seconds(), true);
                 const float hi_p[3] = {gx2, gy2 + g_pieces[t_p12b].h, gz2};
                 const uint32_t high = g_structures.place(t_p12b, hi_p, ident2,
-                                                         g_surv.game_seconds(), false);
+                                                         g_clock.seconds(), false);
                 const engine::build::Placed* a3 = g_structures.find(low);
                 const engine::build::Placed* b3 = g_structures.find(high);
                 bool joined = false;
@@ -40457,7 +40460,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float cy = gnd(cx, cz);
                 const float ident[4] = {0, 0, 0, 1};
                 const float wp[3] = {cx, cy, cz};
-                uint32_t sw = g_structures.place(t_wall, wp, ident, g_surv.game_seconds());
+                uint32_t sw = g_structures.place(t_wall, wp, ident, g_clock.seconds());
                 const int t_post2 = g_pieces.find("wood_post_2");
                 const int t_beam2 = g_pieces.find("wood_beam_2");
                 uint32_t sp[2] = {0, 0}, sb = 0;
@@ -40469,10 +40472,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     }
                     for (int k = 0; k < 2; ++k) {
                         const float pp[3] = {cx + 3.0f + float(k) * 2.0f, top, cz};
-                        sp[k] = g_structures.place(t_post2, pp, ident, g_surv.game_seconds());
+                        sp[k] = g_structures.place(t_post2, pp, ident, g_clock.seconds());
                     }
                     const float bp[3] = {cx + 4.0f, top + g_pieces[t_post2].h, cz};
-                    sb = g_structures.place(t_beam2, bp, ident, g_surv.game_seconds());
+                    sb = g_structures.place(t_beam2, bp, ident, g_clock.seconds());
                 }
                 const bool had_fol2 = g_renderer.foliage_on();
                 g_renderer.set_foliage(false);
@@ -40492,7 +40495,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     if (side && shown) {
                         g_structures.remove(shown);
                         const float back[4] = {0, 1, 0, 0};     // half a turn about y
-                        shown = g_structures.place(t_wall, wp, back, g_surv.game_seconds());
+                        shown = g_structures.place(t_wall, wp, back, g_clock.seconds());
                         for (int fr = 0; fr < 2; ++fr) frame(0.0f);
                     }
                     engine::Camera fc = g_camera;
@@ -40638,7 +40641,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 float q3[4];
                 yaw_q(deg, q3);
                 const float p3[3] = {x, y, z};
-                built.push_back(g_structures.place(type, p3, q3, g_surv.game_seconds()));
+                built.push_back(g_structures.place(type, p3, q3, g_clock.seconds()));
             };
             // Integer coordinates, so the pieces land on the 1 m module and
             // the probe lattice meets them in the phase that starves it.
@@ -42927,7 +42930,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     const float sx = site[0] + 14.0f + 8.0f * float(q), sz = site[2] + 16.0f;
                     const float gy = y32;
                     const float sp[3] = {sx, gy, sz};
-                    const uint32_t sid = g_structures.place(si, sp, ident, g_surv.game_seconds());
+                    const uint32_t sid = g_structures.place(si, sp, ident, g_clock.seconds());
                     build_world_changed();
                     g_physics.place_character(sx, gy + 1.0f, sz - 0.5f * sd.h - 1.6f);
                     for (int i = 0; i < 40; ++i) {
@@ -44683,7 +44686,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 float before[3];
                 if (!piece_mid(key, before)) { g_surv_run = was_running; return false; }
                 fell_woodcut_xp = woodcut_xp();    // before new_game takes it back to 0
-                g_surv.new_game(14.0f);            // a full bar to measure against
+                new_game(14.0f);            // a full bar to measure against
                 const float stam0 = g_surv.stamina();
                 leaning = 0;
                 for (float e = 0.0f; e < seconds; e += 1.0f / 60.0f) {
@@ -47261,7 +47264,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         float bench[3] = {best.a[0] - U[0] * 4.0f, 0.0f, best.a[1] - U[1] * 4.0f};
         bench[1] = g_renderer.ground_below(bench[0], bench[2], sea + 40.0f);
         const float brot[4] = {0.0f, std::sin(0.5f * yaw_m), 0.0f, std::cos(0.5f * yaw_m)};
-        uint32_t bench_id = bench_t >= 0 ? g_structures.place(bench_t, bench, brot, g_surv.game_seconds(), true) : 0;
+        uint32_t bench_id = bench_t >= 0 ? g_structures.place(bench_t, bench, brot, g_clock.seconds(), true) : 0;
         build_world_changed();
         check(bench_id != 0, "a workbench on the shore, behind the beach");
         g_surv.give(g_items.find("wood"), 120);
@@ -47316,7 +47319,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             build_frame(0.0f);
             check(!g_ghost.ok && g_ghost.why.find("workbench") != std::string::npos,
                   "with no workbench in reach it is refused: " + g_ghost.why);
-            bench_id = g_structures.place(bench_t, bench, brot, g_surv.game_seconds(), true);
+            bench_id = g_structures.place(bench_t, bench, brot, g_clock.seconds(), true);
             build_world_changed();
         }
         {
@@ -47742,7 +47745,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 const float rx = std::cos(r->yaw), rz = -std::sin(r->yaw);
                 const float mp[3] = {r->pos[0] + rx * 1.6f, r->water_y - engine::PhysicsWorld::kFloatDepth, r->pos[2] + rz * 1.6f};
                 const float face = std::atan2(g_feet[0] - mp[0], g_feet[2] - mp[2]);
-                const uint32_t mob_id = g_creatures.spawn_at(satyr, mp, face, g_surv.game_seconds());
+                const uint32_t mob_id = g_creatures.spawn_at(satyr, mp, face, g_clock.seconds());
                 engine::mobs::Mob* m = g_creatures.find_live(mob_id);
                 const float h0 = r->health, hp0 = g_surv.health();
                 const uint64_t st0 = g_raft_struck;
@@ -50360,8 +50363,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     // (unless a --cam or a snapshot put the camera somewhere on purpose).
     if (g_surv_ok) {
         g_surv_run = true;
-        g_surv.set_game_seconds(double(g_renderer.time_of_day()) * 3600.0);
-        g_renderer.set_game_time(g_surv.game_seconds());
+        g_clock.set(double(g_renderer.time_of_day()) * 3600.0);
+        g_renderer.set_game_time(g_clock.seconds());
         if (!have_cam && g_snapshot_dir.empty() && g_snap_walk_frames < 0 && !g_session.front_end &&
             !g_session.want_enter) {
             draw_start_weather(g_spawn.x, g_spawn.z);
@@ -50416,7 +50419,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // The backdrop: the start, in the late afternoon, held still -- the
         // game is paused under the menu, so nothing spawns, grows or burns.
         g_paused = true;
-        if (g_surv_ok) g_surv.set_game_seconds(16.5 * 3600.0);
+        if (g_surv_ok) g_clock.set(16.5 * 3600.0);
         g_renderer.set_game_time(16.5 * 3600.0);
         g_renderer.set_time_of_day(16.5f);
         g_ui.run("mainmenu.open()");

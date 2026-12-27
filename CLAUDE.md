@@ -461,7 +461,12 @@ guard, `--only run --case 0..3` the timings, one at a time): a server can build 
 ground (`engine/server/ground_tile`) for 8 players apart. Walk a column of the field with
 `worldgen::density_column` / `density_at`, never `terrain_density` a sample at a time: the
 game's navmesh does since 2026-12-27 (247 ms a tile at the spawn from 792, the same tiles;
-`BIOMES_NAV_BY_SAMPLE=1` the A/B). Until it is built, new gameplay code keeps to
+`BIOMES_NAV_BY_SAMPLE=1` the A/B). **Phase 1 is begun**: what is a person's is
+`engine::player::Player` (`engine/player/player.h`), and `g_feet`, `g_surv`, `g_swing` and
+the rest are names for the LOCAL one's (`g_me`), kept so its code and the tests read as
+they did. Anything that must be right for somebody else takes a `Player` and uses none of
+them; the camera, keys, HUD and sound are the machine's and stay out of it. The clock is the
+WORLD'S (`g_clock`, `progress/world_clock.h`), not Survival's. Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least
 0.4 s of windup, and state that is a player's goes beside that player's other state,
 never in the renderer.
@@ -2394,8 +2399,8 @@ is the guard.
   ABOUT a world -- map marks today, the bed later -- KEYED BY ITS FIELD ID,
   so a mark made in one world is kept and not shown in another. The CLOCK
   is the place's: two characters in one world share one day.
-  `Survival::clock_` still lives in Survival because Survival advances it;
-  only where it is SAVED moved (`Survival::load` reports a pre-split
+  It is `g_clock`, apart from Survival, since ADR-036 phase 1
+  (`Survival::load` reports a pre-split
   `clock` line through `legacy_clock` and never applies it).
 - **`world.txt` names the world, and a folder naming ANOTHER field id is
   refused whole** -- each file would refuse itself anyway, and the one
@@ -4386,8 +4391,8 @@ Valheim's rules, deliberately (`engine/player/`, data in
   guards, with `--craft-test` B for the recipes. Nothing is drawn on the
   character, and the spear is not thrown (gaps.md).
 - **The clock** runs in the window: a day is 30 real minutes (`clock`
-  `day_length_min`), day 1 at `--time`'s hour. `Survival` owns it (game
-  seconds since day 1, 00:00); the renderer's hour is set from it every
+  `day_length_min`), day 1 at `--time`'s hour. `g_clock` is it (game
+  seconds since day 1, 00:00; `progress/world_clock.h`); the renderer's hour is set from it every
   frame, and the renderer integrates the sky (~0.3 ms) every 6 game seconds of
   it (`update_sky`). PgUp / PgDn move
   it, H runs it 360x. Headless modes never run it: their clock is `--time`.

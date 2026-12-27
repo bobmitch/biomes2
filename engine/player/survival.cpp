@@ -10,7 +10,6 @@ namespace engine {
 namespace player {
 
 namespace {
-const double kDay = 86400.0;
 
 std::string lower(std::string s) {
     for (char& c : s) c = char(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -21,11 +20,6 @@ std::string lower(std::string s) {
 void Survival::init(const ItemTable* table) {
     table_ = table;
     inv_.set_table(table);
-}
-
-void Survival::new_game(float hour) {
-    new_character();
-    clock_ = double(hour) * 3600.0;
 }
 
 void Survival::new_character() {
@@ -105,16 +99,11 @@ ToolUse Survival::hand() const {
     return s.empty() ? ToolUse::None : (*table_)[s.item].use;
 }
 
-void Survival::sleep_until(double wake_s) {
-    if (wake_s > clock_) set_game_seconds(wake_s);
+void Survival::rest() {
     if (!dead_) health_ = max_health();
     regen_timer_ = 0.0f;
     airborne_ = false;
 }
-
-int Survival::day() const { return int(clock_ / kDay) + 1; }
-float Survival::hour() const { return float(std::fmod(clock_, kDay) / 3600.0); }
-float Survival::clock_rate() const { return float(kDay / double(table_->day_length_s)); }
 
 bool Survival::spend(float cost) {
     if (cost <= 0.0f) return true;
@@ -149,7 +138,7 @@ void Survival::train(int skill, float xp) {
         const SkillDef& d = (*skills_.table())[u.skill];
         std::string text = d.name + " rose to " + std::to_string(u.level);
         if (!u.perk.empty()) text += " -- " + u.perk + " unlocked";
-        journal_.add(clock_, JournalCat::Skill, text, d.id, true);
+        journal_.add(now(), JournalCat::Skill, text, d.id, true);
     }
 }
 
@@ -417,7 +406,6 @@ void Survival::fix_slots() {
 void Survival::update(float dt, const Motion& m) {
     if (dt <= 0.0f) return;
     const PlayerTuning& t = tuning();
-    clock_ += double(dt) * double(clock_rate());
 
     // Foods run down; one whose time is out is gone.
     for (ActiveFood& f : foods_) f.time_left -= dt;
@@ -644,7 +632,7 @@ void Survival::note_held(int item, bool announce) {
     for (const std::string& c : fresh) {
         std::string what;
         for (const auto& kv : table_->capabilities) if (kv.first == c) what = kv.second;
-        journal_.add(clock_, JournalCat::Milestone,
+        journal_.add(now(), JournalCat::Milestone,
                      def.name + " -- " + (what.empty() ? std::string("you can now ") + c : what) + ".", c, true);
     }
     refresh_known(announce, def.name);
@@ -692,7 +680,7 @@ void Survival::refresh_known(bool announce, const std::string& because) {
         known_[size_t(i)] = 1;
         if (d.hidden) continue;                  // granted, not learned
         if (announce) {
-            journal_.add(clock_, JournalCat::Recipe,
+            journal_.add(now(), JournalCat::Recipe,
                          std::string("Learned to ") + (d.builds() ? "build " : "make ") + d.name + ".",
                          d.id, false);
             fresh[d.builds() ? 1 : 0].push_back(d.name);
@@ -714,7 +702,7 @@ void Survival::refresh_known(bool announce, const std::string& because) {
         body += "build: " + listed(fresh[1]);
     }
     const std::string head = because.empty() ? std::string("You can now ") : because + " -- you can now ";
-    journal_.add(clock_, JournalCat::Recipe, head + body, std::string(), true);
+    journal_.add(now(), JournalCat::Recipe, head + body, std::string(), true);
 }
 
 // A build recipe's cost on `inv`: on a copy it answers can_build, on the
@@ -842,7 +830,7 @@ CraftResult Survival::craft(int recipe) {
     const int made = table_->find(d.item);
     note_held(made, true);   // making a thing is holding it
     const std::string what = d.count > 1 ? d.name + " x" + std::to_string(d.count) : d.name;
-    journal_.add(clock_, JournalCat::Craft, "Made " + what + ".", d.item, false);
+    journal_.add(now(), JournalCat::Craft, "Made " + what + ".", d.item, false);
     say("Made " + lower(what));
     // ... and it ENTERED THE BAG, which the world hears as it hears a find
     // or a Gift (on_item_received). It did not: a pick MADE at a workbench
