@@ -2253,7 +2253,7 @@ is the guard.
   `map.json`'s spans; hidden whenever anything covers the play view. It
   magnifies the 9.77 m paint ~5.5x and so reads soft. **Lato has no arrow
   glyphs**: U+2191 drew as a box. Under it, the BIOME the player stands in
-  (`engine.map().biome`; a biome row's `title`, so "Dark Forest"): the
+  (`engine.map().biome`; a biome row's `title`, so "Arcadia", "Erymanthus"): the
   dominant share, changing only once another leads by 0.2 (`BiomeNamer`,
   main.cpp), empty over the sea.
 - **Marks** (phase 4) are on the CHARACTER per world (`Survival::MapMark`:
@@ -2360,8 +2360,11 @@ is the guard.
     character starts at the spawn, at the WORLD'S hour --
     `Survival::new_character`, where `new_game` also sets the clock.
 - **THE LOADING SCREEN** (2026-12-23; `loading_frame`, `world_streamed` in
-  main.cpp, `game/ui/loading.rml`). The window is up and BLACK before the
-  renderer starts. A player waiting to be put down (`g_snap_walk_frames` >= 0:
+  main.cpp, `game/ui/loading.rml`). It is up from the CLICK on Continue or Play:
+  the menu holds it (`loading.hold`) and asks the engine a few frames later, since
+  entering blocks. Before the first frame, and between one process and the next, the
+  window paints the same picture by GDI (`engine/ui/splash.h`; keep it in step
+  with loading.rml), and the old window stays until the new one covers it. A player waiting to be put down (`g_snap_walk_frames` >= 0:
   a session entered, a snapshot, `--no-menu`) is behind it until the clipmap,
   the collision meshes, the trees and the rocks have been in for 8 frames
   running, then until they stand or swim; the game's clock and every input are

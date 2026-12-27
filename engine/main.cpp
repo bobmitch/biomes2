@@ -63,6 +63,7 @@
 #include "engine/trees/felling.h"
 #include "engine/rocks/mining.h"
 #include "engine/ui/ornaments.h"
+#include "engine/ui/splash.h"
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
 #include "engine/player/icons.h"
@@ -157,6 +158,10 @@ struct LoadingState {
     int steady = 0;         // frames running the phase's own test has held
     float dark = 0.0f;      // 0..1, what the screen shows
 } g_loading;
+// The window has no frame of ours to show -- none presented yet, or the
+// renderer already gone and another process starting: wnd_proc paints the
+// loading screen itself (engine/ui/splash.h). Set in play alone.
+bool g_splash = false;
 // The world is still coming in: the game stands still.
 bool loading_world() { return g_snap_walk_frames >= 0 || g_loading.phase == LoadingState::World; }
 // Nothing the player presses reaches the game.
@@ -9112,6 +9117,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                              msg == WM_MBUTTONDOWN || msg == WM_MOUSEWHEEL))
         return 0;
     switch (msg) {
+        case WM_ERASEBKGND:
+            if (g_splash) return 1;   // WM_PAINT covers all of it
+            break;
+        case WM_PAINT:
+            if (g_splash) {
+                PAINTSTRUCT ps;
+                const HDC dc = BeginPaint(hwnd, &ps);
+                if (dc) engine::ui::paint_splash(hwnd, dc);
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            break;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) {
                 if (g_display.borderless) g_renderer.resize(UINT(g_display.width), UINT(g_display.height));
@@ -9740,6 +9757,18 @@ bool start_engine(const std::string& flags) {
     si.cb = sizeof si;
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessA(exe, &cl[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+    // This window stays until the next one covers it, or the desktop shows
+    // through between them.
+    struct Find { DWORD pid; bool up; } find = {pi.dwProcessId, false};
+    for (int k = 0; k < 250 && !find.up && WaitForSingleObject(pi.hProcess, 20) == WAIT_TIMEOUT; ++k)
+        EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+            Find& q = *reinterpret_cast<Find*>(lp);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            q.up = pid == q.pid && IsWindowVisible(h);
+            return !q.up;
+        }, reinterpret_cast<LPARAM>(&find));
+    if (find.up) Sleep(100);   // ... and has painted itself
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
@@ -29789,7 +29818,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
     }
 
-    // PLAY: the window is up, black, from the start, where it will stay -- the
+    // PLAY: the window is up, showing the loading screen (g_splash), from the
+    // start, where it will stay -- the
     // seconds of building a world used to pass with nothing on the screen at
     // all, and "play another world" (a new process) dropped the player onto
     // their desktop. Over the whole monitor if that is what the saved settings
@@ -29814,6 +29844,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                              SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
             }
         }
+        engine::ui::prepare_splash(hwnd);
+        g_splash = true;
         ShowWindow(hwnd, show == SW_HIDE ? SW_SHOWNORMAL : show);
         UpdateWindow(hwnd);
     }
@@ -34666,7 +34698,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // already returned above this line, so there is no caller for whom hidden
     // is the right answer.
     //
-    // (A window for PLAY has been up, black, since before the renderer: see
+    // (A window for PLAY has been up since before the renderer: see
     // DisableProcessWindowsGhosting above.) Startup compiles the
     // field shaders (unless cached -- see shader_compile.h) and builds the
     // whole seed before the first frame: ~1 s warm, ~8 s cold, with
@@ -50777,6 +50809,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         engine::ViewConstants view = {};
         fill_view(g_camera, w, h, t, view);
         g_renderer.render(view);
+        g_splash = false;
 
         g_renderer.live_profile_tick(wall_dt);
         if (frame_log) {
@@ -50881,6 +50914,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     g_physics.shutdown();
     // Another world, or back to the menu: this process has saved and let
     // the GPU go, and the next one starts.
+    if (!g_session.relaunch.empty()) {
+        g_splash = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        UpdateWindow(hwnd);
+    }
     if (!g_session.relaunch.empty() && !start_engine(g_session.relaunch)) {
         if (FILE* ef = std::fopen("build/engine_error.txt", "a")) {
             std::fprintf(ef, "could not start the engine again with: %s\n", g_session.relaunch.c_str());

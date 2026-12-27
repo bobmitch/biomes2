@@ -72,7 +72,6 @@
 		#play-bar { display: block; margin-top: 18dp; }
 		#play-bar button { display: inline-block; width: 200dp; margin-right: 10dp; }
 		#message { color: #ffc690; font-size: 18dp; margin-top: 10dp; }
-		#loading { text-align: center; font-family: "Marcellus SC"; font-size: 24dp; margin: 14dp 0; color: #f6ecd8; }
 	</style>
 </head>
 <body>
@@ -118,12 +117,6 @@
 				<button onclick="mainmenu.show('main')">Back</button>
 			</div>
 			<div id="message"></div>
-		</div>
-
-		<div id="screen-loading" class="hidden">
-			<div class="meander" style="width: 414dp;"></div>
-			<div id="loading">Loading...</div>
-			<div class="meander" style="width: 414dp;"></div>
 		</div>
 	</div>
 </body>
