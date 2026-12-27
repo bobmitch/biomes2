@@ -154,6 +154,7 @@ public:
         // number of things in it.
         std::vector<player::Carried> contents;
         std::string owner;            // the character's name
+        int   thrower = 0;            // set_thrower
         // A HELD thing's: burning (a torch), and whether its blow is spent.
         bool  lit = false;
         float wear = 0.0f;            // Slot::wear, kept through the air
@@ -169,6 +170,7 @@ public:
         // and nothing else in this layer sees it -- it cannot be aimed at,
         // merged into, caught, shoved or despawned until it arrives.
         bool  pulled = false;
+        int   puller = 0;                            // which player
         PullBy by = PullBy::Reach;
         float pull_t = 0.0f, pull_s = 0.0f;          // seconds in, and in all
         float pull_from[3] = {0, 0, 0};              // its middle as it set off
@@ -313,18 +315,23 @@ public:
     // what is flying, 0 if it cannot. The path is from where it lay to where
     // the player is NOW, by its share of a fixed time, so it starts gently,
     // speeds up, and arrives however fast they run.
-    uint32_t pull(uint32_t id, int want, const float target[3], PullBy by);
-    struct Arrival { uint32_t id = 0; std::string item; int count = 0; PullBy by = PullBy::Reach; bool held = false; float wear = 0.0f; };
+    uint32_t pull(uint32_t id, int want, const float target[3], PullBy by, int player = 1);
+    struct Arrival { int player = 1; uint32_t id = 0; std::string item; int count = 0; PullBy by = PullBy::Reach; bool held = false; float wear = 0.0f; };
     // Moves every one towards `target`; those that got there are in `out`,
     // still in the list: the caller takes them, or lets them fall. One left
     // over kPullLost behind (the player was moved, not running) falls where
     // it is.
-    void pulls(float dt, const float target[3], std::vector<Arrival>& out);
+    // One whose player is not among `targets` any more falls too.
+    struct Target { int player = 1; float at[3] = {0, 0, 0}; };
+    void pulls(float dt, const std::vector<Target>& targets, std::vector<Arrival>& out);
     static constexpr float kPullLost = 15.0f;
     // It FALLS after all, a real body again: from where it is, or put down
     // just clear of a body of radius `body_r` standing at `target`.
     void let_fall(uint32_t id, const float* target = nullptr, float body_r = 0.0f);
-    void let_all_fall();
+    void let_all_fall(int player);
+    // Whose it is to take back by coming near (`auto_pickup`): who threw it. 0,
+    // as after a load, is anybody's.
+    void set_thrower(uint32_t id, int player);
     size_t pulling() const;
     size_t flying() const;
     void clear();

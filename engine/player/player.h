@@ -20,6 +20,8 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace engine {
 namespace player {
@@ -73,6 +75,7 @@ struct Afflicted {
 
 struct Player {
     int   id = 1;                   // what the scripts call them (progression.h)
+    std::string name;               // on their grave
     bool  on_foot = false;          // has a body: not the flying camera
     // --- the body
     float feet[3] = {0.0f, 0.0f, 0.0f};
@@ -102,6 +105,13 @@ struct Player {
     Talk talk;
     std::string station_name;
     uint32_t    station_piece = 0;
+    // The hotkey each thing was last thrown from, by item id (docs/adr-027).
+    std::unordered_map<std::string, int> thrown_from;
+    float tree_quiet = 10.0f;       // seconds since a log last hit them
+    float looked[2] = {1e30f, 1e30f};   // where they last looked for sites near them
+    // What the game has to tell somebody at ANOTHER machine, until there is a
+    // connection to send it down (ADR-036 phase 3). The local one's is the HUD's.
+    std::vector<std::string> said;
 };
 
 }  // namespace player

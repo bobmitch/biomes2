@@ -100,6 +100,11 @@ Section S of the guard throws at a sprint and follows each torch until it lies;
 `build/throw_sweep_<m/s>_<fps>.txt`. Before: 16 of 109 lost. After: 0 of 388,
 standing and sprinting, at 30, 60 and 144 fps.
 
+**The guard goes by the rule, not the hill** (2026-12-27): the start has stood on a slope
+since v54, where a torch rolls on 7 m and a flat throw of the spear skids. Section G1 asks
+that a spear sticks or skids as the angle it met says; section L how far a torch goes on
+ground cut level (3.5 m at most).
+
 ## The guard
 
 `--throw-test` (`build/throw_test.txt`, exit code = failures; stills

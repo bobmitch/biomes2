@@ -26,12 +26,10 @@ int run_players_test() {
 
     engine::player::Player two;
     two.id = 2;
+    two.name = "Two";
     two.on_foot = true;
-    two.surv.init(&g_items);
-    two.surv.set_clock(&g_clock);
+    join_world(two);
     two.surv.new_character();
-    two.stealth.set_tuning(g_stealth.tuning());
-    g_players.push_back(&two);
 
     float tsim = 0.0f, hold[3] = {0, 0, 0};
     // Both standing where they are put, jogging as far as anyone hears, in daylight.
@@ -303,8 +301,215 @@ int run_players_test() {
         }
     }
 
-    g_players.pop_back();
-    clear_player_afflictions(two);
+    // ---- D. the rest of the world ---------------------------------------------------
+    std::fprintf(f, "\nD. loot, trees, stations, dying and the story\n");
+    {
+        engine::Drops& D = g_renderer.drops();
+        const int wood = g_items.find("wood"), spear = g_items.find("spear");
+        const uint32_t fid = g_renderer.world().field_id();
+        const int trains = g_deaths;
+        auto bag = [&](engine::player::Player& p, int item) { return p.surv.inventory().count_of(item); };
+        auto put_two = [&](float dx, float dz) {
+            two.feet[0] = home[0] + dx;
+            two.feet[2] = home[2] + dz;
+            two.feet[1] = g_renderer.ground_below(two.feet[0], two.feet[2], home[1] + 6.0f);
+        };
+        auto lay = [&](float dx, float dz, int n) {
+            const float p[3] = {home[0] + dx, g_renderer.ground_below(home[0] + dx, home[2] + dz, home[1] + 6.0f) + 0.1f, home[2] + dz};
+            D.add("wood", n, p, g_clock.seconds());
+        };
+        auto run = [&](float s) {
+            for (float t = 0.0f; t < s; t += dt) { step(); drops_frame(dt); thrown_frame(dt); }
+        };
+        // D1. Loot goes to whoever is by it; between two, to the nearer that has room.
+        fresh();
+        D.clear();
+        put_two(12.0f, 0.0f);
+        lay(12.3f, 0.0f, 3);
+        run(1.5f);
+        std::snprintf(buf, sizeof buf, "D1 wood at player 2's feet goes in their bag (%d), not player 1's (%d)", bag(two, wood), bag(g_me, wood));
+        check(bag(two, wood) == 3 && bag(g_me, wood) == 0 && !two.said.empty(), buf);
+        fresh();
+        D.clear();
+        put_two(1.7f, 0.0f);
+        lay(0.65f, 0.0f, 4);
+        run(1.5f);
+        std::snprintf(buf, sizeof buf, "D1 in reach of both, nearer player 1: %d to 1, %d to 2", bag(g_me, wood), bag(two, wood));
+        check(bag(g_me, wood) == 4 && bag(two, wood) == 0, buf);
+        fresh();
+        D.clear();
+        g_surv.give(wood, 100000);
+        const int full = bag(g_me, wood);
+        lay(0.65f, 0.0f, 4);
+        run(1.5f);
+        std::snprintf(buf, sizeof buf, "D1 ... and with 1's bag full, to player 2 (%d)", bag(two, wood));
+        check(bag(two, wood) == 4 && bag(g_me, wood) == full, buf);
+        // D2. A thrown spear is its thrower's to take back.
+        fresh();
+        D.clear();
+        put_two(12.0f, 0.0f);
+        {
+            const float hand[3] = {two.feet[0] + 0.5f, two.feet[1] + 1.8f, two.feet[2]}, v[3] = {0.0f, -12.0f, 0.0f};
+            const uint32_t id = D.throw_point("spear", hand, hand, v, g_clock.seconds());
+            D.set_thrower(id, 1);
+            run(1.5f);
+            const bool stays = id && D.drops().size() == 1 && bag(two, spear) == 0;
+            check(stays, "D2 player 1's spear, stuck in the ground at 2's feet, stays there for 1");
+            D.set_thrower(id, 2);
+            run(1.0f);
+            check(bag(two, spear) == 1 && D.drops().empty() && two.surv.hand() != engine::player::ToolUse::None && bare_handed(),
+                  "D2 ... and 2's own comes back into 2's hand");
+        }
+        // D3. A tree comes down on player 2 and not on player 1.
+        {
+            fresh();
+            D.clear();
+            const std::vector<worldgen::TreeInstance> now = g_renderer.tree_field().standing();
+            const worldgen::TreeInstance* vic = nullptr;
+            float dir[3] = {0, 0, 0}, best = 1e30f;
+            for (size_t i = 0; i < now.size(); ++i) {
+                float b[3], h = 0.0f, r = 0.0f, ux = 0.0f, uz = 0.0f;
+                int n = 0;
+                const float d2 = (now[i].x - home[0]) * (now[i].x - home[0]) + (now[i].z - home[2]) * (now[i].z - home[2]);
+                if (d2 > 90.0f * 90.0f || d2 < 100.0f || d2 >= best || !g_felling.tree_info(now[i].id, b, h, r, n) || h < 10.0f || r < 0.15f) continue;
+                if (!tree_lean(now[i], ux, uz)) continue;
+                const float sx = now[i].x + ux * 0.62f * h, sz = now[i].z + uz * 0.62f * h;
+                if (std::fabs(g_renderer.world().height(sx, sz) - b[1]) > 2.0f || std::hypot(sx - home[0], sz - home[2]) < 14.0f ||
+                    !fall_clear(now, i, ux, uz, h, 3.0f)) continue;
+                best = d2;
+                vic = &now[i];
+                dir[0] = ux;
+                dir[2] = uz;
+                two.feet[0] = sx;
+                two.feet[1] = g_renderer.world().height(sx, sz);
+                two.feet[2] = sz;
+            }
+            check(vic != nullptr, "D3 a tree near the start with a clear way to fall");
+            if (vic) {
+                g_felling.clear_player_hits();
+                const float under[3] = {two.feet[0], two.feet[1], two.feet[2]}, h1 = g_surv.health();
+                two.said.clear();
+                bool died = false;
+                float low = two.surv.health();
+                g_felling.fell_toward(vic->id, dir, false);
+                for (int i = 0; i < 360 && !died; ++i) {
+                    step();
+                    publish_character();
+                    g_felling.update(g_feet[0], g_feet[2], dt);
+                    felling_hits_frame(dt);
+                    low = (std::min)(low, two.surv.health());
+                    died = two.surv.dead();
+                }
+                std::snprintf(buf, sizeof buf, "D3 felled onto player 2: they go 25.0 -> %.1f (\"%s\"), player 1 %.1f -> %.1f", low,
+                              two.said.empty() ? "" : two.said[0].c_str(), h1, g_surv.health());
+                check(low < 25.0f && !two.said.empty() && g_surv.health() == h1, buf);
+                (void)under;
+            }
+        }
+        // D4. Dying is their own.
+        {
+            fresh();
+            D.clear();
+            put_two(12.0f, 0.0f);
+            two.surv.give(wood, 7);
+            g_surv.give(wood, 5);
+            two.said.clear();
+            const float fell[3] = {two.feet[0], two.feet[1], two.feet[2]};
+            const size_t m1 = g_surv.marks(fid).size(), m2 = two.surv.marks(fid).size();
+            two.surv.damage(1000.0f);
+            others_frame(dt);
+            const engine::Drops::Drop* grave = nullptr;
+            for (const engine::Drops::Drop& d : D.drops())
+                if (d.shape == engine::Drops::Shape::Grave) grave = &d;
+            const bool holds = grave && grave->owner == "Two" && D.grave_contents(grave->id).size() == 1 &&
+                               D.grave_contents(grave->id)[0].count == 7 && std::hypot(grave->pos[0] - fell[0], grave->pos[2] - fell[2]) < 1.0f;
+            const bool woke = !two.surv.dead() && two.surv.health() > 0.0f && bag(two, wood) == 0 &&
+                              std::hypot(two.feet[0] - g_spawn.x, two.feet[2] - g_spawn.z) < 0.5f && !two.said.empty();
+            check(holds, "D4 player 2 dies: their 7 wood is in \"Two\"'s grave, where they fell");
+            check(woke, "D4 ... and they wake at the start with an empty bag");
+            check(bag(g_me, wood) == 5 && g_deaths == trains && g_surv.marks(fid).size() == m1 && two.surv.marks(fid).size() == m2 + 1,
+                  "D4 player 1 keeps their 5, has not died, and the grave is marked on 2's map alone");
+        }
+        // D5. A station in reach of one of them.
+        {
+            fresh();
+            D.clear();
+            put_two(40.0f, 0.0f);
+            const float at[3] = {two.feet[0] + 2.0f, g_renderer.ground_below(two.feet[0] + 2.0f, two.feet[2], two.feet[1] + 4.0f), two.feet[2]}, q[4] = {0, 0, 0, 1};
+            const uint32_t bench = g_structures.place(g_pieces.find("workbench"), at, q, 0.0);
+            build_frame(dt);
+            check(bench && two.surv.station_level("workbench") > 0 && g_surv.station_level("workbench") == 0,
+                  "D5 a workbench by player 2, 40 m off: in 2's reach and not in 1's");
+            two.surv.set_at_station("furnace");       // it asks no roof, so only the walk decides
+            two.station_name = "Bench";
+            two.station_piece = bench;
+            two.feet[0] += 8.0f;
+            station_frame();
+            check(two.surv.at_station().empty() && two.station_piece == 0, "D5 player 2 walks off from it, and leaves it");
+            g_structures.remove(bench);
+            build_world_changed();
+        }
+        // D6. What the story asks and does.
+        {
+            fresh();
+            D.clear();
+            put_two(30.0f, 0.0f);
+            const engine::progress::Verbs v = progression_verbs();
+            float at[3] = {0, 0, 0};
+            std::string why;
+            check(v.players_within(home, 5.0f) == std::vector<int>(1, 1) && v.players_within(two.feet, 5.0f) == std::vector<int>(1, 2) &&
+                      v.players_within(home, 60.0f).size() == 2 && v.player_pos(2, at) && at[0] == two.feet[0] && !v.player_pos(3, at),
+                  "D6 who is near: 1 by 1, 2 by 2, both within 60 m, and no player 3");
+            v.give(2, "wood", 6, why);
+            v.mark(2, two.feet, "A place", "mark", 0, false);
+            engine::progress::WorldState::Value yes;
+            yes.type = engine::progress::WorldState::Value::Bool;
+            yes.b = true;
+            v.player_state(2)->set("players_test", yes);
+            v.say(2, "for you");
+            check(bag(two, wood) == 6 && bag(g_me, wood) == 0 && v.held(2, "wood") && !v.held(1, "wood") && v.carries(2, "wood") == 6 &&
+                      v.take(2, "wood", 2) == 2 && bag(two, wood) == 4 && two.surv.player_state(fid).get("players_test") &&
+                      !g_surv.player_state(fid).get("players_test") && two.said.back() == "for you" && v.give(3, "wood", 1, why) < 0,
+                  "D6 what is given, taken, kept, marked and said is that player's alone");
+            // A conversation each.
+            const bool open = v.dialogue_start(2, "hermit_rebuke", 0, two.feet, why) && two.talk.open && !g_talk.open;
+            talk_next(two);
+            const int line = two.talk.line;
+            two.feet[0] += 60.0f;
+            talk_frame();
+            check(open && line == 1 && !two.talk.open, "D6 player 2 talks, hears the next line and walks off from it; player 1 is in none " + why);
+            // The Satyr Lord dies between them: a Gift each.
+            put_two(20.0f, 0.0f);
+            const engine::progress::SiteInfo* shrine = nullptr;
+            for (const engine::progress::SiteInfo& si : g_site_info)
+                if (si.kind_name == "satyr_shrine") shrine = &si;
+            if (shrine) {
+                engine::progress::WorldState::Value n;
+                n.num = double(shrine->id);
+                g_world_state.set("summoned.4242", n);
+                g_progress.creature_killed("satyr_lord", home, 4242u, 1);
+            }
+            check(shrine && g_surv.held("naiads_breath") && two.surv.held("naiads_breath") && two.surv.held("satyr_horns"),
+                  "D6 the Satyr Lord dies with both near: the Gift and the horns to each");
+            g_guide.clear();
+        }
+        // D7. Gone, with something on its way to them.
+        {
+            fresh();
+            D.clear();
+            put_two(12.0f, 0.0f);
+            lay(12.4f, 0.0f, 3);
+            step();
+            drops_frame(dt);
+            const bool on_way = D.pulling() == 1;
+            leave_world(two);
+            for (int i = 0; i < 120; ++i) { step(); drops_frame(dt); }
+            check(on_way && D.pulling() == 0 && D.drops().size() == 1 && bag(two, wood) == 0 && g_players.size() == 1,
+                  "D7 player 2 goes with wood on its way to them: it falls, and is left lying");
+        }
+        D.clear();
+    }
+
     C.clear();
     std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);

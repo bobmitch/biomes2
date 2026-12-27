@@ -1,7 +1,7 @@
 # ADR-036: multiplayer
 
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
-the `Player` struct, and creatures minding several. Nothing else is built.
+the `Player` struct, creatures minding several, and the rest of the world with them. Nothing else is built.
 
 ## Goal
 
@@ -147,7 +147,15 @@ Each phase leaves the game playable and every existing test passing.
      their distance or strikes it; a strike holds it 5 s from any range, so a thrown spear
      pulls one off a friend. A blow lands on that one, through their own armour, dodge and
      poise. `--players-test` puts a second player in the world and is the guard.
-   - The rest: falling trees, loot, stations, dying, what the scripts ask.
+   - **Built:** the rest. A tree falls on whoever is under it. Loot goes to whoever is by
+     it, and between two to the nearer that has room; a thrown weapon comes back only to
+     its thrower. Stations in reach, conversations, dying (a grave with their name, waking
+     at their own bed) and coming upon a site are each player's. The scripts are answered
+     about any player by id: who is near, where, what they hold, keep, are given and told.
+     `join_world` / `leave_world` are how one comes and goes; what the game has to say to
+     somebody at another machine waits in `Player::said` for phase 3 to send.
+   - Left to phase 5, with one player's answer until then: sleeping, the eagle's visits
+     (seen by the local player alone), rafts, a friend's explored map.
    - Known until phase 3: there is no ground for a player over 90 m from the host's, so
      creatures by them go along the mesh with no body, and see through hills.
 2. **Block and the bow**, on that struct and by rule 4.
