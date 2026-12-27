@@ -454,6 +454,18 @@ SLASH, PIERCE AND BLUNT, and FIRE, BLEEDING AND BURNING, all built and played; f
 - `--craft-test` C, `--combat-test` 1b to 3, `--throw-test` G7b. `--worn-out <0..1>` wears
   what `--give` gave, `--at-station workbench` opens the tab in a still.
 
+**ADR-036 (`docs/adr-036-multiplayer.md`, 2026-12-27) is MULTIPLAYER**, proposed:
+4 players with one hosting, later a dedicated server for 8, and single player on the same
+server through memory. Phase 0 is measured (`build\ground_bench.exe`, `--only check` the
+guard, `--only run --case 0..3` the timings, one at a time): a server can build its own
+ground (`engine/server/ground_tile`) for 8 players apart. Walk a column of the field with
+`worldgen::density_column` / `density_at`, never `terrain_density` a sample at a time: the
+game's navmesh does since 2026-12-27 (247 ms a tile at the spawn from 792, the same tiles;
+`BIOMES_NAV_BY_SAMPLE=1` the A/B). Until it is built, new gameplay code keeps to
+three of its rules: the player being hit judges the blow, a new attack has at least
+0.4 s of windup, and state that is a player's goes beside that player's other state,
+never in the renderer.
+
 **A LOOK PASS ON WATER, SKY AND BOUNCE LIGHT (2026-12-22, not yet played).**
 Presentation only; the golden gate is unmoved. At 4K: +0.25-0.5 ms in most
 views, +0.75 with the sea filling the frame.
@@ -7940,7 +7952,8 @@ behaviour scripts): every phase of the ADR.**
 - **Spawning uses it**: where a tile is in, a spawn point must be on the
   mesh, walkable and dry, and stands at the mesh's height.
 - **Measured** (`--nav-report`, seed 0, 224 m round the spawn): 49 tiles,
-  20,780 polys, ~335 ms a tile on a worker (max 608), ~203 thousand field
+  20,780 polys, ~335 ms a tile on a worker (max 608; that world, and before
+  ADR-036's columns), ~203 thousand field
   samples a tile, 5.6 s for all of them from a cold start; 97.8% of dry
   land under 35 degrees on the mesh; every trunk within 100 m at least
   0.46 m from the mesh past its bark; 7 of 8 paths 80 m out complete, 1.02-

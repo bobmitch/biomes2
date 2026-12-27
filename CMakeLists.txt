@@ -223,6 +223,17 @@ if(BIOMES2_ENGINE)
     target_compile_options(biomes2_recast PRIVATE /W0)
   endif()
 
+  # ADR-036 phase 0: what ground costs a server. It links no graphics on
+  # purpose -- the first thing in engine/ that a windowless server could run.
+  add_executable(ground_bench
+    tools/ground_bench/ground_bench.cpp
+    engine/server/ground_tile.cpp
+    engine/nav/nav_tile.cpp
+    engine/svdag/brick_store.cpp)
+  target_include_directories(ground_bench PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(ground_bench PRIVATE biomes2_recast Jolt worldgen)
+  worldgen_strict_fp(ground_bench)
+
   add_executable(engine WIN32
     engine/main.cpp
     engine/render/renderer.cpp

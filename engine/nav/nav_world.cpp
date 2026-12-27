@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace engine {
 namespace nav {
@@ -170,6 +171,9 @@ void NavWorld::update(float x, float z, float radius) {
         job.in.tile_y = wk.second.z + origin_;
         job.in.agent = agent_;
         job.in.sea_level = t_->sea_level;
+        // The A/B: the same tiles, two to seven times slower.
+        static const bool by_sample = std::getenv("BIOMES_NAV_BY_SAMPLE") != nullptr;
+        job.in.by_column = !by_sample;
         if (gather_) gather_(job.in);
         s.pending = true;
         {

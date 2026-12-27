@@ -173,10 +173,13 @@ bool build_tile(const worldgen::SeedWorld& w, const worldgen::WorldParams& wp, c
             const int vx = int(std::lround(px / kEditVoxel)), vz = int(std::lround(pz / kEditVoxel));
             const int v_hi = int(std::ceil(hi[size_t(z) * W + x] / kEditVoxel));
             const int v_lo = int(std::floor(lo[size_t(z) * W + x] / kEditVoxel));
+            worldgen::DensityColumn col;
+            if (in.by_column) col = worldgen::density_column(w, wp, t, px, pz, kEditVoxel);
             auto dens = [&](int vy) {
                 float d;
                 if (edits.at(vx, vy, vz, d)) return d;
                 ++out.samples;
+                if (in.by_column) return worldgen::density_at(w, wp, t, col, float(vy) * kEditVoxel);
                 return worldgen::terrain_density(w, wp, t, px, float(vy) * kEditVoxel, pz, kEditVoxel);
             };
             ++out.columns;

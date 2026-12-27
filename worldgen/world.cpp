@@ -1287,8 +1287,10 @@ float site_apply(const SeedWorld& w, const ArchetypeTable& table,
 // strength multipliers on a shared noise field, not parameters that change
 // what the noise looks like. A biome boundary with a step in cave density
 // would read as tunnels stopping dead at an invisible line.
-float terrain_density(const SeedWorld& w, const WorldParams& wp,
-                      const ArchetypeTable& table, float x, float y, float z, float voxel) {
+// In two halves: what one column (x, z) shares at every height, and the 3D layers
+// at a height. A caller that walks a column asks for the first half once.
+DensityColumn density_column(const SeedWorld& w, const WorldParams& wp,
+                             const ArchetypeTable& table, float x, float z, float voxel) {
     const float r = std::sqrt(x * x + z * z) / wp.radius;
     // The ring in 2.5D, exactly as terrain_height has it. Its 3D FACE is cut
     // out of the finished DENSITY further down (wall_face_carve), because a
@@ -1380,6 +1382,25 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
         }
     }
 
+    DensityColumn c;
+    c.x = x;
+    c.z = z;
+    c.voxel = voxel;
+    c.r = r;
+    c.h = h;
+    c.h_ground = h_ground;
+    c.p = p;
+    c.site = st;
+    c.arch = st >= 0 && table.sites.kinds[static_cast<size_t>(w.sites[static_cast<size_t>(st)].kind)].stamp ==
+                            SITE_STAMP_ARCH;
+    return c;
+}
+
+float density_at(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                 const DensityColumn& c, float y) {
+    const float x = c.x, z = c.z, r = c.r, h = c.h, h_ground = c.h_ground, voxel = c.voxel;
+    const BiomeProfile& p = c.p;
+    const int st = c.site;
     float d = layer6_density(x, y, z, h, p, wp.overhang_freq, wp.overhang_scale,
                              wp.cave_freq, wp.cave_carve, w.s_overhang, w.s_cave, voxel);
 
@@ -1418,6 +1439,11 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
         }
     }
     return d;
+}
+
+float terrain_density(const SeedWorld& w, const WorldParams& wp,
+                      const ArchetypeTable& table, float x, float y, float z, float voxel) {
+    return density_at(w, wp, table, density_column(w, wp, table, x, z, voxel), y);
 }
 
 int biome_mix(const SeedWorld& w, const WorldParams& wp, float x, float z,
