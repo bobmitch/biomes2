@@ -454,9 +454,12 @@ SLASH, PIERCE AND BLUNT, and FIRE, BLEEDING AND BURNING, all built and played; f
 - `--craft-test` C, `--combat-test` 1b to 3, `--throw-test` G7b. `--worn-out <0..1>` wears
   what `--give` gave, `--at-station workbench` opens the tab in a still.
 
-**ADR-036 (`docs/adr-036-multiplayer.md`, 2026-12-27) is MULTIPLAYER**, proposed,
-nothing built: 4 players with one hosting, later a dedicated server for 8, and single
-player on the same server through memory. Until it is built, new gameplay code keeps to
+**ADR-036 (`docs/adr-036-multiplayer.md`, 2026-12-27) is MULTIPLAYER**, proposed:
+4 players with one hosting, later a dedicated server for 8, and single player on the same
+server through memory. Phase 0 is measured (`build\ground_bench.exe`, `--only check` the
+guard, `--only run --case 0..3` the timings, one at a time): a server can build its own
+ground (`engine/server/ground_tile`) for 8 players apart. Walk a column of the field with
+`worldgen::density_column` / `density_at`, never `terrain_density` a sample at a time. Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least
 0.4 s of windup, and state that is a player's goes beside that player's other state,
 never in the renderer.

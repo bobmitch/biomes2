@@ -1,6 +1,6 @@
 # ADR-036: multiplayer
 
-2026-12-27. Proposed. Nothing here is built.
+2026-12-27. Proposed. Phase 0 is measured, and it can be afforded; nothing else is built.
 
 ## Goal
 
@@ -121,8 +121,8 @@ an id, so one sent twice counts once.
 
 1. **The host has no ground under a distant friend.** Collision comes from meshes the
    GPU makes round the camera. The server must build its own near each player, on the
-   CPU, from the field and the edits, as the navmesh does. That costs ~335 ms a 64 m
-   tile on a worker. **Measured first: if it is too dear the plan changes.**
+   CPU, from the field and the edits, as the navmesh does. **Measured (phase 0, below):
+   affordable, for 8 players apart.**
 2. **One player is assumed everywhere.** `g_surv` alone is used 980 times; creatures
    perceive one player, zones wake round one, and target 0 means "the player".
 3. **The renderer holds the game's state**: edits, drops, forage, trees, rocks, weather.
@@ -134,7 +134,7 @@ an id, so one sent twice counts once.
 
 Each phase leaves the game playable and every existing test passing.
 
-0. **Measure** server-side collision for 1, 4 and 8 players apart.
+0. **Measure** server-side collision for 1, 4 and 8 players apart. Done.
 1. **Players as a list.** A `Player` struct; creatures, zones, combat and scripts take
    several. A test puts a second, scripted player in the world.
 2. **Block and the bow**, on that struct and by rule 4.
@@ -144,6 +144,37 @@ Each phase leaves the game playable and every existing test passing.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
 6. **Steam**, then the **dedicated server for 8**.
+
+## Phase 0, as measured
+
+`build\ground_bench.exe` (`tools/ground_bench`, `engine/server/ground_tile`), windowless
+and linked without the renderer: a real 60 Hz clock, everyone sprinting for 15 s through
+different biomes over 1.5 km apart, six creatures and eight falling logs each, collision
+to 48 m and the navmesh to 192 m (trunks and rocks in it). Ryzen 7 5800X3D, 3 workers.
+
+| | Cores used, sprinting | Ground on arrival (to 24 m / 48 m) | Navmesh on arrival | Server's own thread, median / worst | Ground and navmesh |
+| --- | --- | --- | --- | --- | --- |
+| 1 player | 0.08 | 0.03 / 0.3 s | 4 s | 0.14 / 0.4 ms | 6 MB |
+| 4 apart | 0.75 | 0.2 / 2.3 s | 22 s | 0.6 / 1.0 ms | 34 MB |
+| 8 apart | 1.6 | 0.5 / 4.0 s | 40 s | 1.3 / 2.5 ms | 58 MB |
+| 8 together | 0.25 | 0.1 / 1.6 s | 18 s | 0.7 / 1.3 ms | 9 MB |
+
+- **Nobody outran their ground**: once moving, none was ever missing within 45 m of a
+  player (creatures have bodies to 38), even with one worker for four players. A dig's
+  tiles rebuild in 21 ms, 49 at worst.
+- **It had to be made cheaper first.** The navmesh works each column's height and biomes
+  out again at every half metre down it. Once a column (`worldgen::density_column`),
+  collision tiles cost 5 to 9 times less and navmesh tiles 2 to 7 times (0.3 to 0.5 s from
+  0.9 to 3.4). Done the old way, four players used 2.6 of the 3 workers and took 108 s to
+  arrive. The game itself still uses the old way (`TileInput::by_column`, off).
+- **It is the right ground**: 0.7 cm off the field in the median, 23 cm at the 99th (the
+  half-metre lattice, as in the game), no gaps between tiles.
+- **Arrival is the slow part**, and it is the navmesh, not the ground. People arrive one
+  at a time, creatures can wait for it, and 6 workers halve it (22 s for eight): a dedicated
+  server should use them.
+
+Not measured: the game running on the same machine, a heavily dug or built place, the
+colliders of trees, rocks and buildings, and Linux. Phase 3 has to look at the first.
 
 ## Not here
 

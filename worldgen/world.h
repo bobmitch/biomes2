@@ -1088,6 +1088,22 @@ float terrain_density(const SeedWorld& w, const WorldParams& wp,
                       const ArchetypeTable& table, float x, float y, float z,
                       float voxel = 0.0f);
 
+// terrain_density for a caller that walks a COLUMN: everything that does not depend
+// on y (the height, the biome blend, the site under it) is worked out once.
+// density_at(density_column(x, z), y) is terrain_density(x, y, z) bit for bit --
+// it is how terrain_density is written.
+struct DensityColumn {
+    float x, z, voxel, r;
+    float h, h_ground;       // the 2.5D height, with and without the ring
+    BiomeProfile p;
+    int   site;              // the layer 11 site over it, -1 none
+    bool  arch;              // ... and it is a 3D arch
+};
+DensityColumn density_column(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                             float x, float z, float voxel = 0.0f);
+float density_at(const SeedWorld& w, const WorldParams& wp, const ArchetypeTable& table,
+                 const DensityColumn& c, float y);
+
 // Metres of still water over the seabed at (x, z), from layer 0 and the shelf
 // alone; 0 on land. Rivers and lakes are not in it. The readings use it for
 // what can be waded.
