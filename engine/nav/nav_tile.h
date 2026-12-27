@@ -79,7 +79,7 @@ struct TileInput {
     std::vector<int> build_tris;      // index triples
     // Work each column's height and biomes out once (worldgen::density_column)
     // instead of at every sample. The same tile, byte for byte (tools/ground_bench checks it).
-    bool by_column = false;
+    bool by_column = true;
 };
 
 struct TileOutput {

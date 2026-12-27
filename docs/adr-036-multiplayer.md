@@ -166,7 +166,9 @@ to 48 m and the navmesh to 192 m (trunks and rocks in it). Ryzen 7 5800X3D, 3 wo
   out again at every half metre down it. Once a column (`worldgen::density_column`),
   collision tiles cost 5 to 9 times less and navmesh tiles 2 to 7 times (0.3 to 0.5 s from
   0.9 to 3.4). Done the old way, four players used 2.6 of the 3 workers and took 108 s to
-  arrive. The game itself still uses the old way (`TileInput::by_column`, off).
+  arrive. **The game's own navmesh is built this way too**: at the spawn 247 ms a tile from
+  792, a fallen log's tiles in 0.3 s from 1.4 and a dig's in 0.7 from 1.8, the
+  `--nav-report` otherwise the same to the digit (`BIOMES_NAV_BY_SAMPLE=1` is the old way).
 - **It is the right ground**: 0.7 cm off the field in the median, 23 cm at the 99th (the
   half-metre lattice, as in the game), no gaps between tiles.
 - **Arrival is the slow part**, and it is the navmesh, not the ground. People arrive one
