@@ -90,6 +90,7 @@
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
+#include "engine/server/watch.h"
 #include "engine/progress/dialogue.h"
 #include "engine/progress/progression.h"
 #include "engine/progress/site_meanings.h"
@@ -8008,8 +8009,11 @@ struct MirrorWorld {
     engine::build::Structures builds;
     engine::Mining mining;
     engine::TreeFelling felling;
+    engine::mobs::Creatures creatures;
+    engine::mobs::Sufferings suffering;
     sv::Mirror mirror;
     sv::Stores stores;
+    sv::Watch watch;                         // how well it has what moves
 };
 MirrorWorld* g_mirror = nullptr;             // never deleted: it is compared as the program ends
 bool g_mirror_fed = false;                   // the queue has run since the bodies last did
@@ -8020,6 +8024,9 @@ sv::Stores world_stores() {
     s.mining = &g_mining;
     s.felling = &g_felling;
     s.items = &g_items;
+    s.creatures = &g_creatures;
+    s.suffering = &g_afflicted;
+    s.sim = &g_sim;
     return s;
 }
 void mirror_report() {
@@ -8038,6 +8045,12 @@ void mirror_report() {
                      static_cast<unsigned long long>(t.amiss), static_cast<unsigned long long>(t.refused), static_cast<unsigned long long>(g_link.tally.bad),
                      static_cast<unsigned long long>(t.digs), static_cast<unsigned long long>(t.bricks), static_cast<unsigned long long>(t.things),
                      static_cast<unsigned long long>(t.gone));
+        const sv::Watch::Look& w = g_mirror->watch.look;
+        std::fprintf(f, "what moves: %zu looks, creatures within %.3f m of where they were then, logs %.3f, things thrown %.3f, %.4f in the mean (the worst %s); %.2f s ago at most, "
+                        "%.2f times as fast at most, %zu put somewhere, %llu waits; %llu places in %.1f KB\n",
+                     w.looks, double(w.of[0]), double(w.of[1]), double(w.of[2]), w.off_sum / double((std::max)(size_t(1), w.looks)), w.what.c_str(), double(w.behind),
+                     double(w.step), w.cuts, static_cast<unsigned long long>(g_mirror->mirror.tracks.tally.stalls), static_cast<unsigned long long>(g_feed.tally.places),
+                     double(g_link.tally.places) / 1024.0);
         for (const std::string& h : how) std::fprintf(f, "  %s\n", h.c_str());
         std::fclose(f);
     }
@@ -8060,6 +8073,9 @@ void mirror_open() {
     m->stores.mining = &m->mining;
     m->stores.felling = &m->felling;
     m->stores.items = &g_items;
+    m->creatures.set_table(&g_creature_table);
+    m->stores.creatures = &m->creatures;
+    m->stores.suffering = &m->suffering;
     m->mirror.init(m->stores);
     m->mirror.amiss = [](sv::What w, const std::vector<uint64_t>& keys) { g_link.amiss(kMirrorId, w, keys); };
     g_mirror = m;
@@ -8067,6 +8083,26 @@ void mirror_open() {
     std::atexit(mirror_report);
 }
 
+// Somebody's body as others are to see it. Whoever this machine moves.
+sv::Place body_place(const engine::player::Player& p) {
+    sv::Place b;
+    b.of = sv::Place::Of::Person;
+    b.key = uint64_t(p.id);
+    for (int k = 0; k < 3; ++k) b.pos[k] = p.feet[k];
+    b.yaw = p.yaw;
+    b.speed = p.speed;
+    if (&p == &g_me) {
+        b.grounded = g_physics.character_supported();
+        b.swimming = g_physics.medium() == engine::Medium::Swimming;
+        b.pitch = g_camera.pitch;
+    }
+    b.crouched = p.crouch;
+    b.rolling = p.dodge.on;
+    b.guarding = p.guard.up;
+    b.stagger = p.poise.left;
+    b.fore = p.poise.fore;
+    return b;
+}
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
 void server_setup() {
     g_server.init(g_world, g_sim, g_structures, g_mining);
@@ -8093,14 +8129,26 @@ void server_setup() {
         return p != nullptr;
     };
     g_link.on_amiss = [](int id, sv::What w, uint64_t key) { g_feed.amiss(id, w, key); };
+    g_link.on_places = [](int id, bool up, const sv::Places& p) {
+        if (up) g_feed.bodies.take(id, p, g_feed.time());
+        else if (g_mirror && id == kMirrorId) g_mirror->mirror.hear(p);
+    };
+    g_feed.people = [](std::vector<sv::Place>& out) {
+        for (const engine::player::Player* p : g_players) out.push_back(body_place(*p));
+    };
     mirror_open();
+}
+void mirror_step(float dt) {
+    g_mirror->watch.note(world_stores(), g_feed);
+    g_mirror->mirror.update(dt);
+    if (dt > 0.0f) g_mirror->watch.at(g_mirror->mirror.tracks, g_feed.time(), dt);
 }
 // A frame of it, before the frame's steps: what has arrived is served now.
 void link_frame(float t, float dt) {
     g_frame_t = t;
     g_link.update(dt);
     g_feed.update(dt, g_paused ? 0.0f : g_clock.rate());
-    if (g_mirror) g_mirror->mirror.update(dt);
+    if (g_mirror) mirror_step(dt);
     g_mirror_fed = true;
 }
 // Most test modes step the world and never the queue: with --mirror the second world
@@ -8109,7 +8157,7 @@ void mirror_frame(float dt) {
     if (g_mirror && !g_mirror_fed) {
         g_link.update(dt);
         g_feed.update(dt, 0.0f);
-        g_mirror->mirror.update(dt);
+        mirror_step(dt);
     }
     g_mirror_fed = false;
 }

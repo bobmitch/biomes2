@@ -77,6 +77,7 @@ void Simulation::init_bodies(GameWorld& world, PhysicsWorld& physics) {
 
 void Simulation::step_bodies(float dt, float left) {
     physics_->update_bodies(dt, left);
+    bodies_stepped += double(dt);
     trees_on_builds();
     felling.step(dt);
     spend_build_hits();
@@ -132,6 +133,22 @@ void Simulation::step(const Frame& f, const std::function<void(float)>& fight) {
         if (it == poses_.end()) continue;        // it came this step: drawn where it is
         for (int k = 0; k < 3; ++k) it->second.after[k] = m.pos[k];
         it->second.yaw1 = m.yaw;
+    }
+    stepped += kStep;
+    // Standing, or on its way (Mob::moving).
+    for (mobs::Mob& m : creatures.live()) {
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) d2 += (m.pos[k] - m.lay_pos[k]) * (m.pos[k] - m.lay_pos[k]);
+        if (d2 > 0.02f * 0.02f || std::fabs(std::remainder(m.yaw - m.lay_yaw, 6.2831853f)) > 0.03f || combat.busy(m.id) || combat.staggered(m.id)) {
+            for (int k = 0; k < 3; ++k) m.lay_pos[k] = m.pos[k];
+            m.lay_yaw = m.yaw;
+            m.quiet = 0.0f;
+            m.moving = true;
+        } else if (m.moving && (m.quiet += dt) >= mobs::kSettles) {
+            for (int k = 0; k < 3; ++k) m.lay_pos[k] = m.pos[k];
+            m.lay_yaw = m.yaw;
+            m.moving = false;
+        }
     }
 }
 

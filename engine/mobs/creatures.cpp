@@ -155,6 +155,8 @@ uint32_t Creatures::spawn_at(int kind, const float pos[3], float yaw, double now
 bool Creatures::kill(uint32_t id) {
     for (size_t i = 0; i < live_.size(); ++i) {
         if (live_[i].id != id) continue;
+        if (killed_.size() >= kRemembered) killed_.erase(killed_.begin(), killed_.begin() + kRemembered / 2);
+        killed_.push_back(live_[i].serial);
         live_.erase(live_.begin() + std::ptrdiff_t(i));
         ++stats_.killed;
         return true;
@@ -177,6 +179,27 @@ Mob* Creatures::find_live(uint32_t id) {
     for (Mob& m : live_)
         if (m.id == id) return &m;
     return nullptr;
+}
+
+const Mob* Creatures::by_serial(uint64_t serial) const {
+    for (const Mob& m : live_)
+        if (m.serial == serial) return &m;
+    return nullptr;
+}
+
+bool Creatures::was_killed(uint64_t serial) const {
+    return std::find(killed_.begin(), killed_.end(), serial) != killed_.end();
+}
+
+void Creatures::put_live(const Mob& m) {
+    if (!table_ || m.serial == 0 || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return;
+    for (Mob& q : live_)
+        if (q.serial == m.serial) { q = m; return; }
+    live_.push_back(m);
+}
+
+void Creatures::take_live(uint64_t serial) {
+    live_.erase(std::remove_if(live_.begin(), live_.end(), [&](const Mob& m) { return m.serial == serial; }), live_.end());
 }
 
 void Creatures::freeze(const ZoneKey& k) {

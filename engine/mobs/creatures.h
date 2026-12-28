@@ -70,7 +70,17 @@ struct Mob {
     // They reset their state when the serial differs. Not saved; a creature
     // keeps its serial while frozen in its zone.
     uint64_t serial = 0;
+    // AS ANOTHER MACHINE IS TOLD OF IT (docs/adr-036 phase 3): `moving` from when it
+    // stirs or strikes until it has stood kSettles; lying still, it is where it came to
+    // stand. This session's, not saved.
+    bool  moving = true;
+    float lay_pos[3] = {0, 0, 0}, lay_yaw = 0.0f, quiet = 0.0f;
 };
+const float kSettles = 0.25f;         // seconds
+// Somebody bleeding or alight (conditions.h), by creature: `serial` is whose, since ids
+// are handed out again.
+struct Suffering { Afflictions a; uint64_t serial = 0; };
+using Sufferings = std::unordered_map<uint32_t, Suffering>;
 // A new serial (Mob::serial), never 0.
 uint64_t next_mob_serial();
 
@@ -141,6 +151,14 @@ public:
     // nothing left behind: someone who has gone somewhere else (ADR-028).
     bool remove(uint32_t id);
 
+    // --- as another machine is told of it (server/things.h) ---
+    const Mob* by_serial(uint64_t serial) const;
+    // It left the live list by dying, lately, not by freezing or going away.
+    bool was_killed(uint64_t serial) const;
+    // One as the host has it, serial and all, and one that is gone.
+    void put_live(const Mob& m);
+    void take_live(uint64_t serial);
+
     const std::vector<Mob>& live() const { return live_; }
     std::vector<Mob>& live() { return live_; }
     // Every frozen creature, for a report.
@@ -195,6 +213,8 @@ private:
     std::unordered_map<ZoneKey, ZoneRec, ZoneKeyHash> zones_;
     std::unordered_map<ZoneKey, bool, ZoneKeyHash> active_;
     std::vector<Mob> live_;
+    std::vector<uint64_t> killed_;    // the last kRemembered of them
+    static const size_t kRemembered = 256;
     uint32_t next_id_ = 1;
     double last_ = -1.0;
     Stats stats_;

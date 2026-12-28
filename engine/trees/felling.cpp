@@ -1846,7 +1846,8 @@ void TreeFelling::lie(Piece& p, bool active) const {
     // Half the angle between them is about the length of their difference.
     const bool stirred = std::sqrt(d2) + 2.0f * std::sqrt(r2) * p.hi * p.scale > kStirred;
     if (active) { p.moving = p.moving || stirred; return; }
-    if (stirred)
+    // Told of as on its way, it is told where it ended, if that is back where it began.
+    if (stirred || p.moving)
         for (int k = 0; k < 4; ++k) { p.lay_rot[k] = p.rot[k]; if (k < 3) p.lay_pos[k] = p.pos[k]; }
     p.moving = false;
 }

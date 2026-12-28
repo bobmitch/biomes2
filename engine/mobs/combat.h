@@ -117,6 +117,10 @@ public:
     // it lands, 1 `after_s` later. False when it is making none.
     // `back` seconds before the last step (what is drawn is between two).
     bool swing_u(uint32_t id, float after_s, float& u, float back = 0.0f) const;
+    // The blow it is making, as another machine is told of it: seconds until it lands,
+    // under 0 for kTold after it has, and the player it is for (0: a creature).
+    bool blow(uint32_t id, float& lands, int& player) const;
+    static constexpr float kTold = 1.0f;
     // Seconds until the blow lands, or 0.
     float windup_left(uint32_t id) const;
 

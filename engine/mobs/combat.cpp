@@ -68,6 +68,15 @@ bool Combat::swing_u(uint32_t id, float after_s, float& u, float back) const {
     return true;
 }
 
+bool Combat::blow(uint32_t id, float& lands, int& player) const {
+    const Swing* s = find(id);
+    if (!s || staggered(id)) return false;
+    if (s->windup <= 0.0f && (s->recover <= 0.0f || s->since >= kTold)) return false;
+    lands = s->windup > 0.0f ? s->windup : -s->since;
+    player = s->target == 0 ? s->player : 0;
+    return true;
+}
+
 float Combat::windup_left(uint32_t id) const {
     const Swing* s = find(id);
     return s && s->windup > 0.0f ? s->windup : 0.0f;

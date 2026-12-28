@@ -23,11 +23,17 @@ bool Mirror::hear(const Event& e) {
         break;
     case Tell::Thing:
         if (e.what == What::Brick) brick(e);
-        else if (put(s_, e)) ++tally.things;
-        else ++tally.refused;
+        else if (put(s_, e)) {
+            ++tally.things;
+            Place p;
+            bool moving = false;
+            if (place_told(e, p, moving)) tracks.told(p, e.when);
+            if (e.what == What::Creature) creatures_[e.key] = e.creature;
+        } else ++tally.refused;
         break;
     case Tell::Gone:
         take(s_, e.what, e.key);
+        if (moves(e.what)) tracks.gone(place_of_kind(e.what), e.key, e.when, e.died);
         ++tally.gone;
         break;
     case Tell::Marks: marks(e); break;
@@ -124,7 +130,35 @@ void Mirror::set_clock() {
         s_.builds->tick_cooking(float((game_s_ - was) * double(s_.items->day_length_s) / 86400.0));
 }
 
+const CreatureState* Mirror::creature(uint64_t serial) const {
+    const auto it = creatures_.find(serial);
+    return it == creatures_.end() ? nullptr : &it->second;
+}
+
 void Mirror::update(float dt) {
+    if (dt > 0.0f) {
+        here_ += double(dt);
+        tracks.update(dt);
+        Place p;
+        double when = 0.0;
+        for (auto it = creatures_.begin(); it != creatures_.end();) {
+            const bool over = !(s_.creatures && s_.creatures->by_serial(it->first)) && !tracks.newest(Place::Of::Creature, it->first, p, when);
+            it = over ? creatures_.erase(it) : std::next(it);
+        }
+        since_me_ += dt;
+        if (have_me_ && say && since_me_ >= kPace[0] - 1.0e-4f) {
+            p = me_;
+            p.of = Place::Of::Person;
+            if (saying_.due(p, since_me_)) {
+                Places out;
+                out.when = here_;
+                as_sent(p);
+                out.all.push_back(p);
+                say(out);
+            }
+            since_me_ = 0.0f;
+        }
+    }
     if (rate_ <= 0.0f || dt <= 0.0f) return;
     game_s_ += double(dt) * double(rate_);
     play_s_ += double(dt);

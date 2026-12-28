@@ -4002,13 +4002,31 @@ seconds, so nobody has seen it.
   5): items and pieces go by their place in the tables.
 - **An answer and the event of what it did travel apart**: a player told "placed" has the wall itself up to
   a twentieth of a second and a ping's wobble before or after.
-- **A log or a drop that moves is only told of as moving**, and where it is once it lies. In a second world
-  it stands still meanwhile.
 - **A log lapped by the sea is told of again and again**, about twice a second at most, as it stirs and lies.
 - **Not sent**: bushes and the caves' mushrooms (the renderer's), arrows standing where they hit, vessels,
   the story, which piece was built against which (`Placed::contacts`, read by nobody yet).
 - **A tree torn out by a blast stands again after a load** (from the code, not tried): `trees.bin` holds
   stumps, and it left none.
+
+## Multiplayer: what moves, sent out (ADR-036 phase 3, 2026-12-28)
+
+- **Nothing draws it yet.** `Mirror::tracks` answers where each thing is to be drawn; the game still draws
+  the host's own. `--mirror` holds the two against each other and says how far apart they were.
+- **Of a person only their body's place is sent**: not their name, what they wear or hold, or the blow
+  they are swinging. That is what a friend is drawn from, so it is the next step's.
+- **The host does not say when it has moved somebody.** `Bodies::let_jump` is there, and nothing calls it
+  but the test: waking in a bed, entering a world and a night slept must. Until then they are refused
+  until as long has gone by as the way would take at 25 m/s.
+- **The host uses a friend's last place as it came**, twenty times a second and half a ping old, so a
+  creature aims a little behind somebody running on a bad line, and it moves in steps. They could be run on
+  from their speed. Phase 4 will show whether it matters.
+- **Somebody aboard a vessel is not sent relative to it** (decision 1): vessels are not sent at all.
+- **A player on the host's own machine is told twenty times a second too**, and would draw 0.15 s late,
+  where decision 2 gives them every step.
+- **A thing that bounces cuts the corner** by up to 0.3 m, between two places a twentieth of a second apart.
+- **Twenty times a second is counted in frames**: at 144 a second it is 18.
+- **Where two creatures' steps and the bodies' come apart by over a tenth of a second**, time having been
+  dropped, everything of that kind is a tenth of a second out for a moment.
 
 ## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
 

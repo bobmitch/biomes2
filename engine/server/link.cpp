@@ -115,6 +115,45 @@ void Link::flush(int player) {
     away();
 }
 
+void Link::cast(int player, bool up, const Places& p) {
+    if (p.all.empty()) return;
+    Message m;
+    m.kind = Kind::Places;
+    m.places.when = p.when;
+    m.places.tick = ++ends_[player].cast[up];
+    if (direct()) {
+        m.places.all = p.all;
+        catch_places(player, up, m.places);
+        return;
+    }
+    size_t full = kPlacesHead;
+    std::vector<uint8_t> b;
+    auto away = [&] {
+        if (m.places.all.empty()) return;
+        if (encode(m, b)) {
+            if (!up) tally.places += b.size() + kWrap;
+            carry(player, up, b);
+        } else ++tally.bad;                // each was weighed below: this cannot be
+        m.places.all.clear();
+        full = kPlacesHead;
+    };
+    for (const Place& q : p.all) {
+        const size_t n = place_bytes(q);
+        if (n == 0) { ++tally.bad; continue; }
+        if (full + n > kMaxMessage || m.places.all.size() >= 255) away();
+        full += n;
+        m.places.all.push_back(q);
+    }
+    away();
+}
+
+void Link::catch_places(int player, bool up, const Places& p) {
+    uint32_t& caught = ends_[player].caught[up];
+    if (p.tick < caught) { ++tally.stale; return; }
+    caught = p.tick;
+    if (on_places) on_places(player, up, p);
+}
+
 size_t Link::backlog(int player) const {
     const auto it = ends_.find(player);
     size_t n = 0;
@@ -195,6 +234,8 @@ void Link::arrived(const Parcel& p) {
         answered(p.player, m.answer);
     } else if (!p.up && m.kind == Kind::Events) {
         hear(p.player, m);
+    } else if (m.kind == Kind::Places) {
+        catch_places(p.player, p.up, m.places);
     } else ++tally.bad;                    // the wrong way round
 }
 

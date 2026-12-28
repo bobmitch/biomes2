@@ -3,6 +3,7 @@
 #include "engine/build/structures.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/link.h"
+#include "engine/server/simulation.h"
 #include "engine/trees/felling.h"
 
 #include <algorithm>
@@ -14,6 +15,8 @@ namespace server {
 namespace {
 float apart(const float a[2], const float b[2]) { return std::hypot(a[0] - b[0], a[1] - b[1]); }
 const auto further = [](const auto& a, const auto& b) { return b < a; };
+// Told of as they come into sight, not all there are.
+bool in_sight_only(What w) { return w == What::Drop || w == What::Creature; }
 }  // namespace
 
 void Feed::join(int player) {
@@ -31,6 +34,7 @@ void Feed::join(int player) {
 }
 
 void Feed::restart() {
+    era_ = (era_ + 1) % kCuts;
     for (auto& s : seats_) {
         for (int k = 0; k < kKinds; ++k) owe_all(s.second, What(k));
         s.second.clocked = s.second.ready = s.second.whole = false;
@@ -57,11 +61,19 @@ void Feed::owe(Seat& t, What w, uint64_t key, bool force) {
     Owe o;
     o.placed = place_of(s_, w, key, o.at);
     const auto it = t.owed[int(w)].find(key);
-    if (it != t.owed[int(w)].end()) { it->second.force = it->second.force || force; return; }
+    if (it != t.owed[int(w)].end()) {
+        it->second.force = it->second.force || force;
+        if (!o.placed) it->second.due = t.now;               // gone while it waited
+        return;
+    }
     o.force = force;
     // One there is nothing left of goes at once: it is a word.
     const float far_off = o.placed ? apart(o.at, t.at) : 0.0f;
     o.due = t.now + (far_off > kNear ? double(kFarWait) : 0.0);
+    if (w == What::Creature && o.placed) {
+        const auto h = t.hurt.find(key);
+        if (h != t.hurt.end()) o.due = (std::max)(o.due, h->second + double(kHurtEvery));
+    }
     t.owed[int(w)][key] = o;
     t.fresh.push_back(Turn(far_off, std::make_pair(int(w), key)));
 }
@@ -69,7 +81,7 @@ void Feed::owe(Seat& t, What w, uint64_t key, bool force) {
 // Everything there is, and everything they were told of that there is not.
 void Feed::owe_all(Seat& t, What w) {
     std::vector<uint64_t> all;
-    if (w != What::Drop) things(s_, w, all);                 // those as they come into sight
+    if (!in_sight_only(w)) things(s_, w, all);
     for (uint64_t k : all) owe(t, w, k);
     for (uint64_t k : t.known[int(w)]) owe(t, w, k, true);
 }
@@ -86,13 +98,16 @@ void Feed::notice(std::vector<std::pair<What, uint64_t> >& changed, bool all[kKi
     taken(What::Tree, s_.felling->touched());
     taken(What::Ore, s_.mining->touched());
     taken(What::Plant, s_.world->forage().touched());
-    // Logs and drops, against how they looked.
-    for (int i = 0; i < 2; ++i) {
-        const What w = i == 0 ? What::Log : What::Drop;
+    // Logs, drops and creatures, against how they looked.
+    for (int i = 0; i < 3; ++i) {
+        const What w = i == 0 ? What::Log : i == 1 ? What::Drop : What::Creature;
         std::unordered_map<uint64_t, uint32_t> now;
         if (w == What::Log) {
             s_.felling->logs(ids);
             for (uint64_t k : ids) now[k] = mark(s_, w, k);
+        } else if (w == What::Creature) {
+            Event e;
+            if (s_.creatures) for (const mobs::Mob& m : s_.creatures->live()) if (read(s_, m, e)) now[m.serial] = mark(e);
         } else {
             Event e;
             for (const Drops::Drop& d : s_.world->drops().drops()) if (read(s_, d, e)) now[d.id] = mark(e);
@@ -135,17 +150,15 @@ void Feed::digs(int player, Seat& t) {
     }
 }
 
-// Drops come into sight and go out of it as they and the player move.
+// Drops and creatures come into sight and go out of it as they and the player move.
 void Feed::sight(Seat& t) {
-    std::set<uint64_t>& known = t.known[int(What::Drop)];
-    for (const Drops::Drop& d : s_.world->drops().drops()) {
-        if (!Drops::lasting(d)) continue;
-        const float at[2] = {d.pos[0], d.pos[2]}, far_off = apart(at, t.at);
-        const bool knows = known.count(d.id) != 0;
-        if (knows ? far_off > kOutOfSight : far_off <= kSight) {
-            if (!t.owed[int(What::Drop)].count(d.id)) owe(t, What::Drop, d.id);
-        }
-    }
+    auto look = [&](What w, uint64_t key, const float pos[3]) {
+        const float at[2] = {pos[0], pos[2]}, far_off = apart(at, t.at);
+        const bool knows = t.known[int(w)].count(key) != 0;
+        if ((knows ? far_off > kOutOfSight : far_off <= kSight) && !t.owed[int(w)].count(key)) owe(t, w, key);
+    };
+    for (const Drops::Drop& d : s_.world->drops().drops()) if (Drops::lasting(d)) look(What::Drop, d.id, d.pos);
+    if (s_.creatures) for (const mobs::Mob& m : s_.creatures->live()) look(What::Creature, m.serial, m.pos);
 }
 
 ClockState Feed::now(float rate) const {
@@ -211,9 +224,10 @@ bool Feed::send_one(int player, Seat& t, What w, uint64_t key) {
     } else {
         there = read(s_, w, key, es[0]);
         // Out of their sight it is nothing to them, whatever it does.
-        const float* at = es[0].lying.pos;
+        const float* at = w == What::Creature ? es[0].creature.pos : es[0].lying.pos;
         const float flat[2] = {at[0], at[2]};
-        if (w == What::Drop && there && apart(flat, t.at) > kOutOfSight) there = false;
+        if (in_sight_only(w) && there && apart(flat, t.at) > kOutOfSight) there = false;
+        if (w == What::Creature) t.hurt[key] = t.now;
         if (there) ++tally.things;
     }
     if (!there) {
@@ -222,8 +236,15 @@ bool Feed::send_one(int player, Seat& t, What w, uint64_t key) {
         es[0].tell = Tell::Gone;
         es[0].what = w;
         es[0].key = key;
+        es[0].died = w == What::Creature && s_.creatures && s_.creatures->was_killed(key);
+        if (w == What::Creature) t.hurt.erase(key);
         ++tally.gone;
     } else known.insert(key);
+    if (moves(w)) {
+        es[0].when = stamp(w);
+        const auto k = walkers_.find(Which(int(place_of_kind(w)), key));
+        es[0].cuts = uint8_t((era_ + (k != walkers_.end() ? k->second.cuts : 0)) % kCuts);
+    }
     for (const Event& e : es) {
         t.purse -= float(event_bytes(e));
         link_->post(player, e);
@@ -317,14 +338,129 @@ void Feed::marks(int player, Seat& t, float dt) {
     } else t.mark_from = e.last + 1;
 }
 
+// --- places -----------------------------------------------------------------------
+
+double Feed::stamp(What w) const {
+    if (!s_.sim) return time_;
+    return w == What::Creature ? s_.sim->stepped + beats_[0].off : s_.sim->bodies_stepped + beats_[1].off;
+}
+
+// The steps' own clocks, laid on this one. The two run alike, so how far apart they are
+// is found once and kept, and one step is always a step after the last: a frame's time
+// is not when anything in it was where it is. Found again where they have come apart,
+// time having been dropped or one of them having stood.
+void Feed::beat() {
+    if (!s_.sim) return;
+    const double now[2] = {s_.sim->stepped, s_.sim->bodies_stepped};
+    for (int i = 0; i < 2; ++i) {
+        Beat& b = beats_[i];
+        if (now[i] == b.was || std::fabs(time_ - now[i] - b.off) > 0.1) b.off = time_ - now[i];
+        b.was = now[i];
+    }
+}
+
+// Everything that is on the move or has only just stopped, and whether it got where it
+// is by going there.
+void Feed::walk(float dt) {
+    movers_.clear();
+    for (auto& w : walkers_) w.second.here = false;
+    auto step = [&](Place p, double t, bool moving, float over, float up) {
+        const auto had = walkers_.find(Which(int(p.of), p.key));
+        const bool fresh = had == walkers_.end();
+        Walker& w = fresh ? walkers_[Which(int(p.of), p.key)] : had->second;
+        t = fresh ? t : (std::max)(t, w.t);
+        const float took = float(t - w.t);
+        if (!fresh && (std::hypot(p.pos[0] - w.pos[0], p.pos[2] - w.pos[2]) > 0.5f + over * took || std::fabs(p.pos[1] - w.pos[1]) > 0.5f + up * took))
+            w.cuts = (w.cuts + 1) % kCuts;
+        w.quiet = moving ? 0.0f : fresh ? kTail : w.quiet + dt;
+        w.t = t;
+        w.here = true;
+        for (int k = 0; k < 3; ++k) w.pos[k] = p.pos[k];
+        if (!moving && w.quiet >= kTail) return;
+        p.cuts = (p.cuts + w.cuts + era_) % kCuts;
+        p.still = !moving;
+        movers_.push_back({p, t});
+    };
+    Place p;
+    bool moving = false;
+    if (s_.creatures) for (const mobs::Mob& m : s_.creatures->live()) if (place_now(s_, What::Creature, m.serial, p, moving)) step(p, stamp(What::Creature), moving, 20.0f, 80.0f);
+    std::vector<uint64_t> logs;
+    s_.felling->logs(logs);
+    for (uint64_t k : logs) if (place_now(s_, What::Log, k, p, moving)) step(p, stamp(What::Log), moving, 40.0f, 80.0f);
+    for (const Drops::Drop& d : s_.world->drops().drops()) {
+        if (!Drops::lasting(d) || (!d.flying && !d.pulled && !walkers_.count(Which(int(Place::Of::Drop), d.id)))) continue;
+        if (place_now(s_, What::Drop, d.id, p, moving)) step(p, stamp(What::Drop), moving, 40.0f, 60.0f);
+    }
+    // People: those here say it as those elsewhere do.
+    std::vector<Place> here;
+    if (people) people(here);
+    for (Place& q : here) {
+        const double t = time_ - double(q.ago);
+        if (saying_[int(q.key)].due(q, dt)) { const bool still = q.still; step(q, t, true, Bodies::kFastest, Bodies::kFalling); movers_.back().p.still = still; }
+        else walkers_[Which(int(q.of), q.key)].here = true;
+    }
+    for (const auto& s : seats_) {
+        double t = 0.0;
+        if (bodies.at(s.first, p, t)) movers_.push_back({p, t});
+    }
+    for (auto it = walkers_.begin(); it != walkers_.end();) it = it->second.here ? std::next(it) : walkers_.erase(it);
+}
+
+void Feed::places(int player, Seat& t, float dt) {
+    t.breath = (std::min)(places_rate * 0.1f, t.breath + places_rate * dt);
+    struct Turn { int urge; float far_off; const Mover* m; int pace; };
+    std::vector<Turn> go;
+    for (const Mover& m : movers_) {
+        const Place& p = m.p;
+        const bool person = p.of == Place::Of::Person;
+        if (person && p.key == uint64_t(player)) continue;
+        const What w = p.of == Place::Of::Log ? What::Log : p.of == Place::Of::Drop ? What::Drop : What::Creature;
+        if (!person && !t.known[int(w)].count(p.key)) continue;
+        const float at[2] = {p.pos[0], p.pos[2]}, far_off = apart(at, t.at);
+        const bool blow = p.blow && p.at == player;
+        const int pace = person ? (far_off <= kSeen ? 0 : far_off <= 2.0f * kSeen ? 1 : 3) : far_off <= kClose || blow ? 0 : far_off <= 2.0f * kClose ? 1 : 2;
+        const auto s = t.said.find(Which(int(p.of), p.key));
+        if (s != t.said.end() && m.t <= s->second.of + 1.0e-4) continue;             // nothing new of it
+        const float since = s == t.said.end() ? 10.0f * kPace[pace] : float(t.now - s->second.at);
+        if (since < kPace[pace] - 0.5f * kEvery) continue;
+        // In fifths: what has waited about as long goes by who is nearest.
+        go.push_back({int(5.0f * since / kPace[pace] * (blow ? 4.0f : person ? 2.0f : 1.0f) + 0.5f), far_off, &m, pace});
+    }
+    if (go.empty()) return;
+    std::sort(go.begin(), go.end(), [](const Turn& a, const Turn& b) { return a.urge != b.urge ? a.urge > b.urge : a.far_off < b.far_off; });
+    Places out;
+    out.when = time_;
+    for (const Turn& g : go) {
+        Place p = g.m->p;
+        p.pace = g.pace;
+        p.ago = float(time_ - g.m->t);
+        as_sent(p);
+        const size_t n = place_bytes(p);
+        if (n == 0) continue;
+        if (t.breath < float(n)) { ++tally.held_back; continue; }
+        t.breath -= float(n);
+        t.purse -= float(n);
+        t.said[Which(int(p.of), p.key)] = {g.m->t, t.now};
+        out.all.push_back(p);
+        ++tally.places;
+    }
+    if (t.said.size() > 512)
+        for (auto it = t.said.begin(); it != t.said.end();) it = t.now - it->second.at > 5.0 ? t.said.erase(it) : std::next(it);
+    link_->cast(player, false, out);
+}
+
 void Feed::update(float dt, float play, bool at_once) {
+    time_ += double(dt);
     if (seats_.empty()) return;
+    bodies.run(time_);
     since_ += dt;
     if (since_ < kEvery && !at_once) return;
     const float t = since_;
     since_ = 0.0f;
     std::vector<std::pair<What, uint64_t> > changed;
     bool all[kKinds] = {};
+    beat();
+    walk(t);
     notice(changed, all);
     for (auto& s : seats_) {
         Seat& q = s.second;
@@ -335,11 +471,12 @@ void Feed::update(float dt, float play, bool at_once) {
         for (int k = 0; k < kKinds; ++k) if (all[k]) owe_all(q, What(k));
         digs(s.first, q);
         for (const auto& c : changed) {
-            // A drop nobody has told them of is not theirs until they see it.
-            if (c.first == What::Drop && !q.known[int(What::Drop)].count(c.second)) continue;
+            // One nobody has told them of is not theirs until they see it.
+            if (in_sight_only(c.first) && !q.known[int(c.first)].count(c.second)) continue;
             owe(q, c.first, c.second);
         }
         sight(q);
+        places(s.first, q, t);
         clock(s.first, q, t, play);
         send(s.first, q);
         marks(s.first, q, t);

@@ -3,7 +3,8 @@
 // decisions 2, 5, 6 and 7; phase 3): a REQUEST is something a player does to the
 // world, its ANSWER what came of it, and an EVENT something the host has to tell
 // one player unasked: that something has reached them, or what has become of the
-// world (feed.h).
+// world (feed.h). PLACES are where what moves is just now (places.h), and are the
+// one kind that is never sent again.
 //
 // Alone, these move through memory as they are (link.h). Between machines they are
 // bytes, and bytes are HOSTILE: `decode` refuses anything cut short, too long, with
@@ -30,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 2;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 3;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -126,8 +127,10 @@ enum FireDid { kFireFed = 0, kFireCaught = 1, kFireRelit = 2 };   // fed, fed an
 //
 // THE KINDS OF THING IT IS MADE OF, past the seed. Each goes by a number of its own
 // (things.h), and is sent whole, as it is now: told of twice, it is the same thing.
-enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, kCount };
+enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, Creature, kCount };
 const char* what_name(What w);
+// Those that move about: what is said of one says when it was so (Event::when).
+inline bool moves(What w) { return w == What::Log || w == What::Drop || w == What::Creature; }
 
 struct ClockState {
     double game_s = 0.0, play_s = 0.0;   // the world's clock, and the seconds of play the weather runs on
@@ -184,6 +187,16 @@ struct DropState {
     std::string owner;                   // a grave's: at most kMaxName, and nothing unprintable
     std::vector<Stack> contents;
 };
+// By its serial (mobs::Mob). `moving`: it is on its way or up to something, and its
+// place, facing and blows go as places; else it stands where this says.
+struct CreatureState {
+    uint32_t id = 0;                     // what a blow at it names (Request::target)
+    int    kind = -1, stars = 0;
+    float  health = 0.0f;
+    int    anim = 0;                     // mobs::Mob::anim
+    bool   bleeding = false, burning = false, moving = false;
+    float  pos[3] = {0, 0, 0}, yaw = 0.0f;
+};
 const size_t kMaxName = 64;
 const size_t kMaxMarks = 80;
 
@@ -210,6 +223,9 @@ struct Event {
     What what = What::Brick;
     uint64_t key = 0, last = 0;
     bool whole = false;
+    double when = 0.0;                   // one that moves: the moment this is of, on the host's clock of play
+    uint8_t cuts = 0;                    // ... and Place::cuts
+    bool died = false;                   // Gone, a creature: it did not just go out of sight
     ClockState clock;
     DigState dig;
     BrickPart brick;
@@ -219,14 +235,46 @@ struct Event {
     OreState ore;
     PlantState plant;
     DropState lying;
+    CreatureState creature;
     std::vector<std::pair<uint64_t, uint32_t> > marks;
+};
+
+// WHERE SOMETHING IS, one moment of it. What it is, the events have said; a person is
+// known by their number alone.
+struct Place {
+    enum class Of : uint8_t { Creature, Log, Drop, Person, kCount };
+    Of       of = Of::Creature;
+    uint64_t key = 0;                    // as its events have it; a person's id
+    float    ago = 0.0f;                 // seconds before Places::when that it was there
+    int      pace = 0;                   // how often it is sent (places.h, kPace)
+    int      cuts = 0;                   // 0..7, one more each time it was PUT somewhere: no way between
+    bool     still = false;              // it has stopped, and this is where
+    float    pos[3] = {0, 0, 0};
+    float    rot[4] = {0, 0, 0, 1};      // a log, a drop
+    float    yaw = 0.0f, speed = 0.0f;   // a creature, a person: facing, and m/s over the ground
+    // What the body is doing.
+    bool     grounded = true, swimming = false;
+    int      anim = 0;                   // a creature's
+    bool     blow = false;               // a creature is striking:
+    float    lands = 0.0f;               // ... seconds until it lands, under 0 since it did
+    int      at = 0;                     // ... at this player, 0 at none
+    float    stagger = 0.0f;             // seconds of it left
+    bool     fore = false;               // ... falling forward
+    bool     crouched = false, rolling = false, guarding = false;    // a person's
+    float    pitch = 0.0f;               // ... and where they look, up positive
+};
+const int kCuts = 8;
+struct Places {
+    uint32_t tick = 0;                   // all sent at one time have one: put on by the line
+    double   when = 0.0;                 // the sender's clock
+    std::vector<Place> all;
 };
 
 // Every number in it is one it may hold.
 bool valid(const Request& q);
 
 // What travels. A request or an answer is a message; events go as many to one as fit.
-enum class Kind : uint8_t { Request, Answer, Events, Ack, Amiss, kCount };
+enum class Kind : uint8_t { Request, Answer, Events, Ack, Amiss, Places, kCount };
 const size_t kMaxEvents = 200;           // in one message
 const size_t kMaxAhead = 32;             // messages of events an Ack may name
 struct Message {
@@ -239,6 +287,7 @@ struct Message {
     std::vector<uint32_t> ahead;         // ... and the messages that came before their turn, by their first
     What what = What::Brick;             // Amiss: of these the host's mark is not theirs
     std::vector<uint64_t> keys;
+    Places places;                       // up: their own body. Down: whatever moves round them
 };
 // False, and nothing written, for one that could not be read back.
 bool encode(const Message& m, std::vector<uint8_t>& out);
@@ -248,6 +297,12 @@ bool decode(const uint8_t* bytes, size_t n, Message& m);
 // 0 for one that could not be read back, whose bytes `out`, if given, then lacks.
 size_t event_bytes(const Event& e, std::vector<uint8_t>* out = nullptr);
 const size_t kEventsHead = 7;
+// The same for a place; 0 for one that cannot be sent.
+size_t place_bytes(const Place& p);
+const size_t kPlacesHead = 15;
+// Makes a place what its bytes would, so that somebody alone is told no better than
+// anybody else, with what is over its range brought to it.
+void as_sent(Place& p);
 
 }  // namespace server
 }  // namespace engine
