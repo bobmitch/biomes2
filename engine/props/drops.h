@@ -163,6 +163,7 @@ public:
         float shrink = 1.0f;          // drawn at this share of its size
         float offered_s = -1.0f;      // it is there, and they have been asked what fits, this long
         bool  offered() const { return pulled && offered_s >= 0.0f; }
+        bool  cut = false;            // it was put here since the last frame: draw no motion to it
     };
     // Still on the flight it was thrown on: nothing touched yet.
     static bool untouched(const Drop& d) { return d.flying && d.free_t >= 1e8f; }
@@ -321,6 +322,9 @@ public:
     // while it moves: whoever tells of it says where it is.
     void put(const Drop& d);
     void remove(uint32_t id);
+    // WHAT IS DRAWN, all of it, each where it is to be drawn: a list with no world to
+    // it (server/picture.h).
+    void show(std::vector<Drop>& all) { d_.swap(all); }
 
     size_t pulling() const;
     size_t flying() const;

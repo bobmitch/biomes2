@@ -216,6 +216,11 @@ bool Tracks::drawn(Place::Of of, uint64_t key, Seen& out) const {
     return true;
 }
 
+bool Tracks::coming(Place::Of of, uint64_t key) const {
+    const auto it = tracks_.find(Key(int(of), key));
+    return it != tracks_.end() && !it->second.m.empty() && (!it->second.set || it->second.at < it->second.m.front().t);
+}
+
 bool Tracks::died(Place::Of of, uint64_t key) const {
     const auto it = tracks_.find(Key(int(of), key));
     if (it == tracks_.end() || it->second.m.empty()) return false;

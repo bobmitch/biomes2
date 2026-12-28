@@ -421,9 +421,7 @@ void TreeFelling::step(float dt) {
 
 // What is drawn of all of it: a stump per felled tree, a band of the mesh per
 // piece, and a band of the crown per clump of debris.
-void TreeFelling::draw_list(std::vector<TreeGpuInstance>& extra) const {
-    extra.clear();
-    extra.reserve(stumps_.size() + pieces_.size() + debris_.size());
+void TreeFelling::look_stumps(std::vector<TreeGpuInstance>& extra) const {
     for (std::unordered_map<uint32_t, Stump>::const_iterator it = stumps_.begin(); it != stumps_.end(); ++it) {
         const Stump& s = it->second;
         TreeGpuInstance g = {};
@@ -437,6 +435,74 @@ void TreeFelling::draw_list(std::vector<TreeGpuInstance>& extra) const {
         g.axis_hi[0] = s.slope[0]; g.axis_hi[1] = s.slope[1];
         extra.push_back(g);
     }
+}
+
+bool TreeFelling::look(const LogState& s, float fade, TreeGpuInstance& g) const {
+    if (!shapes_ || s.model >= shapes_->trees.size()) return false;
+    Piece p;
+    p.model = s.model;
+    p.scale = s.scale;
+    p.lo = s.lo;
+    p.hi = s.hi;
+    piece_geometry(p);
+    g = TreeGpuInstance();
+    for (int k = 0; k < 3; ++k) g.pos[k] = s.pos[k];
+    for (int k = 0; k < 4; ++k) g.rot[k] = s.rot[k];
+    g.scale = s.scale;
+    g.model = s.model;
+    g.hit_time = -100.0f;
+    g.id = s.tree;
+    g.mode = tree_mode(s.crowned ? kTreeLog : kTreePiece, fade);
+    if (s.crowned) return true;
+    g.clip_lo = p.lo;
+    g.clip_hi = p.hi;
+    g.cap_lo = p.cap_lo;
+    g.cap_hi = p.cap_hi;
+    g.axis_lo[0] = p.ax_lo[0]; g.axis_lo[1] = p.ax_lo[1];
+    g.axis_hi[0] = p.ax_hi[0]; g.axis_hi[1] = p.ax_hi[1];
+    return true;
+}
+
+// The bands of shed_crown, below.
+void TreeFelling::crown_of(const LogState& s, std::vector<Clump>& out) const {
+    if (!shapes_ || s.model >= shapes_->trees.size()) return;
+    const TreeShape& m = shapes_->model(s.model);
+    const int n = tune_.debris_pieces;
+    if (n <= 0 || m.top <= s.hi + 0.5f) return;
+    for (int i = 0; i < n; ++i) {
+        Clump c;
+        c.tree = s.tree;
+        c.model = s.model;
+        c.scale = s.scale;
+        c.lo = s.hi + (m.top - s.hi) * float(i) / float(n);
+        c.hi = s.hi + (m.top - s.hi) * float(i + 1) / float(n);
+        for (int k = 0; k < 4; ++k) c.rot[k] = s.rot[k];
+        model_point(s.pos, s.rot, s.scale, 0.0f, 0.5f * (c.lo + c.hi), 0.0f, c.pos);
+        c.r = (std::max)(0.3f, (std::min)(m.radius * s.scale * 0.5f, (c.hi - c.lo) * s.scale * 0.45f));
+        out.push_back(c);
+    }
+}
+
+void TreeFelling::look(const Clump& c, float fade, TreeGpuInstance& g) {
+    g = TreeGpuInstance();
+    const float off_local[3] = {0.0f, 0.5f * (c.lo + c.hi) * c.scale, 0.0f};
+    float off[3];
+    for (int k = 0; k < 4; ++k) g.rot[k] = c.rot[k];
+    qrot(g.rot, off_local, off);
+    for (int k = 0; k < 3; ++k) g.pos[k] = c.pos[k] - off[k];
+    g.scale = c.scale;
+    g.model = c.model;
+    g.mode = tree_mode(kTreeDebris, fade);
+    g.hit_time = -100.0f;
+    g.id = c.tree;
+    g.clip_lo = c.lo;
+    g.clip_hi = c.hi;
+}
+
+void TreeFelling::draw_list(std::vector<TreeGpuInstance>& extra) const {
+    extra.clear();
+    extra.reserve(stumps_.size() + pieces_.size() + debris_.size());
+    look_stumps(extra);
     for (std::unordered_map<uint64_t, Piece>::const_iterator it = pieces_.begin(); it != pieces_.end(); ++it) {
         const Piece& p = it->second;
         TreeGpuInstance g = {};
@@ -1675,7 +1741,11 @@ void TreeFelling::shapes(std::vector<Shape>& out) const {
         if (p.fading) continue;
         float pos[3], rot[4];
         bool active = false;
-        if (!physics_->body_pose(p.body, pos, rot, active)) continue;
+        if (!physics_) {                                 // told of by somebody else
+            for (int k = 0; k < 3; ++k) pos[k] = p.pos[k];
+            for (int k = 0; k < 4; ++k) rot[k] = p.rot[k];
+            active = p.moving;
+        } else if (!physics_->body_pose(p.body, pos, rot, active)) continue;
         Shape lg;
         lg.id = p.key;
         lg.tree = p.tree;

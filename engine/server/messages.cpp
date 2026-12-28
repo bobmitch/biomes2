@@ -471,6 +471,7 @@ template <class A> void fields(A& a, Event& e) {
     case Tell::Dig: fields(a, e.dig); break;
     case Tell::Gone: if (e.what == What::Creature) flag(a, e.died); break;
     case Tell::Ready: flag(a, e.whole); break;
+    case Tell::Burst: key(a, What::Creature, e.key); real64(a, e.when, 0.0, kLongest); break;
     case Tell::Marks:
         key(a, e.what, e.last);
         if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;

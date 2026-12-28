@@ -209,8 +209,11 @@ void Simulation::leave(uint32_t id) {
     const mobs::Mob* m = creatures.find_live(id);
     if (!m) return;
     const mobs::Mob dead = *m;
-    if (effects.body && effects.body(dead)) owed_.push_back({dead, 0.0f});
-    else throw_loot(dead);
+    if (effects.body && effects.body(dead)) owed_.push_back({dead, 0.0f, kBodyWaits});
+    else if (watched) {
+        owed_.push_back({dead, 0.0f, kBurstAfter});
+        bursts(dead.serial, kBurstAfter);
+    } else throw_loot(dead);
     creatures.kill(id);
     ++tally.killed;
 }
@@ -223,6 +226,11 @@ void Simulation::pay(uint64_t serial, const float* at) {
         throw_loot(o.dead, at);
         return;
     }
+}
+
+void Simulation::bursts(uint64_t serial, float in_s) {
+    if (bursting_.size() >= 256) bursting_.erase(bursting_.begin());      // nobody is asking
+    bursting_.push_back({serial, bodies_stepped + double(in_s)});
 }
 
 void Simulation::pay_all() {

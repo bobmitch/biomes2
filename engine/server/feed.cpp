@@ -395,6 +395,13 @@ void Feed::walk(float dt) {
     std::vector<Place> here;
     if (people) people(here);
     for (Place& q : here) {
+        const bool put = jumped_.erase(int(q.key)) != 0;
+        if (put) {
+            Walker& w = walkers_[Which(int(q.of), q.key)];
+            w.cuts = (w.cuts + 1) % kCuts;
+            for (int k = 0; k < 3; ++k) w.pos[k] = q.pos[k];   // or it would be counted twice
+            saying_[int(q.key)] = Saying();                     // said now, whenever it was last
+        }
         const double t = time_ - double(q.ago);
         if (saying_[int(q.key)].due(q, dt)) { const bool still = q.still; step(q, t, true, Bodies::kFastest, Bodies::kFalling); movers_.back().p.still = still; }
         else walkers_[Which(int(q.of), q.key)].here = true;
@@ -460,6 +467,8 @@ void Feed::update(float dt, float play, bool at_once) {
     std::vector<std::pair<What, uint64_t> > changed;
     bool all[kKinds] = {};
     beat();
+    std::vector<Simulation::Bursting> bursting;
+    if (s_.sim) bursting = s_.sim->take_bursting();
     walk(t);
     notice(changed, all);
     for (auto& s : seats_) {
@@ -479,6 +488,15 @@ void Feed::update(float dt, float play, bool at_once) {
         places(s.first, q, t);
         clock(s.first, q, t, play);
         send(s.first, q);
+        // After the word that it died, which is in what was just sent.
+        for (const Simulation::Bursting& b : bursting) {
+            Event e;
+            e.tell = Tell::Burst;
+            e.key = b.serial;
+            e.when = (std::max)(0.0, b.at + beats_[1].off);
+            link_->post(s.first, e);
+            q.purse -= float(event_bytes(e));
+        }
         marks(s.first, q, t);
         link_->flush(s.first);
     }

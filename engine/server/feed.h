@@ -79,6 +79,10 @@ public:
     // Somebody has come, with the seed and nothing else, and somebody has gone.
     void join(int player);
     void leave(int player) { seats_.erase(player); bodies.forget(player); }
+    // THE HOST HAS MOVED SOMEBODY: they woke in their bed, or came into the world. They
+    // are drawn there with nothing between, and the place they next give is believed.
+    // Whoever moves a player has to say so (a short way is not seen to be a jump).
+    void let_jump(int player) { jumped_.insert(player); bodies.let_jump(player); ++tally.jumps; }
     bool joined(int player) const { return seats_.count(player) != 0; }
     size_t joined() const { return seats_.size(); }
     // Where they are, x and z: false for nobody by that number.
@@ -114,7 +118,7 @@ public:
 
     size_t owed(int player) const;
     struct Tally {
-        uint64_t digs = 0, dig_as_bricks = 0, bricks = 0, things = 0, gone = 0, marks = 0, amiss = 0, clocks = 0, places = 0, held_back = 0;
+        uint64_t digs = 0, dig_as_bricks = 0, bricks = 0, things = 0, gone = 0, marks = 0, amiss = 0, clocks = 0, places = 0, held_back = 0, jumps = 0;
     } tally;
 
 private:
@@ -169,6 +173,7 @@ private:
     std::map<Which, Walker> walkers_;
     std::vector<Mover> movers_;
     std::map<int, Saying> saying_;
+    std::set<int> jumped_;                                   // of those here, since last time
     int era_ = 0;                                            // of the world: on every Place::cuts, so nothing crosses from one to the next
     struct Beat { double was = -1.0, off = 0.0; } beats_[2]; // the creatures' steps and the bodies', on time()
     double time_ = 0.0;

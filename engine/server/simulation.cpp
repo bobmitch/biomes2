@@ -87,7 +87,7 @@ void Simulation::step_bodies(float dt, float left) {
     felling.clear_dropped();
     world_->drops().update(dt, world_->game_time());
     for (size_t i = 0; i < owed_.size();) {
-        if ((owed_[i].t += dt) < kBodyWaits) { ++i; continue; }
+        if ((owed_[i].t += dt) < owed_[i].waits) { ++i; continue; }
         const Owed o = owed_[i];
         owed_.erase(owed_.begin() + std::ptrdiff_t(i));
         throw_loot(o.dead);

@@ -257,8 +257,8 @@ Each phase leaves the game playable and every existing test passing.
      spent again until the answer spends it or lets it go. E on something already asked for does
      nothing. So at 150 ms a wall stands 150 ms after the click, and the next one snaps to it from then.
 
-     **The digger does not see their hole at once yet**, as decision 5 wants. That needs ground of their
-     own to be wrong in, and the game still draws the host's world.
+     **The digger sees their hole at once** only where a copy is drawn (below), as decision 5 wants: that needs
+     ground of their own to be wrong in.
 
      **An item changes hands in two steps**, since what is in the bag is each player's own. Picked up, it
      flies to them; when it arrives the host asks, their machine says how much fits, and the host hands
@@ -380,7 +380,54 @@ Each phase leaves the game playable and every existing test passing.
      median against 12.89 to 13.03 turning, 8.96 to 9.05 against 8.91 to 9.07 flying.
 
      `--mirror` holds creatures against each other too, and says how far what moved was from where it was.
-   - To come: the game drawing a copy of its own, and the digger's hole at once.
+   - **Built: the game DRAWS a player's copy** instead of the host's world (`--draw-mirror`, or "Draw what a
+     player is told" under Network in the tuning panel; off, the game is as it was). One program holds both:
+     the host's world is simulated, and the picture is made of nothing but what the second was told.
+
+     **What drawing read directly, and the plan made from it.** The renderer reads a world in four places
+     only: its `GameWorld` (ground, trees, rocks, plants, weather), its `Structures`, the list of felled wood
+     and the bodies `main.cpp` poses for it. Those are pointed at another world (`Renderer::show_world`), and
+     nothing in it knows whose it is. `main.cpp` read the simulation in some thirty places to draw: they ask
+     `drawn_mobs`, `drawn_drops`, `drawn_builds` and so on now, one answer for either world. What DOES
+     something (a blow, a dig, E, a ghost wall) still asks the host's.
+
+     **What stands still is drawn from the copy as it is; what moves, through a `Picture`**
+     (`engine/server/picture.*`, no graphics, in the server's library so its rules are tested there). It
+     draws every thing as it was at ONE moment: its place out of `Tracks`, and its state (health, crown on or
+     off, on its way into a bag) as of that same moment, for which the mirror keeps the last seconds of what
+     it was told. Otherwise the word comes first: a tree known to be down is gone from the wood 0.15 s before
+     its log is there to be drawn. So a tree goes on standing until its fall is drawn, and a log until its
+     halves are.
+
+     **What nobody sends is made up, once each**: that a blow began, that a creature staggered or flinched,
+     the crown coming off in clumps, a round of firewood fading.
+
+     **A death.** Nobody else is told of a body lying: each machine makes its own ragdoll from the pose it
+     drew last, and they need not lie alike. But the loot is one and the host's, and has to come out as the
+     body bursts. So the host says WHEN, before it: with a body of its own, as that begins to swell; with
+     none, 3.6 s after the death (`Tell::Burst`). Every machine's body swells to that moment.
+
+     **Your own hole is there the frame the pick lands** (decision 5). It is dug in the copy as a guess, and
+     asked for. When any word of the host's about the ground comes, the guesses are lifted off, the word is
+     done, and they are laid on again; the guess the word was for is dropped, and one refused is rock again.
+     So what stands in the end is the host's, in the host's order.
+
+     **The host says when it has moved somebody**: waking in a bed or at the start, coming into a world
+     (`Feed::let_jump`). They are drawn there with nothing between.
+
+     **Its clock never goes back.** A copy that finds itself ahead of the host's goes slower until it is not:
+     stepped back, waves ran backwards for a frame and the wind's drift was summed again from the start.
+
+     **Measured.** One place with creatures, a felled tree, a fire, things lying and a hole, drawn from both
+     worlds: no 8 x 8 square of the picture differs by over 16 levels, nor when the host's world is then
+     changed and the copy not told. A sheep's loot is seen within 0.03 s of its body bursting, through memory
+     and at 150 ms with 2% lost. At 4K on a copy of a played save, by turns, three runs each, the median of a
+     frame turning: 13.01 ms before; 12.98 to 13.10 with the switch off; 13.13 to 13.23 with it on, 13.07 to
+     13.19 at 150 ms. Switching it on makes the second world, which stops the game about four seconds.
+     Played at 4K: a small lag in kicking logs and felling trees, well within what is reasonable.
+   - To come: ANOTHER PLAYER'S BODY drawn. Only its place is sent. It wants their name, what they wear and
+     hold, and the swing, dodge or guard they are in, split between the two lines as a creature's are; and
+     an outfit and an animator for each of them where the renderer has one player's.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.

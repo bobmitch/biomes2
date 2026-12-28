@@ -274,6 +274,13 @@ public:
     // The renderer owns none of it: it reads it, streams it round the camera
     // and is told when the ground changes.
     void set_world(GameWorld* w) { world_ = w; }
+    // ANOTHER WORLD OF THE SAME SEED from here on (docs/adr-036 phase 3): a player's own
+    // copy, or the host's again. All that is drawn from the ground is made again, as after
+    // a load. It has to outlive this, as the other does.
+    void show_world(GameWorld& w);
+    const GameWorld* world() const { return world_; }
+    // What lies about, from somewhere else than the world (null: the world's).
+    void set_drops(const Drops* d) { drops_from_ = d; }
 
     // Whether the last frame's eye was under the water (below the surface over
     // it: water is everything under sea level), and how far under it.
@@ -1224,6 +1231,7 @@ public:
     };
     const CrackCount& last_cracks() const { return cracks_; }
     bool trees_on() const { return trees_on_; }
+    // `prev_rot` w of -2: it was put there, and no way from where it was is drawn.
     void set_tree_extras(const std::vector<TreeGpuInstance>& extra) {
         tree_extras_ = extra;
         tree_dirty_ = true;
@@ -1805,6 +1813,7 @@ private:
     ComPtr<ID3D12CommandSignature> cmd_sig_;
 
     GameWorld*  world_ = nullptr;
+    const Drops* drops_from_ = nullptr;
     const SeedGround& ground() const { return world_->ground(); }
     const WeatherState& wx() const { return world_->weather_state(); }   // this frame's
     void ground_edited(const float lo[3], const float hi[3]);   // GameWorld::on_edit
