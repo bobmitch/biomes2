@@ -2,7 +2,8 @@
 
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
 the `Player` struct, creatures minding several, and the rest of the world with them. Phase 3 is begun:
-the world is out of the renderer, and a windowless server opens a save and runs its creatures.
+the world is out of the renderer, and a windowless server opens a save and runs its creatures
+and whatever falls in it.
 Nothing else is built.
 
 ## Goal
@@ -183,12 +184,36 @@ Each phase leaves the game playable and every existing test passing.
      12.99 to 13.07 ms a frame in the median against 13.00 to 13.13 standing with the camera
      going round, 11.23 to 11.33 against 11.20 to 11.28 flying. `server` steps that save in
      0.18 ms in the median, 0.54 at worst, 18 creatures awake.
+   - **Built:** what falls, rolls and floats, at the same fixed step. Felled trees
+     (`TreeFelling`), what lies about and every loose body in physics are `Simulation`'s, and
+     each is drawn between its last two steps. A trunk is measured by `prop_shapes.h`, with no
+     renderer, so `server` reads `trees.bin` and lays the logs where they lay. The trees, the
+     rocks and the trunks to walk into go round everybody, 192 m each.
+
+     **How a player moved by the frame shares one physics world with bodies moved by the
+     step.** They take turns. A frame moves the player first, against the bodies where their
+     last step left them, and then takes the steps it owes. What the player does to a body
+     (their weight, a shove, the knock of walking into it) is an impulse worth that frame's
+     own time, which the body's next step turns into motion: so at 144 frames a second the two
+     or three frames between steps add up to what one long frame would have given. A body is
+     at most a sixtieth of a second from where the player meets it, and at 60 frames a second
+     not at all. A raft, still the frame's, says where its deck is going, and each step takes
+     it its share of the way. Not taken: stepping the player too and drawing them between
+     steps (it delays your own walking, which decision 3 forbids), and leaving the bodies to
+     the frame (a tree then falls differently on every machine).
+
+     One tree felled at 37, 60 and 144 frames a second is in the same place to 0.3 cm all the
+     way down, where it was out by 6.3. Past its first touch nothing repeats, at one rate
+     either: Jolt's contacts come in no fixed order. So where a thing stops is the host's to
+     say, never something two machines may work out for themselves.
+     Cost: none found. At 4K on a copy of a save, old build and new by turns, three runs each:
+     11.44 to 11.50 ms a frame in the median against 11.38 to 11.44 standing with the camera
+     going round, 9.99 to 10.01 against 9.99 to 10.01 flying. `server` steps that save, its
+     three logs in it, in 0.12 ms in the median, 0.58 at worst, 19 creatures awake.
    - Still stepped by the frame, in the game alone: the player's body (it stays so, decision
-     3), what falls, rolls and floats, felled trees, bleeding and burning, loot, fires, rafts,
-     the story.
+     3), bleeding and burning, loot, fires, rafts, a corpse's swelling and bursting, the story.
    - Not in the server yet: those, and players who can join. The bushes a swing breaks and
-     the caves' mushrooms are still the renderer's, and a felled tree is measured by the model
-     it is drawn with.
+     the caves' mushrooms are still the renderer's.
    - To come: the rest of the simulation, and the queue between the halves.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.

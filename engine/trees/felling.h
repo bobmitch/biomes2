@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Felling: chopping trees down, and what is left afterwards.
 //
-// Standing trees within kColliderRadius of the player get a static trunk
+// Standing trees within kColliderRadius of anybody get a static trunk
 // capsule, so you walk round them rather than through. A chop is a ray from
 // the eye; enough damage on one trunk (more for a thicker one) fells it.
 // Felling marks the tree's layer-8 id as felled -- it stops standing -- and
@@ -42,12 +42,18 @@
 // field id the dig edits are, so a log comes back where it came to rest and
 // the tree it was never stands again. Debris is not saved: it is a moment,
 // not a thing.
+//
+// NO GRAPHICS HERE (ADR-036): this is what a server runs, sixty steps a second
+// (`step`, after each of the bodies'). It measures a tree by PropShapes, which
+// come off the models that are drawn; what it throws and sounds like goes out
+// through `Effects`, and what is to be drawn is asked for (`draw_list`).
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_FELLING_H
 #define ENGINE_FELLING_H
 
 #include "engine/player/items.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -59,14 +65,15 @@ namespace worldgen { struct TreeInstance; }
 
 namespace engine {
 
-class Renderer;
 class GameWorld;
 class PhysicsWorld;
+struct PropShapes;
+struct TreeGpuInstance;
 
 class TreeFelling {
 public:
     static constexpr float kReach = 3.2f;            // metres from the eye
-    static constexpr float kColliderRadius = 40.0f;  // trunks near the player
+    static constexpr float kColliderRadius = 40.0f;  // trunks near anybody
     // A clump of crown is done falling when it has been under kDebrisSlow for
     // kDebrisSlowFor, or after kDebrisAir whatever it is doing. Its body then
     // goes and it lies where it is: a light sphere on a slope rolls for ever,
@@ -117,12 +124,18 @@ public:
         int      need_tier = 0;   // kChopTooHard: the least axe tier that bites
     };
 
-    void init(GameWorld* w, Renderer* r, PhysicsWorld* p) { world_ = w; renderer_ = r; physics_ = p; }
-    // What felling SOUNDS like (docs/adr-020-audio.md): an event id, where,
-    // and a gain. Felling knows nothing about audio; the caller hands it
-    // the one function the game makes a noise through.
-    using SoundFn = std::function<void(const char* id, const float pos[3], float gain)>;
-    void set_sound(SoundFn f) { sound_ = std::move(f); }
+    // All three outlive this. It does nothing until the shapes are in.
+    void init(GameWorld* w, const PropShapes* s, PhysicsWorld* p) { world_ = w; shapes_ = s; physics_ = p; }
+    // WHAT IT LOOKS AND SOUNDS LIKE, for whoever has eyes and ears: a burst of a
+    // particle row (how many were thrown is the answer), a sound event
+    // (docs/adr-020-audio.md) with its gain, and a standing tree shaking from
+    // `time`. A server has none of them.
+    struct Effects {
+        std::function<int(const char* row, const float pos[3], const float dir[3], float radius, float size, int count)> burst;
+        std::function<void(const char* id, const float pos[3], float gain)> sound;
+        std::function<void(uint32_t tree, float time)> shake;
+    };
+    void set_effects(Effects e) { show_ = std::move(e); }
     // items.json's `logs` block. Without it LogTuning's own defaults stand.
     void set_tuning(const player::LogTuning& t) { tune_ = t; }
     const player::LogTuning& tuning() const { return tune_; }
@@ -193,14 +206,19 @@ public:
     const std::vector<BuildHit>& build_hits() const { return build_hits_; }
     void clear_build_hits() { build_hits_.clear(); }
 
-    // Keep trunk colliders round (x, z), read every piece's pose from
-    // physics, shed the crown of a log that has tipped, age the debris, let
-    // a falling trunk hurt what it lands on, and hand the lot to the
-    // renderer. Every frame; `dt` ages the debris and nothing else.
-    void update(float x, float z, float dt = 0.0f);
-    // Hands the renderer the stumps, pieces and debris as they are now
-    // (update does this every frame; a still calls it after a load).
-    void publish();
+    // Keep trunk colliders round everybody (x, z). Every frame: it looks again
+    // only when somebody has moved a few metres or a tree has gone.
+    void stream(const std::vector<std::array<float, 2> >& round);
+    // ONE STEP, straight after the bodies' own (PhysicsWorld::update_bodies):
+    // read every piece's pose, shed the crown of a log that has tipped, age the
+    // debris, let a falling trunk hurt what it lands on.
+    void step(float dt);
+    // The stumps, pieces and debris as they are to be DRAWN: between the
+    // bodies' last two steps (PhysicsWorld::set_between).
+    void draw_list(std::vector<TreeGpuInstance>& out) const;
+    // Everything felled gone and every tree standing again: another world, or
+    // a test's next go.
+    void clear();
 
     // One swing from `eye` along `dir`, taking `damage` health off whatever
     // it meets -- items.json's tool.damage, of which the reference axe's
@@ -482,8 +500,8 @@ private:
     float  tree_health(float trunk_r) const { return float(hits_needed(trunk_r)) * tune_.chop_damage; }
 
     GameWorld*    world_ = nullptr;
-    Renderer*     renderer_ = nullptr;
-    SoundFn       sound_;
+    const PropShapes* shapes_ = nullptr;
+    Effects       show_;
     PhysicsWorld* physics_ = nullptr;
     player::LogTuning tune_;
     std::unordered_map<uint32_t, uint32_t> colliders_;   // tree id -> body
@@ -501,7 +519,11 @@ private:
     // Above every tree id, so a piece's Shape key can never be a stump's.
     uint64_t next_piece_ = 0x100000000ull;
     unsigned long long field_version_ = 0;
-    float last_x_ = 1e30f, last_z_ = 1e30f;
+    std::vector<std::array<float, 2> > round_;   // who the colliders were last kept round
+    bool ready() const;
+    int  burst(const char* row, const float pos[3], const float dir[3], float radius, float size = 1.0f, int count = 0) const {
+        return show_.burst ? show_.burst(row, pos, dir, radius, size, count) : 0;
+    }
 };
 
 }  // namespace engine

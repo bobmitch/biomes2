@@ -55,6 +55,39 @@ bool Simulation::init_minds(PhysicsWorld& physics, std::string& error) {
     return minds_ok;
 }
 
+void Simulation::init_bodies(GameWorld& world, PhysicsWorld& physics) {
+    world_ = &world;
+    physics_ = &physics;
+    felling.init(&world, &props, &physics);
+}
+
+void Simulation::step_bodies(float dt, float left) {
+    physics_->update_bodies(dt, left);
+    felling.step(dt);
+    world_->drops().update(dt, world_->game_time());
+}
+
+void Simulation::stream_nav(const std::vector<std::array<float, 2> >& at) {
+    if (!nav_ok) return;
+    std::vector<TreeFelling::Shape> sh;
+    felling.shapes(sh);
+    std::unordered_map<uint64_t, bool> now;
+    for (const TreeFelling::Shape& f : sh) {
+        if (!f.capsule) continue;
+        now[f.id] = f.resting;
+        const auto it = logs_.find(f.id);
+        if (it != logs_.end() && it->second == f.resting) continue;
+        float lo[3], hi[3];
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = (std::min)(f.a[k], f.b[k]) - f.r;
+            hi[k] = (std::max)(f.a[k], f.b[k]) + f.r;
+        }
+        nav.invalidate_box(lo, hi);
+    }
+    logs_.swap(now);
+    nav.update(at, kNavRadius);
+}
+
 void Simulation::step(const Frame& f, const std::function<void(float)>& fight) {
     const float dt = float(kStep);
     poses_.clear();
@@ -173,6 +206,19 @@ void Simulation::gather(nav::TileInput& in) const {
             o.b[1] = rk.y + rk.size * (fam == kRockBoulder ? 0.6f : 0.45f);
             o.r = rk.size * 0.5f;
         }
+        in.obstacles.push_back(o);
+    }
+    // Stumps, and logs lying still: one that rolls is steered round, and is in
+    // it when it stops.
+    std::vector<TreeFelling::Shape> sh;
+    felling.shapes(sh);
+    for (const TreeFelling::Shape& f : sh) {
+        if ((f.capsule && !f.resting) || !inside(f.a[0], f.a[2], f.r + 20.0f)) continue;
+        nav::Obstacle o;
+        o.capsule = f.capsule;
+        std::copy(f.a, f.a + 3, o.a);
+        std::copy(f.b, f.b + 3, o.b);
+        o.r = f.r;
         in.obstacles.push_back(o);
     }
     if (more_obstacles) more_obstacles(in);

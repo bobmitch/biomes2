@@ -868,19 +868,24 @@ TreeModel build_tree_model(const TreeLook& look, uint32_t species, uint32_t vari
     return tm;
 }
 
+void trunk_axis_at(const std::vector<float>& ty, const std::vector<float>& tr, const std::vector<float>& tx,
+                   const std::vector<float>& tz, float y, float& x, float& z, float& r) {
+    x = z = r = 0.0f;
+    if (ty.empty()) return;
+    size_t i = 1;
+    for (; i < ty.size(); ++i) if (y <= ty[i]) break;
+    if (i >= ty.size()) i = ty.size() - 1;
+    if (i == 0) { x = tx[0]; z = tz[0]; r = tr[0]; return; }
+    const float d = std::max(1e-4f, ty[i] - ty[i - 1]);
+    const float u = clamp01((y - ty[i - 1]) / d);
+    x = tx[i - 1] + (tx[i] - tx[i - 1]) * u;
+    z = tz[i - 1] + (tz[i] - tz[i - 1]) * u;
+    r = tr[i - 1] + (tr[i] - tr[i - 1]) * u;
+}
+
 void trunk_axis_at(const TreeModel& m, float y, float& x, float& z, float& r) {
     const TreeMesh& t = m.lod[0];
-    x = z = r = 0.0f;
-    if (t.trunk_y.empty()) return;
-    size_t i = 1;
-    for (; i < t.trunk_y.size(); ++i) if (y <= t.trunk_y[i]) break;
-    if (i >= t.trunk_y.size()) i = t.trunk_y.size() - 1;
-    if (i == 0) { x = t.trunk_x[0]; z = t.trunk_z[0]; r = t.trunk_r[0]; return; }
-    const float d = std::max(1e-4f, t.trunk_y[i] - t.trunk_y[i - 1]);
-    const float u = clamp01((y - t.trunk_y[i - 1]) / d);
-    x = t.trunk_x[i - 1] + (t.trunk_x[i] - t.trunk_x[i - 1]) * u;
-    z = t.trunk_z[i - 1] + (t.trunk_z[i] - t.trunk_z[i - 1]) * u;
-    r = t.trunk_r[i - 1] + (t.trunk_r[i] - t.trunk_r[i - 1]) * u;
+    trunk_axis_at(t.trunk_y, t.trunk_r, t.trunk_x, t.trunk_z, y, x, z, r);
 }
 
 CrownVolume crown_volume(const TreeModel& tm, const TreeLook& look) {

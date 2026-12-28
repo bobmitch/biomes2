@@ -135,6 +135,7 @@ struct PhysicsWorld::Impl {
     std::vector<JPH::RefConst<JPH::Shape>> prop_shapes;   // add_prop_mesh
     std::vector<JPH::RefConst<JPH::Shape>> sweep_shapes;  // keep_sweep_shape
     std::unique_ptr<ContactRecorder> contacts;
+    JPH::BodyIDVector active;    // update_bodies' own
     std::unordered_map<uint32_t, JPH::Ref<JPH::Ragdoll> > ragdolls;   // add_ragdoll
     uint32_t next_ragdoll = 1;
 };
@@ -426,8 +427,16 @@ void PhysicsWorld::move_kinematic(uint32_t handle, const float pos[3], const flo
     JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
     const JPH::RVec3 p(pos[0], pos[1], pos[2]);
     const JPH::Quat q = JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized();
-    if (dt > 1e-5f) bi.MoveKinematic(it->second, p, q, dt);
-    else bi.SetPositionAndRotation(it->second, p, q, JPH::EActivation::Activate);
+    if (dt > 1e-5f) {
+        Pose& g = going_[handle];
+        std::copy(pos, pos + 3, g.pos);
+        std::copy(rot, rot + 4, g.rot);
+        // The player's own step, before the bodies', meets it already moving.
+        bi.MoveKinematic(it->second, p, q, (std::max)(dt, 1.0f / 60.0f));
+        return;
+    }
+    going_.erase(handle);
+    bi.SetPositionAndRotation(it->second, p, q, JPH::EActivation::Activate);
 }
 
 uint32_t PhysicsWorld::add_static_capsule(const float a[3], const float b[3], float radius) {
@@ -935,6 +944,8 @@ void PhysicsWorld::remove_body(uint32_t handle) {
     thrown_.erase(handle);
     wet_.erase(handle);
     asleep_surf_.erase(handle);
+    was_.erase(handle);
+    going_.erase(handle);
 }
 
 bool PhysicsWorld::body_pose(uint32_t handle, float pos[3], float rot[4], bool& active) const {
@@ -1298,6 +1309,11 @@ void PhysicsWorld::set_push_strength(float newtons) {
 }
 
 void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
+    step_player(dt, vx, vz, jump, swim);
+    update_bodies(dt);
+}
+
+void PhysicsWorld::step_player(float dt, float vx, float vz, bool jump, float swim) {
     if (!impl_ || !impl_->character) return;
     if (dt > 0.05f) dt = 0.05f;
     if (held_) {
@@ -1377,12 +1393,30 @@ void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
         }
         touched_.swap(touching);
     }
-    update_bodies(dt);
 }
 
-void PhysicsWorld::update_bodies(float dt) {
+void PhysicsWorld::update_bodies(float dt, float left) {
     if (!impl_) return;
     if (dt > 0.05f) dt = 0.05f;
+    if (dt <= 0.0f) return;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    for (const auto& g : going_) {
+        const auto it = props_.find(g.first);
+        const Pose& p = g.second;
+        if (it != props_.end())
+            bi.MoveKinematic(it->second, JPH::RVec3(p.pos[0], p.pos[1], p.pos[2]),
+                             JPH::Quat(p.rot[0], p.rot[1], p.rot[2], p.rot[3]).Normalized(), (std::max)(left, dt));
+    }
+    // Where everything that moves is before it does, for drawing it between.
+    was_.clear();
+    impl_->system.GetActiveBodies(JPH::EBodyType::RigidBody, impl_->active);
+    for (const JPH::BodyID& id : impl_->active) {
+        JPH::RVec3 p;
+        JPH::Quat q;
+        bi.GetPositionAndRotation(id, p, q);
+        was_[id.GetIndexAndSequenceNumber()] = {{float(p.GetX()), float(p.GetY()), float(p.GetZ())},
+                                                {q.GetX(), q.GetY(), q.GetZ(), q.GetW()}};
+    }
     // The static bodies still need the broadphase kept current as chunks come
     // and go. A falling log is the one dynamic body; two collision steps at
     // the 50 ms clamp keep a toppling trunk from tunnelling a heightfield.
@@ -1393,6 +1427,34 @@ void PhysicsWorld::update_bodies(float dt) {
     }
     float_bodies(dt);
     impl_->system.Update(dt, dt > 0.02f ? 2 : 1, &impl_->temp, impl_->jobs.get());
+}
+
+void PhysicsWorld::draw_between(uint32_t key, float pos[3], float rot[4]) const {
+    if (between_ >= 1.0f) return;
+    const auto it = was_.find(key);
+    if (it == was_.end()) return;
+    const Pose& w = it->second;
+    float d2 = 0.0f, dot = 0.0f, l2 = 0.0f;
+    for (int k = 0; k < 3; ++k) d2 += (pos[k] - w.pos[k]) * (pos[k] - w.pos[k]);
+    if (d2 > 4.0f) return;                        // put there, not moved there
+    for (int k = 0; k < 4; ++k) dot += rot[k] * w.rot[k];
+    const float u = between_, s = dot < 0.0f ? -1.0f : 1.0f;
+    for (int k = 0; k < 3; ++k) pos[k] = w.pos[k] + (pos[k] - w.pos[k]) * u;
+    for (int k = 0; k < 4; ++k) { rot[k] = s * w.rot[k] * (1.0f - u) + rot[k] * u; l2 += rot[k] * rot[k]; }
+    for (int k = 0; k < 4; ++k) rot[k] /= std::sqrt(l2);
+}
+
+bool PhysicsWorld::body_drawn(uint32_t handle, float pos[3], float rot[4]) const {
+    bool active = false;
+    if (!body_pose(handle, pos, rot, active)) return false;
+    draw_between(handle, pos, rot);
+    return true;
+}
+
+bool PhysicsWorld::ragdoll_drawn(uint32_t handle, int part, float pos[3], float rot[4]) const {
+    if (!ragdoll_pose(handle, part, pos, rot)) return false;
+    draw_between(impl_->ragdolls.find(handle)->second->GetBodyID(part).GetIndexAndSequenceNumber(), pos, rot);
+    return true;
 }
 
 // --- What floats (ADR-026 phase 0) -----------------------------------------

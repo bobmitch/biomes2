@@ -168,57 +168,40 @@ bool GroundWorld::has(float x, float z) const {
     return it != tiles_.end() && it->second.have != 0;
 }
 
-// Trunks and rocks, as TreeFelling and RockRenderer keep them round the player.
+// Rocks, as RockRenderer keeps them round the player.
 void GroundWorld::props(const Points& round) {
-    const TreeField& tf = world_->tree_field();
     const RockField& rf = world_->rock_field();
-    bool moved = round.size() != props_at_.size() || tf.version() != trees_v_ || rf.version() != rocks_v_;
+    bool moved = round.size() != props_at_.size() || rf.version() != rocks_v_;
     for (size_t i = 0; i < round.size() && !moved; ++i)
         moved = std::hypot(round[i][0] - props_at_[i][0], round[i][2] - props_at_[i][2]) > 3.0f;
     if (!moved) return;
     props_at_ = round;
-    trees_v_ = tf.version();
     rocks_v_ = rf.version();
-    auto in_reach = [&](float x, float z, float r) {
-        for (const std::array<float, 3>& p : round)
-            if ((x - p[0]) * (x - p[0]) + (z - p[2]) * (z - p[2]) < r * r) return true;
-        return false;
-    };
-    // The one kept for this id if it still stands there; else room for a new one.
-    auto keep = [&](std::unordered_map<uint64_t, Prop>& m, uint64_t id, float y, float size) -> Prop* {
-        Prop& p = m[id];
-        p.seen = true;
-        if (p.body && std::fabs(p.y - y) < 0.01f && std::fabs(p.size - size) < 0.005f) return nullptr;
-        if (p.body) physics_->remove_body(p.body);
-        p.body = 0;
-        p.y = y;
-        p.size = size;
-        return &p;
-    };
-    for (const worldgen::TreeInstance& t : tf.standing()) {
-        if (!in_reach(t.x, t.z, kProps)) continue;
-        float a[3], b[3], r = 0.0f;
-        if (!trunk_capsule(t, shapes_->tree(t), shapes_->species[size_t(t.species)].nominal_height, a, b, r)) continue;
-        if (Prop* p = keep(trunks_, t.id, t.y, t.height)) p->body = physics_->add_static_capsule(a, b, r);
-    }
     for (const worldgen::RockInstance& r : rf.rocks()) {
-        if (!in_reach(r.x, r.z, kProps + r.size)) continue;
-        const int mesh = rock_mesh_[rock_model(shapes_->family(r.kind), r.variant)];
+        bool close = false;
+        const float reach = kProps + r.size;
+        for (const std::array<float, 3>& p : round)
+            close = close || (r.x - p[0]) * (r.x - p[0]) + (r.z - p[2]) * (r.z - p[2]) < reach * reach;
+        const int mesh = close ? rock_mesh_[rock_model(shapes_->family(r.kind), r.variant)] : -1;
         if (mesh < 0) continue;
-        if (Prop* p = keep(rocks_, r.id, r.y, r.size)) {
-            float q[4];
-            rock_rotation(r, q);
-            const float at[3] = {r.x, r.y, r.z};
-            p->body = physics_->add_static_prop(mesh, at, q, r.size);
-        }
+        // The one kept for this id if it still stands there; else a new one.
+        Prop& p = rocks_[r.id];
+        p.seen = true;
+        if (p.body && std::fabs(p.y - r.y) < 0.01f && std::fabs(p.size - r.size) < 0.005f) continue;
+        if (p.body) physics_->remove_body(p.body);
+        p.y = r.y;
+        p.size = r.size;
+        float q[4];
+        rock_rotation(r, q);
+        const float at[3] = {r.x, r.y, r.z};
+        p.body = physics_->add_static_prop(mesh, at, q, r.size);
     }
-    for (std::unordered_map<uint64_t, Prop>* m : {&trunks_, &rocks_})
-        for (auto it = m->begin(); it != m->end();) {
-            if (it->second.seen) { it->second.seen = false; ++it; continue; }
-            if (it->second.body) physics_->remove_body(it->second.body);
-            it = m->erase(it);
-        }
-    stats_.props = trunks_.size() + rocks_.size();
+    for (auto it = rocks_.begin(); it != rocks_.end();) {
+        if (it->second.seen) { it->second.seen = false; ++it; continue; }
+        if (it->second.body) physics_->remove_body(it->second.body);
+        it = rocks_.erase(it);
+    }
+    stats_.rocks = rocks_.size();
 }
 
 }  // namespace server

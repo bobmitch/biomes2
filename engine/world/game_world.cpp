@@ -56,23 +56,32 @@ void GameWorld::update_weather(double t) {
 
 // --- what stands on the ground, tile by tile -------------------------------------
 
+std::vector<StreamAt> GameWorld::stream_round(float x, float z, float radius) const {
+    std::vector<StreamAt> at;
+    if (radius > 0.0f) at.push_back(StreamAt{x, z, radius});
+    for (const std::array<float, 2>& p : people_) at.push_back(StreamAt{p[0], p[1], kPeopleReach});
+    return at;
+}
+
 void GameWorld::stream_rocks(float x, float z, float radius, bool wait) {
     if (!rocks_on_) return;
-    rock_field_.update(x, z, radius);
+    const std::vector<StreamAt> at = stream_round(x, z, radius);
+    rock_field_.update(at);
     for (int i = 0; wait && i < 4000 && !rock_field_.settled(); ++i) {
         pause_ms(2);
-        rock_field_.update(x, z, radius);
+        rock_field_.update(at);
     }
 }
 
 void GameWorld::stream_trees(float x, float z, float radius, bool wait) {
+    const std::vector<StreamAt> at = stream_round(x, z, radius);
     if (!wait) {
-        tree_field_.update(x, z, radius);
+        tree_field_.update(at);
         return;
     }
     for (int i = 0; i < 4000 && !tree_field_.settled(); ++i) {
         pause_ms(2);
-        tree_field_.update(x, z, radius);
+        tree_field_.update(at);
     }
 }
 

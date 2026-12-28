@@ -6,6 +6,14 @@
 // what is drawn is taken between the last two (`between`), at exactly that
 // moment. So a game at sixty frames a second takes one step a frame and draws
 // what it has just worked out, with nothing shown late.
+//
+// A PLAYER IS NOT STEPPED BY THIS (decision 3): their body moves with their own
+// machine's frames, in the same physics world as the things that are. It meets
+// them where their last step left them -- under a sixtieth of a second out, and
+// at sixty frames a second not at all -- and what it does to them is an impulse,
+// worth the frame's own time, which their next step turns into motion. So the
+// frames between two steps add up to the shove one long frame would have given,
+// and walking waits for nothing (PhysicsWorld::step_player, update_bodies).
 #ifndef ENGINE_SERVER_FIXED_STEP_H
 #define ENGINE_SERVER_FIXED_STEP_H
 

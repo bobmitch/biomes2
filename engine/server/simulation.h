@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // THE SIMULATION (docs/adr-036-multiplayer.md phase 3, step 2): the creatures
 // and what they need to live -- zones and spawning, senses and scripts, blows,
-// bodies, the navmesh -- stepped at a fixed sixty a second. The game and the
+// bodies, the navmesh -- and everything that falls, rolls or floats: felled
+// trees, what lies or flies about, the dead. Sixty steps a second. The game and the
 // windowless server run this same class; it knows nothing of a window, a camera
 // or a renderer, and its library cannot include one.
 //
@@ -18,6 +19,7 @@
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
 #include "engine/server/fixed_step.h"
+#include "engine/trees/felling.h"
 #include "engine/world/prop_shapes.h"
 
 #include <array>
@@ -44,7 +46,8 @@ public:
     mobs::Locomotion    loco;
     mobs::Minds         minds;
     nav::NavWorld       nav;
-    PropShapes          props;                    // trunks and rocks, for the navmesh
+    PropShapes          props;                    // trunks and rocks: the navmesh's, felling's
+    TreeFelling         felling;                  // trunks to walk into, and trees that have come down
     bool creatures_ok = false, minds_ok = false, nav_ok = false;
     bool wander = true;                           // the stand-in behaviour for kinds with no script
 
@@ -52,7 +55,7 @@ public:
     std::function<std::vector<mobs::Combat::Target>()> targets;
     // Whether the trees are there to be walked round (the game can hide them).
     std::function<bool()> trees_on;
-    // More for the navmesh to go round: felled logs, a test's obstacles.
+    // More for the navmesh to go round: a test's obstacles.
     std::function<void(nav::TileInput&)> more_obstacles;
 
     // `world`, `physics` and `builds` outlive this. The creatures' table is read
@@ -60,6 +63,7 @@ public:
     bool load_table(GameWorld& world, const char* path, std::string& error);
     bool init_nav(GameWorld& world, build::Structures& builds, int threads, std::string& error);
     bool init_minds(PhysicsWorld& physics, std::string& error);
+    void init_bodies(GameWorld& world, PhysicsWorld& physics);
 
     // --- a step ---------------------------------------------------------------
     struct Frame {
@@ -72,6 +76,11 @@ public:
     // `fight` is the blows' part of the step, whose rules for what a blow does
     // to a player are not here (fight_plain, below, only reports them).
     void step(const Frame& f, const std::function<void(float dt)>& fight);
+
+    // ... and of what falls, rolls and floats: the bodies, then felling's and the
+    // drops' own rules on where that left them. The players' bodies are not in it.
+    // `left`: until the frame's moment, this step included (update_bodies).
+    void step_bodies(float dt, float left);
 
     // Where a creature is to be DRAWN: between its last two steps. Anything that
     // moved it since (a test, a load, a script) is believed instead.
@@ -91,7 +100,9 @@ public:
     void fight_plain(float dt, const mobs::Combat::HitFn& on_player);
 
     // --- the world, as a creature finds it ------------------------------------
-    void stream_nav(const std::vector<std::array<float, 2> >& at) { if (nav_ok) nav.update(at, kNavRadius); }
+    // The navmesh round these, made again where a felled log has come to rest or
+    // begun to roll.
+    void stream_nav(const std::vector<std::array<float, 2> >& at);
     void gather(nav::TileInput& in) const;
     bool ground(float x, float z, float& y) const;            // somewhere to spawn
     float slope(float x, float z) const;
@@ -110,6 +121,7 @@ private:
     GameWorld* world_ = nullptr;
     PhysicsWorld* physics_ = nullptr;
     build::Structures* builds_ = nullptr;
+    std::unordered_map<uint64_t, bool> logs_;    // felled piece -> at rest, as last seen
     std::vector<std::array<float, 3> > camp_;
     uint64_t camp_gen_ = ~0ull;
 };

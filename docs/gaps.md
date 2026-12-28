@@ -1173,7 +1173,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   [Building]
 - **A creature's sight is blocked only by trunks within 40 m of the
   PLAYER.** Trunk, stump and log colliders are streamed round the player
-  (`TreeFelling::update`), so the far half of a 45 m sight line runs
+  (`TreeFelling::stream`), so the far half of a 45 m sight line runs
   through a wood that has no colliders in it at all and a creature sees
   through it. The terrain does block at any range (mesh shapes stream
   further), and a creature only matters when it is near, so this has
@@ -3945,9 +3945,6 @@ seconds, so nobody has seen it.
 - **Bushes and the caves' mushrooms are still the renderer's.** Both hold state a rule
   reads (what a swing broke, what E picked) beside what draws them: `Undergrowth` wants
   the split `Forage` had. Mushroom picks are not saved at all.
-- **A felled tree is measured by its drawn model** (`TreeFelling` asks `TreeRenderer` for a
-  trunk's radius and axis), so the server knows which trees are down (`felled_save.h`) and
-  not where their logs lie.
 - **The renderer still decides what streams in**: trees out to its own draw distance, round
   the camera. A host needs what is round every player, at a reach of its own.
 - **`server` never saves**, and names the files of a save it does not read.
@@ -3957,10 +3954,26 @@ seconds, so nobody has seen it.
 - **Half the simulation is still the frame's** (the ADR lists it). What a blow DOES beyond
   health and poise -- fire, bleeding, loot, the story's `creature_killed` -- is main.cpp's, so
   in `server` a creature another one kills is simply gone.
-- **`GameWorld`'s streams go round one point.** `server` keeps trees and rocks round the start
-  only, so somebody 200 m off has ground and a navmesh with no trunk in either.
 - **A creature's blow is judged by the step, up to a sixtieth of a second before the frame
   that shows it** (only when the frame rate is not 60). Its swing is drawn on the frame's own
   time (`Combat::swing_u`'s `back`).
 - The gameplay tests that step `g_minds`, `g_combat` and `g_loco` themselves do not go
   through `Simulation::step`; `--players-test`, `server --self-test` and the window do.
+
+## Multiplayer: what falls, rolls and floats (ADR-036 phase 3, step 2, 2026-12-27)
+
+- **Plants go round one point** (`Forage`), and in the game so do the rocks to walk into
+  (`RockRenderer::sync_colliders`, the local player). Trees, rocks and trunks go round all.
+- **At a low frame rate walking into a log can miss it.** At 37 frames a second a jog is 14 cm
+  a frame, and two goes in six carry the player over a log with no knock (at 60 and 144, none);
+  the rest are softer. It was so before the bodies had steps of their own
+  (`BIOMES_BODIES_BY_FRAME=1` gives the same numbers): the player's own body is the frame's.
+- **A log that falls on a building in `server` does it no harm**: `set_build_targets` and
+  `build_hits` are main.cpp's to feed and drain. Nor does anything a round leaves there
+  become wood on the ground (`dropped`).
+- **A corpse's rules are the frame's** (`corpses_frame`: stiffening, swelling, bursting); only
+  its body is stepped. Gore is each machine's own (decision 5), so this may stay.
+- **`TreeFelling::load` adds to what is there** (F9 over a world already cut in keeps both).
+  `clear()` exists now; `load_world` does not call it.
+- **Flying (F10), loose bodies go on moving.** They used to hang in the air until the player
+  walked again, while felling's clocks ran on.

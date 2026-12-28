@@ -415,6 +415,7 @@ void Drops::wake_held(uint32_t id) {
         if (d.id != id || d.shape != Shape::Held || d.flying || d.going) continue;
         const float zero[3] = {0, 0, 0};
         for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        d.moved = false;
         if (d.stuck) {             // drawn out of what it was in
             const float back[3] = {0.0f, -0.25f, 0.0f};
             float b[3];
@@ -569,6 +570,7 @@ int Drops::shove(const float c[3], float radius, float speed, float lift) {
         d.pos[1] += 0.05f;
         for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
         d.flying = true;
+        d.moved = false;
         d.air_t = 0.0f;
         d.still_t = 0.0f;
         d.free_t = 1e9f;
@@ -709,7 +711,7 @@ uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by, in
     Drop& d = d_[i];
     if (d.body && physics_) physics_->remove_body(d.body);
     d.body = 0;
-    d.flying = d.point = d.stuck = d.swept = d.grounded = false;
+    d.flying = d.point = d.stuck = d.swept = d.grounded = d.moved = false;
     d.pulled = true;
     d.puller = player;
     d.by = by;
@@ -786,6 +788,7 @@ void Drops::let_fall(uint32_t id, const float* target, float body_r) {
             set_middle(d, c);
         }
         for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+        d.moved = false;
         come_loose(d, vel, spin);
         if (!d.body) {                   // no physics: set down, as throw_out does
             if (ground_) d.pos[1] = ground_(d.pos[0], d.pos[2], d.pos[1] + 1.0f);
@@ -810,8 +813,23 @@ size_t Drops::pulling() const {
     return n;
 }
 
+void Drops::drawn(const Drop& d, float pos[3], float rot[4]) const {
+    for (int k = 0; k < 3; ++k) pos[k] = d.pos[k];
+    for (int k = 0; k < 4; ++k) rot[k] = d.rot[k];
+    const float u = physics_ ? physics_->between() : 1.0f;
+    if (!d.moved || u >= 1.0f) return;
+    float dot = 0.0f, l2 = 0.0f;
+    for (int k = 0; k < 4; ++k) dot += d.rot[k] * d.prev_rot[k];
+    const float s = dot < 0.0f ? -1.0f : 1.0f;
+    for (int k = 0; k < 3; ++k) pos[k] = d.prev[k] + (d.pos[k] - d.prev[k]) * u;
+    for (int k = 0; k < 4; ++k) { rot[k] = s * d.prev_rot[k] * (1.0f - u) + d.rot[k] * u; l2 += rot[k] * rot[k]; }
+    for (int k = 0; k < 4; ++k) rot[k] /= std::sqrt(l2);
+}
+
 void Drops::update(float dt, double game_s) {
     for (Drop& d : d_) {
+        d.moved = d.flying && physics_ && (d.point || d.body);
+        if (d.moved) for (int k = 0; k < 4; ++k) d.prev_rot[k] = d.rot[k];
         d.pop = (std::min)(1.0f, d.pop + dt / kPopS);
         if (!d.pulled) d.shrink = (std::min)(1.0f, d.shrink + dt / 0.15f);   // let fall: its own size again
     }
