@@ -96,8 +96,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Fetch Jolt
-        run: git submodule update --init --depth 1 third_party/JoltPhysics
+      - name: Fetch Jolt, Lua and Recast
+        run: git submodule update --init --depth 1 third_party/JoltPhysics third_party/lua third_party/recastnavigation
 
       - name: Configure
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release

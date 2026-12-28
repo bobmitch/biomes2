@@ -1,27 +1,35 @@
 // ---------------------------------------------------------------------------
-// THE SERVER, as far as it goes (docs/adr-036-multiplayer.md phase 3, step 1):
+// THE SERVER, as far as it goes (docs/adr-036-multiplayer.md phase 3, step 2):
 // a program with no window and no graphics that opens a world's save and keeps
 // it running -- the ground and what was dug from it, the trees and rocks, the
-// plants, what lies on the ground, the clock and the weather. It is the game's
-// own GameWorld, and it is what will become the dedicated server.
+// plants, what lies on the ground, what is built, the creatures, the clock and
+// the weather. It is the game's own GameWorld and Simulation, and it is what
+// will become the dedicated server.
 //
 //   server <world folder> [--seconds <n>]   open it and run (until Ctrl-C)
 //   server --self-test                      a world made, saved, opened and
 //                                           compared; exit code = failures
 //
-// It NEVER WRITES a save it opened. There are no players, creatures or
-// buildings in it yet, and nothing in it collides: it names the files of the
-// save it does not read. Run it from the repository root, as the engine is.
+// It NEVER WRITES a save it opened. Nobody can join it yet: one person stands at
+// the start so there is somewhere for the world to be awake, and a blow that
+// lands on them is only counted (the one it lands on is to judge it, on their
+// own machine). It names the files of the save it does not read. Run it from the repository root, as the engine is.
 // ---------------------------------------------------------------------------
+#include "engine/build/structures.h"
+#include "engine/physics/physics_world.h"
 #include "engine/player/items.h"
 #include "engine/progress/world_clock.h"
 #include "engine/rocks/mining.h"
 #include "engine/save/saves.h"
+#include "engine/server/ground_world.h"
+#include "engine/server/simulation.h"
 #include "engine/trees/felled_save.h"
 #include "engine/world/game_world.h"
+#include "engine/world/prop_shapes.h"
 #include "worldgen/generator_version.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -41,13 +49,30 @@ double ms_since(Clock::time_point t) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
 }
 
-// Round the players, once there are any. A server needs what can be touched,
-// not what can be seen, so this is far under the renderer's draw distances.
+// A server needs what can be touched, not what can be seen, so this is far under
+// the renderer's draw distances. (The streams go round ONE point: see gaps.md.)
 const float kReach = 192.0f;
-const double kStep = 1.0 / 60.0;
+using engine::server::kStep;
+
+// Somebody in the world, as far as the simulation is told of them.
+struct Person {
+    int id = 1;
+    float feet[3] = {0.0f, 0.0f, 0.0f};
+    float yaw = 0.0f;
+    float level_db = 60.0f;      // a jog, in daylight
+    float visibility = 1.0f, lux = 50000.0f;
+    int blows = 0;               // landed on them, for them to judge
+};
 
 struct Server {
+    // In this order: what is built on something is declared after it.
     GameWorld world;
+    engine::PhysicsWorld physics;
+    engine::build::PieceTable pieces;
+    engine::build::Structures builds;
+    engine::server::Simulation sim;
+    engine::server::GroundWorld ground;
+    std::vector<Person> people;
     engine::progress::WorldClock clock;
     engine::player::ItemTable items;
     engine::Mining mining;
@@ -66,7 +91,90 @@ struct Server {
         const worldgen::SpawnPoint& s = world.ground().world().spawn;
         at[0] = s.x;
         at[1] = s.z;
+
+        if (!physics.init(err) || !pieces.load("game/data/pieces.json", err)) return false;
+        builds.init(&pieces, &physics);
+        physics.set_column_height([this](float x, float z) { return world.ground().height(x, z); });
+        world.drops().set_physics(&physics);
+        engine::RockMeshes rocks;
+        if (!sim.props.build(world.ground().table(), "worldgen/data/archetypes.json", &rocks, err)) return false;
+        if (!sim.load_table(world, "game/data/creatures.json", err) || !sim.init_nav(world, builds, 3, err) ||
+            !sim.init_minds(physics, err)) return false;
+        sim.minds.light() = items.stealth.light;
+        sim.targets = [this] {
+            std::vector<engine::mobs::Combat::Target> t;
+            for (const Person& p : people) {
+                engine::mobs::Combat::Target q;
+                q.player = p.id;
+                q.present = true;
+                for (int k = 0; k < 3; ++k) q.feet[k] = p.feet[k];
+                t.push_back(q);
+            }
+            return t;
+        };
+        ground.init(&world, &physics, &sim.props, rocks, 3);
+        world.on_edit([this](const float lo[3], const float hi[3]) {
+            ground.invalidate(lo, hi);
+            sim.nav.invalidate_box(lo, hi);
+        });
+        people.assign(1, Person());
+        stand(people[0], s.x, s.z);
         return true;
+    }
+
+    void stand(Person& p, float x, float z) {
+        p.feet[0] = x;
+        p.feet[2] = z;
+        p.feet[1] = world.ground_below(x, z, world.ground().height(x, z) + 1.0f);
+    }
+
+    std::vector<std::array<float, 3> > round() const {
+        std::vector<std::array<float, 3> > r;
+        for (const Person& p : people) r.push_back({{p.feet[0], p.feet[1], p.feet[2]}});
+        return r;
+    }
+
+    // What the pieces changed, told to the navmesh.
+    void builds_changed() {
+        std::vector<float> b;
+        builds.take_changed(b);
+        for (size_t i = 0; i + 5 < b.size(); i += 6) sim.nav.invalidate_box(&b[i], &b[i + 3]);
+    }
+
+    // The creatures' part of a step.
+    void creatures() {
+        engine::server::Simulation::Frame f;
+        f.now = clock.seconds();
+        f.round = f.bodies = round();
+        for (const Person& p : people) {
+            engine::mobs::Minds::Player m;
+            m.id = p.id;
+            m.present = true;
+            for (int k = 0; k < 3; ++k) m.feet[k] = p.feet[k];
+            m.level_db = p.level_db;
+            m.visibility = p.visibility;
+            m.lux = p.lux;
+            f.players.push_back(m);
+        }
+        f.env.ground = [this](float x, float z, float& y) { return sim.ground(x, z, y); };
+        f.env.biome_weight = [this](float x, float z, int b) { return sim.biome_weight(x, z, b); };
+        f.env.slope = [this](float x, float z) { return sim.slope(x, z); };
+        f.env.trees_within = [this](float x, float z, float r) { return sim.trees_within(x, z, r); };
+        f.env.build_within = [this](float x, float z, float r) { return sim.build_within(x, z, r); };
+        f.env.visible = [this](const float[3], const float head[3]) {
+            for (const Person& p : people) if (sim.could_see(p.feet, p.yaw, head)) return true;
+            return false;
+        };
+        sim.step(f, [this](float dt) {
+            sim.fight_plain(dt, [this](const engine::mobs::Combat::Blow& b) {
+                for (Person& p : people) p.blows += p.id == b.player ? 1 : 0;
+            });
+        });
+    }
+    void nav_round() {
+        std::vector<std::array<float, 2> > at2;
+        for (const Person& p : people) at2.push_back({{p.feet[0], p.feet[2]}});
+        sim.stream_nav(at2);
     }
 
     // One file of a save: absent is fine (nothing of that kind happened), but
@@ -100,6 +208,12 @@ struct Server {
         if (!read(dir + "/mined.bin", err, [&](std::string& e) {
                 return mining.load((dir + "/mined.bin").c_str(), fid, e, mis);
             })) return false;
+        if (!read(dir + "/structures.bin", err, [&](std::string& e) {
+                return builds.load((dir + "/structures.bin").c_str(), fid, e, mis);
+            })) return false;
+        if (!read(dir + "/mobs.bin", err, [&](std::string& e) {
+                return sim.creatures.load((dir + "/mobs.bin").c_str(), e);
+            })) return false;
         for (const auto& kv : mining.all()) world.rock_field().set_mined(kv.first, kv.second.left);
         world.rock_field().commit_drops();
         return true;
@@ -112,6 +226,15 @@ struct Server {
         world.stream_trees(at[0], at[1], kReach, true);
         world.stream_forage(at[0], at[1], true);
         world.settle_on_ground(float(t), true);
+        for (Person& p : people) stand(p, p.feet[0], p.feet[2]);
+        ground.update(round(), true);
+        builds.update(round());
+        builds_changed();
+        nav_round();
+        while (!sim.nav.settled()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            nav_round();
+        }
     }
 
     void step(double dt) {
@@ -125,6 +248,22 @@ struct Server {
         world.stream_forage(at[0], at[1], false);
         world.settle_on_ground(float(t), false);
         world.drops().update(float(dt), clock.seconds());
+        builds.tick_fuel(clock.seconds());
+        builds_changed();
+        const std::vector<std::array<float, 3> > r = round();
+        ground.update(r);
+        builds.update(r);
+        nav_round();
+        engine::SeaParams sea;
+        sea.on = true;
+        sea.level = world.ground().params().sea_level;
+        sea.state = world.sea_state();
+        sea.sea = world.sea();
+        sea.swash = world.swash();
+        sea.time = float(t);
+        physics.set_sea(sea);
+        creatures();
+        physics.update_bodies(float(dt));
     }
 
     void describe() {
@@ -140,7 +279,12 @@ struct Server {
                     double(at[0]), double(at[1]), world.tree_field().standing().size(), felled,
                     world.rock_field().rocks().size(), mining.all().size(), world.forage().plants().size(),
                     world.forage().picked_count());
-        std::printf("  lying on the ground: %zu\n", lying);
+        std::printf("  lying on the ground: %zu; built: %zu pieces, %zu cells of them solid\n", lying, builds.pieces().size(),
+                    builds.bodies());
+        std::printf("  creatures: %zu awake, %zu asleep in their zones; navmesh %zu tiles; ground %zu tiles, %zu trunks "
+                    "and rocks to walk into\n",
+                    sim.creatures.live().size(), sim.creatures.frozen_count(), sim.nav.stats().tiles, ground.stats().tiles,
+                    ground.stats().props);
     }
 };
 
@@ -172,7 +316,7 @@ int run(const std::string& dir, double seconds) {
                 ms_since(t0));
     s->describe();
     std::printf("  not read yet:");
-    for (const char* f : {"structures.bin", "mobs.bin", "rafts.txt", "bushes.bin", "world_state.txt"})
+    for (const char* f : {"rafts.txt", "bushes.bin", "world_state.txt"})
         if (engine::saves::file_exists(dir + "/" + f)) std::printf(" %s", f);
     std::printf(" (and trees.bin's logs)\n");
     std::fflush(stdout);
@@ -200,9 +344,163 @@ int run(const std::string& dir, double seconds) {
 
 // --- the self test -----------------------------------------------------------------
 
+// The creatures, with somebody for them to find, on ground, trunks and walls that
+// nothing but this program made.
+void creatures_test(const std::function<void(bool, const char*)>& check) {
+    using engine::mobs::Mob;
+    char line[200];
+    std::string err;
+    // However the frames fall, the same steps in the same time.
+    int n[4] = {0, 0, 0, 0};
+    const double rate[4] = {24.0, 60.0, 144.0, 61.3};
+    bool order = true;
+    for (int i = 0; i < 4; ++i) {
+        engine::server::FixedStep s;
+        for (int f = 0; f < int(rate[i] * 10.0 + 0.5); ++f) {
+            n[i] += s.take(1.0 / rate[i]);
+            order = order && s.between() >= 0.0f && s.between() <= 1.0f;
+        }
+    }
+    check(order && n[0] == 600 && n[1] == 600 && n[2] == 600 && n[3] == 600, "ten seconds is 600 steps at 24, 60, 61 and 144 frames a second");
+
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->sim.table.spawns.clear();                  // only who is put there
+    s->settle();
+    Person& p = s->people[0];
+    float worst = 0.0f;
+    int missing = 0;
+    for (int i = 0; i < 400; ++i) {
+        const float x = p.feet[0] + float(i % 20 - 10) * 2.0f, z = p.feet[2] + float(i / 20 - 10) * 2.0f;
+        const float h = s->world.ground_below(x, z, s->world.ground().height(x, z) + 1.0f);
+        const float from[3] = {x, h + 0.4f, z}, down[3] = {0.0f, -1.0f, 0.0f};
+        int prop = 0;
+        const float d = s->physics.probe_ray(from, down, 3.0f, prop);
+        if (prop) continue;                       // on a rock
+        if (d < 0.0f) ++missing; else worst = (std::max)(worst, std::fabs(d - 0.4f));
+    }
+    std::snprintf(line, sizeof line, "there is ground to stand on for 20 m round them, within %.2f m of the field", double(worst));
+    check(missing == 0 && worst < 0.4f, line);
+
+    // Dug beside them, the ground that is collided with goes down too.
+    {
+        const float x = p.feet[0] + 5.0f, z = p.feet[2] + 5.0f, y = s->world.ground_below(x, z, p.feet[1] + 6.0f);
+        const float at3[3] = {x, y + 1.0f, z}, down[3] = {0.0f, -1.0f, 0.0f};
+        int prop = 0;
+        const float was = s->physics.probe_ray(at3, down, 8.0f, prop);
+        s->world.dig(x, y, z, 2.0f, -4.0f, 1);
+        float now = was;
+        int steps = 0;
+        for (; steps < 300 && !(now > was + 1.5f); ++steps) {
+            s->step(kStep);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            now = s->physics.probe_ray(at3, down, 8.0f, prop);
+        }
+        std::snprintf(line, sizeof line, "a dig two metres deep is fallen into (%.1f m down from %.1f, %d steps on)", double(now), double(was), steps);
+        check(was > 0.0f && now > was + 1.5f, line);
+    }
+
+    // Somewhere a satyr can walk to them from, with nothing in the way.
+    const int satyr = s->sim.table.find("satyr");
+    float from[3] = {0, 0, 0};
+    bool found = false;
+    const unsigned short walk = engine::nav::kFlagWalk;
+    for (int k = 0; k < 64 && !found; ++k) {
+        const float a = float(k) * 0.0981748f * 5.0f, d = 12.0f + float(k % 3);
+        const float q[3] = {p.feet[0] + d * std::sin(a), s->world.ground().height(p.feet[0] + d * std::sin(a), p.feet[2] + d * std::cos(a)),
+                            p.feet[2] + d * std::cos(a)}, ext[3] = {1.0f, 3.0f, 1.0f};
+        if (!s->sim.nav.nearest(q, ext, walk, from)) continue;
+        const float e0[3] = {from[0], from[1] + 1.6f, from[2]}, e1[3] = {p.feet[0], p.feet[1] + 1.2f, p.feet[2]};
+        found = s->sim.clear(e0, e1);
+    }
+    check(satyr >= 0 && found, "a place for a satyr in sight of them");
+    if (satyr < 0 || !found) return;
+    const float dx = p.feet[0] - from[0], dz = p.feet[2] - from[2], far_off = std::hypot(dx, dz);
+    const uint32_t id = s->sim.creatures.spawn_at(satyr, from, std::atan2(dx, dz), s->clock.seconds());
+    float t_blow = -1.0f, sunk = 0.0f;
+    bool body = false;
+    for (int i = 0; i < 900 && t_blow < 0.0f; ++i) {
+        s->step(kStep);
+        const Mob* m = s->sim.creatures.find_live(id);
+        if (!m) break;
+        const engine::mobs::Locomotion::Body* b = s->sim.loco.body(id);
+        body = body || (b && b->walker);
+        sunk = (std::max)(sunk, std::fabs(m->pos[1] - s->world.ground_below(m->pos[0], m->pos[2], m->pos[1] + 0.5f)));
+        if (p.blows) t_blow = float(i) * float(kStep);
+    }
+    std::snprintf(line, sizeof line, "it sees them at %.0f m, comes, and its blow is reported (%.1f s)", double(far_off), double(t_blow));
+    check(t_blow > 0.5f, line);
+    std::snprintf(line, sizeof line, "it walked there with a body, on the ground (within %.2f m)", double(sunk));
+    check(body && sunk < 0.45f, line);
+
+    // A wall across its way: seen by physics, walked round by the navmesh.
+    s->sim.creatures.remove(id);
+    const int wall = s->pieces.find("wood_wall_2x2");
+    const float yaw = std::atan2(dx, dz), mx = from[0] + 0.5f * dx, mz = from[2] + 0.5f * dz;
+    const float rot[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+    const float along[2] = {std::cos(yaw), -std::sin(yaw)};
+    std::vector<uint32_t> up;
+    for (int k = -2; k <= 2 && wall >= 0; ++k) {
+        const float x = mx + along[0] * 2.0f * float(k), z = mz + along[1] * 2.0f * float(k);
+        for (int h = 0; h < 2; ++h) {
+            const float at3[3] = {x, s->world.ground().height(mx, mz) - 1.0f + 2.0f * float(h), z};
+            up.push_back(s->builds.place(wall, at3, rot, s->clock.seconds(), true));
+        }
+    }
+    std::vector<float> path;
+    float before = 0.0f, after = 0.0f;
+    bool whole = false;
+    s->sim.nav.path(from, p.feet, walk, path, &before, &whole);
+    s->step(kStep);
+    s->settle();
+    const float e0[3] = {from[0], from[1] + 1.0f, from[2]}, e1[3] = {p.feet[0], p.feet[1] + 1.0f, p.feet[2]};
+    check(up.size() == 10 && !s->sim.clear(e0, e1), "a wall ten metres long stands between, and cannot be seen through");
+    const bool way = s->sim.nav.path(from, p.feet, walk, path, &after, &whole);
+    std::snprintf(line, sizeof line, "the way round it is longer: %.1f m from %.1f", double(after), double(before));
+    check(way && whole && after > before + 1.0f, line);
+
+    // Two friends four hundred metres apart, each with their own ground.
+    Person two;
+    two.id = 2;
+    s->people.push_back(two);
+    float best = 1e9f, bx = 0.0f, bz = 0.0f;
+    for (int k = 0; k < 48; ++k) {
+        const float a = float(k) * 0.1308997f, x = s->at[0] + 400.0f * std::sin(a), z = s->at[1] + 400.0f * std::cos(a);
+        const float h = s->world.ground().height(x, z);
+        if (h > 4.0f && h < best) { best = h; bx = x; bz = z; }
+    }
+    check(best < 1e8f, "dry land 400 m off for a second person");
+    s->stand(s->people[1], bx, bz);
+    s->settle();
+    s->sim.creatures.spawn_at(satyr, s->people[1].feet, 0.0f, s->clock.seconds());
+    s->sim.creatures.spawn_at(satyr, from, 0.0f, s->clock.seconds());
+    for (int i = 0; i < 30; ++i) s->step(kStep);
+    check(s->ground.has(s->at[0], s->at[1]) && s->ground.has(bx, bz) && s->sim.nav.has_tile(bx, bz) && s->sim.loco.near_count() == 2,
+          "both have ground, a navmesh, and a creature with a body beside them");
+
+    // What lives and what is built, through files.
+    const std::string dir = "build/server_test/";
+    const uint32_t fid = s->world.ground().field_id();
+    bool mis = false;
+    const bool saved = s->sim.creatures.save((dir + "mobs.bin").c_str(), err) && s->builds.save((dir + "structures.bin").c_str(), fid, err);
+    const size_t lived = s->sim.creatures.live().size() + s->sim.creatures.frozen_count();
+    s->builds.clear();
+    s->sim.creatures.clear();
+    const bool back = saved && s->sim.creatures.load((dir + "mobs.bin").c_str(), err) &&
+                      s->builds.load((dir + "structures.bin").c_str(), fid, err, mis);
+    s->step(kStep);
+    check(back && lived == 2 && s->sim.creatures.live().size() + s->sim.creatures.frozen_count() == lived &&
+              s->builds.pieces().size() == up.size(),
+          back ? "both and the wall come back from a save" : err.c_str());
+    std::remove((dir + "mobs.bin").c_str());
+    std::remove((dir + "structures.bin").c_str());
+}
+
 int self_test() {
     int fails = 0;
-    auto check = [&](bool ok, const char* what) {
+    const std::function<void(bool, const char*)> check = [&](bool ok, const char* what) {
         std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
         fails += ok ? 0 : 1;
     };
@@ -287,6 +585,7 @@ int self_test() {
         check(wa.storm == wb.storm && wa.wind_speed == wb.wind_speed && wa.rain == wb.rain,
               "both have the same weather at the same moment");
     }
+    creatures_test(check);
     // Another seed's save is refused.
     std::unique_ptr<Server> c(new Server);
     if (c->open(1, err)) check(!c->load(dir, err), "a world of another seed refuses it");

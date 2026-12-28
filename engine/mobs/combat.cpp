@@ -2,6 +2,7 @@
 
 #include "engine/player/swing_volume.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace engine {
@@ -58,12 +59,12 @@ bool Combat::committed(uint32_t id) const {
     return s && (s->windup > 0.0f ? s->windup <= s->commit : s->follow > 0.0f);
 }
 
-bool Combat::swing_u(uint32_t id, float after_s, float& u) const {
+bool Combat::swing_u(uint32_t id, float after_s, float& u, float back) const {
     const Swing* s = find(id);
     if (!s || staggered(id)) return false;
-    if (s->windup > 0.0f) { u = s->whole > 1e-4f ? -s->windup / s->whole : 0.0f; return true; }
+    if (s->windup > 0.0f) { u = s->whole > 1e-4f ? (std::max)(-1.0f, -(s->windup + back) / s->whole) : 0.0f; return true; }
     if (s->recover <= 0.0f || s->since >= after_s) return false;
-    u = s->since / after_s;
+    u = (std::max)(0.0f, s->since - back) / after_s;
     return true;
 }
 

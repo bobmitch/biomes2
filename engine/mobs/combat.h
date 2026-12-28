@@ -115,7 +115,8 @@ public:
     std::vector<Slam> take_slams();
     // The blow as a MOVE's clock has it (moves.h): -1 as the windup begins, 0 as
     // it lands, 1 `after_s` later. False when it is making none.
-    bool swing_u(uint32_t id, float after_s, float& u) const;
+    // `back` seconds before the last step (what is drawn is between two).
+    bool swing_u(uint32_t id, float after_s, float& u, float back = 0.0f) const;
     // Seconds until the blow lands, or 0.
     float windup_left(uint32_t id) const;
 

@@ -33,6 +33,7 @@
 
 #include "engine/build/piece_table.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -163,7 +164,8 @@ public:
 
     // Bodies for the cells near the player, dropped for the ones far off;
     // dirty cells remeshed. Called once a frame, like the trunks' sync.
-    void update(const float player[3]);
+    void update(const std::vector<std::array<float, 3> >& round);   // everyone's
+    void update(const float player[3]) { update(std::vector<std::array<float, 3> >(1, std::array<float, 3>{{player[0], player[1], player[2]}})); }
 
     const std::vector<Placed>& pieces() const { return p_; }
     const Placed* find(uint32_t id) const;

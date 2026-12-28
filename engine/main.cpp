@@ -86,6 +86,7 @@
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/server/simulation.h"
 #include "engine/progress/dialogue.h"
 #include "engine/progress/progression.h"
 #include "engine/progress/site_meanings.h"
@@ -4438,9 +4439,15 @@ void stealth_frame(float dt) {
 // --- Creatures (engine/mobs, ADR-007) -----------------------------------------
 // The table (game/data/creatures.json), the zones and their creatures, and an
 // animator per drawn creature (presentation: not saved, made on first sight).
-engine::mobs::CreatureTable g_creature_table;
-engine::mobs::Creatures     g_creatures;
-bool  g_creatures_ok = false;
+//
+// THE SIMULATION (engine/server, docs/adr-036 phase 3) has the creatures and all
+// they live by, and steps them sixty times a second whatever the frame rate; the
+// windowless server runs the same one. These are names for what is in it.
+engine::server::Simulation  g_sim;
+engine::server::FixedStep   g_steps;         // how far it is stepped, against the frame
+engine::mobs::CreatureTable& g_creature_table = g_sim.table;
+engine::mobs::Creatures&     g_creatures = g_sim.creatures;
+bool& g_creatures_ok = g_sim.creatures_ok;
 std::unordered_map<uint32_t, engine::CharacterAnimator> g_mob_anim;
 // ADR-017 decision 5: four-legged bodies. Per kind its model (the renderer's
 // index; 0 the player's pack, -1 not drawn), the CPU copy its animators
@@ -4543,11 +4550,11 @@ const size_t kMaxRagdolls = 8;
 // The killing blow's throw: the body's mass times this much speed, along
 // the blow and up, at the part nearest where it landed.
 const float kBlowThrow = 2.2f, kBlowLift = 0.9f;
-engine::mobs::Locomotion    g_loco;          // paths, bodies near the player, the mesh beyond
-bool  g_mob_wander = true;                   // the stand-in behaviour for kinds with no script
-engine::mobs::Minds g_minds;                 // perception and the Lua behaviours
-bool  g_minds_ok = false;
-engine::mobs::Combat g_combat;               // blows: windups, what lands, what the axe hits
+engine::mobs::Locomotion&   g_loco = g_sim.loco;   // paths, bodies near the player, the mesh beyond
+bool& g_mob_wander = g_sim.wander;           // the stand-in behaviour for kinds with no script
+engine::mobs::Minds& g_minds = g_sim.minds;  // perception and the Lua behaviours
+bool& g_minds_ok = g_sim.minds_ok;
+engine::mobs::Combat& g_combat = g_sim.combat;   // blows: windups, what lands, what the axe hits
 engine::player::Swing& g_swing = g_me.swing; // the player's own: it lands at the clip's impact
 float g_hurt = 0.0f;                         // the screen's red, 1 at a blow, fading over kHurtFade
 const float kHurtFade = 0.8f;                // seconds
@@ -4717,59 +4724,23 @@ void talk_to(uint32_t id) {
 
 // --- The navmesh (engine/nav, ADR-007 decision 4) ------------------------------
 // Tiles within kNavRadius of the player, built from the field on workers.
-engine::nav::NavWorld g_nav;
-bool  g_nav_ok = false;
-const float kNavRadius = 192.0f;   // the active zones' 128 m and room for a path out of them
+engine::nav::NavWorld& g_nav = g_sim.nav;
+bool& g_nav_ok = g_sim.nav_ok;
+using engine::server::kNavRadius;
 std::vector<engine::nav::Obstacle> g_nav_extra;     // obstacles a test lays (--nav-report)
 std::unordered_map<uint64_t, bool> g_nav_logs;      // felled piece key -> at rest, as last seen
 
-// What a tile needs from engine state (main thread): the trunks, rocks,
-// stumps and resting logs in its box, and a copy of the edited bricks.
-void gather_nav(engine::nav::TileInput& in) {
+// What the simulation cannot know of a tile: the stumps and resting logs in it
+// (a felled tree is measured by the model it is drawn with), and a test's own.
+void gather_logs(engine::nav::TileInput& in) {
     const float x0 = float(in.tx) * in.size - 4.0f, x1 = float(in.tx + 1) * in.size + 4.0f;
     const float z0 = float(in.tz) * in.size - 4.0f, z1 = float(in.tz + 1) * in.size + 4.0f;
-    auto inside = [&](float x, float z, float r) { return x + r >= x0 && x - r <= x1 && z + r >= z0 && z - r <= z1; };
-    if (g_renderer.trees_on() && g_renderer.trees().ready()) {
-        const engine::TreeRenderer& tr = g_renderer.trees();
-        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
-            if (!inside(t.x, t.z, 3.0f)) continue;
-            const engine::TreeLook& lk = tr.look(t.species);
-            const float sc = t.height / lk.nominal_height;
-            engine::nav::Obstacle o;
-            o.a[0] = o.b[0] = t.x;
-            o.a[2] = o.b[2] = t.z;
-            o.a[1] = t.y - 0.5f;
-            o.b[1] = t.y + 3.0f;
-            // The trunk, widened part way to the root flare at the ground.
-            o.r = tr.model(t.species, t.variant).trunk_radius * sc * (1.0f + 0.4f * lk.roots);
-            in.obstacles.push_back(o);
-        }
-    }
-    for (const worldgen::RockInstance& rk : g_world.rock_field().rocks()) {
-        if (!inside(rk.x, rk.z, rk.size)) continue;
-        engine::nav::Obstacle o;
-        o.a[0] = o.b[0] = rk.x;
-        o.a[2] = o.b[2] = rk.z;
-        o.a[1] = rk.ground - 0.5f;
-        // Boulders are flattened balls, outcrops a wide low box; the tall
-        // families (ADR-021 6c: standing stones, columns) take their model's
-        // own height and reach, or a menhir would be a knee-high obstacle.
-        const int fam = g_renderer.rocks().kind_family(rk.kind);
-        if (fam >= engine::kRockStanding) {
-            const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(fam, rk.variant));
-            o.b[1] = rk.y + rk.size * rm.height;
-            o.r = rk.size * (std::max)(0.5f, rm.radius);
-        } else {
-            o.b[1] = rk.y + rk.size * (fam == engine::kRockBoulder ? 0.6f : 0.45f);
-            o.r = rk.size * 0.5f;
-        }
-        in.obstacles.push_back(o);
-    }
     std::vector<engine::TreeFelling::Shape> sh;
     g_felling.shapes(sh);
     for (const engine::TreeFelling::Shape& f : sh) {
         if (f.capsule && !f.resting) continue;   // rolling: steered round, stamped when it stops
-        if (!inside(f.a[0], f.a[2], f.r + 20.0f)) continue;
+        const float r = f.r + 20.0f;
+        if (f.a[0] + r < x0 || f.a[0] - r > x1 || f.a[2] + r < z0 || f.a[2] - r > z1) continue;
         engine::nav::Obstacle o;
         o.capsule = f.capsule;
         std::memcpy(o.a, f.a, sizeof o.a);
@@ -4778,20 +4749,24 @@ void gather_nav(engine::nav::TileInput& in) {
         in.obstacles.push_back(o);
     }
     for (const engine::nav::Obstacle& o : g_nav_extra) in.obstacles.push_back(o);
-    // What the player has built (ADR-009 decision 8, phase 3): the hulls,
-    // in the world, for the worker to rasterise. The gather is the main
-    // thread's, as the trunks' and the bricks' are, so the worker never
-    // touches the piece map while a placement is changing it.
-    {
-        const float blo[3] = {x0, -1e5f, z0}, bhi[3] = {x1, 1e5f, z1};
-        g_structures.hull_triangles(blo, bhi, in.build_verts, in.build_tris);
+}
+
+// Trunks and rocks as the navmesh wants them, off the models that are drawn.
+void fill_prop_shapes() {
+    engine::PropShapes& ps = g_sim.props;
+    ps = engine::PropShapes();
+    const engine::TreeRenderer& tr = g_renderer.trees();
+    if (tr.ready()) {
+        ps.variants = int(engine::kTreeVariants);
+        for (size_t s = 0; s < g_world.ground().table().trees.species.size(); ++s) {
+            ps.species.push_back({tr.look(uint32_t(s)).nominal_height, tr.look(uint32_t(s)).roots});
+            for (uint32_t v = 0; v < engine::kTreeVariants; ++v)
+                ps.trees.push_back(engine::tree_shape(tr.model(uint32_t(s), v)));
+        }
     }
-    const float brick_m = float(engine::kBrickSide) * engine::kEditVoxel;
-    for (const auto& b : g_world.edits().all()) {
-        const float bx = float(b.first.x) * brick_m, bz = float(b.first.z) * brick_m;
-        if (bx + brick_m < x0 || bx > x1 || bz + brick_m < z0 || bz > z1) continue;
-        in.bricks.push_back(std::make_pair(b.first, std::make_shared<engine::Brick>(b.second)));
-    }
+    const engine::RockRenderer& rr = g_renderer.rocks();
+    for (size_t k = 0; k < g_world.ground().table().rocks.kinds.size(); ++k) ps.rock_family.push_back(rr.kind_family(int(k)));
+    for (const engine::RockModel& m : rr.meshes().models) ps.rocks.push_back({m.height, m.radius});
 }
 
 size_t build_world_changed() {
@@ -4846,72 +4821,10 @@ void nav_frame() {
     g_nav.update(at, kNavRadius);
 }
 
-// The blended weight of biome b at (x, z): layer 4's own weights.
-float biome_weight_at(float x, float z, int b) {
-    const engine::SeedGround& wg = g_world.ground();
-    int bio[4];
-    float bw[4];
-    const int n = worldgen::biome_mix(wg.world(), wg.params(), x, z, bio, bw);
-    float s = 0.0f;
-    for (int i = 0; i < n; ++i)
-        if (bio[i] == b) s += bw[i];
-    return s;
-}
-
-// Ground a creature can stand on at (x, z): dry, under a 0.6 slope, out of
-// channels and cave mouths, and not on a trunk or rock where physics has
-// them (within 40 m of the player). The 2.5D generated height: phase 3's
-// navmesh, built from the edited field, replaces this.
-bool creature_ground(float x, float z, float& y) {
-    const engine::SeedGround& wg = g_world.ground();
-    y = wg.height(x, z);
-    // On the navmesh where it has a tile (walkable, dry): a creature spawns
-    // where it can walk, edits, trunks, rocks and logs included.
-    if (g_nav_ok && g_nav.has_tile(x, z)) {
-        const float p[3] = {x, y, z}, ext[3] = {0.3f, 4.0f, 0.3f};
-        float q[3];
-        if (!g_nav.nearest(p, ext, engine::nav::kFlagWalk, q)) return false;
-        if (std::fabs(q[0] - x) > 0.3f || std::fabs(q[2] - z) > 0.3f) return false;
-        y = q[1];
-        return true;
-    }
-    if (y < wg.table().sea_level + 0.3f) return false;
-    const float e = 1.0f;
-    const float gx = (wg.height(x + e, z) - wg.height(x - e, z)) / (2.0f * e);
-    const float gz = (wg.height(x, z + e) - wg.height(x, z - e)) / (2.0f * e);
-    if (gx * gx + gz * gz > 0.36f) return false;
-    float rw = 0.0f, rd = 0.0f;
-    const float rdist = worldgen::nearest_river(wg.world(), wg.params(), x, z, rw, rd);   // rw set by the call: read after
-    if (rdist < rw + 1.5f) return false;
-    if (worldgen::cave_mouth_near(wg.world(), x, z, 4.0f)) return false;
-    const float from[3] = {x, y + 3.0f, z}, down[3] = {0.0f, -1.0f, 0.0f};
-    int prop = 0;
-    if (g_physics.probe_ray(from, down, 6.0f, prop) >= 0.0f && prop) return false;
-    return true;
-}
-
-// The generated ground's gradient at (x, z), rise over run, over a metre
-// either way: what a spawn rule's `slope` reads (ADR-017 decision 7).
-float creature_slope(float x, float z) {
-    const engine::SeedGround& wg = g_world.ground();
-    const float e = 1.0f;
-    const float gx = (wg.height(x + e, z) - wg.height(x - e, z)) / (2.0f * e);
-    const float gz = (wg.height(x, z + e) - wg.height(x, z - e)) / (2.0f * e);
-    return std::sqrt(gx * gx + gz * gz);
-}
-
-// Whether a standing trunk is within r of (x, z): a herd that wants open
-// ground (`clear_of_trees_m`). The streamed trees only, which is all of them
-// near the player, where creatures spawn.
-bool trees_within(float x, float z, float r) {
-    if (!g_renderer.trees_on()) return false;
-    const float r2 = r * r;
-    for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
-        const float dx = t.x - x, dz = t.z - z;
-        if (dx * dx + dz * dz < r2) return true;
-    }
-    return false;
-}
+// The world as a creature finds it is the simulation's to say.
+float biome_weight_at(float x, float z, int b) { return g_sim.biome_weight(x, z, b); }
+float creature_slope(float x, float z) { return g_sim.slope(x, z); }
+bool trees_within(float x, float z, float r) { return g_sim.trees_within(x, z, r); }
 
 // Whether the player could see a body with these feet and head from `cam`:
 // in the view widened by 10 degrees, and a clear physics ray to either.
@@ -4942,65 +4855,23 @@ bool player_could_see(const engine::Camera& cam, float aspect, const float feet[
     return clear(head) || clear(feet);
 }
 
-// INTERACTABLE PIECES (PieceDef::interactable: a workbench, a bed, a
-// campfire, a spit): where they stand, kept from the structures'
-// generation, so the spawner's test is a short list and not every piece.
-std::vector<std::array<float, 3> > g_camp_points;
-uint64_t g_camp_gen = ~0ull;
-
-const std::vector<std::array<float, 3> >& camp_points() {
-    if (!g_build_ok) { g_camp_points.clear(); return g_camp_points; }
-    if (g_camp_gen != g_structures.generation()) {
-        g_camp_gen = g_structures.generation();
-        g_camp_points.clear();
-        for (const engine::build::Placed& q : g_structures.pieces())
-            if (int(q.type) < g_pieces.size() && g_pieces[int(q.type)].interactable)
-                g_camp_points.push_back({q.pos[0], q.pos[1], q.pos[2]});
-    }
-    return g_camp_points;
-}
-
-// Whether an interactable piece stands within r of (x, z), on the plan.
-bool build_within(float x, float z, float r) {
-    for (const std::array<float, 3>& p : camp_points()) {
-        const float dx = p[0] - x, dz = p[2] - z;
-        if (dx * dx + dz * dz < r * r) return true;
-    }
-    return false;
-}
-
-// The same of a player elsewhere: whose camera this machine has not got, so the
-// way their body faces, widely, and whose ground physics has not got, so the
-// generated ground's own height along the line.
-bool other_could_see(const engine::player::Player& p, const float head[3]) {
-    const float eye[3] = {p.feet[0], p.feet[1] + 1.6f, p.feet[2]};
-    const float d[3] = {head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]};
-    const float flat = std::hypot(d[0], d[2]);
-    if (flat > 1.0f && (d[0] * std::sin(p.yaw) + d[2] * std::cos(p.yaw)) / flat < 0.34f) return false;   // 70 degrees either side
-    const engine::SeedGround& wg = g_world.ground();
-    for (float s = 4.0f; s < flat; s += 4.0f) {
-        const float u = s / flat;
-        if (wg.height(eye[0] + d[0] * u, eye[2] + d[2] * u) > eye[1] + d[1] * u) return false;
-    }
-    return true;
-}
+// The same of a player elsewhere, whose camera this machine has not got.
+bool other_could_see(const engine::player::Player& p, const float head[3]) { return g_sim.could_see(p.feet, p.yaw, head); }
 engine::mobs::SpawnEnv creature_env(const engine::Camera& cam, float aspect) {
     engine::mobs::SpawnEnv env;
-    env.ground = creature_ground;
+    env.ground = [](float x, float z, float& y) { return g_sim.ground(x, z, y); };
     env.biome_weight = biome_weight_at;
     env.visible = [cam, aspect](const float feet[3], const float head[3]) {
         // Past this nobody makes out a creature appearing; and a friend's country,
         // kilometres off with no ground here to hide it, would all be "in view".
-        const float kMakeOut = 250.0f;
-        if (std::hypot(head[0] - cam.x, head[2] - cam.z) < kMakeOut && player_could_see(cam, aspect, feet, head)) return true;
+        if (std::hypot(head[0] - cam.x, head[2] - cam.z) < engine::server::kMakeOut && player_could_see(cam, aspect, feet, head)) return true;
         for (const engine::player::Player* p : g_players)
-            if (p != &g_me && p->on_foot && std::hypot(head[0] - p->feet[0], head[2] - p->feet[2]) < kMakeOut && other_could_see(*p, head))
-                return true;
+            if (p != &g_me && p->on_foot && other_could_see(*p, head)) return true;
         return false;
     };
     env.slope = creature_slope;
     env.trees_within = trees_within;
-    env.build_within = build_within;
+    env.build_within = [](float x, float z, float r) { return g_build_ok && g_sim.build_within(x, z, r); };
     return env;
 }
 
@@ -5589,6 +5460,8 @@ void publish_creatures(float dt, const float from[3]) {
         const engine::mobs::Mob& m = live[order[i]];
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
         const int mi = size_t(m.kind) < g_kind_model.size() ? g_kind_model[size_t(m.kind)] : -1;
+        float at[3], yaw;
+        g_sim.drawn(m, g_steps.between(), at, yaw);
         engine::LocomotionInput in;
         in.dt = dt;
         in.grounded = true;
@@ -5619,7 +5492,7 @@ void publish_creatures(float dt, const float from[3]) {
                 it->second.set_stagger(po && po->staggered() ? po->u() : -1.0f, po && po->fore);
             }
             it->second.update(in, m.anim);
-            it->second.skin(m.pos, m.yaw, one);
+            it->second.skin(at, yaw, one);
             // A quadruped's tint record is its SADDLE's colour (sRGB): its
             // other colours are in its vertices (character.hlsl).
             tints.insert(tints.end(), K.body.saddle_c, K.body.saddle_c + 3);
@@ -5651,12 +5524,12 @@ void publish_creatures(float dt, const float from[3]) {
                 const auto still = g_mob_move_u.find(m.id);
                 float u = 0.0f;
                 if (still != g_mob_move_u.end()) { in.move = g_moves.find(K.attack.move); in.move_u = still->second; }
-                else if (g_combat.swing_u(m.id, kCreatureMoveAfter, u)) { in.move = g_moves.find(K.attack.move); in.move_u = u; }
+                else if (g_combat.swing_u(m.id, kCreatureMoveAfter, u, float(g_steps.ahead()))) { in.move = g_moves.find(K.attack.move); in.move_u = u; }
             }
             it->second.update(in);
-            it->second.skin(m.pos, m.yaw, one);
+            it->second.skin(at, yaw, one);
             float socket[12];
-            if (hm > 0 && it->second.held_matrix(m.pos, m.yaw, socket)) {
+            if (hm > 0 && it->second.held_matrix(at, yaw, socket)) {
                 held.resize(drawn, -1);
                 held.push_back(hm);
                 sockets.resize(drawn * 12, 0.0f);
@@ -5921,14 +5794,7 @@ std::vector<engine::mobs::Minds::Player> minds_players() {
     return out;
 }
 
-bool minds_clear(const float a[3], const float b[3]) {
-    const float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
-    const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (len < 0.5f) return true;
-    const float dir[3] = {d[0] / len, d[1] / len, d[2] / len};
-    int prop = 0;
-    return g_physics.probe_ray(a, dir, len - 0.3f, prop) < 0.0f;
-}
+bool minds_clear(const float a[3], const float b[3]) { return g_sim.clear(a, b); }
 
 // The tool in hand, for what a swing does to a creature. Empty hands, or a
 // tool with no `tool` block, do nothing: damage 0.
@@ -7243,7 +7109,9 @@ std::vector<engine::ui::CreatureView> creature_views() {
     for (const engine::mobs::Mob& m : g_creatures.live()) {
         if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) continue;
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
-        const float dx = m.pos[0] - g_feet[0], dy = m.pos[1] - g_feet[1], dz = m.pos[2] - g_feet[2];
+        float at[3], yaw;
+        g_sim.drawn(m, g_steps.between(), at, yaw);
+        const float dx = at[0] - g_feet[0], dy = at[1] - g_feet[1], dz = at[2] - g_feet[2];
         const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (dist > 40.0f) continue;
         // Over the DRAWN head: the player's 1.7 m body at the kind's and
@@ -7251,14 +7119,14 @@ std::vector<engine::ui::CreatureView> creature_views() {
         const int mi = size_t(m.kind) < g_kind_model.size() ? g_kind_model[size_t(m.kind)] : 0;
         const float drawn_h = K.quadruped() && mi > 0 ? g_renderer.character().model_height(mi) : 1.75f;
         const float tall = drawn_h * K.scale * g_creature_table.level(m.stars).scale;
-        const float head[3] = {m.pos[0], m.pos[1] + tall + 0.35f, m.pos[2]};
+        const float head[3] = {at[0], at[1] + tall + 0.35f, at[2]};
         const float d[3] = {head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]};
         const float z = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
         if (z < 0.3f) continue;
         const float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (z * th * aspect);
         const float ny = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (z * th);
         if (nx < -1.05f || nx > 1.05f || ny < -1.05f || ny > 1.05f) continue;
-        const float chest[3] = {m.pos[0], m.pos[1] + tall * 0.6f, m.pos[2]};
+        const float chest[3] = {at[0], at[1] + tall * 0.6f, at[2]};
         if (!minds_clear(eye, head) && !minds_clear(eye, chest)) continue;
         engine::ui::CreatureView v;
         v.id = m.id;
@@ -8297,40 +8165,28 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
 // player's kills, so it leaves its loot. Returns how many it applied.
 uint64_t g_creature_kills_by_creatures = 0;   // this session (the reports)
 int apply_creature_blows() {
-    const std::vector<engine::mobs::Combat::CreatureBlow> blows = g_combat.take_creature_blows();
-    int n = 0;
-    for (const engine::mobs::Combat::CreatureBlow& b : blows) {
-        engine::mobs::Mob* v = g_creatures.find_live(b.victim);
-        if (!v) continue;
-        if (g_creature_table.kinds[size_t(v->kind)].npc) continue;   // a person: untouched (ADR-022)
-        ++n;
-        const float through = engine::damage_through(b.types, g_creature_table.kinds[size_t(v->kind)].takes);
-        const float dealt = b.damage * through;
-        v->health -= dealt;
-        afflict_creature(*v, g_creature_table.kinds[size_t(b.kind)].attack.builds, through, false);
+    engine::server::Simulation::Struck s;
+    s.hit = [](engine::mobs::Mob& v, const engine::mobs::Combat::CreatureBlow& b, float through) {
+        afflict_creature(v, g_creature_table.kinds[size_t(b.kind)].attack.builds, through, false);
         float rr = 0.4f, hh = 1.8f;
-        engine::mobs::body_capsule(g_creature_table.kinds[size_t(v->kind)].size, rr, hh);
-        const float at[3] = {v->pos[0], v->pos[1] + hh * 0.6f, v->pos[2]};
+        engine::mobs::body_capsule(g_creature_table.kinds[size_t(v.kind)].size, rr, hh);
+        const float at[3] = {v.pos[0], v.pos[1] + hh * 0.6f, v.pos[2]};
         {
             // From the attacker's feet to the victim: the way the body is thrown.
-            LastBlow lb = {{at[0], at[1], at[2]}, {v->pos[0] - b.from[0], 0.0f, v->pos[2] - b.from[2]}, wall_s()};
+            LastBlow lb = {{at[0], at[1], at[2]}, {v.pos[0] - b.from[0], 0.0f, v.pos[2] - b.from[2]}, wall_s()};
             g_last_blow[b.victim] = lb;
         }
         const float up[3] = {0.0f, 1.2f, 0.0f};
         g_renderer.emit_particles("blood", at, up);
-        if (g_minds_ok) {
-            g_minds.hurt(*v, dealt, b.from, b.attacker);
-            v = g_creatures.find_live(b.victim);   // a hook may have moved the list
-            if (!v) continue;
-        }
-        if (v->health > 0.0f) wear_creature(*v, b.poise, v->pos[0] - b.from[0], v->pos[2] - b.from[2]);
-        if (v->health <= 0.0f) {
-            v->health = 0.0f;
-            creature_dies(b.victim, 0);
-            ++g_creature_kills_by_creatures;
-        }
-    }
-    return n;
+    };
+    s.wear = [](engine::mobs::Mob& v, const engine::mobs::Combat::CreatureBlow& b) {
+        wear_creature(v, b.poise, v.pos[0] - b.from[0], v.pos[2] - b.from[2]);
+    };
+    s.died = [](uint32_t id) {
+        creature_dies(id, 0);
+        ++g_creature_kills_by_creatures;
+    };
+    return g_sim.creature_blows(s);
 }
 
 bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
@@ -8643,23 +8499,24 @@ void creatures_frame(float dt, bool paused, float aspect) {
     if (!g_creatures_ok) return;
     const float player[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
                              g_walk ? g_feet[2] : g_camera.z};
-    if (!paused) {
-        const double now = g_surv_ok ? g_clock.seconds() : double(g_renderer.time_of_day()) * 3600.0;
+    const int steps = paused ? 0 : g_steps.take(dt);
+    for (int s = 0; s < steps; ++s) {
+        engine::server::Simulation::Frame f;
+        f.now = g_surv_ok ? g_clock.seconds() : double(g_renderer.time_of_day()) * 3600.0;
         // Round everyone; bodies only by those this machine has ground under.
-        std::vector<std::array<float, 3> > round(1, std::array<float, 3>{{player[0], player[1], player[2]}}), bodies = round;
+        f.round.assign(1, std::array<float, 3>{{player[0], player[1], player[2]}});
+        f.bodies = f.round;
         for (const engine::player::Player* p : g_players) {
             if (p == &g_me || !p->on_foot) continue;
             const std::array<float, 3> at = {{p->feet[0], p->feet[1], p->feet[2]}};
-            round.push_back(at);
-            if (std::hypot(at[0] - player[0], at[2] - player[2]) < kGroundReach) bodies.push_back(at);
+            f.round.push_back(at);
+            if (std::hypot(at[0] - player[0], at[2] - player[2]) < kGroundReach) f.bodies.push_back(at);
         }
-        g_creatures.update(now, round, creature_env(g_camera, aspect));
-        g_minds.update(dt, minds_players(), minds_clear);
-        combat_frame(dt);
-        if (g_mob_wander) g_loco.wander(dt, g_creatures.live(), now);
-        g_loco.update(dt, g_creatures.live(), bodies);
+        f.players = minds_players();
+        f.env = creature_env(g_camera, aspect);
+        g_sim.step(f, combat_frame);
     }
-    if (!paused) arrivals_frame();
+    if (steps > 0) arrivals_frame();
     publish_creatures(dt, player);
 }
 
@@ -13870,7 +13727,7 @@ int run_nav_report(const char* cmdline) {
                     int gathered = 0;
                     engine::nav::TileInput ti;
                     ti.tx = int(std::floor(t.x / 64.0f)); ti.tz = int(std::floor(t.z / 64.0f)); ti.size = 64.0f;
-                    gather_nav(ti);
+                    g_sim.gather(ti);
                     for (const auto& o : ti.obstacles) if (!o.capsule && o.a[0] == t.x && o.a[2] == t.z) gathered = 1;
                     std::fprintf(f, "      tree %u species %u at (%.2f, %.2f, %.2f) r %.2f: mesh at (%.2f, %.2f, %.2f) %.2f m off, area %d, gathered %d, ground %.2f\n",
                                  t.id, unsigned(t.species), t.x, t.y, t.z, tr, q[0], q[1], q[2], d, int(ar), gathered,
@@ -30798,44 +30655,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         {
             // The creatures (ADR-007): their table, against this world's biomes.
             std::string cerr;
-            g_creatures_ok = g_creature_table.load("game/data/creatures.json", wg.table(), cerr);
-            if (g_creatures_ok) {
-                g_creatures.set_table(&g_creature_table);
-                g_creatures.set_world(wg.field_id());
-                build_creature_models();
-            }
+            g_sim.targets = blow_targets;
+            g_sim.trees_on = [] { return g_renderer.trees_on() && g_renderer.trees().ready(); };
+            g_sim.more_obstacles = gather_logs;
+            fill_prop_shapes();
+            if (g_sim.load_table(g_world, "game/data/creatures.json", cerr)) build_creature_models();
             build_guide_model();
-            std::string nerr;
-            g_nav_ok = g_nav.init(&wg.world(), &wg.params(), &wg.table(), g_creature_table.zones.size_m, 3, nerr);
-            g_loco.held = [](uint32_t id) { return g_combat.committed(id) || g_combat.staggered(id); };   // a blow commits (docs/adr-031), a stagger holds
-            // One that presses its blow (docs/adr-035) turns and goes at whoever it is for.
-            g_loco.drive = [](const engine::mobs::Mob& m, const std::vector<engine::mobs::Mob>& live, float& yaw, float& speed) {
-                if (!g_combat.winding_up(m.id)) return false;
-                return g_combat.drive(m, live, blow_targets(), yaw, speed);
-            };
-            g_loco.set(&g_creature_table, g_nav_ok ? &g_nav : nullptr, &g_physics, wg.table().sea_level);
+            std::string nerr, merr;
+            g_sim.init_nav(g_world, g_structures, 3, nerr);
+            g_sim.init_minds(g_physics, merr);
             if (g_creatures_ok) {
-                std::string merr;
-                g_minds.set_sea(g_world.ground().table().sea_level);
-                g_minds_ok = g_minds.init(&g_creature_table, &g_creatures, &g_loco, g_nav_ok ? &g_nav : nullptr,
-                                          &g_combat, merr);
                 if (g_surv_ok) g_minds.light() = g_items.stealth.light;
-                g_loco.skip_wander.assign(g_creature_table.kinds.size(), false);
-                for (size_t k = 0; k < g_creature_table.kinds.size(); ++k) g_loco.skip_wander[k] = g_minds.scripted(int(k));
                 if (FILE* sf = std::fopen("build/startup.txt", "a")) {
                     std::fprintf(sf, "           creature scripts: %s\n", g_minds_ok ? "loaded" : merr.c_str());
                     std::fclose(sf);
                 }
             }
-            if (g_nav_ok) {
-                g_nav.set_gather(gather_nav);
-                g_nav.set_ready([] {
-                    return (!g_renderer.trees_on() || g_world.tree_field().settled()) &&
-                           g_world.rock_field().settled();
-                });
-            } else if (FILE* sf = std::fopen("build/startup.txt", "a")) {
-                std::fprintf(sf, "           navmesh NOT started: %s\n", nerr.c_str());
-                std::fclose(sf);
+            if (!g_nav_ok) {
+                if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+                    std::fprintf(sf, "           navmesh NOT started: %s\n", nerr.c_str());
+                    std::fclose(sf);
+                }
             }
             if (FILE* sf = std::fopen("build/startup.txt", "a")) {
                 if (g_creatures_ok)

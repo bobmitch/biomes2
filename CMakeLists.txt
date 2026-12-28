@@ -74,13 +74,15 @@ add_custom_target(golden_gate ALL DEPENDS ${GOLDEN_STAMP})
 # The world with no graphics (ADR-036 phase 3): what a server runs and what the
 # renderer reads. THE RULE IS THIS TARGET: it builds on Linux, in CI, where
 # there is no windows.h and no D3D12, so nothing in it can come to include the
-# renderer. Jolt is the only submodule it needs; without it, skipped, as the
-# engine is (the reason is below).
+# renderer. Jolt, Lua and Recast are the submodules it needs; without them,
+# skipped, as the engine is (the reason is below).
 set(BIOMES2_SERVER OFF)
-if(EXISTS ${PROJECT_SOURCE_DIR}/third_party/JoltPhysics/Build/CMakeLists.txt)
+if(EXISTS ${PROJECT_SOURCE_DIR}/third_party/JoltPhysics/Build/CMakeLists.txt AND
+   EXISTS ${PROJECT_SOURCE_DIR}/third_party/lua/lua.h AND
+   EXISTS ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/CMakeLists.txt)
   set(BIOMES2_SERVER ON)
 else()
-  message(STATUS "server: SKIPPED -- third_party/JoltPhysics not checked out.")
+  message(STATUS "server: SKIPPED -- third_party/JoltPhysics, lua or recastnavigation not checked out.")
 endif()
 
 if(BIOMES2_SERVER)
@@ -111,12 +113,42 @@ if(BIOMES2_SERVER)
   set_property(TARGET Jolt PROPERTY MSVC_RUNTIME_LIBRARY
                "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
+  # Lua, compiled as C++ so a script error unwinds with an exception rather
+  # than a longjmp straight over the destructors of the C++ that called it.
+  # lua.c and onelua.c are the standalone interpreter, ltests.c the test
+  # harness: not the library.
+  file(GLOB _lua_src ${PROJECT_SOURCE_DIR}/third_party/lua/l*.c)
+  list(FILTER _lua_src EXCLUDE REGEX "/(lua|ltests|onelua)\\.c$")
+  set_source_files_properties(${_lua_src} PROPERTIES LANGUAGE CXX)
+  add_library(biomes2_lua STATIC ${_lua_src})
+  target_include_directories(biomes2_lua PUBLIC ${PROJECT_SOURCE_DIR}/third_party/lua)
+  if(MSVC)
+    target_compile_options(biomes2_lua PRIVATE /W0 /TP /D_CRT_SECURE_NO_WARNINGS)
+  endif()
+  # Recast/Detour (zlib licence; ADR-007's navmesh): the sources straight in,
+  # no demo, no install. DetourCrowd is for moving creatures (phase 4).
+  file(GLOB _recast_src
+    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Recast/Source/*.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Detour/Source/*.cpp
+    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/DetourCrowd/Source/*.cpp)
+  add_library(biomes2_recast STATIC ${_recast_src})
+  target_include_directories(biomes2_recast PUBLIC
+    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Recast/Include
+    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Detour/Include
+    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/DetourCrowd/Include)
+  if(MSVC)
+    target_compile_options(biomes2_recast PRIVATE /W0)
+  endif()
+
   add_library(game_world STATIC
     engine/world/seed_ground.cpp
     engine/world/game_world.cpp
     engine/world/weather.cpp
     engine/svdag/brick_store.cpp
+    engine/world/prop_shapes.cpp
     engine/trees/tree_field.cpp
+    engine/trees/tree_mesh.cpp
+    engine/rocks/rock_mesh.cpp
     engine/rocks/rock_field.cpp
     engine/rocks/rock_look.cpp
     engine/rocks/mining.cpp
@@ -133,10 +165,39 @@ if(BIOMES2_SERVER)
     target_compile_options(game_world PRIVATE -Wall -ffp-contract=off)
   endif()
 
+  # What lives in it, stepped at a fixed sixty a second (ADR-036 phase 3, step
+  # 2): creatures, their senses, scripts and blows, the navmesh, what is built,
+  # and ground to stand on. The game and the server both link it, by the same rule.
+  add_library(game_server STATIC
+    engine/server/simulation.cpp
+    engine/server/ground_world.cpp
+    engine/server/ground_tile.cpp
+    engine/nav/nav_tile.cpp
+    engine/nav/nav_world.cpp
+    engine/mobs/combat.cpp
+    engine/mobs/creature_table.cpp
+    engine/mobs/creatures.cpp
+    engine/mobs/locomotion.cpp
+    engine/mobs/minds.cpp
+    engine/player/swing_volume.cpp
+    engine/build/piece_table.cpp
+    engine/build/thatch.cpp
+    engine/build/build_bvh.cpp
+    engine/build/structures.cpp
+    engine/character/character_model.cpp
+    engine/character/moves.cpp
+    engine/character/quadruped.cpp)
+  target_link_libraries(game_server PUBLIC game_world biomes2_recast biomes2_lua)
+  if(MSVC)
+    target_compile_options(game_server PRIVATE /W3 /bigobj /D_CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(game_server PRIVATE -Wall -ffp-contract=off)
+  endif()
+
   # The windowless server, which will be the dedicated one. Today it opens a
   # world's save and keeps it running; `server --self-test` is CI's.
   add_executable(server tools/server/server.cpp)
-  target_link_libraries(server PRIVATE game_world)
+  target_link_libraries(server PRIVATE game_server)
   if(MSVC)
     target_compile_options(server PRIVATE /W3 /D_CRT_SECURE_NO_WARNINGS)
   endif()
@@ -228,18 +289,6 @@ if(BIOMES2_ENGINE)
   add_subdirectory(third_party/freetype EXCLUDE_FROM_ALL)
   add_library(Freetype::Freetype ALIAS freetype)
 
-  # Lua, compiled as C++ so a script error unwinds with an exception rather
-  # than a longjmp straight over the destructors of the C++ that called it.
-  # lua.c and onelua.c are the standalone interpreter, ltests.c the test
-  # harness: not the library.
-  file(GLOB _lua_src ${PROJECT_SOURCE_DIR}/third_party/lua/l*.c)
-  list(FILTER _lua_src EXCLUDE REGEX "/(lua|ltests|onelua)\\.c$")
-  set_source_files_properties(${_lua_src} PROPERTIES LANGUAGE CXX)
-  add_library(biomes2_lua STATIC ${_lua_src})
-  target_include_directories(biomes2_lua PUBLIC ${PROJECT_SOURCE_DIR}/third_party/lua)
-  if(MSVC)
-    target_compile_options(biomes2_lua PRIVATE /W0 /TP /D_CRT_SECURE_NO_WARNINGS)
-  endif()
   # RmlUi aliases Lua::Lua, and an alias cannot be aliased: an imported
   # interface target over the real library.
   add_library(Lua::Lua INTERFACE IMPORTED GLOBAL)
@@ -252,29 +301,12 @@ if(BIOMES2_ENGINE)
   set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
   add_subdirectory(third_party/RmlUi EXCLUDE_FROM_ALL)
 
-  # Recast/Detour (zlib licence; ADR-007's navmesh): the sources straight in,
-  # no demo, no install. DetourCrowd is for moving creatures (phase 4).
-  file(GLOB _recast_src
-    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Recast/Source/*.cpp
-    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Detour/Source/*.cpp
-    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/DetourCrowd/Source/*.cpp)
-  add_library(biomes2_recast STATIC ${_recast_src})
-  target_include_directories(biomes2_recast PUBLIC
-    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Recast/Include
-    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/Detour/Include
-    ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/DetourCrowd/Include)
-  if(MSVC)
-    target_compile_options(biomes2_recast PRIVATE /W0)
-  endif()
-
   # ADR-036 phase 0: what ground costs a server. It links no graphics on
   # purpose -- the first thing in engine/ that a windowless server could run.
   add_executable(ground_bench
-    tools/ground_bench/ground_bench.cpp
-    engine/server/ground_tile.cpp
-    engine/nav/nav_tile.cpp)
+    tools/ground_bench/ground_bench.cpp)
   target_include_directories(ground_bench PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(ground_bench PRIVATE biomes2_recast game_world)
+  target_link_libraries(ground_bench PRIVATE game_server)
   worldgen_strict_fp(ground_bench)
 
   add_executable(engine WIN32
@@ -283,7 +315,6 @@ if(BIOMES2_ENGINE)
     engine/meshing/chunk_mesher.cpp
     engine/svdag/brick_pager.cpp
     engine/field/world_gpu.cpp
-    engine/trees/tree_mesh.cpp
     engine/trees/tree_renderer.cpp
     engine/trees/felling.cpp
     engine/foliage/foliage_renderer.cpp
@@ -315,17 +346,12 @@ if(BIOMES2_ENGINE)
     engine/map/explored.cpp
     engine/render/foam_pattern.cpp
     engine/particles/spray_cards.cpp
-    engine/rocks/rock_mesh.cpp
     engine/rocks/rock_renderer.cpp
     engine/props/glow_mushrooms.cpp
     engine/props/drop_renderer.cpp
     engine/props/forage_renderer.cpp
     engine/render/splats.cpp
     engine/render/fsr.cpp
-    engine/build/piece_table.cpp
-    engine/build/thatch.cpp
-    engine/build/build_bvh.cpp
-    engine/build/structures.cpp
     engine/build/prefabs.cpp
     engine/build/placement.cpp
     engine/build/raft.cpp
@@ -342,18 +368,10 @@ if(BIOMES2_ENGINE)
     engine/audio/audio_table.cpp
     engine/audio/audio.cpp
     engine/audio/synth.cpp
-    engine/player/swing_volume.cpp
-    engine/mobs/combat.cpp
-    engine/mobs/creature_table.cpp
-    engine/mobs/creatures.cpp
-    engine/mobs/locomotion.cpp
-    engine/mobs/minds.cpp
     engine/progress/world_state.cpp
     engine/progress/site_meanings.cpp
     engine/progress/dialogue.cpp
     engine/progress/progression.cpp
-    engine/nav/nav_tile.cpp
-    engine/nav/nav_world.cpp
     engine/particles/env_probe.cpp
     engine/particles/particle_table.cpp
     engine/particles/particles.cpp
@@ -361,12 +379,9 @@ if(BIOMES2_ENGINE)
     engine/particles/smoke.cpp
     engine/particles/particle_test.cpp
     engine/player/icons.cpp
-    engine/character/character_model.cpp
-    engine/character/quadruped.cpp
     engine/character/satyr.cpp
     engine/character/garment.cpp
     engine/character/held_item.cpp
-    engine/character/moves.cpp
     engine/character/bird.cpp
     engine/guide/guide.cpp
     engine/character/ragdoll.cpp
@@ -383,7 +398,7 @@ if(BIOMES2_ENGINE)
   # M1: the engine links the generator now. Track B was built against the
   # trivial field precisely so a pipeline bug could never be confused with a
   # worldgen bug; that separation ends here, which is what the milestone is.
-  target_link_libraries(engine PRIVATE d3d12 dxgi d3dcompiler game_world)
+  target_link_libraries(engine PRIVATE d3d12 dxgi d3dcompiler game_server)
   if(MSVC)
     target_compile_options(engine PRIVATE /W3 /bigobj /D_CRT_SECURE_NO_WARNINGS)
   endif()

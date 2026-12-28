@@ -1,0 +1,306 @@
+#include "engine/server/simulation.h"
+
+#include "engine/build/structures.h"
+#include "engine/damage.h"
+#include "engine/physics/physics_world.h"
+#include "engine/world/game_world.h"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+namespace engine {
+namespace server {
+
+bool Simulation::load_table(GameWorld& world, const char* path, std::string& error) {
+    world_ = &world;
+    creatures_ok = table.load(path, world.ground().table(), error);
+    if (!creatures_ok) return false;
+    creatures.set_table(&table);
+    creatures.set_world(world.ground().field_id());
+    combat.set_table(&table);
+    return true;
+}
+
+bool Simulation::init_nav(GameWorld& world, build::Structures& builds, int threads, std::string& error) {
+    world_ = &world;
+    builds_ = &builds;
+    const SeedGround& wg = world.ground();
+    nav_ok = nav.init(&wg.world(), &wg.params(), &wg.table(), table.zones.size_m, threads, error);
+    if (!nav_ok) return false;
+    nav.set_gather([this](nav::TileInput& in) { gather(in); });
+    // Not before what is stamped into it has streamed in.
+    nav.set_ready([this] {
+        return (!(trees_on ? trees_on() : true) || world_->tree_field().settled()) && world_->rock_field().settled();
+    });
+    return true;
+}
+
+bool Simulation::init_minds(PhysicsWorld& physics, std::string& error) {
+    physics_ = &physics;
+    const float sea = world_->ground().table().sea_level;
+    // A blow commits (docs/adr-031), a stagger holds.
+    loco.held = [this](uint32_t id) { return combat.committed(id) || combat.staggered(id); };
+    // One that presses its blow (docs/adr-035) turns and goes at whoever it is for.
+    loco.drive = [this](const mobs::Mob& m, const std::vector<mobs::Mob>& live, float& yaw, float& speed) {
+        if (!combat.winding_up(m.id) || !targets) return false;
+        return combat.drive(m, live, targets(), yaw, speed);
+    };
+    loco.set(&table, nav_ok ? &nav : nullptr, &physics, sea);
+    if (!creatures_ok) return true;
+    minds.set_sea(sea);
+    minds_ok = minds.init(&table, &creatures, &loco, nav_ok ? &nav : nullptr, &combat, error);
+    loco.skip_wander.assign(table.kinds.size(), false);
+    for (size_t k = 0; k < table.kinds.size(); ++k) loco.skip_wander[k] = minds.scripted(int(k));
+    return minds_ok;
+}
+
+void Simulation::step(const Frame& f, const std::function<void(float)>& fight) {
+    const float dt = float(kStep);
+    poses_.clear();
+    for (const mobs::Mob& m : creatures.live()) {
+        Pose& p = poses_[m.serial];
+        for (int k = 0; k < 3; ++k) p.before[k] = m.pos[k];
+        p.yaw0 = m.yaw;
+    }
+    creatures.update(f.now, f.round, f.env);
+    minds.update(dt, f.players, [this](const float a[3], const float b[3]) { return clear(a, b); });
+    fight(dt);
+    if (wander) loco.wander(dt, creatures.live(), f.now);
+    loco.update(dt, creatures.live(), f.bodies);
+    for (const mobs::Mob& m : creatures.live()) {
+        const auto it = poses_.find(m.serial);
+        if (it == poses_.end()) continue;        // it came this step: drawn where it is
+        for (int k = 0; k < 3; ++k) it->second.after[k] = m.pos[k];
+        it->second.yaw1 = m.yaw;
+    }
+}
+
+void Simulation::drawn(const mobs::Mob& m, float between, float pos[3], float& yaw) const {
+    for (int k = 0; k < 3; ++k) pos[k] = m.pos[k];
+    yaw = m.yaw;
+    if (between >= 1.0f) return;
+    const auto it = poses_.find(m.serial);
+    if (it == poses_.end()) return;
+    const Pose& p = it->second;
+    float d2 = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        if (p.after[k] != m.pos[k]) return;
+        d2 += (p.after[k] - p.before[k]) * (p.after[k] - p.before[k]);
+    }
+    if (p.yaw1 != m.yaw || d2 > 4.0f) return;    // put somewhere, not walked there
+    for (int k = 0; k < 3; ++k) pos[k] = p.before[k] + (p.after[k] - p.before[k]) * between;
+    yaw = p.yaw1 - std::remainder(p.yaw1 - p.yaw0, 6.2831853f) * (1.0f - between);
+}
+
+int Simulation::creature_blows(const Struck& s) {
+    const std::vector<mobs::Combat::CreatureBlow> blows = combat.take_creature_blows();
+    int n = 0;
+    for (const mobs::Combat::CreatureBlow& b : blows) {
+        mobs::Mob* v = creatures.find_live(b.victim);
+        if (!v) continue;
+        const mobs::CreatureKind& K = table.kinds[size_t(v->kind)];
+        if (K.npc) continue;                     // a person: untouched (ADR-022)
+        ++n;
+        const float through = damage_through(b.types, K.takes);
+        const float dealt = b.damage * through;
+        v->health -= dealt;
+        if (s.hit) s.hit(*v, b, through);
+        if (minds_ok) {
+            minds.hurt(*v, dealt, b.from, b.attacker);
+            v = creatures.find_live(b.victim);   // a hook may have moved the list
+            if (!v) continue;
+        }
+        if (v->health > 0.0f) { if (s.wear) s.wear(*v, b); }
+        if (v->health <= 0.0f) {
+            v->health = 0.0f;
+            if (s.died) s.died(b.victim);
+        }
+    }
+    return n;
+}
+
+void Simulation::fight_plain(float dt, const mobs::Combat::HitFn& on_player) {
+    combat.update(dt, creatures.live(), targets ? targets() : std::vector<mobs::Combat::Target>(), on_player);
+    Struck s;
+    s.wear = [this](mobs::Mob& m, const mobs::Combat::CreatureBlow& b) {
+        if (combat.wear(m, b.poise, m.pos[0] - b.from[0], m.pos[2] - b.from[2]) && minds_ok) minds.staggered(m);
+    };
+    s.died = [this](uint32_t id) { creatures.kill(id); };
+    creature_blows(s);
+    // Drawn by nobody here.
+    combat.take_slams();
+    combat.take_started();
+    combat.take_staggered();
+    combat.take_flinched();
+}
+
+// What a tile needs from the world (main thread): the trunks, rocks and
+// whatever else lies in its box, what is built there, and a copy of its bricks.
+void Simulation::gather(nav::TileInput& in) const {
+    const float x0 = float(in.tx) * in.size - 4.0f, x1 = float(in.tx + 1) * in.size + 4.0f;
+    const float z0 = float(in.tz) * in.size - 4.0f, z1 = float(in.tz + 1) * in.size + 4.0f;
+    auto inside = [&](float x, float z, float r) { return x + r >= x0 && x - r <= x1 && z + r >= z0 && z - r <= z1; };
+    if (props.ready() && (!trees_on || trees_on())) {
+        for (const worldgen::TreeInstance& t : world_->tree_field().standing()) {
+            if (!inside(t.x, t.z, 3.0f)) continue;
+            const PropShapes::Species& sp = props.species[size_t(t.species)];
+            nav::Obstacle o;
+            o.a[0] = o.b[0] = t.x;
+            o.a[2] = o.b[2] = t.z;
+            o.a[1] = t.y - 0.5f;
+            o.b[1] = t.y + 3.0f;
+            // The trunk, widened part way to the root flare at the ground.
+            o.r = props.tree(t).trunk_radius * (t.height / sp.nominal_height) * (1.0f + 0.4f * sp.roots);
+            in.obstacles.push_back(o);
+        }
+    }
+    for (const worldgen::RockInstance& rk : world_->rock_field().rocks()) {
+        if (!inside(rk.x, rk.z, rk.size)) continue;
+        nav::Obstacle o;
+        o.a[0] = o.b[0] = rk.x;
+        o.a[2] = o.b[2] = rk.z;
+        o.a[1] = rk.ground - 0.5f;
+        // Boulders are flattened balls, outcrops a wide low box; the tall
+        // families (ADR-021 6c: standing stones, columns) take their model's
+        // own height and reach, or a menhir would be a knee-high obstacle.
+        const int fam = props.family(rk.kind);
+        if (fam >= kRockStanding && !props.rocks.empty()) {
+            const PropShapes::Rock& rm = props.rocks[rock_model(fam, rk.variant)];
+            o.b[1] = rk.y + rk.size * rm.height;
+            o.r = rk.size * (std::max)(0.5f, rm.radius);
+        } else {
+            o.b[1] = rk.y + rk.size * (fam == kRockBoulder ? 0.6f : 0.45f);
+            o.r = rk.size * 0.5f;
+        }
+        in.obstacles.push_back(o);
+    }
+    if (more_obstacles) more_obstacles(in);
+    // What has been built (ADR-009 decision 8): the hulls, in the world, for
+    // the worker to rasterise. Gathered here, as the trunks and the bricks are,
+    // so the worker never touches the piece map while a placement changes it.
+    {
+        const float blo[3] = {x0, -1e5f, z0}, bhi[3] = {x1, 1e5f, z1};
+        builds_->hull_triangles(blo, bhi, in.build_verts, in.build_tris);
+    }
+    const float brick_m = float(kBrickSide) * kEditVoxel;
+    for (const auto& b : world_->edits().all()) {
+        const float bx = float(b.first.x) * brick_m, bz = float(b.first.z) * brick_m;
+        if (bx + brick_m < x0 || bx > x1 || bz + brick_m < z0 || bz > z1) continue;
+        in.bricks.push_back(std::make_pair(b.first, std::make_shared<Brick>(b.second)));
+    }
+}
+
+// The blended weight of biome b at (x, z): layer 4's own weights.
+float Simulation::biome_weight(float x, float z, int b) const {
+    const SeedGround& wg = world_->ground();
+    int bio[4];
+    float bw[4];
+    const int n = worldgen::biome_mix(wg.world(), wg.params(), x, z, bio, bw);
+    float s = 0.0f;
+    for (int i = 0; i < n; ++i)
+        if (bio[i] == b) s += bw[i];
+    return s;
+}
+
+// Ground a creature can stand on at (x, z). On the navmesh where it has a tile
+// (walkable, dry): a creature spawns where it can walk, edits, trunks, rocks and
+// logs included. Elsewhere the 2.5D generated height: dry, under a 0.6 slope, out
+// of channels and cave mouths, and not on a prop where physics has them.
+bool Simulation::ground(float x, float z, float& y) const {
+    const SeedGround& wg = world_->ground();
+    y = wg.height(x, z);
+    if (nav_ok && nav.has_tile(x, z)) {
+        const float p[3] = {x, y, z}, ext[3] = {0.3f, 4.0f, 0.3f};
+        float q[3];
+        if (!nav.nearest(p, ext, nav::kFlagWalk, q)) return false;
+        if (std::fabs(q[0] - x) > 0.3f || std::fabs(q[2] - z) > 0.3f) return false;
+        y = q[1];
+        return true;
+    }
+    if (y < wg.table().sea_level + 0.3f) return false;
+    if (slope(x, z) > 0.6f) return false;
+    float rw = 0.0f, rd = 0.0f;
+    const float rdist = worldgen::nearest_river(wg.world(), wg.params(), x, z, rw, rd);   // rw set by the call: read after
+    if (rdist < rw + 1.5f) return false;
+    if (worldgen::cave_mouth_near(wg.world(), x, z, 4.0f)) return false;
+    const float from[3] = {x, y + 3.0f, z}, down[3] = {0.0f, -1.0f, 0.0f};
+    int prop = 0;
+    if (physics_ && physics_->probe_ray(from, down, 6.0f, prop) >= 0.0f && prop) return false;
+    return true;
+}
+
+// The generated ground's gradient at (x, z), rise over run, over a metre
+// either way: what a spawn rule's `slope` reads (ADR-017 decision 7).
+float Simulation::slope(float x, float z) const {
+    const SeedGround& wg = world_->ground();
+    const float e = 1.0f;
+    const float gx = (wg.height(x + e, z) - wg.height(x - e, z)) / (2.0f * e);
+    const float gz = (wg.height(x, z + e) - wg.height(x, z - e)) / (2.0f * e);
+    return std::sqrt(gx * gx + gz * gz);
+}
+
+// Whether a standing trunk is within r of (x, z): a herd that wants open ground
+// (`clear_of_trees_m`). The streamed trees only, which is all of them near a
+// player, where creatures spawn.
+bool Simulation::trees_within(float x, float z, float r) const {
+    if (trees_on && !trees_on()) return false;
+    const float r2 = r * r;
+    for (const worldgen::TreeInstance& t : world_->tree_field().standing()) {
+        const float dx = t.x - x, dz = t.z - z;
+        if (dx * dx + dz * dz < r2) return true;
+    }
+    return false;
+}
+
+// INTERACTABLE PIECES (PieceDef::interactable: a workbench, a bed, a campfire,
+// a spit), kept from the structures' generation, so the spawner's test is a
+// short list and not every piece.
+const std::vector<std::array<float, 3> >& Simulation::camp_points() {
+    if (!builds_ || !builds_->table()) { camp_.clear(); return camp_; }
+    if (camp_gen_ != builds_->generation()) {
+        camp_gen_ = builds_->generation();
+        camp_.clear();
+        const build::PieceTable& t = *builds_->table();
+        for (const build::Placed& q : builds_->pieces())
+            if (int(q.type) < t.size() && t[int(q.type)].interactable)
+                camp_.push_back({{q.pos[0], q.pos[1], q.pos[2]}});
+    }
+    return camp_;
+}
+
+bool Simulation::build_within(float x, float z, float r) {
+    for (const std::array<float, 3>& p : camp_points()) {
+        const float dx = p[0] - x, dz = p[2] - z;
+        if (dx * dx + dz * dz < r * r) return true;
+    }
+    return false;
+}
+
+bool Simulation::clear(const float a[3], const float b[3]) const {
+    const float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (len < 0.5f) return true;
+    const float dir[3] = {d[0] / len, d[1] / len, d[2] / len};
+    int prop = 0;
+    return physics_->probe_ray(a, dir, len - 0.3f, prop) < 0.0f;
+}
+
+// The way their body faces, widely, and the generated ground's own height along
+// the line: physics may have no ground there.
+bool Simulation::could_see(const float feet[3], float yaw, const float head[3]) const {
+    const float eye[3] = {feet[0], feet[1] + 1.6f, feet[2]};
+    const float d[3] = {head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]};
+    const float flat = std::hypot(d[0], d[2]);
+    if (flat > kMakeOut) return false;
+    if (flat > 1.0f && (d[0] * std::sin(yaw) + d[2] * std::cos(yaw)) / flat < 0.34f) return false;   // 70 degrees either side
+    const SeedGround& wg = world_->ground();
+    for (float s = 4.0f; s < flat; s += 4.0f) {
+        const float u = s / flat;
+        if (wg.height(eye[0] + d[0] * u, eye[2] + d[2] * u) > eye[1] + d[1] * u) return false;
+    }
+    return true;
+}
+
+}  // namespace server
+}  // namespace engine

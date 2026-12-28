@@ -3950,5 +3950,17 @@ seconds, so nobody has seen it.
   not where their logs lie.
 - **The renderer still decides what streams in**: trees out to its own draw distance, round
   the camera. A host needs what is round every player, at a reach of its own.
-- **`server` has no players, creatures, buildings or collision**, and never saves. It names
-  the files of a save it does not read.
+- **`server` never saves**, and names the files of a save it does not read.
+
+## Multiplayer: the creatures at a fixed step (ADR-036 phase 3, step 2, 2026-12-27)
+
+- **Half the simulation is still the frame's** (the ADR lists it). What a blow DOES beyond
+  health and poise -- fire, bleeding, loot, the story's `creature_killed` -- is main.cpp's, so
+  in `server` a creature another one kills is simply gone.
+- **`GameWorld`'s streams go round one point.** `server` keeps trees and rocks round the start
+  only, so somebody 200 m off has ground and a navmesh with no trunk in either.
+- **A creature's blow is judged by the step, up to a sixtieth of a second before the frame
+  that shows it** (only when the frame rate is not 60). Its swing is drawn on the frame's own
+  time (`Combat::swing_u`'s `back`).
+- The gameplay tests that step `g_minds`, `g_combat` and `g_loco` themselves do not go
+  through `Simulation::step`; `--players-test`, `server --self-test` and the window do.

@@ -1,5 +1,6 @@
 #include "engine/trees/felling.h"
 #include "engine/trees/felled_save.h"
+#include "engine/world/prop_shapes.h"
 #include "engine/physics/physics_world.h"
 #include "engine/render/renderer.h"
 
@@ -228,17 +229,8 @@ void TreeFelling::update(float x, float z, float dt) {
                 physics_->remove_body(it->second);
                 colliders_.erase(it);
             }
-            const TreeModel& m = tr.model(t.species, t.variant);
-            const float s = t.height / tr.look(t.species).nominal_height;
-            const float r = m.trunk_radius * s * 0.9f;
-            if (r < 0.03f) continue;
-            float q[4];
-            tree_standing_rotation(t, q);
-            const float top_local[3] = {0.0f, std::fmax(m.crown_base, 0.5f * m.top) * s, 0.0f};
-            float top[3];
-            qrot(q, top_local, top);
-            const float a[3] = {t.x, t.y - 0.5f, t.z};
-            const float b[3] = {t.x + top[0], t.y + top[1], t.z + top[2]};
+            float a[3], b[3], r = 0.0f;
+            if (!trunk_capsule(t, tree_shape(tr.model(t.species, t.variant)), tr.look(t.species).nominal_height, a, b, r)) continue;
             const uint32_t h = physics_->add_static_capsule(a, b, r);
             if (h) { keep[t.id] = h; collider_y_[t.id] = t.y; }
         }
