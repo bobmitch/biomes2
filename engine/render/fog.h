@@ -23,7 +23,7 @@
 
 namespace engine {
 
-class WorldGpu;
+class SeedGround;
 
 struct FogSettings {
     float sea_density = 0.004f, sea_height = 90.0f;
@@ -70,7 +70,7 @@ class FogMap {
 public:
     static const int kSize = 256;   // ~78 m a texel over a 20 km disc
 
-    bool build(const WorldGpu& world, const char* archetypes_path, std::string& error);
+    bool build(const SeedGround& world, const char* archetypes_path, std::string& error);
     bool built() const { return !texels_.empty(); }
     // RGBA float: density at the surface, thinning height, surface y, unused.
     const std::vector<float>& texels() const { return texels_; }

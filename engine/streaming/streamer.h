@@ -30,9 +30,10 @@
 #define ENGINE_STREAMER_H
 
 #include "engine/meshing/chunk_mesher.h"
+#include "engine/streaming/chunk_key.h"
 #include "engine/svdag/brick_store.h"
 #include "engine/svdag/brick_pager.h"
-#include "engine/field/world_gpu.h"
+#include "engine/world/seed_ground.h"
 
 #include <algorithm>
 #include <cmath>
@@ -110,25 +111,6 @@ inline bool is_skirt_vertex(const float nrm[3]) {
     return nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2] < 0.5f;
 }
 
-struct ChunkKey {
-    int x, y, z, lod;
-    bool operator==(const ChunkKey& o) const {
-        return x == o.x && y == o.y && z == o.z && lod == o.lod;
-    }
-};
-
-struct ChunkKeyHash {
-    size_t operator()(const ChunkKey& k) const {
-        uint64_t h = 1469598103934665603ull;
-        const int v[4] = {k.x, k.y, k.z, k.lod};
-        for (int i = 0; i < 4; ++i) {
-            h ^= static_cast<uint64_t>(static_cast<uint32_t>(v[i]));
-            h *= 1099511628211ull;
-        }
-        return static_cast<size_t>(h);
-    }
-};
-
 class Streamer {
 public:
     // The band of heights any surface can occupy. The trivial field answered
@@ -136,7 +118,7 @@ public:
     // scale and the biome amplitudes, so it is set from outside now.
     void set_band(float lo, float hi) { band_lo_ = lo; band_hi_ = hi; }
     // Per-column bounds, when there is a world to ask.
-    void set_bounds(const WorldGpu* w) { bounds_ = w; }
+    void set_bounds(const SeedGround* w) { bounds_ = w; }
 
     // LOD transitions. With hold on, a chunk that stops being wanted keeps its
     // slot and keeps drawing until everything replacing its footprint has
@@ -919,7 +901,7 @@ private:
     std::vector<MeshedChunk> last_meshed_;
     std::vector<ChunkKey>    retired_keys_;
     float band_lo_ = -13.0f, band_hi_ = 40.0f;
-    const WorldGpu* bounds_ = nullptr;
+    const SeedGround* bounds_ = nullptr;
     size_t last_invalidated_ = 0;
     size_t empty_resident_ = 0;
     struct Planned {

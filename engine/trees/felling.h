@@ -60,6 +60,7 @@ namespace worldgen { struct TreeInstance; }
 namespace engine {
 
 class Renderer;
+class GameWorld;
 class PhysicsWorld;
 
 class TreeFelling {
@@ -116,7 +117,7 @@ public:
         int      need_tier = 0;   // kChopTooHard: the least axe tier that bites
     };
 
-    void init(Renderer* r, PhysicsWorld* p) { renderer_ = r; physics_ = p; }
+    void init(GameWorld* w, Renderer* r, PhysicsWorld* p) { world_ = w; renderer_ = r; physics_ = p; }
     // What felling SOUNDS like (docs/adr-020-audio.md): an event id, where,
     // and a gain. Felling knows nothing about audio; the caller hands it
     // the one function the game makes a noise through.
@@ -480,6 +481,7 @@ private:
     int    hits_needed(float trunk_r) const;
     float  tree_health(float trunk_r) const { return float(hits_needed(trunk_r)) * tune_.chop_damage; }
 
+    GameWorld*    world_ = nullptr;
     Renderer*     renderer_ = nullptr;
     SoundFn       sound_;
     PhysicsWorld* physics_ = nullptr;

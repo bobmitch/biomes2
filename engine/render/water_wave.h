@@ -16,7 +16,7 @@
 //     is the same line that lets the slope metric use `atan`.
 //
 // The sea is a FIXED set of thirty-two wave trains whose amplitudes the weather
-// sets (engine/render/weather.cpp builds a WwSea from the wind and the swell).
+// sets (engine/world/weather.cpp builds a WwSea from the wind and the swell).
 // Only amplitudes ever change at runtime. A wave's heading or wavelength
 // changing over time slides its phase by k * |x| * the change, which 5 km
 // from the origin is faster than the wave itself travels: a wind that veered

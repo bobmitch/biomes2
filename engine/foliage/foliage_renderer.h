@@ -28,6 +28,7 @@ namespace engine {
 
 using Microsoft::WRL::ComPtr;
 class WorldGpu;
+class SeedGround;
 class BrickStore;
 
 struct FoliageSettings {
@@ -94,7 +95,7 @@ struct FoliageFrameInputs {
 class FoliageRenderer {
 public:
 
-    bool init(ID3D12Device* device, const WorldGpu* world, const char* archetypes_path,
+    bool init(ID3D12Device* device, const WorldGpu* world, const SeedGround* seed, const char* archetypes_path,
               std::string& error);
     // Tiles to keep round (x, z). `settle` bakes every missing tile this
     // frame instead of the per-frame budget: for a still.
@@ -152,6 +153,7 @@ private:
 
     ID3D12Device*   device_ = nullptr;
     const WorldGpu* world_ = nullptr;
+    const SeedGround* seed_ = nullptr;
     bool ready_ = false;
 
     ComPtr<ID3D12RootSignature> compute_root_, draw_root_;

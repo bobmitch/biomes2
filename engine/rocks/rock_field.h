@@ -23,7 +23,7 @@
 
 namespace engine {
 
-class WorldGpu;
+class SeedGround;
 
 static const int kRockTileCells = 8;   // boulder cells per tile side
 
@@ -32,7 +32,7 @@ public:
     RockField();
     ~RockField();
 
-    void init(const WorldGpu* world, int threads);
+    void init(const SeedGround* world, int threads);
     void shutdown();
 
     // Keep tiles out to `radius` metres resident around (x, z). Returns true
@@ -85,7 +85,7 @@ private:
     void rebuild();
     float tile_m() const;
 
-    const WorldGpu* world_ = nullptr;
+    const SeedGround* world_ = nullptr;
     std::unordered_map<TileKey, Tile, TileKeyHash> tiles_;
     std::vector<worldgen::RockInstance> rocks_;
     std::unordered_map<uint64_t, float> drops_;

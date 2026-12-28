@@ -14,8 +14,7 @@
 #ifndef ENGINE_PHYSICS_WORLD_H
 #define ENGINE_PHYSICS_WORLD_H
 
-#include "engine/meshing/chunk_mesher.h"
-#include "engine/streaming/streamer.h"
+#include "engine/streaming/chunk_key.h"
 #include "engine/render/water_wave.h"
 
 #include <Jolt/Jolt.h>

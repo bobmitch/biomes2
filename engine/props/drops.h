@@ -26,6 +26,9 @@
 // rule and the weather's. And its body goes once it has come to rest
 // (`settle_s`, or Jolt putting it to sleep): what is left is a pose, a
 // count and a draw.
+//
+// NO GRAPHICS HERE (ADR-036): this is what a server runs. DropRenderer
+// (drop_renderer.h) draws it, from the models in drop_mesh.h.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_PROPS_DROPS_H
 #define ENGINE_PROPS_DROPS_H
@@ -33,40 +36,18 @@
 #include "engine/physics/physics_world.h"
 #include "engine/player/items.h"
 
-#include <array>
-#include <unordered_map>
-#include <d3d12.h>
-#include <wrl/client.h>
-
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine {
 
 class PhysicsWorld;
 
-struct DropGpu {
-    float pos[3];
-    float scale;
-    float rot[4];      // quaternion
-    float tint[3];     // the bundle's colour, linear
-    float fade;        // 1 whole, 0 gone
-    // MOTION VECTORS (motion.hlsli): where it was LAST frame -- a drop in
-    // flight, a gore chunk, a bundle popping in (Drops::prepare remembers
-    // each by id).
-    float prev_pos[3];
-    float prev_scale;
-    float prev_rot[4];
-};
-static_assert(sizeof(DropGpu) == 80, "DropInst in drops.hlsl");
-
 class Drops {
 public:
-    static const UINT kFrames = 2;
-    static const UINT kMaxDrawn = 4096;
-    static constexpr float kDrawDist = 90.0f;      // metres, flat
     // The static capsule's radius, as a share of `size`.
     static constexpr float kBodyRadius = 0.22f;
     // What the aim ray has to pass within. Generous on purpose and SIZED
@@ -183,33 +164,18 @@ public:
     static bool untouched(const Drop& d) { return d.flying && d.free_t >= 1e8f; }
 
     // The ground under a point, marched down through the EDITED field
-    // (Renderer::ground_below), so a bundle dropped over a dug pit lands on
+    // (GameWorld::ground_below), so a bundle dropped over a dug pit lands on
     // the pit's floor. Unset: a drop keeps the y it was given.
     using GroundFn = std::function<float(float x, float z, float from_y)>;
     void set_ground(const GroundFn& g) { ground_ = g; }
 
-    bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
-              std::string& error);
+    void init();
     bool ready() const { return ready_; }
     void set_physics(PhysicsWorld* p) { physics_ = p; }
     void set_tuning(const player::DropTuning& t) { tune_ = t; }
     const player::DropTuning& tuning() const { return tune_; }
-    // The colour a bundle of this item is drawn in; anything not named here
-    // takes the default. Set from the item table at startup.
-    void set_tint(const std::string& item, const float srgb[3]);
     // Its shape there (items.json `drop_shape`); anything not named is a bundle.
     void set_shape(const std::string& item, Shape shape);
-    // A BUNDLE OF THIS ITEM WEARS PHOTOGRAPHED WOOD: the CC0 bark scan on
-    // its logs' sides and the grain scan, with rings, on their cut ends --
-    // the scan library's row `scan_row`, retinted to the item's own colour.
-    // Anything not named, or no row (no packs fetched), keeps the flat tint.
-    void set_scanned(const std::string& item) {
-        for (const std::string& s : scanned_) if (s == item) return;   // set again on every F12
-        scanned_.push_back(item);
-    }
-    void set_scan_row(int row) { scan_row_ = row; }
-    static constexpr const char* kBarkScan = "Bark012";
-    static constexpr const char* kGrainScan = "Wood059";
     // A NEW BUNDLE POPS IN: it is set down at 80% of its size and swells
     // past full and back over kPopS, so it reads as revealed rather than
     // as appearing -- and a pile topped up by another bundle gives a
@@ -359,25 +325,15 @@ public:
     // how many it gave. `want` <= 0 means all of it.
     int take(uint32_t id, int want);
 
-    void prepare(UINT frame, const float cam[3], const float view_proj[16]);
-    // The terrain's root signature, constants, shadow CBV and table bound.
-    void record(ID3D12GraphicsCommandList* cmd, UINT frame);
-
     const std::vector<Drop>& drops() const { return d_; }
-    size_t drawn() const { return drawn_; }
+    // How big one is drawn, metres: its own size, or its shape's.
+    float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
+    float scale_of(Shape s) const;
     // Anchored to the field id, like the edits and the felled trees.
     bool save(const char* path, uint64_t field_id, std::string& error) const;
     bool load(const char* path, uint64_t field_id, std::string& error, bool& mismatch);
 
 private:
-    template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-    // `mat`: 0 the item's tint, 1 bone, 2 fleece, 3 meat, 4 stone, 5 earth,
-    // 6 a log's BARK, 7 its CUT END and 8 ORE -- dark stone flecked with
-    // the item's tint (drops.hlsl). `uv` is in metres on
-    // the surface -- along and around a log's side, across its cut end --
-    // and `ax` the log's own axis, the frame a scan's normal map is in.
-    struct Vertex { float pos[3]; float nrm[3]; float mat; float uv[2]; float ax[3]; };
-    struct Tint { std::string item; float rgb[3]; };
     struct ShapeOf { std::string item; Shape shape; };
     struct HeldBody {
         std::vector<PhysicsWorld::HullPart> hulls;
@@ -386,17 +342,7 @@ private:
         float stays = 0.0f;  // seconds it stays where it hit, an arrow; 0 for ever
     };
 
-    void build_model(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    void build_branch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    void build_haunch(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    void build_fleece(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    void build_gib(int kind, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    void build_grave(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    void build_lump(std::vector<Vertex>& v, std::vector<uint32_t>& idx);
-    float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
     void set_middle(Drop& d, const float c[3]) const;   // moves it so its middle is at `c`
-    const float* tint_of(const std::string& item) const;
-    float scale_of(Shape s) const;
     float radius_of(Shape s) const;      // about its middle, metres
     void centre_of(const Drop& d, float c[3]) const;
     void add_body(Drop& d);
@@ -410,30 +356,11 @@ private:
     GroundFn ground_;
     player::DropTuning tune_;
     std::vector<Drop> d_;
-    // Each drop's transform as last drawn, by id: its motion vectors' last frame.
-    std::unordered_map<uint32_t, std::array<float, 8>> prev_xf_;
-    std::vector<Tint> tints_;
     std::vector<ShapeOf> shapes_;
-    std::vector<std::string> scanned_;
     std::unordered_map<std::string, HeldBody> held_;
-    int scan_row_ = -1;
     int max_gibs_ = 160;
     PebbleEnds pebble_ends_;
-    // Per shape: its index range, its hull (unit scale, the drawn
-    // vertices thinned), and its middle in unit space.
-    uint32_t first_[kShapes] = {}, count_[kShapes] = {};
-    std::vector<float> hull_[kShapes];
-    float mid_[kShapes][3] = {};
     uint32_t next_id_ = 1;
-    size_t drawn_ = 0;
-
-    ComPtr<ID3D12Resource> vb_, ib_, inst_[kFrames];
-    DropGpu* inst_cpu_[kFrames] = {};
-    D3D12_VERTEX_BUFFER_VIEW vbv_ = {};
-    D3D12_INDEX_BUFFER_VIEW ibv_ = {};
-    ComPtr<ID3D12PipelineState> pso_;
-    // Per frame, per shape: instances drawn, one range after another.
-    UINT counts_[kFrames][kShapes] = {};
 };
 
 }  // namespace engine

@@ -1,7 +1,7 @@
 #include "engine/trees/tree_field.h"
-#include "engine/field/world_gpu.h"
+#include "engine/world/seed_ground.h"
 
-#include <windows.h>
+#include <chrono>
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +29,7 @@ void tree_standing_rotation(const worldgen::TreeInstance& t, float q[4]) {
 // real surface at its centre (layer 8's bisection); the flare reaches a metre
 // or more out, and on a slope its downhill side and its roots came out of the
 // ground. Presentation only -- the engine's, never the hash's.
-static void slope_at(const WorldGpu* w, float x, float z, float out[2]) {
+static void slope_at(const SeedGround* w, float x, float z, float out[2]) {
     const float d = 1.0f;
     const worldgen::WorldParams& wp = w->params();
     auto h = [&](float px, float pz) {
@@ -52,7 +52,7 @@ void TreeField::ground_slope(uint32_t id, float x, float z, float out[2]) const 
 TreeField::TreeField() {}
 TreeField::~TreeField() { shutdown(); }
 
-void TreeField::init(const WorldGpu* world, int threads) {
+void TreeField::init(const SeedGround* world, int threads) {
     world_ = world;
     stop_ = false;
     for (int i = 0; i < threads; ++i) threads_.push_back(std::thread(&TreeField::worker, this));
@@ -74,8 +74,6 @@ size_t TreeField::tiles_queued() const {
 }
 
 void TreeField::worker() {
-    LARGE_INTEGER freq;
-    QueryPerformanceFrequency(&freq);
     for (;;) {
         TileKey k;
         {
@@ -86,8 +84,7 @@ void TreeField::worker() {
             queue_.pop_front();
             in_flight_.insert(k);
         }
-        LARGE_INTEGER t0, t1;
-        QueryPerformanceCounter(&t0);
+        const auto t0 = std::chrono::steady_clock::now();
         Tile t;
         const int n = kTreeTileCells;
         worldgen::trees_in_cells(world_->world(), world_->params(), world_->table(),
@@ -96,12 +93,12 @@ void TreeField::worker() {
         for (size_t i = 0; i < t.trees.size(); ++i) slope_at(world_, t.trees[i].x, t.trees[i].z, &t.slope[2 * i]);
         t.rot.resize(t.trees.size() * 4);
         for (size_t i = 0; i < t.trees.size(); ++i) tree_standing_rotation(t.trees[i], &t.rot[4 * i]);
-        QueryPerformanceCounter(&t1);
+        const auto t1 = std::chrono::steady_clock::now();
         {
             std::lock_guard<std::mutex> lk(mu_);
             in_flight_.erase(k);
             done_.push_back(std::make_pair(k, std::move(t)));
-            gen_ms_total_ += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(freq.QuadPart);
+            gen_ms_total_ += std::chrono::duration<double, std::milli>(t1 - t0).count();
             ++tiles_generated_;
         }
     }

@@ -1,5 +1,5 @@
 #include "engine/rocks/rock_field.h"
-#include "engine/field/world_gpu.h"
+#include "engine/world/seed_ground.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,7 +33,7 @@ float RockField::tile_m() const {
     return kRockTileCells * (c > 0.0f ? c : 8.0f);
 }
 
-void RockField::init(const WorldGpu* world, int threads) {
+void RockField::init(const SeedGround* world, int threads) {
     world_ = world;
     stop_ = false;
     if (!world_->table().rocks.present) return;   // no layer 9, no workers

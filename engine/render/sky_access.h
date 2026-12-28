@@ -53,7 +53,7 @@
 namespace engine {
 
 class BrickStore;
-class WorldGpu;
+class SeedGround;
 
 class SkyAccess {
 public:
@@ -70,7 +70,8 @@ public:
     ~SkyAccess() { shutdown(); }
     // Starts the worker. `edits` is read under the edit lock only. `reach_m`
     // caps the paths (at most 254 m): the cost is the air within it.
-    void init(const WorldGpu* world, const BrickStore* edits, float reach_m);
+    // `lock` is GameWorld's: whoever writes the store holds it for the write.
+    void init(const SeedGround* world, const BrickStore* edits, std::shared_mutex* lock, float reach_m);
     // WHAT THE PLAYER HAS BUILT IS NOT IN THIS FLOOD, deliberately (see
     // near_field.h): a 1 m lattice makes a doorway either sealed or open
     // ground with nothing in between, and the building's sky visibility
@@ -80,8 +81,6 @@ public:
     float reach() const { return float(reach_); }
 
     // --- the main thread ---------------------------------------------------
-    // Held by whoever writes the edit store, for the write.
-    std::unique_lock<std::shared_mutex> edit_lock() { return std::unique_lock<std::shared_mutex>(edits_mutex_); }
     // The edits changed inside a world box. Results made before it are stale.
     void invalidate_box(const float lo[3], const float hi[3]);
     void invalidate_all();
@@ -153,7 +152,7 @@ private:
     // Does anything built stand in this 8 m brick, and how high does it
     // reach over each of its 64 columns? Under the structures' read lock.
 
-    const WorldGpu* world_ = nullptr;
+    const SeedGround* world_ = nullptr;
     bool placed_ = false;   // the world has placed caves (layer 7 since v19)
     const BrickStore* edits_ = nullptr;
     bool caves_ = false;
@@ -164,7 +163,7 @@ private:
     std::unordered_map<int64_t, int> sky_floor_;     // the worker's: per 1 m column, the lowest cell with sky straight above
     uint64_t worker_gen_ = 0;                        // the worker's: the last invalidation it applied
 
-    mutable std::shared_mutex edits_mutex_;
+    std::shared_mutex* edits_mutex_ = nullptr;
     mutable std::mutex mutex_;                       // the queue, the results, the camera request
     std::condition_variable cv_, idle_cv_;
     std::deque<Cmd> queue_;

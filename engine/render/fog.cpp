@@ -1,5 +1,5 @@
 #include "engine/render/fog.h"
-#include "engine/field/world_gpu.h"
+#include "engine/world/seed_ground.h"
 #include "worldgen/assign/json_lite.h"
 #include "worldgen/world.h"
 
@@ -11,7 +11,7 @@ namespace engine {
 
 float FogMap::wall_mist_scale = 1.0f;
 
-bool FogMap::build(const WorldGpu& world, const char* archetypes_path, std::string& error) {
+bool FogMap::build(const SeedGround& world, const char* archetypes_path, std::string& error) {
     std::vector<float> dens, height;
     try {
         const jsonlite::Value root = jsonlite::parse_file(archetypes_path);

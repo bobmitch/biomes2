@@ -71,7 +71,7 @@ public:
     };
 
     // The cluster's floor, marched down from `from_y` through the edited
-    // field (Renderer::ground_below); `from_y` back if it starts in rock.
+    // field (GameWorld::ground_below); `from_y` back if it starts in rock.
     using GroundFn = std::function<float(float x, float z, float from_y)>;
 
     bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,

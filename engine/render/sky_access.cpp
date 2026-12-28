@@ -4,7 +4,7 @@
 #include "engine/render/sky_access.h"
 
 #include "engine/build/structures.h"
-#include "engine/field/world_gpu.h"
+#include "engine/world/seed_ground.h"
 #include "engine/svdag/brick_store.h"
 #include "worldgen/world.h"
 
@@ -48,10 +48,11 @@ double now_ms() {
 
 // --- the main thread ---------------------------------------------------------
 
-void SkyAccess::init(const WorldGpu* world, const BrickStore* edits, float reach_m) {
+void SkyAccess::init(const SeedGround* world, const BrickStore* edits, std::shared_mutex* lock, float reach_m) {
     shutdown();
     world_ = world;
     edits_ = edits;
+    edits_mutex_ = lock;
     reach_ = (std::max)(8, (std::min)(254, int(reach_m + 0.5f)));
     bricks_.clear();
     columns_.clear();
@@ -480,7 +481,7 @@ void SkyAccess::evaluate_batch(const std::vector<int>& bxyz) {
     std::vector<Job> jobs;
     std::vector<Brick*> made;
     // The edits are read here and only here; a dig waits for this batch.
-    std::shared_lock<std::shared_mutex> lk(edits_mutex_);
+    std::shared_lock<std::shared_mutex> lk(*edits_mutex_);
     for (size_t n = 0; n + 2 < bxyz.size(); n += 3) {
         const int bx = bxyz[n], by = bxyz[n + 1], bz = bxyz[n + 2];
         const int64_t k = key(bx, by, bz);
@@ -556,7 +557,7 @@ int SkyAccess::sky_floor(int x, int z) {
     const Column& c = column(floor_div(x, kBrick), floor_div(z, kBrick));
     float open_above = c.h[(z - floor_div(z, kBrick) * kBrick) * kBrick + (x - floor_div(x, kBrick) * kBrick)] + c.reach;
     {
-        std::shared_lock<std::shared_mutex> lk(edits_mutex_);
+        std::shared_lock<std::shared_mutex> lk(*edits_mutex_);
         float top = 0.0f;
         if (edits_ && edits_->brick_count() > 0 && edits_->column_top(2 * x, 2 * z, top))
             open_above = (std::max)(open_above, top + 1.0f);
@@ -584,7 +585,7 @@ bool SkyAccess::may_seal(int bx, int by, int bz) {
     if (!world_) return false;
     bool has_edits;
     {
-        std::shared_lock<std::shared_mutex> lk(edits_mutex_);
+        std::shared_lock<std::shared_mutex> lk(*edits_mutex_);
         has_edits = has_edits_locked(bx, by, bz);
     }
     if (!caves_ && !placed_ && !has_edits) return false;
