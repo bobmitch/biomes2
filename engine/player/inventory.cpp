@@ -7,6 +7,7 @@ namespace player {
 
 void Inventory::clear() {
     for (Slot& s : s_) s = Slot();
+    spoken_.clear();
 }
 
 int Inventory::stack_of(int item) const {
@@ -35,7 +36,8 @@ int Inventory::add(int item, int count, float wear) {
 
 int Inventory::take(int slot, int count) {
     if (!valid(slot) || s_[slot].empty() || count <= 0) return 0;
-    const int got = std::min(count, s_[slot].count);
+    const int got = std::min(std::min(count, s_[slot].count), spoken_.empty() ? count : count_of(s_[slot].item));
+    if (got <= 0) return 0;
     s_[slot].count -= got;
     if (s_[slot].count <= 0) s_[slot] = Slot();
     return got;
@@ -53,7 +55,9 @@ int Inventory::remove(int item, int count) {
             if (best < 0 || s_[i].count < s_[best].count) best = i;
         }
         if (best < 0) break;
-        took += take(best, count - took);
+        const int got = take(best, count - took);
+        if (got <= 0) break;
+        took += got;
     }
     return took;
 }
@@ -62,7 +66,25 @@ int Inventory::count_of(int item) const {
     int n = 0;
     for (const Slot& s : s_)
         if (!s.empty() && s.item == item) n += s.count;
-    return n;
+    return std::max(0, n - spoken_for(item));
+}
+
+void Inventory::hold(int item, int count) {
+    for (std::pair<int, int>& h : spoken_) if (h.first == item) { h.second += count; return; }
+    spoken_.push_back(std::make_pair(item, count));
+}
+
+void Inventory::release(int item, int count) {
+    for (size_t i = 0; i < spoken_.size(); ++i) {
+        if (spoken_[i].first != item) continue;
+        if ((spoken_[i].second -= count) <= 0) spoken_.erase(spoken_.begin() + std::ptrdiff_t(i));
+        return;
+    }
+}
+
+int Inventory::spoken_for(int item) const {
+    for (const std::pair<int, int>& h : spoken_) if (h.first == item) return h.second;
+    return 0;
 }
 
 int Inventory::room_for(int item) const {

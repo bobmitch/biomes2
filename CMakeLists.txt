@@ -171,6 +171,9 @@ if(BIOMES2_SERVER)
   add_library(game_server STATIC
     engine/server/simulation.cpp
     engine/server/hits.cpp
+    engine/server/messages.cpp
+    engine/server/host.cpp
+    engine/server/link.cpp
     engine/server/ground_world.cpp
     engine/server/ground_tile.cpp
     engine/trees/felling.cpp

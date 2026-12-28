@@ -6,6 +6,7 @@
 #ifndef ENGINE_PROP_SHAPES_H
 #define ENGINE_PROP_SHAPES_H
 
+#include "engine/rocks/rock_look.h"
 #include "engine/rocks/rock_mesh.h"
 #include "engine/trees/tree_mesh.h"
 #include "worldgen/world.h"
@@ -38,6 +39,7 @@ struct PropShapes {
     std::vector<Species>   species;
     std::vector<TreeShape> trees;        // species x variants
     std::vector<int>       rock_family;  // by rock kind
+    std::vector<RockKindLook> rock_looks;   // ... and what it is mined for (rock_look.h)
     struct Rock { float height = 1.0f, radius = 0.5f; };
     std::vector<Rock>      rocks;        // by rock_model()
 

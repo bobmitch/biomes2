@@ -716,6 +716,7 @@ uint32_t Drops::pull(uint32_t id, int want, const float target[3], PullBy by, in
     d.puller = player;
     d.by = by;
     d.pull_t = 0.0f;
+    d.offered_s = -1.0f;
     centre_of(d, d.pull_from);
     float s = 0.0f;
     for (int k = 0; k < 3; ++k) s += (target[k] - d.pull_from[k]) * (target[k] - d.pull_from[k]);
@@ -746,6 +747,11 @@ void Drops::pulls(float dt, const std::vector<Target>& targets, std::vector<Arri
         // Smaller over the last of it, or a heap of logs swallows the body.
         d.shrink = 1.0f - (1.0f - tune_.pull_shrink) * e;
         if (u < 1.0f) continue;
+        if (d.offered_s >= 0.0f) {                                // still with them, until they say
+            if ((d.offered_s += dt) > kOfferS) let_fall(d.id);
+            continue;
+        }
+        d.offered_s = 0.0f;
         Arrival a;
         a.player = d.puller;
         a.id = d.id;

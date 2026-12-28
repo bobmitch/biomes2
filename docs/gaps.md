@@ -3973,12 +3973,26 @@ seconds, so nobody has seen it.
 - **Flying (F10), loose bodies go on moving.** They used to hang in the air until the player
   walked again, while felling's clocks ran on.
 
+## Multiplayer: what a player asks for (ADR-036 phase 3, 2026-12-28)
+
+- **Some things are still done straight to the world**: throwing and arrows leaving the hand, bushes,
+  the caves' mushrooms, rafts and ships, offerings, crafting, sleeping, a grave being laid.
+- **The asker still reads the host's world** to aim, to draw the ghost, to know what a spit has on it:
+  there is one world in the program. Only the CHANGES go by message.
+- **The digger waits for their hole** (decision 5 says at once): it needs ground of their own.
+- **A run of walls waits for each wall** at a real ping, since the next snaps to the last.
+- **A blow refused has still trained the arm and worn the axe**: both are spent at the swing.
+- **Over a bad line two answers can come in the other order**, so two messages on the screen can.
+- **What does not fit the bag is now set down**: the overflow of a plant picked, or of a piece taken
+  down with a full bag, used to vanish.
+- **`--net-rough` in a headless mode does not make it wait** (every mode but `--request-test`): the
+  line's own clock is run on until each thing is answered, so those try the bytes, the loss and the
+  order, not playing with the delay.
+- Nobody is dropped for not answering: a request is asked again for ever. Phase 4 decides when
+  somebody has gone.
+
 ## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
 
-- **A player's own swing is still judged and spent in main.cpp** past the creature it strikes:
-  trees, saplings, ore and pieces take their damage there (a piece's through
-  `Simulation::take_blow`). `Simulation::strike` does not check reach yet (decision 4 wants
-  the host to), since nobody but this machine calls it.
 - **Whether one falling tree hurts one wall can turn on the step they meet in.** Probably because
   the blow is read from the log's speed after physics, which the wall may already have
   stopped; not run down. In `server`, one tree on one worn wall: untouched in one run of four.

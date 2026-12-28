@@ -249,6 +249,8 @@ public:
     // The least axe tier that cuts a species' wood (archetypes.json
     // `hardness`, 1 when it says nothing).
     int species_hardness(int species) const;
+    // The axe it wants, if that is more than `tier`, or 0: what chop_wood will say.
+    int too_hard(const WoodShape& w, int tier) const;
     // Would a swing meet wood -- a standing trunk or a log -- and how far
     // along the ray? Takes nothing off it (a punch asks this).
     bool wood_in_reach(const float eye[3], const float dir[3], float& dist) const;

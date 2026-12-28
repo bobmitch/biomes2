@@ -172,6 +172,12 @@ public:
     // piece is not made into a bag.
     CraftResult can_build(int recipe) const;
     void refund(int recipe);
+    // The same asked of a HOST: `held` is spoken for until settle() says it was
+    // spent, or was not. Ok and nothing held with free materials.
+    using Holding = std::vector<std::pair<int, int> >;   // item, how many
+    CraftResult hold_for_build(int recipe, Holding& held);
+    bool hold(int item, int count, Holding& held);
+    void settle(const Holding& held, bool spent);
     static const char* craft_message(CraftResult r);
 
     // FREE MATERIALS: a debug dial for build testing (the tuning panel's

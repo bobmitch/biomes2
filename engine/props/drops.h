@@ -161,6 +161,8 @@ public:
         float pull_t = 0.0f, pull_s = 0.0f;          // seconds in, and in all
         float pull_from[3] = {0, 0, 0};              // its middle as it set off
         float shrink = 1.0f;          // drawn at this share of its size
+        float offered_s = -1.0f;      // it is there, and they have been asked what fits, this long
+        bool  offered() const { return pulled && offered_s >= 0.0f; }
     };
     // Still on the flight it was thrown on: nothing touched yet.
     static bool untouched(const Drop& d) { return d.flying && d.free_t >= 1e8f; }
@@ -301,6 +303,9 @@ public:
     struct Target { int player = 1; float at[3] = {0, 0, 0}; };
     void pulls(float dt, const std::vector<Target>& targets, std::vector<Arrival>& out);
     static constexpr float kPullLost = 15.0f;
+    // Asked and not answered this long, it falls.
+    static constexpr float kOfferS = 10.0f;
+    void middle(const Drop& d, float c[3]) const { centre_of(d, c); }
     // It FALLS after all, a real body again: from where it is, or put down
     // just clear of a body of radius `body_r` standing at `target`.
     void let_fall(uint32_t id, const float* target = nullptr, float body_r = 0.0f);
