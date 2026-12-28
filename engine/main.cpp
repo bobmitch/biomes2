@@ -1572,9 +1572,6 @@ bool  g_build_free = false;     // Alt: free placement while held
 engine::build::SnapMode g_snap_mode = engine::build::SnapMode::Snap;   // Q toggles it
 std::vector<int> g_build_menu;  // the known build recipes, in table order
 uint32_t g_build_placed = 0;    // the last piece put down (reports)
-// What each placed piece cost, so taking it back can give it all back.
-// Not saved: a loaded structure refunds by its piece's own recipe instead.
-std::unordered_map<uint32_t, int> g_build_recipe_of;
 const float kBuildReach = 5.0f;
 bool g_want_build = false, g_want_unbuild = false;
 engine::player::Survival& g_surv = g_me.surv;
@@ -2798,15 +2795,6 @@ void water_frame(float dt) {
 
 void drops_frame(float dt) {
     water_frame(dt);
-    for (const engine::TreeFelling::Dropped& g : g_felling.dropped()) {
-        g_world.drops().add(g_felling.tuning().wood_item, g.wood, g.pos,
-                               g_world.game_time());
-        // The round coming apart is felling's own (firewood_burst: splinters
-        // and bark round its axis, and sawdust over the fade), where the
-        // round's axis and size are known; this used to throw a plain chip
-        // puff straight up.
-    }
-    g_felling.clear_dropped();
     drops_pulls(dt);
     drops_reach();
     drops_cue_frame(dt);
@@ -2995,7 +2983,6 @@ void build_place() {
         return;
     }
     g_build_placed = id;
-    g_build_recipe_of[id] = r;      // what to give back if it comes down
     // THE FACING CARRIES OVER to the next piece, and the wheel is FOLDED
     // INTO IT and reset: the pose just placed already holds the turn, so
     // leaving the dial where it was would apply it twice and every piece
@@ -3015,7 +3002,6 @@ void build_place() {
     // flood. Until then a creature walks through a wall.
 }
 
-// Defined with build_piece_down, below.
 int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left);
 void cook_spill_at(uint32_t id);   // with the cooking station's E, below
 float fire_fuel_left(uint32_t id);
@@ -3043,13 +3029,14 @@ void build_remove() {
     }
     const engine::build::Placed* q = g_structures.find(id);
     const std::string name = q ? g_pieces[q->type].name : std::string("piece");
-    std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(id);
-    if (it != g_build_recipe_of.end()) {
-        g_surv.refund(it->second);
+    // By what it is, not by who put it up or when: a save does not say.
+    const int recipe = q ? g_sim.recipe_of(int(q->type)) : -1;
+    if (recipe >= 0) {
+        g_surv.refund(recipe);
         // A fire gives back what is left of its fuel, not what it cost.
         const float fuel = fire_fuel_left(id);
         if (fuel >= 0.0f && !g_surv.free_materials()) {
-            const engine::player::RecipeDef& r = g_recipes[size_t(it->second)];
+            const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
             for (size_t c = 0; c < r.cost.size(); ++c) {
                 const int back = returned_count(r, c, fuel), paid = r.cost[c].count;
                 const int item = g_items.find(r.cost[c].item);
@@ -3058,7 +3045,6 @@ void build_remove() {
                 else g_surv.give(item, back - paid);
             }
         }
-        g_build_recipe_of.erase(it);
     }
     cook_spill_at(id);   // what was on a spit goes down beside it
     if (q) sound("build_remove", q->pos);
@@ -3860,12 +3846,7 @@ bool aim_fire(uint32_t& id, const engine::build::PieceDef** def) {
 
 // UNDER COVER (engine/build/cover.h): a roof and walls, or rock. One rule for
 // the workbench and for a fire in the rain, remembered per piece.
-engine::build::CoverCheck g_cover;
-
-const engine::build::Cover& cover_of(const engine::build::Placed& q) {
-    g_cover.set_solid([](const float p[3]) { return g_world.edited_density(p[0], p[1], p[2]) > 0.0f; });
-    return g_cover.at(g_structures, q, g_world.edits().generation());
-}
+const engine::build::Cover& cover_of(const engine::build::Placed& q) { return g_sim.cover_of(q); }
 
 // What a piece still wants to be under cover, or "" when it is.
 std::string cover_wants(const engine::build::Placed& q) {
@@ -3884,42 +3865,19 @@ std::string station_wants(uint32_t id, const engine::build::PieceDef& d) {
     return q && d.station.needs_cover ? cover_wants(*q) : std::string();
 }
 
-const float kRainMin = 0.02f;   // less than this is no rain at all
-
 // Is this fire out in the rain?
 bool fire_in_rain(const engine::build::Placed& q) {
-    return !q.world && g_world.rain_falling() > kRainMin && !cover_of(q).ok();
+    return !q.world && g_world.rain_falling() > engine::server::kRainMin && !cover_of(q).ok();
 }
 
-// RAIN PUTS OUT A FIRE WITH NO COVER, over douse_s of play in full rain. At
-// most one fire's cover is measured a frame: a wall going up makes every
-// answer stale at once, and a fire can wait a frame to be rained on.
-void fires_rain_frame(float dt) {
-    if (!g_build_ok || dt <= 0.0f) return;
-    const float rain = g_world.rain_falling();
-    const uint64_t ground = g_world.edits().generation();
-    bool measured = false;
-    std::vector<uint32_t> gone;
-    for (const engine::build::Placed& q : g_structures.pieces()) {
-        if (!g_pieces[int(q.type)].fuelled() || q.out || q.world) continue;
-        if (rain <= kRainMin) {
-            if (q.soak > 0.0f) g_structures.soak_fire(q.id, 0.0f);
-            continue;
-        }
-        if (!g_cover.fresh(g_structures, q.id, ground)) {
-            if (measured) continue;
-            measured = true;
-        }
-        const bool wet = !cover_of(q).ok();
-        if (g_structures.soak_fire(q.id, wet ? dt * rain / g_pieces.cover().douse_s : 0.0f)) gone.push_back(q.id);
-    }
-    for (uint32_t id : gone) {
-        const engine::build::Placed* q = g_structures.find(id);
-        if (!q || !g_structures.douse(id, g_world.game_time())) continue;
-        const float dx = q->pos[0] - g_feet[0], dz = q->pos[2] - g_feet[2];
-        if (dx * dx + dz * dz < 30.0f * 30.0f)
-            hud_say("The rain puts out the " + lower_case(g_pieces[int(q->type)].name));
-    }
+void build_lights_frame();
+// THE FIRES THAT ARE BUILT: burning down, cooking, going out in the rain, sixty
+// steps a second in the simulation; then their lights, which are this machine's.
+engine::server::FixedStep g_fire_steps;
+void fires_frame(float dt) {
+    if (!g_build_ok) return;
+    for (int n = g_fire_steps.take(dt); n > 0; --n) g_sim.step_fires(float(engine::server::kStep));
+    build_lights_frame();
 }
 
 // For the tests: a 4 x 4 m room of 2 m walls round `foot`, `sides` of its four
@@ -4124,15 +4082,7 @@ bool cook_use(uint32_t id, const engine::build::PieceDef& d) {
     return true;
 }
 
-// What a spit has on it goes onto the ground when it comes down, as it
-// now is (raw, cooked or burnt).
-void cook_spill_at(uint32_t id) {
-    const engine::build::Placed* q = g_structures.find(id);
-    if (!q || !g_world.drops().ready()) return;
-    const float at[3] = {q->pos[0], q->pos[1], q->pos[2]};
-    for (const std::string& item : g_structures.cook_spill(id))
-        g_world.drops().add(item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0);
-}
+void cook_spill_at(uint32_t id) { g_sim.spill(id); }
 
 // ADR-017 decision 6: a spit's foods name items, and the tables load
 // apart. "" when every one is known.
@@ -4542,13 +4492,9 @@ struct Corpse {
     float centre[3] = {0, 0, 0};          // its root part now: where it presses the grass
     uint32_t id = 0;                      // the creature it was (its rolls)
     float fade = 0.0f;                    // Gore 0: the share of it already gone
-    // ITS LOOT, OWED UNTIL IT BURSTS. A kill's drops come out of the body
-    // when it pops (corpse_burst), not the instant it dies, so they are
-    // thrown out of the burst rather than lying there before it. The
-    // creature as it died is kept for creature_drops, whose rolls are its
-    // own; corpse_pay settles it on every way a body can leave.
-    bool owes = false;
-    engine::mobs::Mob dead;
+    // ITS LOOT IS OWED UNTIL IT BURSTS, by the simulation (Simulation::die): this
+    // is only whose, so that every way a body can leave says it is time.
+    uint64_t serial = 0;
 };
 // What the last burst did, and how many there have been (the reports).
 struct BurstReport {
@@ -4587,6 +4533,7 @@ engine::RagdollDef g_human_ragdef;
 // when it dies of it: where, which way, and when (wall_s()).
 struct LastBlow { float point[3]; float dir[3]; double at; };
 std::unordered_map<uint32_t, LastBlow> g_last_blow;
+std::unordered_map<uint32_t, double> g_creature_hurt_at;   // id -> wall_s() it was last struck
 // A still's creatures have no physics body to say how fast they go:
 // --shot ... --creature's speed, by id.
 std::unordered_map<uint32_t, float> g_anim_speed_override;
@@ -4610,7 +4557,7 @@ engine::mobs::Combat& g_combat = g_sim.combat;   // blows: windups, what lands, 
 engine::player::Swing& g_swing = g_me.swing; // the player's own: it lands at the clip's impact
 float g_hurt = 0.0f;                         // the screen's red, 1 at a blow, fading over kHurtFade
 const float kHurtFade = 0.8f;                // seconds
-uint32_t g_killed = 0;                       // creatures killed this session (the reports)
+uint32_t& g_killed = g_sim.tally.killed;     // creatures killed this session (the reports)
 
 // --- Talking (docs/adr-022-guide-and-hermit.md, phase 1) -----------------------
 // game/data/dialogue.json, and the one conversation open now. What is said is
@@ -6184,110 +6131,10 @@ void set_drop_tints() {
     }
 }
 
-uint64_t g_creature_drops = 0;   // items a kill has set down this session (the reports)
+uint64_t& g_creature_drops = g_sim.tally.loot;   // items a kill has set down this session (the reports)
+std::vector<std::pair<size_t, int> > roll_drops(const engine::mobs::Mob& m) { return g_sim.roll_loot(m); }
+int creature_drops(const engine::mobs::Mob& m) { return g_sim.throw_loot(m); }
 
-// What a kill ROLLS (ADR-017 decision 2): each of the kind's drops rolls its
-// chance (plus `star_chance` a star), then a count, times the star level's
-// `drops`. The rolls are a hash of the CREATURE, so a test can predict them
-// -- and roll them without setting anything down. Entry index, count.
-uint64_t drop_mix(uint64_t x) {
-    x += 0x9E3779B97F4A7C15ull;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
-}
-// `h_out` takes the hash where the rolls left it, which the throws go on from.
-std::vector<std::pair<size_t, int> > roll_drops(const engine::mobs::Mob& m, uint64_t* h_out = nullptr) {
-    std::vector<std::pair<size_t, int> > rolled;
-    if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return rolled;
-    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
-    const float mult = g_creature_table.level(m.stars).drops;
-    auto mix = drop_mix;
-    uint64_t born = 0;
-    std::memcpy(&born, &m.born, sizeof born);
-    uint64_t h = mix(mix(uint64_t(m.id) * 0x100000001B3ull ^ uint64_t(m.kind)) ^ born);
-    for (size_t i = 0; i < K.drops.size(); ++i) {
-        const engine::mobs::CreatureKind::Drop& d = K.drops[i];
-        h = mix(h ^ (0xD5u + i));
-        // The chance rises per star (`star_chance`): a starred goat is likelier to leave its horn.
-        const float chance = (std::min)(1.0f, d.chance + d.star_chance * float(m.stars));
-        if (float(h >> 40) / float(1ull << 24) >= chance) continue;
-        h = mix(h);
-        const int span = d.count_max - d.count_min + 1;
-        const int base = d.count_min + int(h % uint64_t(span > 0 ? span : 1));
-        const int count = int(std::floor(float(base) * mult + 0.5f));
-        if (count <= 0) continue;
-        rolled.push_back(std::make_pair(i, count));
-    }
-    if (h_out) *h_out = h;
-    return rolled;
-}
-
-// What a kill leaves: roll_drops, set down where it fell -- a little apart
-// per entry, so two items are two things to aim at. Returns how many items
-// went down.
-int creature_drops(const engine::mobs::Mob& m, const float* from = nullptr) {
-    if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) return 0;
-    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
-    uint64_t h = 0;
-    const std::vector<std::pair<size_t, int> > rolled = roll_drops(m, &h);
-    auto mix = drop_mix;
-    int total = 0;
-    for (const std::pair<size_t, int>& r : rolled) total += r.second;
-    // THROWN OUT OF THE BODY (ADR-018 decision 1): from its middle, each
-    // object up and out on a bearing of its own, tumbling -- up to
-    // max_thrown objects for the whole kill, a count split between them,
-    // so six mutton out of a two-star sheep are things in the air. Every
-    // roll is the creature's own, so a death is repeatable.
-    int objects = 0;
-    for (const std::pair<size_t, int>& r : rolled) objects += r.second;
-    const int cap = g_items.drops.max_thrown;
-    float rad = 0.3f, height = 1.0f;
-    engine::mobs::body_capsule(K.size, rad, height);
-    // Out of its middle -- where it stood, or where its body lies now when
-    // the loot comes out of the burst.
-    const float mid[3] = {from ? from[0] : m.pos[0], from ? from[1] + 0.15f : m.pos[1] + height * 0.55f,
-                          from ? from[2] : m.pos[2]};
-    int thrown = 0;
-    for (size_t e = 0; e < rolled.size(); ++e) {
-        const engine::mobs::CreatureKind::Drop& d = K.drops[rolled[e].first];
-        int left = rolled[e].second;
-        // This entry's share of the objects, at least one.
-        int pieces = objects <= cap ? left : (std::max)(1, int(std::floor(float(cap) * float(left) / float(objects))));
-        pieces = (std::min)(pieces, left);
-        if (!g_world.drops().ready()) {
-            if (g_surv_ok && g_items.find(d.item) >= 0)
-                g_surv.give(g_items.find(d.item), left);   // no drop layer (--no-drops): straight into the bag
-            continue;
-        }
-        for (int p = 0; p < pieces; ++p) {
-            const int n = left / (pieces - p);
-            left -= n;
-            h = mix(h ^ (0x51u + uint64_t(thrown)));
-            const float u = float(h & 0xFFFFFFu) / 16777216.0f;
-            const float w = float((h >> 24) & 0xFFFFFFu) / 16777216.0f;
-            const float v = float((h >> 48) & 0xFFFFu) / 65536.0f;
-            // The golden angle spreads them round the body even when the
-            // hash bunches; a jitter keeps it from being a pattern.
-            const float bearing = 2.39996f * float(thrown) + u * 1.2f + float(m.id % 13u);
-            const float out = g_items.drops.pop_out_ms * (0.6f + 0.6f * w);
-            const float up = g_items.drops.pop_up_ms * (0.75f + 0.5f * v);
-            const float vel[3] = {std::sin(bearing) * out, up, std::cos(bearing) * out};
-            const float sp = g_items.drops.pop_spin;
-            const float spin[3] = {(u - 0.5f) * 2.0f * sp, (v - 0.5f) * sp, (w - 0.5f) * 2.0f * sp};
-            const float at[3] = {mid[0] + std::sin(bearing) * rad * 0.5f, mid[1],
-                                 mid[2] + std::cos(bearing) * rad * 0.5f};
-            g_world.drops().throw_out(d.item, n, at, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
-            ++thrown;
-        }
-    }
-    g_creature_drops += uint64_t(total);
-    return total;
-}
-
-// A creature's death, whatever killed it (ADR-017 decision 2): what it
-// leaves, then out of the world. The Lua hooks are the caller's, since
-// they want the creature live.
 // THE BODY (ADR-018 decision 5): a ragdoll in the pose the animator last
 // gave it, moving as the creature was, and thrown by the blow that killed
 // it if one did a moment ago. Only a creature that has been DRAWN has a
@@ -6302,6 +6149,7 @@ bool corpse_from(const engine::mobs::Mob& m) {
     Corpse c;
     c.kind = m.kind;
     c.id = m.id;
+    c.serial = m.serial;
     for (int i = 0; i < 3; ++i) c.pos[i] = c.centre[i] = m.pos[i];
     c.yaw = m.yaw;
     const engine::CharacterModel* model = nullptr;
@@ -6379,36 +6227,27 @@ bool corpse_from(const engine::mobs::Mob& m) {
     return true;
 }
 
-// A body's loot, out of `at` (its middle where it lies), once.
-void corpse_pay(Corpse& c, const float* at) {
-    if (!c.owes) return;
-    c.owes = false;
-    creature_drops(c.dead, at);
-}
+// Time for a body's loot, out of `at` (its middle where it lies). Said once or
+// not at all: it is the simulation that owes it.
+void corpse_pay(Corpse& c, const float* at) { g_sim.pay(c.serial, at); }
 // Every body still owing loot pays it now, where it lies -- before a SAVE,
 // since bodies are not saved and loot owed by one would be lost with it.
 void corpses_pay_all() {
     for (Corpse& c : g_corpses) corpse_pay(c, c.centre);
+    g_sim.pay_all();
 }
 
-void creature_died(uint32_t id) {
-    if (const engine::mobs::Mob* m = g_creatures.find_live(id)) {
-        // A RAGDOLL owes its loot until it bursts (or fades, at Gore 0);
-        // anything else -- a death out of sight, the roll-over fallback --
-        // has no pop to wait for, and drops it now.
-        const engine::mobs::Mob dead = *m;
-        if (corpse_from(dead) && g_corpses.back().rag) {
-            g_corpses.back().owes = true;
-            g_corpses.back().dead = dead;
-        } else {
-            creature_drops(dead);
-        }
-        g_mob_anim.erase(id);
-    }
-    g_last_blow.erase(id);
-    g_creatures.kill(id);
-    ++g_killed;
+// A creature leaves the world: whether it leaves a body here to burst. Only a
+// RAGDOLL has a pop to wait for; a death out of sight, or the roll-over fallback,
+// drops its loot at once.
+bool creature_leaves_body(const engine::mobs::Mob& dead) {
+    const bool body = corpse_from(dead) && g_corpses.back().rag;
+    g_mob_anim.erase(dead.id);
+    g_last_blow.erase(dead.id);
+    g_creature_hurt_at.erase(dead.id);
+    return body;
 }
+void creature_died(uint32_t id) { g_sim.leave(id); }
 
 // THE BURST (docs/adr-018 decision 6). The body's parts are where it
 // lies (`frames`, 12 floats a part); it is taken out of physics FIRST, so
@@ -6696,48 +6535,23 @@ double wall_s() {
     static const auto t0 = std::chrono::steady_clock::now();
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
-std::unordered_map<uint32_t, double> g_creature_hurt_at;   // id -> wall_s() it was last struck
-
 // A blow at one creature the swing reached (swing_query's target), at
 // `point`, the swing travelling along `dir`. True if it took it.
-// How long a creature must have gone without noticing the player -- seeing,
-// hearing or being struck by them -- for a blow to be a SNEAK ATTACK.
-const double kSneakUnawareS = 3.0;
-uint64_t g_sneak_attacks = 0;   // this session, for the tests
-
-// A blow's knock on a creature's poise (docs/adr-033), whoever struck it.
-uint64_t g_creature_staggers = 0;    // this session (the reports)
-bool wear_creature(engine::mobs::Mob& m, float poise, float dx, float dz) {
-    if (!g_combat.wear(m, poise, dx, dz)) return false;
-    ++g_creature_staggers;
-    const float at[3] = {m.pos[0], m.pos[1] + 1.0f, m.pos[2]};
-    sound("creature_stagger", at);
-    if (g_minds_ok) g_minds.staggered(m);
-    return true;
-}
+uint64_t& g_sneak_attacks = g_sim.tally.sneaks;            // this session, for the tests
+uint64_t& g_creature_staggers = g_sim.tally.staggers;      // this session (the reports)
+bool wear_creature(engine::mobs::Mob& m, float poise, float dx, float dz) { return g_sim.wear(m, poise, dx, dz); }
 
 // HOW WELL THE WEAPON SUITS WHAT IT STRUCK (docs/adr-034), said once a session
 // for each kind and each verdict: which weapon to bring is meant to be learned.
 // --- BLEEDING AND BURNING (engine/conditions.h) ----------------------------
-std::unordered_map<uint32_t, Afflicted> g_afflicted;   // creatures, by id
+// A creature's is the simulation's (hits.cpp). A PLAYER'S IS THEIR OWN: what a blow
+// builds on them goes by the armour, the guard and the dodge their machine judged
+// it with (docs/adr-036 decision 4), and what stops it by how they move.
+std::unordered_map<uint32_t, engine::server::Simulation::Afflicted>& g_afflicted = g_sim.afflicted;   // creatures, by id
+std::unordered_map<uint32_t, Afflicted> g_afflicted_shown;   // ... and what is drawn on them, with a copy of it
 engine::player::Afflicted& g_player_afflicted = g_me.afflicted;
-
-// A blow's share of building them on a creature: `k` times what the tool or the
-// attack `builds`, by how well the blow suits what it struck.
 void afflict_creature(const engine::mobs::Mob& m, const float builds[engine::kConditions], float k, bool by_player) {
-    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
-    if (K.npc) return;
-    for (int c = 0; c < engine::kConditions; ++c) {
-        if (builds[c] * k <= 0.0f) continue;
-        Afflicted& s = g_afflicted[m.id];
-        if (s.serial != m.serial) {
-            if (s.light) g_renderer.remove_light(s.light);
-            s = Afflicted();
-            s.serial = m.serial;
-        }
-        if (s.a.build(c, builds[c] * k, K.gives_in[c], by_player, g_items.conditions) && by_player)
-            hud_say("The " + lower_case(K.name) + (c == engine::kBurning ? " catches fire" : " is bleeding"));
-    }
+    g_sim.afflict(m, builds, k, by_player ? g_me.id : 0);
 }
 void afflict_player(engine::player::Player& p, const float builds[engine::kConditions], float k) {
     for (int c = 0; c < engine::kConditions; ++c)
@@ -6750,21 +6564,6 @@ void clear_player_afflictions(engine::player::Player& p) {
     p.afflicted = Afflicted();
 }
 void clear_player_afflictions() { clear_player_afflictions(g_me); }
-
-// A creature's end, whoever brought it (1 the player, 0 not): the script hears
-// while it can still be found, then the body and its loot.
-void creature_dies(uint32_t id, int killer) {
-    const engine::mobs::Mob* m = g_creatures.find_live(id);
-    if (!m) return;
-    if (g_progress_ok) {
-        const std::string kid = g_creature_table.kinds[size_t(m->kind)].id;
-        const float at[3] = {m->pos[0], m->pos[1], m->pos[2]};
-        g_progress.creature_killed(kid, at, id, killer);
-        if (!g_creatures.find_live(id)) return;      // the script took it away itself
-    }
-    creature_died(id);
-    g_creature_hurt_at.erase(id);
-}
 
 // The fire on a burning body, and the blood off a bleeding one. `r` and `h` its
 // size; flames and a light that goes with it (sparks and smoke come off that).
@@ -6853,8 +6652,8 @@ void body_flames() {
     if (g_player_afflicted.flame > 0.0f && cr.ready())
         on_man(g_player_afflicted, g_anim, cr.model(), g_feet, g_char_yaw, 1.7f);
     for (const engine::mobs::Mob& m : g_creatures.live()) {
-        const auto it = g_afflicted.find(m.id);
-        if (it == g_afflicted.end() || it->second.serial != m.serial || it->second.flame <= 0.0f) continue;
+        const auto it = g_afflicted_shown.find(m.id);
+        if (it == g_afflicted_shown.end() || it->second.serial != m.serial || it->second.flame <= 0.0f) continue;
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
         const float k = K.scale * g_creature_table.level(m.stars).scale;
         if (K.quadruped()) {
@@ -6885,32 +6684,12 @@ void body_flames() {
     g_renderer.set_body_flames(out);
 }
 
-// Rain on a body: how hard, 0 with anything over it.
-float rain_on(const float feet[3], float h) {
-    const float rain = g_world.rain_falling();
-    if (rain <= kRainMin) return 0.0f;
-    const float head[3] = {feet[0], feet[1] + h + 0.1f, feet[2]}, up[3] = {0.0f, 1.0f, 0.0f};
-    float n[3];
-    return g_physics.static_ray(head, up, 25.0f, n) < 0.0f ? rain : 0.0f;
-}
-
-uint64_t g_condition_kills = 0;     // this session (the tests)
+uint64_t& g_condition_kills = g_sim.tally.by_conditions;     // this session (the tests)
+// A step of it: the creatures' in the simulation, every player's here.
 void conditions_frame(float dt) {
     if (dt <= 0.0f || !g_surv_ok) return;
+    g_sim.step_conditions(dt);
     const engine::ConditionTuning& T = g_items.conditions;
-    // Fires that can be stood in.
-    static std::vector<std::array<float, 3> > hearths;
-    hearths.clear();
-    if (g_build_ok)
-        for (const engine::build::Placed& q : g_structures.pieces())
-            if (g_pieces[int(q.type)].fuelled() && !q.out) hearths.push_back({q.pos[0], q.pos[1], q.pos[2]});
-    auto in_fire = [&](const float feet[3]) {
-        for (const auto& q : hearths) {
-            const float dx = feet[0] - q[0], dz = feet[2] - q[2], dy = feet[1] - q[1];
-            if (dx * dx + dz * dz < T.hearth_m * T.hearth_m && dy > -0.3f && dy < 0.9f) return true;
-        }
-        return false;
-    };
     const float hearth[engine::kConditions] = {0.0f, T.hearth_s * dt};
     const float sea = g_world.ground().table().sea_level;
 
@@ -6923,7 +6702,7 @@ void conditions_frame(float dt) {
             continue;
         }
         Afflicted& s = p.afflicted;
-        if (in_fire(p.feet)) afflict_player(p, hearth, 1.0f);
+        if (g_sim.in_fire(p.feet)) afflict_player(p, hearth, 1.0f);
         const bool wet = here ? g_physics.medium() != engine::Medium::Dry : p.feet[1] < sea - 0.25f;
         if (s.a.on(engine::kBurning) && wet) {
             s.a.left[engine::kBurning] = s.a.meter[engine::kBurning] = 0.0f;
@@ -6931,7 +6710,7 @@ void conditions_frame(float dt) {
         }
         const float speed = std::hypot(p.walk_v[0], p.walk_v[1]);
         const float fast = speed > 3.0f ? T.bleed_run : 1.0f, still = speed < 0.3f ? T.bleed_still : 1.0f;
-        const float rain = s.a.on(engine::kBurning) ? rain_on(p.feet, 1.7f) : 0.0f;
+        const float rain = s.a.on(engine::kBurning) ? g_sim.rain_on(p.feet, 1.7f) : 0.0f;
         const float max = surv.max_health();
         float hurt = fast * s.a.run(engine::kBleeding, dt, max, still, T);
         const bool burning = s.a.on(engine::kBurning);
@@ -6946,49 +6725,29 @@ void conditions_frame(float dt) {
         affliction_shows(s, p.feet, 0.3f, 1.7f, dt);
     }
 
-    if (!g_creatures_ok) return;
-    std::vector<std::pair<uint32_t, int> > dying;
+    // The creatures' fires and blood, drawn.
     std::vector<uint32_t> seen;
-    for (engine::mobs::Mob& m : g_creatures.live()) {
-        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
-        if (!hearths.empty() && in_fire(m.pos)) afflict_creature(m, hearth, 1.0f, false);
+    for (const engine::mobs::Mob& m : g_creatures.live()) {
         const auto it = g_afflicted.find(m.id);
-        if (it == g_afflicted.end() || it->second.serial != m.serial) continue;
-        Afflicted& s = it->second;
-        if (!s.a.any() && !s.light && s.flame <= 0.0f) {
-            if (g_minds_ok) g_minds.set_alight(m, false);
-            continue;
+        const bool has = it != g_afflicted.end() && it->second.serial == m.serial;
+        if (!has && !g_afflicted_shown.count(m.id)) continue;
+        Afflicted& s = g_afflicted_shown[m.id];
+        if (s.serial != m.serial) {
+            if (s.light) g_renderer.remove_light(s.light);
+            s = Afflicted();
+            s.serial = m.serial;
         }
+        s.a = has ? it->second.a : engine::Afflictions();
+        if (!s.a.any() && !s.light && s.flame <= 0.0f) continue;
         seen.push_back(m.id);
         float r = 0.4f, h = 1.8f;
-        engine::mobs::body_capsule(K.size, r, h);
-        if (m.pos[1] < sea - 0.25f) s.a.left[engine::kBurning] = s.a.meter[engine::kBurning] = 0.0f;
-        const bool bled = s.a.on(engine::kBleeding), burned = s.a.on(engine::kBurning);
-        if (g_minds_ok) g_minds.set_alight(m, burned);
-        const float rain = burned ? rain_on(m.pos, h) : 0.0f;
-        const float max = engine::mobs::mob_max_health(g_creature_table, m);
-        const float hurt = (m.gait == 2 ? T.bleed_run : 1.0f) * s.a.run(engine::kBleeding, dt, max, 1.0f, T) +
-                           K.takes.by[engine::kFire] * s.a.run(engine::kBurning, dt, max, 1.0f + (T.burn_rain - 1.0f) * rain, T);
+        engine::mobs::body_capsule(g_creature_table.kinds[size_t(m.kind)].size, r, h);
         affliction_shows(s, m.pos, r, h, dt);
-        if (hurt <= 0.0f) continue;
-        g_creature_hurt_at[m.id] = wall_s();
-        m.health = (std::max)(0.0f, m.health - hurt);
-        if (m.health <= 0.0f)
-            dying.push_back(std::make_pair(m.id, int((bled && s.a.players[engine::kBleeding]) || (burned && s.a.players[engine::kBurning]))));
     }
-    for (const auto& d : dying) {
-        const engine::mobs::Mob* m = g_creatures.find_live(d.first);
-        if (!m) continue;
-        const std::string name = g_creature_table.kinds[size_t(m->kind)].name;
-        ++g_condition_kills;
-        creature_dies(d.first, d.second);
-        if (d.second) hud_say(name + " dies");
-    }
-    // Gone, frozen with its zone or over it: its fire goes with it.
-    for (auto it = g_afflicted.begin(); it != g_afflicted.end();) {
-        const bool keep = std::find(seen.begin(), seen.end(), it->first) != seen.end() && g_creatures.find_live(it->first);
+    for (auto it = g_afflicted_shown.begin(); it != g_afflicted_shown.end();) {
+        const bool keep = std::find(seen.begin(), seen.end(), it->first) != seen.end();
         if (!keep && it->second.light) g_renderer.remove_light(it->second.light);
-        it = keep ? std::next(it) : g_afflicted.erase(it);
+        it = keep ? std::next(it) : g_afflicted_shown.erase(it);
     }
 }
 
@@ -7004,64 +6763,33 @@ void say_how_it_took(int kind, float through) {
 }
 
 bool strike_creature(uint32_t id, const float point[3], const float dir[3],
-                     const engine::player::ToolStats& tool_in) {
-    if (!g_creatures_ok || tool_in.flesh() <= 0.0f) return false;
-    // A PERSON takes no blow (ADR-022 decision 8): he steps back from it.
-    if (const engine::mobs::Mob* p = g_creatures.find_live(id)) {
-        const engine::mobs::CreatureKind& PK = g_creature_table.kinds[size_t(p->kind)];
-        if (PK.npc) {
-            hud_say("The " + lower_case(PK.name) + " steps back from the blow");
-            return false;
-        }
-    }
-    // A SNEAK ATTACK: a creature that has not noticed the player takes the
-    // tool's sneak_mult times the blow (the hunting knife's six). Asked
-    // before the blow, which is the moment it notices.
-    engine::player::ToolStats tool = tool_in;
-    tool.damage = tool_in.flesh();      // what it does to a creature, not to a tree (docs/adr-033)
-    bool sneak = false;
-    const engine::mobs::Mob* target = g_creatures.find_live(id);
-    if (tool.sneak_mult > 1.0f && g_minds_ok && target && g_minds.unaware_s(*target, g_me.id) >= kSneakUnawareS) {
-        tool.damage *= tool.sneak_mult;
-        sneak = true;
-        ++g_sneak_attacks;
-    }
-    if (target) {
-        const float through = creature_through(target->kind, tool);
-        tool.damage *= through;
-        // A stab in the back opens as much more as it hurts.
-        afflict_creature(*target, tool.builds, through * (sneak ? tool.sneak_mult : 1.0f), true);
-        say_how_it_took(target->kind, through);
-    }
-    bool died = false;
-    if (!g_combat.hit(g_creatures.live(), id, tool.damage, died)) return false;
-    {
-        LastBlow lb = {{point[0], point[1], point[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
-        g_last_blow[id] = lb;
-    }
-    // Blood where the blow landed, thrown back towards whoever struck --
-    // taken before anything that might kill the creature and lose it.
-    {
+                     const engine::player::ToolStats& tool) {
+    const engine::mobs::Mob* target = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
+    if (!target) return false;
+    const std::string name = g_creature_table.kinds[size_t(target->kind)].name;
+    engine::server::Simulation::Strike s;
+    s.id = id;
+    s.by = g_me.id;
+    s.damage = tool.flesh();      // what it does to a creature, not to a tree (docs/adr-033)
+    s.types = tool.types;
+    for (int c = 0; c < engine::kConditions; ++c) s.builds[c] = tool.builds[c];
+    s.poise = tool.poise;
+    s.sneak_mult = tool.sneak_mult;
+    for (int k = 0; k < 3; ++k) { s.point[k] = point[k]; s.dir[k] = dir[k]; s.from[k] = g_feet[k]; }
+    const engine::server::Simulation::Struck r = g_sim.strike(s, [&](const engine::mobs::Mob& m, float through) {
+        say_how_it_took(m.kind, through);
+        g_last_blow[id] = LastBlow{{point[0], point[1], point[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
+        // Blood where the blow landed, thrown back towards whoever struck.
         const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
         g_renderer.emit_particles("blood", point, back);
-    }
-    engine::mobs::Mob* m = g_creatures.find_live(id);
-    if (!m) return false;
-    const std::string name = g_creature_table.kinds[size_t(m->kind)].name;
-    const float from[3] = {g_feet[0], g_feet[1], g_feet[2]};
-    if (died) {
-        // The hook first, while it is still live and can be found by id.
-        if (g_minds_ok) g_minds.hurt(*m, tool.damage, from, 0, g_me.id);
-        // ...and the world's (ADR-015 decision 8): progression.lua hears
-        // every death, by kind id, where it fell and who struck it.
-        creature_dies(id, g_me.id);
-        hud_say(sneak ? "Sneak attack! " + name + " dies" : name + " dies");
+    });
+    if (r.npc) hud_say("The " + lower_case(name) + " steps back from the blow");
+    if (!r.landed) return false;
+    if (r.died) {
+        hud_say(r.sneak ? "Sneak attack! " + name + " dies" : name + " dies");
     } else {
-        if (g_minds_ok) g_minds.hurt(*m, tool.damage, from, 0, g_me.id);
         g_creature_hurt_at[id] = wall_s();
-        m = g_creatures.find_live(id);   // a hook may have moved the list
-        if (m) wear_creature(*m, tool.poise, dir[0], dir[2]);
-        if (sneak) hud_say("Sneak attack on the " + name);
+        if (r.sneak) hud_say("Sneak attack on the " + name);
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "hit the %s", name.c_str());
     }
     return true;
@@ -7222,40 +6950,9 @@ engine::ui::ViewPoint view_point(float x, float z) {
 // and the player may be two hundred metres away. The one place that
 // knows both the recipe and the drop layer, so the swing and the falling
 // tree spend their blows through the same door.
-// What a recipe's cost item comes back as when its piece comes down. A
-// FIRE'S FUEL is the one exception to "in full": the wood its recipe paid
-// was its first fuel, so what comes back is what is still UNBURNT --
-// `fuel_left` taken before the piece went (a fresh fire gives all 4 back,
-// one burnt out none). -1 for a piece that is not a fire.
-int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left) {
-    if (fuel_left < 0.0f || r.piece.empty() || !g_build_ok) return r.cost[c].count;
-    const int p = g_pieces.find(r.piece);
-    if (p < 0 || !g_pieces[p].fuelled() || g_pieces[p].fuel_item != r.cost[c].item) return r.cost[c].count;
-    return int(std::floor(fuel_left + 1e-4f));
-}
+int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left) { return g_sim.returned(r, c, fuel_left); }
+float fire_fuel_left(uint32_t id) { return g_sim.fuel_left(id); }
 
-float fire_fuel_left(uint32_t id) {
-    const engine::build::Placed* q = g_structures.find(id);
-    if (!q || !g_build_ok || int(q->type) >= g_pieces.size() || !g_pieces[int(q->type)].fuelled()) return -1.0f;
-    return g_structures.fuel_left(id, g_world.game_time());
-}
-
-void build_piece_down(uint32_t id, const float where[3], float fuel_left = -1.0f) {
-    std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(id);
-    const int recipe = it == g_build_recipe_of.end() ? -1 : it->second;
-    if (it != g_build_recipe_of.end()) g_build_recipe_of.erase(it);
-    if (recipe < 0 || recipe >= int(g_recipes.size()) || !g_surv_ok) return;
-    const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
-    for (size_t c = 0; c < r.cost.size(); ++c) {
-        const int n = returned_count(r, c, fuel_left);
-        if (n > 0) g_world.drops().add(r.cost[c].item, n, where, g_clock.seconds());
-    }
-}
-
-// Spend a blow on a piece. THE RETURN SAYS WHETHER IT CAME DOWN, not
-// whether it took the blow -- `Structures::damage` has always meant that
-// and this follows it. A caller asking "did the piece take it" wants the
-// health, not this.
 // --- Prefabs (ADR-022 decision 7): a building the world puts up -----------------
 engine::build::PrefabTable g_prefabs;
 bool g_prefabs_ok = false;
@@ -7329,14 +7026,10 @@ bool build_prefab(const std::string& id, const float pos[3], float yaw_deg,
     return true;
 }
 
+// Spend a blow on a piece. THE RETURN SAYS WHETHER IT CAME DOWN, not
+// whether it took the blow: a caller asking that wants the health.
 bool build_take_blow(uint32_t id, float dmg) {
-    const engine::build::Placed* q = g_structures.find(id);
-    if (!q || dmg <= 0.0f) return false;
-    float where[3] = {q->pos[0], q->pos[1], q->pos[2]};
-    const float fuel = fire_fuel_left(id);
-    if (q->health <= dmg) cook_spill_at(id);   // it is coming down: its meat first
-    if (!g_structures.damage(id, dmg)) return false;
-    build_piece_down(id, where, fuel);
+    if (!g_build_ok || !g_sim.take_blow(id, dmg)) return false;
     build_world_changed();
     return true;
 }
@@ -8173,35 +7866,64 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
 // The creatures' blows: windups run on, and one that comes due takes health
 // (and stamina) off the player and paints the screen red for a moment. A
 // blow is only felt while the player is on foot and alive.
-// Blows creatures landed on each other this frame (ADR-017 decision 4),
-// applied after Combat::update has finished walking the live list: a kill
-// takes the victim out of it. The victim hears it at once (on_hurt, with
-// the attacker's id), and a death goes through creature_died like the
-// player's kills, so it leaves its loot. Returns how many it applied.
-uint64_t g_creature_kills_by_creatures = 0;   // this session (the reports)
-int apply_creature_blows() {
-    engine::server::Simulation::Struck s;
-    s.hit = [](engine::mobs::Mob& v, const engine::mobs::Combat::CreatureBlow& b, float through) {
-        afflict_creature(v, g_creature_table.kinds[size_t(b.kind)].attack.builds, through, false);
+uint64_t& g_creature_kills_by_creatures = g_sim.tally.by_creatures;   // this session (the reports)
+int apply_creature_blows() { return g_sim.creature_blows(); }
+
+// What the simulation shows, says and asks of this machine (Simulation::Effects).
+void sim_effects() {
+    engine::server::Simulation::Effects& e = g_sim.effects;
+    e.bitten = [](const engine::mobs::Mob& v, const engine::mobs::Combat::CreatureBlow& b) {
         float rr = 0.4f, hh = 1.8f;
         engine::mobs::body_capsule(g_creature_table.kinds[size_t(v.kind)].size, rr, hh);
-        const float at[3] = {v.pos[0], v.pos[1] + hh * 0.6f, v.pos[2]};
-        {
-            // From the attacker's feet to the victim: the way the body is thrown.
-            LastBlow lb = {{at[0], at[1], at[2]}, {v.pos[0] - b.from[0], 0.0f, v.pos[2] - b.from[2]}, wall_s()};
-            g_last_blow[b.victim] = lb;
-        }
-        const float up[3] = {0.0f, 1.2f, 0.0f};
+        const float at[3] = {v.pos[0], v.pos[1] + hh * 0.6f, v.pos[2]}, up[3] = {0.0f, 1.2f, 0.0f};
+        // From the attacker's feet to the victim: the way the body is thrown.
+        g_last_blow[b.victim] = LastBlow{{at[0], at[1], at[2]}, {v.pos[0] - b.from[0], 0.0f, v.pos[2] - b.from[2]}, wall_s()};
         g_renderer.emit_particles("blood", at, up);
     };
-    s.wear = [](engine::mobs::Mob& v, const engine::mobs::Combat::CreatureBlow& b) {
-        wear_creature(v, b.poise, v.pos[0] - b.from[0], v.pos[2] - b.from[2]);
+    e.staggered = [](const engine::mobs::Mob& m) {
+        const float at[3] = {m.pos[0], m.pos[1] + 1.0f, m.pos[2]};
+        sound("creature_stagger", at);
     };
-    s.died = [](uint32_t id) {
-        creature_dies(id, 0);
-        ++g_creature_kills_by_creatures;
+    e.caught = [](const engine::mobs::Mob& m, int c, int by) {
+        if (engine::player::Player* p = player_of(by))
+            tell(*p, "The " + lower_case(g_creature_table.kinds[size_t(m.kind)].name) + (c == engine::kBurning ? " catches fire" : " is bleeding"));
     };
-    return g_sim.creature_blows(s);
+    e.sapped = [](const engine::mobs::Mob& m) { g_creature_hurt_at[m.id] = wall_s(); };
+    e.succumbed = [](const std::string& name, int by) { if (engine::player::Player* p = player_of(by)) tell(*p, name + " dies"); };
+    // progression.lua hears every death, by kind id, where it fell and who struck it.
+    e.dying = [](const engine::mobs::Mob& m, int killer) {
+        if (!g_progress_ok) return;
+        const std::string kind = g_creature_table.kinds[size_t(m.kind)].id;
+        const float at[3] = {m.pos[0], m.pos[1], m.pos[2]};
+        g_progress.creature_killed(kind, at, m.id, killer);
+    };
+    e.body = creature_leaves_body;
+    // No drop layer (--no-drops): straight into the bag.
+    e.nowhere = [](const std::string& item, int n) { if (g_surv_ok && g_items.find(item) >= 0) g_surv.give(g_items.find(item), n); };
+    e.doused = [](const engine::build::Placed& q) {
+        for (engine::player::Player* p : g_players)
+            if (std::hypot(q.pos[0] - p->feet[0], q.pos[2] - p->feet[2]) < 30.0f)
+                tell(*p, "The rain puts out the " + lower_case(g_pieces[int(q.type)].name));
+    };
+    e.pieces_down = [](int down, bool felled) {
+        build_world_changed();
+        if (felled) hud_say(down == 1 ? "Something came down on it" : "Your building is coming down");
+    };
+    // A RAFT'S PASSENGER (ADR-023 decision 12): a creature in the water cannot
+    // reach over the hull, so a blow at someone aboard from below the deck lands
+    // on the raft.
+    g_sim.vessels = [](const float from[3], const float dir[3], float reach, float damage, float player_d, int player) {
+        const engine::build::Raft* raft = player == 0 || player == g_me.id ? raft_aboard() : nullptr;
+        if (raft && from[1] < raft->pos[1] + 0.6f && g_rafts.hull_distance(*raft, from) <= reach) {
+            raft_take_blow(raft->id, damage);
+            return true;
+        }
+        float rt = 0.0f;
+        const uint32_t rid = g_rafts.ready() ? g_rafts.ray(from, dir, reach, rt) : 0;
+        if (!rid || (player_d >= 0.0f && rt >= player_d)) return false;
+        raft_take_blow(rid, damage);
+        return true;
+    };
 }
 
 bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
@@ -8218,55 +7940,10 @@ std::vector<engine::mobs::Combat::Target> blow_targets() {
     return out;
 }
 void combat_frame(float dt) {
-    // WHAT A CREATURE'S BLOW MEETS FIRST (ADR-009 decision 12). Installed
-    // once: combat holds the hook and knows nothing about `engine/build`,
-    // and this is the only place that knows both. A satyr swinging at
-    // someone behind a door breaks the door, with no line in any
-    // behaviour script -- it already swings when they are within reach,
-    // and reach does not know about walls.
-    static bool probe_set = false;
-    if (!probe_set) {
-        probe_set = true;
-        g_combat.set_build_probe([](const float from[3], const float dir[3], float reach,
-                                    float damage, float player_d, int player) {
-            // A RAFT'S PASSENGER (ADR-023 decision 12): a creature in the
-            // water cannot reach over the hull, so a blow at someone aboard
-            // from below the deck lands on the raft.
-            const engine::build::Raft* raft = player == 0 || player == g_me.id ? raft_aboard() : nullptr;
-            if (raft) {
-                if (from[1] < raft->pos[1] + 0.6f && g_rafts.hull_distance(*raft, from) <= reach) {
-                    raft_take_blow(raft->id, damage);
-                    return true;
-                }
-            }
-            {
-                float rt = 0.0f;
-                const uint32_t rid = g_rafts.ready() ? g_rafts.ray(from, dir, reach, rt) : 0;
-                if (rid && (player_d < 0.0f || rt < player_d)) {
-                    raft_take_blow(rid, damage);
-                    return true;
-                }
-            }
-            if (!g_build_ok) return false;
-            uint32_t id = 0;
-            float dist = 0.0f;
-            if (!g_structures.aim(from, dir, from, reach, id, dist)) return false;
-            // ONE SWING, ONE TARGET: the player keeps the blow if they
-            // are nearer than the piece. `player_d` is negative when they
-            // were not going to be hit at all, and then the piece takes
-            // it whatever the distance.
-            if (player_d >= 0.0f && player_d <= dist) return false;
-            build_take_blow(id, damage);
-            return true;
-        });
-    }
     // In a dodge's safe part no blow finds them at all.
     std::vector<engine::mobs::Combat::Target> marks = blow_targets();
     for (engine::mobs::Combat::Target& t : marks) t.present = t.present && g_surv_run && !dodge_safe(*player_of(t.player));
-    // Thrown off balance by a parry, once nothing is walking the swings.
-    struct Parried { uint32_t id; float poise, dx, dz; };
-    std::vector<Parried> parried;
-    g_combat.update(dt, g_creatures.live(), marks, [&parried](const engine::mobs::Combat::Blow& struck) {
+    g_sim.blows(dt, marks, [](const engine::mobs::Combat::Blow& struck) {
         engine::player::Player* p = player_of(struck.player);
         if (!g_surv_run || !p) return;
         engine::mobs::Combat::Blow b = struck;
@@ -8284,7 +7961,7 @@ void combat_frame(float dt) {
             sound(met == Met::Parry ? "parry" : "block", at);
             if (met == Met::Parry) {
                 ++g_parries;
-                parried.push_back({b.id, with.parry, b.from[0] - p->feet[0], b.from[2] - p->feet[2]});
+                g_sim.parry(b.id, with.parry, b.from[0] - p->feet[0], b.from[2] - p->feet[2]);
                 return;
             }
             ++g_blocks;
@@ -8310,9 +7987,6 @@ void combat_frame(float dt) {
         sound(cue, nullptr);
         hud_say(K.name + (!down ? " hits you" : met == Met::Guard ? " breaks your guard" : " staggers you"));
     });
-    for (const Parried& q : parried)
-        if (engine::mobs::Mob* m = g_creatures.find_live(q.id)) wear_creature(*m, q.poise, q.dx, q.dz);
-    apply_creature_blows();
     // A leap comes down, on somebody or not.
     for (const engine::mobs::Combat::Slam& s : g_combat.take_slams()) {
         const float at[3] = {s.pos[0] + 0.55f * std::sin(s.yaw), s.pos[1] + 0.05f, s.pos[2] + 0.55f * std::cos(s.yaw)};
@@ -8330,18 +8004,6 @@ void combat_frame(float dt) {
 // currency, so a crown that would take a sapling down takes them with it --
 // which is the whole point, and why standing in the wrong place while a
 // tree goes over is how people die in their first hour.
-// ADR-009 PHASE 4. What the player has BUILT is the fourth thing a
-// falling tree can hurt, after the trees still standing, the logs already
-// lying about and the player themself -- and it costs no second scale of
-// damage, because a piece's health is already in the axe's own currency
-// (decision 12).
-//
-// The targets go in and the blows come out: felling knows nothing about
-// `engine/build` and must not. A piece that runs out of health is simply
-// REMOVED, and its cost comes back in full (decision 12's rule: whatever
-// took it down, exactly what it takes to rebuild comes back) -- onto the
-// GROUND, through the drop layer decision 12b built for this, because a
-// tree can flatten a roof with the player two hundred metres away.
 // WHAT THE PLAYER HAS BUILT THAT BURNS (ADR-010 decision 7). A piece with
 // a `light` block owns a LocalLight for as long as it stands: a real
 // point source with a shadow cube and a flicker, which is what a flame
@@ -8359,19 +8021,8 @@ uint64_t g_piece_light_fuel_gen = ~0ull;
 
 void build_lights_frame() {
     if (!g_build_ok) return;
-    // A FIRE GOES OUT on the clock, and catches again when fed: neither is
-    // a placement, so the fuel has a generation of its own.
-    g_structures.tick_fuel(g_world.game_time());
-    // COOKING runs on the game clock too, in seconds of PLAY (a cook rule's
-    // cook_s is what a player waits): paused, nothing cooks; run fast, it
-    // cooks fast, as a fire burns down fast.
-    {
-        static double last = -1.0;
-        const double now = g_world.game_time();
-        if (last >= 0.0 && now > last && g_surv_ok && g_items.day_length_s > 0.0f)
-            g_structures.tick_cooking(float((now - last) * double(g_items.day_length_s) / 86400.0));
-        last = now;
-    }
+    // A fire going out, or fed, is not a placement: the fuel has a generation
+    // of its own.
     if (g_structures.generation() == g_piece_light_gen &&
         g_structures.fuel_generation() == g_piece_light_fuel_gen) return;
     g_piece_light_gen = g_structures.generation();
@@ -8406,76 +8057,6 @@ void build_lights_frame() {
          it != g_piece_light.end(); ++it)
         g_renderer.remove_light(it->second);
     g_piece_light.swap(keep);
-}
-
-void build_damage_frame() {
-    if (!g_build_ok) return;
-    static std::vector<engine::TreeFelling::BuildTarget> targets;
-    targets.clear();
-    // Only what is near enough to be hit: the trunk colliders stream to
-    // 40 m of the player and a crown reaches a few more, so a piece
-    // further off than this cannot be met by anything that exists.
-    const float at[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
-                         g_walk ? g_feet[2] : g_camera.z};
-    const float reach = 60.0f;
-    const std::vector<engine::build::Placed>& ps = g_structures.pieces();
-    for (size_t i = 0; i < ps.size() && targets.size() < 256; ++i) {
-        const engine::build::Placed& q = ps[i];
-        if (int(q.type) >= g_pieces.size()) continue;
-        const engine::build::PieceDef& d = g_pieces[int(q.type)];
-        const float mid[3] = {0.5f * (d.lo[0] + d.hi[0]), 0.5f * (d.lo[1] + d.hi[1]),
-                              0.5f * (d.lo[2] + d.hi[2])};
-        engine::TreeFelling::BuildTarget t;
-        t.id = q.id;
-        engine::build::piece_point(q.pos, q.rot, mid, t.c);
-        const float dx = t.c[0] - at[0], dy = t.c[1] - at[1], dz = t.c[2] - at[2];
-        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
-        for (int k = 0; k < 3; ++k) t.h[k] = 0.5f * (d.hi[k] - d.lo[k]);
-        const float ex[3] = {1.0f, 0.0f, 0.0f};
-        float ax[3];
-        engine::build::piece_dir(q.rot, ex, ax);
-        t.cs = ax[0];
-        t.sn = ax[2];
-        targets.push_back(t);
-    }
-    g_felling.set_build_targets(targets.data(), targets.size());
-
-    const std::vector<engine::TreeFelling::BuildHit>& hits = g_felling.build_hits();
-    if (hits.empty()) return;
-    // The blows are collected and SPENT AFTERWARDS: `damage` can remove a
-    // piece, which rebuilds the map the targets were read from.
-    struct Spend { uint32_t id; float dmg; };
-    std::vector<Spend> spend;
-    for (size_t i = 0; i < hits.size(); ++i) {
-        bool had = false;
-        for (size_t j = 0; j < spend.size(); ++j)
-            if (spend[j].id == hits[i].id) { spend[j].dmg += hits[i].damage; had = true; break; }
-        if (!had) spend.push_back(Spend{hits[i].id, hits[i].damage});
-    }
-    g_felling.clear_build_hits();
-    int down = 0;
-    for (size_t i = 0; i < spend.size(); ++i) {
-        if (spend[i].dmg <= 0.0f) continue;
-        const engine::build::Placed* q = g_structures.find(spend[i].id);
-        float where[3] = {0.0f, 0.0f, 0.0f};
-        int recipe = -1;
-        if (q) {
-            for (int k = 0; k < 3; ++k) where[k] = q->pos[k];
-            std::unordered_map<uint32_t, int>::iterator it = g_build_recipe_of.find(spend[i].id);
-            if (it != g_build_recipe_of.end()) recipe = it->second;
-        }
-        (void)recipe;
-        const float fuel = fire_fuel_left(spend[i].id);
-        if (!g_structures.damage(spend[i].id, spend[i].dmg)) continue;
-        ++down;
-        // ITS FULL COST, ON THE GROUND, through the one door every cause
-        // of destruction uses.
-        build_piece_down(spend[i].id, where, fuel);
-    }
-    if (down > 0) {
-        build_world_changed();
-        hud_say(down == 1 ? "Something came down on it" : "Your building is coming down");
-    }
 }
 
 void felling_hits_frame(float dt) {
@@ -9564,9 +9145,7 @@ void survival_frame(float dt, bool moving, bool sprinting) {
         }
     }
     felling_hits_frame(dt);
-    build_damage_frame();
-    fires_rain_frame(dt);
-    build_lights_frame();
+    fires_frame(dt);
     spark_frame(dt);
     flame_frame(dt);
     smoke_frame(dt);
@@ -12394,6 +11973,8 @@ bool reload_items(std::string& note) {
     push_buoyancy();
     if (g_minds_ok) g_minds.light() = g_items.stealth.light;
     g_surv_ok = g_recipes_ok = true;
+    g_sim.items = &g_items;
+    g_sim.recipes = &g_recipes;
     char b[96];
     std::snprintf(b, sizeof b, "%d items, %d recipes", g_items.size(), g_recipes.size());
     note = b;
@@ -17811,7 +17392,6 @@ int run_combat_test() {
     if (g_build_ok) {
         std::fprintf(f, "\nC. what the player has built, as a target\n");
         g_structures.clear();
-        g_build_recipe_of.clear();
         build_world_changed();
         const int t_wall = g_pieces.find("wood_wall_2x2");
         const int axe2 = g_items.find("axe");
@@ -17823,10 +17403,6 @@ int run_combat_test() {
             const float wp[3] = {wx, wy, wz};
             const float wr[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             const uint32_t w = g_structures.place(t_wall, wp, wr, 0.0);
-            // Its recipe, as `build_place` records it, or the refund below
-            // would be testing nothing.
-            for (size_t i = 0; i < g_recipes.size(); ++i)
-                if (g_recipes[i].piece == "wood_wall_2x2") { g_build_recipe_of[w] = int(i); break; }
             g_renderer.set_structures(&g_structures);
             build_world_changed();
             const engine::build::Placed* wq = g_structures.find(w);
@@ -19957,7 +19533,7 @@ int run_wildlife_test() {
                 const uint64_t loot0 = g_creature_drops;
                 creature_died(id);
                 loot_at_death = g_creature_drops - loot0;
-                loot_owed = !g_corpses.empty() && g_corpses.back().owes;
+                loot_owed = !g_corpses.empty() && g_sim.owes(g_corpses.back().serial);
                 for (int k = 0; k < 180 && g_world.drops().flying() > 0; ++k) tick();
                 const float fx = a[0] - player[0], fz = a[2] - player[2];
                 const float fl = (std::max)(0.01f, std::sqrt(fx * fx + fz * fz));
@@ -28815,6 +28391,7 @@ int run_survival_test(HWND hwnd) {
             build_world_changed();   // as build_place does: the grass under it goes
             auto lit_now = [&](double t) {
                 g_world.set_game_time(t);
+                g_sim.step_fires(0.0f);
                 build_lights_frame();
                 return g_piece_light.count(id) > 0;
             };
@@ -28900,7 +28477,7 @@ int run_survival_test(HWND hwnd) {
             g_world.set_game_time(t0);
             g_world.set_rain(rain_was);
 
-            // RAIN: through the frame's own fires_rain_frame, a thirtieth of a
+            // RAIN: through the simulation's own step_fires, a thirtieth of a
             // second at a time, in full rain unless said.
             {
                 const float rain0 = g_world.rain_override();
@@ -28913,7 +28490,7 @@ int run_survival_test(HWND hwnd) {
                 auto rain_for = [&](float k, float secs) {
                     g_world.set_rain(k);
                     float t = 0.0f;
-                    while (t < secs && !g_structures.find(fid2)->out) { fires_rain_frame(1.0f / 30.0f); t += 1.0f / 30.0f; }
+                    while (t < secs && !g_structures.find(fid2)->out) { g_sim.step_fires(1.0f / 30.0f); t += 1.0f / 30.0f; }
                     return t;
                 };
                 auto is_out = [&] { return g_structures.find(fid2)->out; };
@@ -30669,6 +30246,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     }
     fill_prop_shapes();
     g_sim.init_bodies(g_world, g_physics);
+    sim_effects();
     {
         engine::TreeFelling::Effects e;
         e.burst = [](const char* row, const float pos[3], const float dir[3], float radius, float size, int count) {
@@ -30917,6 +30495,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // The recipes before the new game: new_game marks the start
             // items held, and what they unlock is known from second one.
             g_recipes_ok = g_recipes.load("game/data/recipes.json", g_items, rerr);
+            g_sim.items = &g_items;
+            if (g_recipes_ok) g_sim.recipes = &g_recipes;
             if (g_recipes_ok) g_surv.set_recipes(&g_recipes);
             // Skills (ADR-019) before the new game, which resets them.
             std::string serr;
@@ -45878,15 +45458,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                         g_structures.damage(wall10, wall10_hp - 15.0f);
                         wall10_hp = 15.0f;
                     }
-                    // AND WHAT IT COST, so the refund is exercised: the
-                    // window's own path records this when a player builds
-                    // (`build_place`), and a test that placed the piece
-                    // directly would prove the damage and not the drop.
-                    for (size_t i = 0; i < g_recipes.size(); ++i)
-                        if (g_recipes[i].piece == "wood_wall_2x2") {
-                            g_build_recipe_of[wall10] = int(i);
-                            break;
-                        }
                 }
 
                 g_physics.place_character(stand[0], stand[1] + 0.05f, stand[2]);
@@ -45923,7 +45494,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // Never drained, so felling keeps adding to one entry
                     // per log: the totals are read once it is over.
                     blows = int(g_felling.player_hits().size());
-                    build_damage_frame();
                     g_felling.shapes(sh9);
                     for (size_t q = 0; q < sh9.size(); ++q) {
                         const engine::TreeFelling::Shape& lg = sh9[q];

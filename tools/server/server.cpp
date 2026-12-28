@@ -7,8 +7,10 @@
 // will become the dedicated server.
 //
 //   server <world folder> [--seconds <n>]   open it and run (until Ctrl-C)
-//   server --self-test                      a world made, saved, opened and
-//                                           compared; exit code = failures
+//   server --self-test [part]               a world made, saved, opened and
+//                                           compared; exit code = failures. One
+//                                           part alone: world, creatures, felling
+//                                           or hits (they can run side by side)
 //
 // It NEVER WRITES a save it opened. Nobody can join it yet: one person stands at
 // the start so there is somewhere for the world to be awake, and a blow that
@@ -18,6 +20,7 @@
 #include "engine/build/structures.h"
 #include "engine/physics/physics_world.h"
 #include "engine/player/items.h"
+#include "engine/player/recipes.h"
 #include "engine/progress/world_clock.h"
 #include "engine/rocks/mining.h"
 #include "engine/save/saves.h"
@@ -34,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -75,12 +79,13 @@ struct Server {
     std::vector<Person> people;
     engine::progress::WorldClock clock;
     engine::player::ItemTable items;
+    engine::player::RecipeTable recipes;     // what a piece gives back when it comes down
     engine::Mining mining;
     double t = 0.0;                      // seconds of play since it started
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
 
     bool open(uint64_t seed, std::string& err) {
-        if (!items.load("game/data/items.json", err)) return false;
+        if (!items.load("game/data/items.json", err) || !recipes.load("game/data/recipes.json", items, err)) return false;
         if (!world.open(seed, err)) return false;
         clock.set_day_length(items.day_length_s);
         world.drops().set_tuning(items.drops);
@@ -102,6 +107,8 @@ struct Server {
         if (!sim.load_table(world, "game/data/creatures.json", err) || !sim.init_nav(world, builds, 3, err) ||
             !sim.init_minds(physics, err)) return false;
         sim.minds.light() = items.stealth.light;
+        sim.items = &items;
+        sim.recipes = &recipes;
         sim.targets = [this] {
             std::vector<engine::mobs::Combat::Target> t;
             for (const Person& p : people) {
@@ -167,7 +174,7 @@ struct Server {
             return false;
         };
         sim.step(f, [this](float dt) {
-            sim.fight_plain(dt, [this](const engine::mobs::Combat::Blow& b) {
+            sim.fight(dt, [this](const engine::mobs::Combat::Blow& b) {
                 for (Person& p : people) p.blows += p.id == b.player ? 1 : 0;
             });
         });
@@ -250,7 +257,7 @@ struct Server {
         world.update_weather(t);
         world.finish_async_dig();
         stream(false);
-        builds.tick_fuel(clock.seconds());
+        sim.step_fires(float(dt));
         builds_changed();
         const std::vector<std::array<float, 3> > r = round();
         ground.update(r);
@@ -543,6 +550,37 @@ void creatures_test(const std::function<void(bool, const char*)>& check) {
     std::remove((dir + "structures.bin").c_str());
 }
 
+// One with room to come down, the way it leans, on ground that is collided with.
+// The nearest, or the thickest for 150 m round.
+bool tree_with_room(Server& s, TreeInstance& out, float lean[3], float& tall, float& trunk, bool thick = false) {
+    const std::vector<TreeInstance> st = s.world.tree_field().standing();
+    bool found = false;
+    float best = 28.0f;
+    for (const TreeInstance& c : st) {
+        float base[3], h = 0.0f, r = 0.0f, q[4];
+        int hits = 0;
+        const float d = std::hypot(c.x - s.at[0], c.z - s.at[1]);
+        if (d > (thick ? 150.0f : best) || d < 4.0f || !s.sim.felling.tree_info(c.id, base, h, r, hits) || h < 8.0f || h > (thick ? 30.0f : 18.0f) || r < 0.1f) continue;
+        engine::tree_standing_rotation(c, q);
+        const float ux = 2.0f * (q[0] * q[1] - q[3] * q[2]), uz = 2.0f * (q[1] * q[2] + q[3] * q[0]), l = std::hypot(ux, uz);
+        if (l < 0.01f) continue;
+        bool room = true;
+        for (const TreeInstance& o : st) {
+            const float ex = o.x - c.x, ez = o.z - c.z, along = (ex * ux + ez * uz) / l;
+            room = room && (o.id == c.id || along < -1.0f || along > h + 2.0f || std::fabs(ez * ux - ex * uz) / l > 2.5f);
+        }
+        if (!room || (thick && r <= trunk)) continue;
+        found = true;
+        out = c;
+        best = d;
+        tall = h;
+        trunk = r;
+        lean[0] = ux / l;
+        lean[2] = uz / l;
+    }
+    return found;
+}
+
 // A tree cut down with nobody to see it: it falls, comes to rest, and lies there in
 // another server that opens the save.
 void felling_test(const std::function<void(bool, const char*)>& check) {
@@ -553,34 +591,11 @@ void felling_test(const std::function<void(bool, const char*)>& check) {
     if (!s->open(0, err)) { check(false, err.c_str()); return; }
     s->sim.table.spawns.clear();
     s->settle();
-    // One with room to come down, the way it leans, on ground that is collided with.
-    const std::vector<TreeInstance> st = s->world.tree_field().standing();
-    const TreeInstance* t = nullptr;
-    float lean[3] = {0, 0, 0}, tall = 0.0f, trunk = 0.0f, best = 28.0f;
-    for (const TreeInstance& c : st) {
-        float base[3], h = 0.0f, r = 0.0f, q[4];
-        int hits = 0;
-        const float d = std::hypot(c.x - s->at[0], c.z - s->at[1]);
-        if (d > best || d < 4.0f || !s->sim.felling.tree_info(c.id, base, h, r, hits) || h < 8.0f || h > 18.0f || r < 0.1f) continue;
-        engine::tree_standing_rotation(c, q);
-        const float ux = 2.0f * (q[0] * q[1] - q[3] * q[2]), uz = 2.0f * (q[1] * q[2] + q[3] * q[0]), l = std::hypot(ux, uz);
-        if (l < 0.01f) continue;
-        bool room = true;
-        for (const TreeInstance& o : st) {
-            const float ex = o.x - c.x, ez = o.z - c.z, along = (ex * ux + ez * uz) / l;
-            room = room && (o.id == c.id || along < -1.0f || along > h + 2.0f || std::fabs(ez * ux - ex * uz) / l > 2.5f);
-        }
-        if (!room) continue;
-        t = &c;
-        best = d;
-        tall = h;
-        trunk = r;
-        lean[0] = ux / l;
-        lean[2] = uz / l;
-    }
-    check(t != nullptr, "a tree near the start with room to fall");
-    if (!t) return;
-    const TreeInstance tree = *t;
+    float lean[3] = {0, 0, 0}, tall = 0.0f, trunk = 0.0f;
+    TreeInstance tree;
+    const bool room = tree_with_room(*s, tree, lean, tall, trunk);
+    check(room, "a tree near the start with room to fall");
+    if (!room) return;
     TreeFelling& F = s->sim.felling;
     check(trunk_ahead(*s, tree) != 0, "its trunk stands in the way");
     // An axe's blows, from beside it.
@@ -642,19 +657,292 @@ void felling_test(const std::function<void(bool, const char*)>& check) {
     std::remove((dir + "/trees.bin").c_str());
 }
 
-int self_test() {
-    int fails = 0;
-    const std::function<void(bool, const char*)> check = [&](bool ok, const char* what) {
-        std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
-        fails += ok ? 0 : 1;
+// WHAT A HIT DOES with nobody to see it: health, death and loot, fires, walls and
+// wood, all of it by the simulation alone.
+void hits_test(const std::function<void(bool, const char*)>& check) {
+    using engine::mobs::Mob;
+    char line[320];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    s->settle();
+    engine::server::Simulation& S = s->sim;
+    Person& p = s->people[0];
+    // Everything lying about, by item; and what one creature is to leave.
+    using Bag = std::map<std::string, int>;
+    auto lying = [&] {
+        Bag b;
+        for (const engine::Drops::Drop& d : s->world.drops().drops()) if (!d.gib && !d.going) b[d.item] += d.count;
+        return b;
     };
+    auto loot_of = [&](const Mob& m) {
+        Bag b;
+        for (const std::pair<size_t, int>& r : S.roll_loot(m)) b[S.table.kinds[size_t(m.kind)].drops[r.first].item] += r.second;
+        return b;
+    };
+    auto said = [](const Bag& b) {
+        std::string t;
+        for (const auto& kv : b) t += (t.empty() ? "" : ", ") + std::to_string(kv.second) + " " + kv.first;
+        return t.empty() ? std::string("nothing") : t;
+    };
+    auto put = [&](const char* kind, float dx, float dz, float health) {
+        const float x = p.feet[0] + dx, z = p.feet[2] + dz;
+        const float at[3] = {x, s->world.ground_below(x, z, p.feet[1] + 6.0f), z};
+        const uint32_t id = S.creatures.spawn_at(S.table.find(kind), at, 0.0f, s->clock.seconds());
+        S.creatures.find_live(id)->health = health;
+        return id;
+    };
+    // The farthest any of it lies from a point.
+    auto spread = [&](const float at[3]) {
+        float far_off = 0.0f;
+        for (const engine::Drops::Drop& d : s->world.drops().drops()) far_off = (std::max)(far_off, std::hypot(d.pos[0] - at[0], d.pos[2] - at[2]));
+        return far_off;
+    };
+
+    // Bled and burned to death: a while of it, then its loot where it fell.
+    for (int c = 0; c < engine::kConditions; ++c) {
+        s->world.drops().clear();
+        const uint32_t id = put("amalthea", 9.0f, 0.0f, 5.0f);
+        const Bag want = loot_of(*S.creatures.find_live(id));
+        const uint64_t n0 = S.tally.by_conditions;
+        float builds[engine::kConditions] = {0, 0}, was[3] = {0, 0, 0}, t = 0.0f;
+        builds[c] = 1000.0f;
+        S.afflict(*S.creatures.find_live(id), builds, 1.0f, 0);
+        for (; t < 12.0f; t += float(kStep)) {
+            const Mob* m = S.creatures.find_live(id);
+            if (!m) break;
+            for (int k = 0; k < 3; ++k) was[k] = m->pos[k];
+            s->step(kStep);
+        }
+        const bool dead = !S.creatures.find_live(id);
+        for (int i = 0; i < 180; ++i) s->step(kStep);
+        const Bag got = lying();
+        const float off = spread(was);
+        std::snprintf(line, sizeof line, "an amalthea that %ss is dead of it in %.1f s, and %s lies within %.1f m (%s due)",
+                      engine::condition_name(c), double(t), said(got).c_str(), double(off), said(want).c_str());
+        check(dead && t > 0.5f && !want.empty() && got == want && off < 5.0f && S.tally.by_conditions == n0 + 1 && S.afflicted.empty(), line);
+    }
+    // One kills another. What the goat makes of the sheep is its own affair, so it
+    // is asked for the blow and they are held in reach of it.
+    {
+        s->world.drops().clear();
+        const uint32_t goat = put("goat", 9.0f, 0.0f, 60.0f), sheep = put("amalthea", 9.0f, 1.2f, 1.0f);
+        const Bag want = loot_of(*S.creatures.find_live(sheep));
+        const uint64_t n0 = S.tally.by_creatures;
+        float at[3] = {0, 0, 0};
+        for (int k = 0; k < 3; ++k) at[k] = S.creatures.find_live(sheep)->pos[k];
+        const Mob stood = *S.creatures.find_live(goat);
+        int i = 0;
+        for (; i < 300 && S.creatures.find_live(sheep); ++i) {
+            Mob* a = S.creatures.find_live(goat);
+            Mob* v = S.creatures.find_live(sheep);
+            for (int k = 0; k < 3; ++k) { a->pos[k] = stood.pos[k]; v->pos[k] = at[k]; }
+            a->yaw = 0.0f;
+            if (!S.combat.busy(goat)) S.combat.begin(*a, sheep);
+            s->step(kStep);
+        }
+        const bool dead = !S.creatures.find_live(sheep), alive = S.creatures.find_live(goat) != nullptr;
+        S.creatures.remove(goat);
+        for (int k = 0; k < 180; ++k) s->step(kStep);
+        const Bag got = lying();
+        std::snprintf(line, sizeof line, "a goat kills an amalthea with a blow (%.1f s), and %s lies there (%s due)", double(float(i) * float(kStep)),
+                      said(got).c_str(), said(want).c_str());
+        check(dead && alive && !want.empty() && got == want && spread(at) < 5.0f && S.tally.by_creatures == n0 + 1, line);
+        s->world.drops().clear();
+    }
+    // A player's blow, as their machine would report it: hurt, then dead.
+    {
+        const uint32_t id = put("goat", 9.0f, 0.0f, 30.0f);
+        engine::server::Simulation::Strike b;
+        b.id = id;
+        b.damage = 28.0f;
+        const auto one = S.strike(b);
+        const Mob* m = S.creatures.find_live(id);
+        const float left = m ? m->health : -1.0f;
+        const auto two = S.strike(b), three = S.strike(b);
+        check(one.landed && !one.died && std::fabs(left - (30.0f - 28.0f * one.through)) < 0.01f && two.died && !three.landed && !S.creatures.find_live(id),
+              "a player's blow hurts, the next kills, and a third finds nobody");
+        s->world.drops().clear();
+    }
+
+    const int wall = s->pieces.find("wood_wall_2x2"), fire = s->pieces.find("campfire"), spit = s->pieces.find("cooking_station");
+    auto cost = [&](int type) {
+        Bag b;
+        const int r = S.recipe_of(type);
+        if (r >= 0) for (const engine::player::Ingredient& i : s->recipes[r].cost) b[i.item] += i.count;
+        return b;
+    };
+    // A blow meant for somebody behind a wall.
+    {
+        const uint32_t satyr = put("satyr", 2.0f, 0.0f, 1000.0f);
+        const float yaw = 1.5707963f, rot[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+        const float at[3] = {p.feet[0] + 1.0f, p.feet[1] - 0.2f, p.feet[2]};
+        const uint32_t w = s->builds.place(wall, at, rot, s->clock.seconds(), true);
+        const float whole = s->builds.find(w)->health;
+        const Mob stood = *S.creatures.find_live(satyr);
+        const int blows = p.blows;
+        float after = whole;
+        int i = 0;
+        for (; i < 900 && s->builds.find(w); ++i) {
+            Mob* m = S.creatures.find_live(satyr);
+            for (int k = 0; k < 3; ++k) m->pos[k] = stood.pos[k];
+            m->yaw = -1.5707963f;
+            if (!S.combat.busy(satyr)) S.combat.begin(*m, 0, p.id);
+            s->step(kStep);
+            const engine::build::Placed* q = s->builds.find(w);
+            if (q && q->health < after && after == whole) {
+                after = q->health;
+                s->builds.damage(w, after - 1.0f);        // the next one finishes it
+            }
+        }
+        S.creatures.remove(satyr);
+        const Bag got = lying(), want = cost(wall);
+        std::snprintf(line, sizeof line, "a satyr's blows at them meet the wall between: %.0f of its %.0f, then down, leaving %s (%s due); %d reach them",
+                      double(whole - after), double(whole), said(got).c_str(), said(want).c_str(), p.blows - blows);
+        check(!s->builds.find(w) && after < whole && !want.empty() && got == want && p.blows == blows, line);
+        s->world.drops().clear();
+    }
+    // A tree on a wall, and what is left of the tree made firewood.
+    {
+        float lean[3] = {0, 0, 0}, tall = 0.0f, trunk = 0.0f;
+        TreeInstance tree;
+        const bool room = tree_with_room(*s, tree, lean, tall, trunk, true);
+        check(room && trunk > 0.2f, "a stout tree with room to fall");
+        if (room) {
+            // One worth a blow is not beside the start: somebody goes and stands by it.
+            s->stand(p, tree.x - lean[2] * 12.0f, tree.z + lean[0] * 12.0f);
+            s->settle();
+            // Three worn walls in its way: which of them stops it is the fall's to say.
+            const float yaw = std::atan2(lean[0], lean[2]), rot[4] = {0.0f, std::sin(0.5f * yaw), 0.0f, std::cos(0.5f * yaw)};
+            uint32_t w[3];
+            float whole = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                const float d = (0.3f + 0.15f * float(k)) * tall, x = tree.x + lean[0] * d, z = tree.z + lean[2] * d;
+                const float at[3] = {x, s->world.ground_below(x, z, tree.y + 5.0f), z};
+                w[k] = s->builds.place(wall, at, rot, s->clock.seconds(), true);
+                whole = s->builds.find(w[k])->health;
+                s->builds.damage(w[k], whole - 15.0f);
+            }
+            // Another well out of its way, to be left alone.
+            const float ax = tree.x + lean[2] * 14.0f, az = tree.z - lean[0] * 14.0f, aside[3] = {ax, s->world.ground_below(ax, az, tree.y + 8.0f), az};
+            const uint32_t w2 = s->builds.place(wall, aside, rot, s->clock.seconds(), true);
+            S.felling.fell_toward(tree.id, lean, false);
+            for (int i = 0; i < 360; ++i) s->step(kStep);
+            Bag want;
+            int down = 0;
+            std::string took;
+            for (int k = 0; k < 3; ++k) {
+                const engine::build::Placed* q = s->builds.find(w[k]);
+                char one[40];
+                std::snprintf(one, sizeof one, q ? "%s%.1f left" : "%sdown", k ? ", " : "", q ? double(q->health) : 0.0);
+                took += one;
+                if (q) { s->builds.remove(w[k]); continue; }
+                ++down;
+                for (const auto& kv : cost(wall)) want[kv.first] += kv.second;
+            }
+            const Bag got = lying();
+            const engine::build::Placed* q2 = s->builds.find(w2);
+            std::snprintf(line, sizeof line, "a %.0f m tree comes down on three worn walls (%s), leaving %s (%s due); one beside it stands whole", double(tall),
+                          took.c_str(), said(got).c_str(), said(want).c_str());
+            check(down > 0 && got == want && q2 && q2->health == whole, line);
+            s->builds.remove(w2);
+            for (int i = 0; i < 600; ++i) s->step(kStep);
+            s->world.drops().clear();
+            // Chopped from above wherever it lies, until none of it is left to chop.
+            int blows = 0, bundles = 0;
+            for (; blows < 200 && !bundles; ++blows) {
+                std::vector<engine::TreeFelling::Shape> sh;
+                S.felling.shapes(sh);
+                for (const engine::TreeFelling::Shape& l : sh) {
+                    if (!l.capsule || l.tree != tree.id) continue;
+                    const float eye[3] = {0.5f * (l.a[0] + l.b[0]), 0.5f * (l.a[1] + l.b[1]) + 1.2f, 0.5f * (l.a[2] + l.b[2])}, down[3] = {0.0f, -1.0f, 0.0f};
+                    S.felling.chop(eye, down, float(s->t), S.felling.tuning().chop_damage);
+                    break;
+                }
+                s->step(kStep);
+                bundles = lying()[S.felling.tuning().wood_item];
+            }
+            std::snprintf(line, sizeof line, "its log, chopped up, leaves wood lying (%d blows, %d wood)", blows, bundles);
+            check(bundles > 0, line);
+            s->world.drops().clear();
+        }
+    }
+    // Fires: meat over one, one rained on and one under a roof, and one left to burn.
+    {
+        const double day = engine::build::Structures::kFuelDay;
+        const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        float at[3] = {p.feet[0] + 6.0f, 0.0f, p.feet[2]};
+        at[1] = s->world.ground_below(at[0], at[2], p.feet[1] + 6.0f);
+        const uint32_t open = s->builds.place(fire, at, rot, s->clock.seconds(), true);
+        const uint32_t bar = s->builds.place(spit, at, rot, s->clock.seconds(), true);
+        const auto& rule = s->pieces[spit].cook[0];
+        s->builds.cook_put(bar, rule.raw);
+        const int secs = int(rule.cook_s) + 1;
+        for (int i = 0; i < (secs - 2) * 60; ++i) s->step(kStep);
+        const int early = s->builds.cook_stage(*s->builds.find(bar), 0);
+        for (int i = 0; i < 120; ++i) s->step(kStep);
+        std::snprintf(line, sizeof line, "meat over a fire is raw at %d s and roast at %d", secs - 2, secs);
+        check(early == 0 && s->builds.cook_stage(*s->builds.find(bar), 0) == 1, line);
+        // Down comes the spit: what was on it as well as what it cost.
+        const bool down = S.take_blow(bar, 1.0e6f);
+        Bag want = cost(spit);
+        ++want[rule.cooked];
+        check(down && lying() == want, ("the spit knocked down leaves " + said(lying())).c_str());
+        s->world.drops().clear();
+
+        float cover_at[3] = {at[0], 0.0f, at[2] + 9.0f};
+        cover_at[1] = s->world.ground_below(cover_at[0], cover_at[2], p.feet[1] + 6.0f);
+        const uint32_t dry = s->builds.place(fire, cover_at, rot, s->clock.seconds(), true);
+        const int deck = s->pieces.find("wood_floor_2x2");
+        const float turned[4] = {0.0f, 0.70710678f, 0.0f, 0.70710678f};
+        for (int k = 0; k < 4; ++k)
+            for (int h = -1; h <= 1; h += 2) {
+                const float off = (k & 1) ? -2.0f : 2.0f;
+                const float q[3] = {cover_at[0] + (k < 2 ? off : float(h)), cover_at[1], cover_at[2] + (k < 2 ? float(h) : off)};
+                s->builds.place(wall, q, k < 2 ? turned : rot, s->clock.seconds(), true);
+            }
+        for (int k = 0; k < 4; ++k) {
+            const float q[3] = {cover_at[0] + ((k & 1) ? 1.0f : -1.0f), cover_at[1] + 2.0f, cover_at[2] + ((k & 2) ? 1.0f : -1.0f)};
+            s->builds.place(deck, q, rot, s->clock.seconds());
+        }
+        s->world.set_rain(1.0f);
+        float t = 0.0f;
+        const float need = s->pieces.cover().douse_s;
+        for (; t < 2.0f * need && !s->builds.find(open)->out; t += float(kStep)) s->step(kStep);
+        for (int i = 0; i < 300; ++i) s->step(kStep);
+        const engine::build::Placed* q = s->builds.find(open);
+        std::snprintf(line, sizeof line, "full rain puts out the fire in the open in %.1f s (%.0f), its wood still in it; the one in a hut burns on",
+                      double(t), double(need));
+        check(q->out && q->doused && std::fabs(t - need) < 0.2f && s->builds.fuel_left(open, s->clock.seconds() + 9.0 * day) > 3.5f &&
+                  !s->builds.find(dry)->out, line);
+        s->world.set_rain(0.0f);
+        const double lasts = double(s->builds.fuel_left(dry, s->clock.seconds())) / double(s->pieces[fire].fuel_per_day) * day;
+        const double began = s->clock.seconds();
+        s->clock.set(began + lasts - 0.1 * day);
+        s->step(kStep);
+        const bool before = s->builds.find(dry)->out;
+        s->clock.set(began + lasts + 0.1 * day);
+        s->step(kStep);
+        std::snprintf(line, sizeof line, "that one burns %.1f days on its wood, and is out", lasts / day);
+        check(!before && s->builds.find(dry)->out, line);
+        // A fire knocked down gives back its stones and what wood is unburnt.
+        s->world.drops().clear();
+        S.take_blow(dry, 1.0e6f);
+        Bag stones = cost(fire);
+        stones.erase(s->pieces[fire].fuel_item);
+        check(lying() == stones, ("burnt out and knocked down it gives back " + said(lying()) + ", none of the wood").c_str());
+    }
+}
+
+void world_test(const std::function<void(bool, const char*)>& check) {
     const std::string dir = "build/server_test";
     std::string err;
-    std::printf("server --self-test: seed 0, generator %d\n", worldgen::kGeneratorVersion);
-    if (!engine::saves::make_dirs(dir)) { std::printf("  FAIL  cannot make %s\n", dir.c_str()); return 1; }
-
     std::unique_ptr<Server> a(new Server);
-    if (!a->open(0, err)) { std::printf("  FAIL  open: %s\n", err.c_str()); return 1; }
+    if (!a->open(0, err)) { check(false, err.c_str()); return; }
     a->settle();
     const uint32_t fid = a->world.ground().field_id();
     check(!a->world.tree_field().standing().empty(), "trees stand round the start");
@@ -729,12 +1017,30 @@ int self_test() {
         check(wa.storm == wb.storm && wa.wind_speed == wb.wind_speed && wa.rain == wb.rain,
               "both have the same weather at the same moment");
     }
-    creatures_test(check);
-    felling_test(check);
     // Another seed's save is refused.
     std::unique_ptr<Server> c(new Server);
     if (c->open(1, err)) check(!c->load(dir, err), "a world of another seed refuses it");
     else check(false, err.c_str());
+}
+
+int self_test(const std::string& only) {
+    int fails = 0;
+    const std::function<void(bool, const char*)> check = [&](bool ok, const char* what) {
+        std::printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
+        std::fflush(stdout);
+        fails += ok ? 0 : 1;
+    };
+    std::printf("server --self-test: seed 0, generator %d\n", worldgen::kGeneratorVersion);
+    if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
+    const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
+        {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}};
+    bool any = false;
+    for (const auto& p : parts) {
+        if (!only.empty() && only != p.name) continue;
+        any = true;
+        p.run(check);
+    }
+    if (!any) { std::printf("  FAIL  no part called %s\n", only.c_str()); return 1; }
     std::printf("%d failures\n", fails);
     return fails;
 }
@@ -746,13 +1052,13 @@ int main(int argc, char** argv) {
     double seconds = 0.0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--self-test") return self_test();
+        if (a == "--self-test") return self_test(i + 1 < argc ? argv[i + 1] : "");
         if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
         else if (a[0] != '-' && dir.empty()) dir = a;
         else { std::fprintf(stderr, "what is %s?\n", a.c_str()); return 2; }
     }
     if (dir.empty()) {
-        std::fprintf(stderr, "server <world folder> [--seconds <n>]\nserver --self-test\n");
+        std::fprintf(stderr, "server <world folder> [--seconds <n>]\nserver --self-test [part]\n");
         return 2;
     }
     return run(dir, seconds);

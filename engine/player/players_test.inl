@@ -489,6 +489,82 @@ int run_players_test() {
         }
         std::remove(saved);
         g_felling.clear();
+        for (int k = 0; k < 3; ++k) hold[k] = home[k];
+    }
+
+    // C3. What bleeds, burns and is rained on goes by the step too: to the bit, and to
+    // the step it dies of it.
+    std::fprintf(f, "\nC3. bleeding, burning and rain at three frame rates\n");
+    {
+        fresh();
+        const float rates[3] = {60.0f, 144.0f, 37.0f}, rain0 = g_world.rain_override();
+        const auto sapped = g_sim.effects.sapped;
+        const bool walk0 = g_walk;
+        g_world.set_rain(0.0f);
+        g_walk = two.on_foot = false;          // nobody for it to mind
+        g_camera.x = home[0]; g_camera.y = home[1] + 1.6f; g_camera.z = home[2];
+        const float at[3] = {home[0] + 6.0f, g_world.ground_below(home[0] + 6.0f, home[2], home[1] + 3.0f), home[2]};
+        for (int c = 0; c < engine::kConditions; ++c) {
+            float left[3][3] = {{0}};
+            int hurts[3] = {0, 0, 0};
+            uint64_t loot[3] = {0, 0, 0};
+            for (int r = 0; r < 3; ++r) {
+                for (int go = 0; go < 2; ++go) {       // one that lives through it, and one that does not
+                    C.clear();
+                    g_combat.clear();
+                    corpses_clear();
+                    g_world.drops().clear();
+                    g_steps.reset();
+                    const uint32_t id = C.spawn_at(g_creature_table.find("amalthea"), at, 0.0f, g_clock.seconds());
+                    C.find_live(id)->health = go ? 6.0f : 1000.0f;
+                    float builds[engine::kConditions] = {0, 0};
+                    builds[c] = 1000.0f;
+                    afflict_creature(*C.find_live(id), builds, 1.0f, false);
+                    const uint64_t l0 = g_creature_drops;
+                    if (go) g_sim.effects.sapped = [&](const Mob& m) { ++hurts[r]; sapped(m); };
+                    for (int s = 0; s < 3; ++s) {
+                        for (int i = 0; i < int(rates[r]); ++i) creatures_frame(1.0f / rates[r], false, aspect);
+                        // Whether it runs is its own business, and doubles its bleeding.
+                        if (const Mob* m = C.find_live(id)) left[r][s] = go ? left[r][s] : m->health;
+                    }
+                    g_sim.effects.sapped = sapped;
+                    for (int s = 0; go && s < 5 && C.find_live(id); ++s)
+                        for (int i = 0; i < int(rates[r]); ++i) creatures_frame(1.0f / rates[r], false, aspect);
+                    if (go) { corpses_clear(); loot[r] = C.find_live(id) ? 0 : g_creature_drops - l0; }
+                }
+            }
+            bool same = hurts[0] > 30 && loot[0] > 0;
+            for (int r = 1; r < 3; ++r) {
+                same = same && hurts[r] == hurts[0] && loot[r] == loot[0];
+                for (int s = 0; s < 3; ++s) same = same && left[r][s] == left[0][s] && left[r][s] < 1000.0f && left[r][s] > 900.0f;
+            }
+            std::snprintf(buf, sizeof buf, "of 1000 health one that %ss has %.4f, %.4f and %.4f left after three seconds at 60, 144 and 37; "
+                          "one with 6 is dead after %d, %d and %d steps of it and leaves %d, %d and %d things",
+                          engine::condition_name(c), left[0][2], left[1][2], left[2][2], hurts[0], hurts[1], hurts[2], int(loot[0]), int(loot[1]), int(loot[2]));
+            check(same, buf);
+        }
+        C.clear();
+        g_world.drops().clear();
+        // A fire in the open in the rain.
+        float soak[3] = {0, 0, 0}, secs[3] = {0, 0, 0};
+        const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        g_world.set_rain(1.0f);
+        for (int r = 0; r < 3 && g_build_ok; ++r) {
+            g_fire_steps.reset();
+            const uint32_t id = g_structures.place(g_pieces.find("campfire"), at, rot, g_world.game_time(), true);
+            for (int i = 0; i < int(rates[r]); ++i) fires_frame(1.0f / rates[r]);
+            soak[r] = g_structures.find(id)->soak;
+            for (secs[r] = 1.0f; secs[r] < 60.0f && !g_structures.find(id)->out; secs[r] += 1.0f / rates[r]) fires_frame(1.0f / rates[r]);
+            g_structures.remove(id);
+        }
+        build_world_changed();
+        std::snprintf(buf, sizeof buf, "a fire in the rain is %.4f, %.4f and %.4f of the way out after a second, and out in %.2f, %.2f and %.2f s",
+                      soak[0], soak[1], soak[2], secs[0], secs[1], secs[2]);
+        check(soak[0] > 0.0f && soak[1] == soak[0] && soak[2] == soak[0] && std::fabs(secs[1] - secs[0]) < 0.04f && std::fabs(secs[2] - secs[0]) < 0.04f, buf);
+        g_world.set_rain(rain0);
+        g_walk = walk0;
+        two.on_foot = true;
+        g_felling.clear();
         g_world.drops().clear();
         g_body_steps.reset();
     }

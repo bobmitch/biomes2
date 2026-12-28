@@ -3951,9 +3951,7 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: the creatures at a fixed step (ADR-036 phase 3, step 2, 2026-12-27)
 
-- **Half the simulation is still the frame's** (the ADR lists it). What a blow DOES beyond
-  health and poise -- fire, bleeding, loot, the story's `creature_killed` -- is main.cpp's, so
-  in `server` a creature another one kills is simply gone.
+- **Rafts and the story are still the frame's** (the ADR lists it).
 - **A creature's blow is judged by the step, up to a sixtieth of a second before the frame
   that shows it** (only when the frame rate is not 60). Its swing is drawn on the frame's own
   time (`Combat::swing_u`'s `back`).
@@ -3968,12 +3966,25 @@ seconds, so nobody has seen it.
   a frame, and two goes in six carry the player over a log with no knock (at 60 and 144, none);
   the rest are softer. It was so before the bodies had steps of their own
   (`BIOMES_BODIES_BY_FRAME=1` gives the same numbers): the player's own body is the frame's.
-- **A log that falls on a building in `server` does it no harm**: `set_build_targets` and
-  `build_hits` are main.cpp's to feed and drain. Nor does anything a round leaves there
-  become wood on the ground (`dropped`).
 - **A corpse's rules are the frame's** (`corpses_frame`: stiffening, swelling, bursting); only
   its body is stepped. Gore is each machine's own (decision 5), so this may stay.
 - **`TreeFelling::load` adds to what is there** (F9 over a world already cut in keeps both).
   `clear()` exists now; `load_world` does not call it.
 - **Flying (F10), loose bodies go on moving.** They used to hang in the air until the player
   walked again, while felling's clocks ran on.
+
+## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
+
+- **A player's own swing is still judged and spent in main.cpp** past the creature it strikes:
+  trees, saplings, ore and pieces take their damage there (a piece's through
+  `Simulation::take_blow`). `Simulation::strike` does not check reach yet (decision 4 wants
+  the host to), since nobody but this machine calls it.
+- **Whether one falling tree hurts one wall can turn on the step they meet in.** Probably because
+  the blow is read from the log's speed after physics, which the wall may already have
+  stopped; not run down. In `server`, one tree on one worn wall: untouched in one run of four.
+  The self-test puts three in its way, and all came down in five runs of five.
+- **A clock that jumps cooks what is over a fire** (from the code, not tried). Cooking runs by
+  the world's clock, so a night slept, or F9 into a later hour, roasts and burns what was on
+  the spit in one step.
+- **In `server` nobody hears of a death**: the story (`Effects::dying`) is not there yet, so a
+  boss that died there would leave no Gift.

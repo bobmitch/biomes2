@@ -2,8 +2,8 @@
 
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
 the `Player` struct, creatures minding several, and the rest of the world with them. Phase 3 is begun:
-the world is out of the renderer, and a windowless server opens a save and runs its creatures
-and whatever falls in it.
+the world is out of the renderer, and a windowless server opens a save and runs its creatures,
+whatever falls in it, and what a hit does to either.
 Nothing else is built.
 
 ## Goal
@@ -210,8 +210,32 @@ Each phase leaves the game playable and every existing test passing.
      11.44 to 11.50 ms a frame in the median against 11.38 to 11.44 standing with the camera
      going round, 9.99 to 10.01 against 9.99 to 10.01 flying. `server` steps that save, its
      three logs in it, in 0.12 ms in the median, 0.58 at worst, 19 creatures awake.
+   - **Built:** what a hit DOES (`engine/server/hits.cpp`), at the same fixed step: health,
+     poise, bleeding and burning on creatures, a death and its loot whoever brought it, a
+     wall coming down with its cost on the ground, the wood a log leaves, and the fires that
+     are built (burning down, cooking, the rain). In `server` too, where a creature another
+     one killed used to be simply gone. How it looks and sounds, and what the story makes of
+     it, goes out through `Simulation::Effects`.
+
+     **A condition on a PLAYER is that player's own**, not the host's. What a blow builds
+     goes by the armour, guard and dodge their machine judged it with (4), and what stops it
+     by how they move, roll or wade (3): to have it on the host would be to send all that
+     there and the health back. The host needs only to be told that they burn, to show it.
+
+     **The loot is the host's; the burst is each machine's.** It is owed from the moment of
+     the death, rolled from the creature. Where that machine has a body lying, its bursting
+     says when it comes out and where (`Simulation::pay`), so alone it looks as it did. Where
+     nobody has one it is thrown at once, and a body that never says is not waited for past
+     30 s. Between machines, the host's word that it is out is what a friend's body is to
+     burst on.
+
+     A sheep three seconds alight, or bleeding, has the same health to the last bit at 37, 60
+     and 144 frames a second, and dies of it on the same step.
+     Cost: none found. At 4K on a copy of a save, old build and new by turns, three runs each:
+     13.07 to 13.16 ms a frame in the median against 13.07 to 13.15 standing with the camera
+     going round, 9.42 to 9.44 against 9.42 to 9.44 flying.
    - Still stepped by the frame, in the game alone: the player's body (it stays so, decision
-     3), bleeding and burning, loot, fires, rafts, a corpse's swelling and bursting, the story.
+     3) and what they bleed and burn, rafts, a corpse's swelling and bursting, the story.
    - Not in the server yet: those, and players who can join. The bushes a swing breaks and
      the caves' mushrooms are still the renderer's.
    - To come: the rest of the simulation, and the queue between the halves.

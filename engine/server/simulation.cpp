@@ -59,12 +59,38 @@ void Simulation::init_bodies(GameWorld& world, PhysicsWorld& physics) {
     world_ = &world;
     physics_ = &physics;
     felling.init(&world, &props, &physics);
+    cover_.set_solid([this](const float p[3]) { return world_->edited_density(p[0], p[1], p[2]) > 0.0f; });
+    // WHAT A CREATURE'S BLOW MEETS FIRST (ADR-009 decision 12): one at somebody
+    // behind a door breaks the door, with no line in any script. One swing, one
+    // target: a player nearer than the piece keeps it (`d` is under 0 where they
+    // were not going to be hit at all).
+    combat.set_build_probe([this](const float from[3], const float dir[3], float reach, float damage, float d, int player) {
+        if (vessels && vessels(from, dir, reach, damage, d, player)) return true;
+        uint32_t id = 0;
+        float dist = 0.0f;
+        if (!built() || !builds_->aim(from, dir, from, reach, id, dist)) return false;
+        if (d >= 0.0f && d <= dist) return false;
+        if (take_blow(id, damage) && effects.pieces_down) effects.pieces_down(1, false);
+        return true;
+    });
 }
 
 void Simulation::step_bodies(float dt, float left) {
     physics_->update_bodies(dt, left);
+    trees_on_builds();
     felling.step(dt);
+    spend_build_hits();
+    // The wood a round of firewood leaves (ADR-009 decision 12b).
+    for (const TreeFelling::Dropped& g : felling.dropped())
+        world_->drops().add(felling.tuning().wood_item, g.wood, g.pos, world_->game_time());
+    felling.clear_dropped();
     world_->drops().update(dt, world_->game_time());
+    for (size_t i = 0; i < owed_.size();) {
+        if ((owed_[i].t += dt) < kBodyWaits) { ++i; continue; }
+        const Owed o = owed_[i];
+        owed_.erase(owed_.begin() + std::ptrdiff_t(i));
+        throw_loot(o.dead);
+    }
 }
 
 void Simulation::stream_nav(const std::vector<std::array<float, 2> >& at) {
@@ -124,48 +150,6 @@ void Simulation::drawn(const mobs::Mob& m, float between, float pos[3], float& y
     if (p.yaw1 != m.yaw || d2 > 4.0f) return;    // put somewhere, not walked there
     for (int k = 0; k < 3; ++k) pos[k] = p.before[k] + (p.after[k] - p.before[k]) * between;
     yaw = p.yaw1 - std::remainder(p.yaw1 - p.yaw0, 6.2831853f) * (1.0f - between);
-}
-
-int Simulation::creature_blows(const Struck& s) {
-    const std::vector<mobs::Combat::CreatureBlow> blows = combat.take_creature_blows();
-    int n = 0;
-    for (const mobs::Combat::CreatureBlow& b : blows) {
-        mobs::Mob* v = creatures.find_live(b.victim);
-        if (!v) continue;
-        const mobs::CreatureKind& K = table.kinds[size_t(v->kind)];
-        if (K.npc) continue;                     // a person: untouched (ADR-022)
-        ++n;
-        const float through = damage_through(b.types, K.takes);
-        const float dealt = b.damage * through;
-        v->health -= dealt;
-        if (s.hit) s.hit(*v, b, through);
-        if (minds_ok) {
-            minds.hurt(*v, dealt, b.from, b.attacker);
-            v = creatures.find_live(b.victim);   // a hook may have moved the list
-            if (!v) continue;
-        }
-        if (v->health > 0.0f) { if (s.wear) s.wear(*v, b); }
-        if (v->health <= 0.0f) {
-            v->health = 0.0f;
-            if (s.died) s.died(b.victim);
-        }
-    }
-    return n;
-}
-
-void Simulation::fight_plain(float dt, const mobs::Combat::HitFn& on_player) {
-    combat.update(dt, creatures.live(), targets ? targets() : std::vector<mobs::Combat::Target>(), on_player);
-    Struck s;
-    s.wear = [this](mobs::Mob& m, const mobs::Combat::CreatureBlow& b) {
-        if (combat.wear(m, b.poise, m.pos[0] - b.from[0], m.pos[2] - b.from[2]) && minds_ok) minds.staggered(m);
-    };
-    s.died = [this](uint32_t id) { creatures.kill(id); };
-    creature_blows(s);
-    // Drawn by nobody here.
-    combat.take_slams();
-    combat.take_started();
-    combat.take_staggered();
-    combat.take_flinched();
 }
 
 // What a tile needs from the world (main thread): the trunks, rocks and

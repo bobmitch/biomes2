@@ -194,6 +194,9 @@ public:
         build_targets_.assign(t, t + n);
     }
     void clear_build_targets() { build_targets_.clear(); }
+    // Everything of a felled tree that is moving: a point and how far from it it
+    // could touch something, crown and all. None and there is nothing to hand it.
+    void moving(std::vector<std::array<float, 4> >& out) const;
 
     // ONE PER (log, piece), added to as the blow bears down: the same peak
     // rule, for the same reason, as `Impact` and `PlayerHit`.
