@@ -161,9 +161,10 @@ public:
     uint32_t add_static_mesh(const float* verts, unsigned nverts, const unsigned* idx, unsigned nidx);
     const std::string& prop_error() const { return prop_error_; }
     // A KINEMATIC BOX (a raft's hull, ADR-023): half extents, its middle
-    // and rotation. The caller moves it every frame (move_kinematic, which
-    // gives it the velocity of the move so what stands on it is carried);
-    // `remove_body` takes it away.
+    // and rotation. The caller moves it every frame (move_kinematic): with
+    // the frame's `dt` it is GIVEN SOMEWHERE TO BE, and the bodies' next steps
+    // take it there with the velocity of the move, so what lies on it goes too;
+    // with 0 it is put there at once with none. `remove_body` takes it away.
     uint32_t add_kinematic_box(const float half[3], const float pos[3], const float rot[4]);
     void     move_kinematic(uint32_t handle, const float pos[3], const float rot[4], float dt);
     void     remove_body(uint32_t handle);
@@ -377,8 +378,26 @@ public:
     // is vertical intent in water, -1 dive to +1 surface; `jump` counts as +1
     // there, so one key gets you out of the water and over the lip.
     void update(float dt, float vx, float vz, bool jump, float swim = 0.0f);
-    // The bodies alone, for a server: nobody on this machine to move.
-    void update_bodies(float dt);
+    // THE TWO HALVES OF THAT, which the game and a server take apart (ADR-036
+    // phase 3). The PLAYER is stepped by the frame, so walking never waits: it
+    // meets bodies where their last step left them, and what it does to them --
+    // the weight on them, the shove, the knock of walking into one -- is an
+    // impulse, theirs at once and turned into motion by their next step. The
+    // BODIES are stepped a fixed sixty times a second (server/fixed_step.h).
+    void step_player(float dt, float vx, float vz, bool jump, float swim = 0.0f);
+    // `left`: how long until the frame's moment, this step included, which is
+    // how fast a kinematic body goes to be where it was told by then. 0: dt.
+    void update_bodies(float dt, float left = 0.0f);
+    // The water's clock for the next bodies' step (set_sea's is the frame's).
+    void set_sea_time(float t) { sea_.time = t; }
+
+    // WHERE A BODY IS DRAWN: the frame is `u` of the way from the bodies' last
+    // step but one (0) to their last (1). One that did not move in the last
+    // step, or has only just come, is where it is.
+    void  set_between(float u) { between_ = u; }
+    float between() const { return between_; }
+    bool  body_drawn(uint32_t handle, float pos[3], float rot[4]) const;
+    bool  ragdoll_drawn(uint32_t handle, int part, float pos[3], float rot[4]) const;
 
     // --- What floats (ADR-026 phase 0) ------------------------------------
     // Every DYNAMIC body -- felled logs and their pieces, the crown's
@@ -595,12 +614,17 @@ private:
     std::vector<uint32_t> touched_;   // loose props in contact last frame
     std::unordered_map<uint32_t, float> bump_cd_;   // handle -> seconds until it may be bumped again
     float     bump_transfer_ = 1.0f;
+    struct Pose { float pos[3], rot[4]; };
+    std::unordered_map<uint32_t, Pose> was_;    // every moving body, before the last step
+    std::unordered_map<uint32_t, Pose> going_;  // a kinematic body: where it was told to be
+    float     between_ = 1.0f;
     SeaParams sea_;
     std::function<float(float, float)> column_height_;
     WaveFn wave_fn_;
     DryFn dry_fn_;
     // What floats (ADR-026 phase 0).
     void float_bodies(float dt);
+    void draw_between(uint32_t key, float pos[3], float rot[4]) const;
     void note_water(const WaterEvent& e);
     Buoyancy buoy_;
     std::unordered_map<uint32_t, float> float_density_;     // prop handle -> kg/m^3

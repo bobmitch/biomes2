@@ -148,7 +148,8 @@ engine::player::Player* player_of(int id) {
 // What the capsule of somebody at another machine is; this one's is physics'.
 float body_height_of(const engine::player::Player& p);
 void tell(engine::player::Player& p, const std::string& m);
-engine::TreeFelling  g_felling;
+extern engine::server::Simulation g_sim;      // everything stepped sixty times a second (below)
+extern engine::TreeFelling& g_felling;
 // What the player has broken out of the ore nodes (engine/rocks/mining.h),
 // saved with the world as mined.bin.
 engine::Mining       g_mining;
@@ -968,19 +969,6 @@ void publish_character() {
     explore_frame();
     // ...and the grit off the boot, from the same two positions.
     footstep_frame();
-    // ... and where they are standing for a tree to come down ON. Only on
-    // foot: a flying camera is not a body and cannot be hit.
-    std::vector<engine::TreeFelling::Body> under;
-    for (const engine::player::Player* p : g_players) {
-        if (!p->on_foot) continue;
-        engine::TreeFelling::Body b;
-        b.player = p->id;
-        for (int k = 0; k < 3; ++k) b.feet[k] = p->feet[k];
-        b.height = p == &g_me ? 2.0f * g_physics.character_half_extent() : body_height_of(*p);
-        b.radius = g_physics.character_radius();
-        under.push_back(b);
-    }
-    g_felling.set_players(under);
     g_last_feet[0] = g_feet[0];
     g_last_feet[1] = g_feet[2];
     g_have_last_feet = true;
@@ -1362,11 +1350,74 @@ void sync_sea(float t) {
 void push_frame(float dt);
 void lunge_frame(float dt, float& vx, float& vz);
 void commit_frame(float dt, float& vx, float& vz, bool& jump);
+void drops_catch();
+void thrown_step(float dt);
+
+// Where everybody is standing, for a tree to come down ON. Only on foot: a flying
+// camera is not a body and cannot be hit.
+void felling_players() {
+    std::vector<engine::TreeFelling::Body> under;
+    for (const engine::player::Player* p : g_players) {
+        if (!p->on_foot) continue;
+        engine::TreeFelling::Body b;
+        b.player = p->id;
+        for (int k = 0; k < 3; ++k) b.feet[k] = p->feet[k];
+        b.height = p == &g_me ? 2.0f * g_physics.character_half_extent() : body_height_of(*p);
+        b.radius = g_physics.character_radius();
+        under.push_back(b);
+    }
+    g_felling.set_players(under);
+}
+
+// WHAT FALLS, ROLLS AND FLOATS, sixty steps a second whatever the frame rate
+// (docs/adr-036 phase 3): the bodies, felling and the drops in the simulation, and
+// after each step what this machine makes of it -- what it caught, what a thing it
+// threw has met. The player has moved already, by the frame (fixed_step.h).
+// BIOMES_BODIES_BY_FRAME=1 is the A/B: one step a frame, as long as the frame.
+engine::server::FixedStep g_body_steps;
+void bodies_frame(float dt) {
+    static const bool by_frame = std::getenv("BIOMES_BODIES_BY_FRAME") != nullptr;
+    const int n = by_frame ? (dt > 0.0f ? 1 : 0) : g_body_steps.take(dt);
+    const float h = by_frame ? dt : float(engine::server::kStep);
+    // The water each step floats on is the water of its own moment.
+    const float now = g_physics.sea().time, end = by_frame ? now : now + float(g_body_steps.ahead());
+    for (int s = 0; s < n; ++s) {
+        g_physics.set_sea_time(end - float(n - 1 - s) * h);
+        g_sim.step_bodies(h, float(n - s) * h);
+        drops_catch();
+        thrown_step(h);
+    }
+    g_physics.set_sea_time(now);
+    g_physics.set_between(by_frame ? 1.0f : g_body_steps.between());
+}
+
+// What felling draws, as the bodies' last two steps have it.
+void felling_draw() {
+    static std::vector<engine::TreeGpuInstance> list;
+    g_felling.draw_list(list);
+    g_renderer.set_tree_extras(list);
+}
+// A frame of what stands to be walked into round (x, z) -- this machine's player,
+// or its camera -- and round everybody else, and of felling's picture.
+void felling_frame(float x, float z) {
+    g_renderer.rocks().sync_colliders(&g_physics, g_world.rock_field().rocks(), g_world.rock_field().version(), x, z);
+    engine::GameWorld::People others;
+    for (const engine::player::Player* p : g_players)
+        if (p != &g_me && p->on_foot) others.push_back({{p->feet[0], p->feet[2]}});
+    g_world.keep_round(others);
+    others.push_back({{x, z}});
+    g_felling.stream(others);
+    felling_draw();
+}
 
 void step_window_physics(float dt, float t, float vx, float vz, bool jump, float swim) {
     sync_physics_terrain();
-    if (!g_walk) return;
     sync_sea(t);
+    if (!g_walk) {       // flying: nobody to move, but the world goes on
+        felling_players();
+        bodies_frame(dt);
+        return;
+    }
     push_frame(dt);
     // THE STANCE IS PHYSICS'S TO GRANT: crouching always works, standing up
     // only where the whole body fits, so under a beam the player stays down
@@ -1378,8 +1429,10 @@ void step_window_physics(float dt, float t, float vx, float vz, bool jump, float
     else g_crouch = g_physics.set_character_crouched(g_crouch);
     commit_frame(dt, vx, vz, jump);
     lunge_frame(dt, vx, vz);
-    g_physics.update(dt, vx, vz, jump, swim);
+    g_physics.step_player(dt, vx, vz, jump, swim);
     g_physics.character_position(g_feet);
+    felling_players();
+    bodies_frame(dt);
 }
 bool g_captured = false;
 // The UI layer (engine/ui, game/): absent in every headless mode. Paused
@@ -2754,9 +2807,7 @@ void drops_frame(float dt) {
         // puff straight up.
     }
     g_felling.clear_dropped();
-    g_world.drops().update(dt, g_world.game_time());
     drops_pulls(dt);
-    drops_catch();
     drops_reach();
     drops_cue_frame(dt);
     // ... and the bodies beside them (ADR-018): what a death leaves is one
@@ -4445,6 +4496,7 @@ void stealth_frame(float dt) {
 // windowless server runs the same one. These are names for what is in it.
 engine::server::Simulation  g_sim;
 engine::server::FixedStep   g_steps;         // how far it is stepped, against the frame
+engine::TreeFelling&         g_felling = g_sim.felling;
 engine::mobs::CreatureTable& g_creature_table = g_sim.table;
 engine::mobs::Creatures&     g_creatures = g_sim.creatures;
 bool& g_creatures_ok = g_sim.creatures_ok;
@@ -4728,30 +4780,8 @@ engine::nav::NavWorld& g_nav = g_sim.nav;
 bool& g_nav_ok = g_sim.nav_ok;
 using engine::server::kNavRadius;
 std::vector<engine::nav::Obstacle> g_nav_extra;     // obstacles a test lays (--nav-report)
-std::unordered_map<uint64_t, bool> g_nav_logs;      // felled piece key -> at rest, as last seen
 
-// What the simulation cannot know of a tile: the stumps and resting logs in it
-// (a felled tree is measured by the model it is drawn with), and a test's own.
-void gather_logs(engine::nav::TileInput& in) {
-    const float x0 = float(in.tx) * in.size - 4.0f, x1 = float(in.tx + 1) * in.size + 4.0f;
-    const float z0 = float(in.tz) * in.size - 4.0f, z1 = float(in.tz + 1) * in.size + 4.0f;
-    std::vector<engine::TreeFelling::Shape> sh;
-    g_felling.shapes(sh);
-    for (const engine::TreeFelling::Shape& f : sh) {
-        if (f.capsule && !f.resting) continue;   // rolling: steered round, stamped when it stops
-        const float r = f.r + 20.0f;
-        if (f.a[0] + r < x0 || f.a[0] - r > x1 || f.a[2] + r < z0 || f.a[2] - r > z1) continue;
-        engine::nav::Obstacle o;
-        o.capsule = f.capsule;
-        std::memcpy(o.a, f.a, sizeof o.a);
-        std::memcpy(o.b, f.b, sizeof o.b);
-        o.r = f.r;
-        in.obstacles.push_back(o);
-    }
-    for (const engine::nav::Obstacle& o : g_nav_extra) in.obstacles.push_back(o);
-}
-
-// Trunks and rocks as the navmesh wants them, off the models that are drawn.
+// Trunks and rocks as the navmesh and felling want them, off the models that are drawn.
 void fill_prop_shapes() {
     engine::PropShapes& ps = g_sim.props;
     ps = engine::PropShapes();
@@ -4759,7 +4789,7 @@ void fill_prop_shapes() {
     if (tr.ready()) {
         ps.variants = int(engine::kTreeVariants);
         for (size_t s = 0; s < g_world.ground().table().trees.species.size(); ++s) {
-            ps.species.push_back({tr.look(uint32_t(s)).nominal_height, tr.look(uint32_t(s)).roots});
+            ps.species.push_back({tr.look(uint32_t(s)).nominal_height, tr.look(uint32_t(s)).roots, tr.look(uint32_t(s)).hardness});
             for (uint32_t v = 0; v < engine::kTreeVariants; ++v)
                 ps.trees.push_back(engine::tree_shape(tr.model(uint32_t(s), v)));
         }
@@ -4795,30 +4825,13 @@ void nav_invalidate_around(const float c[3], float r) {
     g_nav.invalidate_box(lo, hi);
 }
 
-// A frame of the navmesh: rebuild where a felled log came to rest or started
-// to roll, then stream the tiles round the player.
+// A frame of the navmesh, round everybody.
 void nav_frame() {
     if (!g_nav_ok) return;
-    static std::vector<engine::TreeFelling::Shape> sh;
-    g_felling.shapes(sh);
-    std::unordered_map<uint64_t, bool> now;
-    for (const engine::TreeFelling::Shape& f : sh) {
-        if (!f.capsule) continue;
-        now[f.id] = f.resting;
-        const auto it = g_nav_logs.find(f.id);
-        if (it == g_nav_logs.end() || it->second != f.resting) {
-            const float lo[3] = {(std::min)(f.a[0], f.b[0]) - f.r, (std::min)(f.a[1], f.b[1]) - f.r,
-                                 (std::min)(f.a[2], f.b[2]) - f.r};
-            const float hi[3] = {(std::max)(f.a[0], f.b[0]) + f.r, (std::max)(f.a[1], f.b[1]) + f.r,
-                                 (std::max)(f.a[2], f.b[2]) + f.r};
-            g_nav.invalidate_box(lo, hi);
-        }
-    }
-    g_nav_logs.swap(now);
     std::vector<std::array<float, 2> > at(1, std::array<float, 2>{{g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z}});
     for (const engine::player::Player* p : g_players)
         if (p != &g_me && p->on_foot) at.push_back({{p->feet[0], p->feet[2]}});
-    g_nav.update(at, kNavRadius);
+    g_sim.stream_nav(at);
 }
 
 // The world as a creature finds it is the simulation's to say.
@@ -5598,12 +5611,14 @@ void publish_creatures(float dt, const float from[3]) {
         const int mi = it >= 0 && size_t(it) < g_thrown_models.size() ? g_thrown_models[size_t(it)] : -1;
         const float dx = d.pos[0] - g_camera.x, dz = d.pos[2] - g_camera.z;
         if (mi < 0 || dx * dx + dz * dz > 120.0f * 120.0f) continue;
+        float at[3], rot[4];
+        g_world.drops().drawn(d, at, rot);
         for (int row = 0; row < 3; ++row)
             for (int col = 0; col < 4; ++col) {
-                if (col == 3) { bones.push_back(d.pos[row]); continue; }
+                if (col == 3) { bones.push_back(at[row]); continue; }
                 const float e[3] = {col == 0 ? 1.0f : 0.0f, col == 1 ? 1.0f : 0.0f, col == 2 ? 1.0f : 0.0f};
                 float w[3];
-                engine::build::piece_dir(d.rot, e, w);
+                engine::build::piece_dir(rot, e, w);
                 bones.push_back(w[row] * d.shrink);
             }
         tints.insert(tints.end(), 3, 1.0f);
@@ -6575,7 +6590,7 @@ void corpses_frame(float dt) {
             frames.assign(size_t(n) * 12, 0.0f);
             for (int p = 0; p < n; ++p) {
                 float pos[3], rot[4];
-                g_physics.ragdoll_pose(c.rag, p, pos, rot);
+                g_physics.ragdoll_drawn(c.rag, p, pos, rot);
                 engine::frame_from_pose(pos, rot, &frames[size_t(p) * 12]);
             }
             // THE SWELL (ADR-018 decision 6): once at rest a moment, the
@@ -9184,10 +9199,11 @@ void thrown_lights() {
         if (d.shape != engine::Drops::Shape::Held || !d.lit || d.going) continue;
         const int it = g_items.find(d.item);
         if (it < 0 || size_t(it) * 3 + 2 >= g_thrown_mid.size()) continue;
-        float fp[3], at[3];
+        float fp[3], at[3], pos[3], rot[4];
+        g_world.drops().drawn(d, pos, rot);
         engine::held_flame_point(g_items[it].held, fp);
         for (int k = 0; k < 3; ++k) fp[k] -= g_thrown_mid[size_t(it) * 3 + size_t(k)];
-        engine::build::piece_point(d.pos, d.rot, fp, at);
+        engine::build::piece_point(pos, rot, fp, at);
         at[1] += kTorchFlameAbove;
         const auto was = g_thrown_light.find(d.id);
         if (was != g_thrown_light.end() && g_renderer.move_light(was->second, at)) {
@@ -9302,8 +9318,6 @@ void place_bow(bool show) {
     g_renderer.character().set_bow(on ? model : -1, on ? at : nullptr, on ? nock : nullptr);
 }
 
-// A frame of what has been thrown, after the drops' own: what it hits, the
-// knock of it landing, the water putting a torch out, and its light.
 // THE STREAK behind what flies point first (docs/adr-037, engine/render/trails.h): the
 // places it has been, each with its age, drawn till the last of them has faded.
 struct Trail {
@@ -9325,6 +9339,8 @@ void trails_frame(float dt) {
         if (!d.point || !d.flying) { if (d.stuck) trail_to(d.id, d.tip, true); continue; }
         const int it = g_items.find(d.item);
         if (it < 0 || g_items[it].thrown.trail_s <= 0.0f || !d.swept) continue;
+        float at[3], rot[4];
+        g_world.drops().drawn(d, at, rot);
         bool had = false;
         for (const Trail& t : g_trails) had = had || (t.id == d.id && !t.done);
         if (!had) {
@@ -9332,10 +9348,10 @@ void trails_frame(float dt) {
             t.id = d.id;
             t.life = g_items[it].thrown.trail_s;
             t.width = g_items[it].thrown.trail_m;
-            t.at.push_back({{d.pos[0] - d.fly_v[0] * dt, d.pos[1] - d.fly_v[1] * dt, d.pos[2] - d.fly_v[2] * dt, dt}});
+            t.at.push_back({{at[0] - d.fly_v[0] * dt, at[1] - d.fly_v[1] * dt, at[2] - d.fly_v[2] * dt, dt}});
             g_trails.push_back(t);
         }
-        trail_to(d.id, d.pos, false);
+        trail_to(d.id, at, false);
     }
     for (size_t i = 0; i < g_trails.size();) {
         Trail& t = g_trails[i];
@@ -9356,7 +9372,9 @@ void trails_frame(float dt) {
     g_renderer.set_trails(out);
 }
 
-void thrown_frame(float dt) {
+// A STEP of what has been thrown, after the drops' own: what it hits, the knock of
+// it landing, the water putting a torch out.
+void thrown_step(float dt) {
     engine::Drops& D = g_world.drops();
     if (!D.ready() || !g_surv_ok) return;
     // What landing costs it, as a swing's would: it comes back so worn.
@@ -9475,6 +9493,10 @@ void thrown_frame(float dt) {
             hud_say("The water puts the " + lower_case(g_items[it].name) + " out");
         }
     }
+}
+// ... and a FRAME: whose it is to take back, its light and its streak.
+void thrown_frame(float dt) {
+    if (!g_world.drops().ready() || !g_surv_ok) return;
     for (engine::player::Player* p : g_players) thrown_reach(*p);
     thrown_lights();
     trails_frame(dt);
@@ -10011,7 +10033,7 @@ WorldLoad load_world(const std::string& dir) {
     mis = false;
     const bool ok2 = g_felling.load((dir + "/trees.bin").c_str(), fid, err, mis);
     r.mismatch = r.mismatch || mis;
-    if (ok2) g_felling.publish();   // drawn now, not on the first update a still never runs
+    if (ok2) felling_draw();   // drawn now, not on the first update a still never runs
     const bool ok3 = g_world.forage().load((dir + "/forage.bin").c_str(), fid, err);
     // The bushes broken. A world with no bushes.bin is one where none has been
     // (Undergrowth::load clears and says true).
@@ -13280,7 +13302,7 @@ int run_crater_test(const char* cmdline) {
         const double q0 = now_ms();
         step_window_physics(1.0f / 60.0f, t, 0.0f, 0.0f, false, 0.0f);
         const double q1 = now_ms();
-        g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
+        felling_frame(g_feet[0], g_feet[2]);
         const double q2 = now_ms();
         const bool landed = g_world.finish_async_dig(false);
         const double q3 = now_ms();
@@ -14410,7 +14432,7 @@ int run_satyr_test() {
     // A ray is only as honest as the colliders it passes through, and
     // nothing in this engine is a collider until something is NEAR it:
     // trunks, stumps and resting logs are streamed within 40 m of one
-    // point (TreeFelling::update) and terrain mesh shapes round the
+    // point (TreeFelling::stream) and terrain mesh shapes round the
     // PLAYER. The search below ran with the player still at the spawn and
     // the trunks loaded round the MIMIC, so the far half of every 48 m
     // sight line it checked ran through an empty world and came back
@@ -14429,7 +14451,7 @@ int run_satyr_test() {
             step_window_physics(1.0f / 60.0f, tsim, 0.0f, 0.0f, false, 0.0f);
             g_physics.character_position(g_feet);
             tsim += 1.0f / 60.0f;
-            g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
+            felling_frame(g_feet[0], g_feet[2]);
             g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
             engine::ViewConstants cv = {};
             fill_view(g_camera, g_res_w, g_res_h, tsim, cv);
@@ -14449,7 +14471,7 @@ int run_satyr_test() {
             const float ra = float(k) * 0.5235988f + float(ring) * 0.3f, rr = 20.0f + 15.0f * float(ring);
             float m0[3];
             if (!on_mesh(g_spawn.x + std::sin(ra) * rr, g_spawn.z + std::cos(ra) * rr, m0)) continue;
-            g_felling.update(m0[0], m0[2]);
+            felling_frame(m0[0], m0[2]);
             for (int j = 0; j < 16 && !found; ++j) {
                 const float a = float(j) * 0.3926991f, dx = std::sin(a), dz = std::cos(a);
                 bool ok = true;
@@ -14514,7 +14536,7 @@ int run_satyr_test() {
             step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
             g_physics.character_position(g_feet);
             tsim += dt;
-            g_felling.update(g_feet[0], g_feet[2], dt);
+            felling_frame(g_feet[0], g_feet[2]);
             engine::player::StealthInput si;
             si.body = true;
             si.grounded = true;
@@ -14840,7 +14862,7 @@ int run_satyr_test() {
                     const float h = std::sqrt((chest[0] - eye[0]) * (chest[0] - eye[0]) + (chest[2] - eye[2]) * (chest[2] - eye[2]));
                     const float v = std::atan2(std::fabs(chest[1] - eye[1]), h) * 57.29578f;
                     worst_v = (std::max)(worst_v, v);
-                    g_felling.update(q[0], q[2]);
+                    felling_frame(q[0], q[2]);
                     const bool rc = minds_clear(eye, chest), rh = minds_clear(eye, head);
                     const float dist = std::sqrt(h * h + (chest[1] - eye[1]) * (chest[1] - eye[1]));
                     // And the creature itself.
@@ -15149,7 +15171,7 @@ int run_throw_test() {
         hand_light_sync();
         place_walk_camera(dt);
         publish_character();
-        g_felling.update(g_feet[0], g_feet[2], dt);
+        felling_frame(g_feet[0], g_feet[2]);
         drops_frame(dt);
         thrown_frame(dt);
         throw_frame(dt);
@@ -15226,7 +15248,7 @@ int run_throw_test() {
                 update_character(step, tsim, 0.0f, 0.0f);
                 place_walk_camera(step);
                 publish_character();
-                g_felling.update(g_feet[0], g_feet[2], step);
+                felling_frame(g_feet[0], g_feet[2]);
                 drops_frame(step);
                 thrown_frame(step);
                 if (run && i == next && g_feet[1] > 0.5f) {
@@ -17427,7 +17449,7 @@ int run_combat_test() {
             step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
             g_physics.character_position(g_feet);
             tsim += dt;
-            g_felling.update(g_feet[0], g_feet[2], dt);
+            felling_frame(g_feet[0], g_feet[2]);
             engine::player::StealthInput si;
             si.body = true;
             si.grounded = true;
@@ -18197,7 +18219,7 @@ int run_combat_test() {
             step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
             g_physics.character_position(g_feet);
             tsim += dt;
-            g_felling.update(g_feet[0], g_feet[2], dt);
+            felling_frame(g_feet[0], g_feet[2]);
             drops_frame(dt);
         };
         auto mutton_in_bag = [&]() { return im >= 0 ? g_surv.inventory().count_of(im) : 0; };
@@ -18802,7 +18824,7 @@ int run_wildlife_test() {
             step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
             g_physics.character_position(g_feet);
             tsim += dt;
-            g_felling.update(g_feet[0], g_feet[2], dt);
+            felling_frame(g_feet[0], g_feet[2]);
             engine::player::StealthInput si;
             si.body = present;
             si.grounded = true;
@@ -29512,7 +29534,6 @@ int run_survival_test(HWND hwnd) {
                     const float keep[3] = {g_feet[0], g_feet[1], g_feet[2]};
                     play_frame(1.5f + float(fr) / 60.0f);
                     for (int k = 0; k < 3; ++k) g_feet[k] = keep[k];
-                    g_world.drops().update(1.0f / 60.0f, tp);
                     if (fr == 14) {
                         // Mid-flight, from beside the hole (not checked: to look at).
                         const engine::Camera was_cam = g_camera;
@@ -30646,8 +30667,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
         return 1;
     }
-    g_felling.init(&g_world, &g_renderer, &g_physics);
-    g_felling.set_sound([](const char* id, const float pos[3], float gain) { sound(id, pos, gain); });
+    fill_prop_shapes();
+    g_sim.init_bodies(g_world, g_physics);
+    {
+        engine::TreeFelling::Effects e;
+        e.burst = [](const char* row, const float pos[3], const float dir[3], float radius, float size, int count) {
+            return g_renderer.emit_particles(row, pos, dir, radius, size, count);
+        };
+        e.sound = [](const char* id, const float pos[3], float gain) { sound(id, pos, gain); };
+        e.shake = [](uint32_t tree, float time) { g_renderer.tree_hit(tree, time); };
+        g_felling.set_effects(e);
+    }
     {
         const double ts = engine::startup_now_ms();
         const engine::SeedGround& wg = g_world.ground();
@@ -30657,8 +30687,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             std::string cerr;
             g_sim.targets = blow_targets;
             g_sim.trees_on = [] { return g_renderer.trees_on() && g_renderer.trees().ready(); };
-            g_sim.more_obstacles = gather_logs;
-            fill_prop_shapes();
+            g_sim.more_obstacles = [](engine::nav::TileInput& in) {
+                in.obstacles.insert(in.obstacles.end(), g_nav_extra.begin(), g_nav_extra.end());
+            };
             if (g_sim.load_table(g_world, "game/data/creatures.json", cerr)) build_creature_models();
             build_guide_model();
             std::string nerr, merr;
@@ -44162,7 +44193,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             tp = now;
             if (dt > 0.1f) dt = 0.1f;
             t += dt;
-            g_felling.update(tree.x + 6.0f, tree.z);
+            felling_frame(tree.x + 6.0f, tree.z);
             frame(t);
             ++frames;
             if (!standing_y(tree.id, y)) break;
@@ -44192,7 +44223,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
 
         // 2. The trunk collider at the new base.
-        for (int i = 0; i < 3; ++i) { g_felling.update(tree.x + 1.0f, tree.z); frame(t); }
+        for (int i = 0; i < 3; ++i) { felling_frame(tree.x + 1.0f, tree.z); frame(t); }
         int prop = 0;
         const float from[3] = {tree.x + 1.5f, y + 0.5f, tree.z};
         const float dir[3] = {-1.0f, 0.0f, 0.0f};
@@ -44260,7 +44291,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     tp = now;
                     if (dt > 0.1f) dt = 0.1f;
                     t += dt;
-                    g_felling.update(rock.x, rock.z);
+                    felling_frame(rock.x, rock.z);
                     frame(t);
                     if (!rock_y(ry)) break;
                     if (ry > rprev + 1e-4f) rrose = true;
@@ -44285,7 +44316,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     std::string e3;
                     g_renderer.capture(cv, "build/dig_rock.bmp", e3);
                 }
-                for (int i = 0; i < 3; ++i) { g_felling.update(rock.x, rock.z); frame(t); }
+                for (int i = 0; i < 3; ++i) { felling_frame(rock.x, rock.z); frame(t); }
                 const float top = ry + rm.height * rock.size;
                 const float rf[3] = {rock.x, top + 30.0f, rock.z};
                 const float down[3] = {0.0f, -1.0f, 0.0f};
@@ -44336,7 +44367,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_camera.y = wg.height(g_camera.x, g_camera.z) + 25.0f;
         g_camera.pitch = -0.35f;
         for (int i = 0; i < 900 && !g_world.tree_field().settled(); ++i) { frame(0.0f); Sleep(5); }
-        for (int i = 0; i < 5; ++i) { g_felling.update(g_camera.x, g_camera.z, 0.0f); frame(0.0f); }
+        for (int i = 0; i < 5; ++i) { felling_frame(g_camera.x, g_camera.z); frame(0.0f); }
 
         FILE* f = std::fopen("build/fell_chain.txt", "w");
         if (!f) return 1;
@@ -44436,7 +44467,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             g_camera.yaw = std::atan2(look[0] - g_camera.x, look[2] - g_camera.z);
             g_camera.pitch = 0.06f;
         }
-        for (int i = 0; i < 30; ++i) { g_felling.update(A.x, A.z, 0.0f); frame(0.0f); }
+        for (int i = 0; i < 30; ++i) { felling_frame(A.x, A.z); frame(0.0f); }
 
         const float dir[3] = {ex / gap, 0.0f, ez / gap};
         g_felling.clear_impacts();
@@ -44458,8 +44489,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         for (int i = 0; i < 600; ++i) {
             tsim += step;
             sync_sea(tsim);
-            g_physics.update(step, 0.0f, 0.0f, false, 0.0f);
-            g_felling.update(A.x, A.z, step);
+            g_physics.step_player(step, 0.0f, 0.0f, false, 0.0f);
+            bodies_frame(step);
+            felling_frame(A.x, A.z);
             // The list is NOT cleared each frame: felling keeps one entry
             // per pair and adds to it as the blow bears down, so the
             // totals are only right once the fall is over. All this
@@ -44498,14 +44530,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             const worldgen::TreeInstance C = *fa, E = *fb;
             const float cx = E.x - C.x, cz = E.z - C.z, cl = std::sqrt(cx * cx + cz * cz);
             const float to[3] = {cx / cl, 0.0f, cz / cl};
-            for (int i = 0; i < 60; ++i) { g_felling.update(C.x, C.z, 0.0f); frame(tsim); }
+            for (int i = 0; i < 60; ++i) { felling_frame(C.x, C.z); frame(tsim); }
             const bool cut = g_felling.fell_toward(C.id, to);
             std::fprintf(f, "   (then %08x onto %08x, one of the strongest, %.1f m off: %s)\n", C.id, E.id, cl, cut ? "cut" : "FAILED");
             for (int i = 0; i < 480; ++i) {
                 tsim += step;
                 sync_sea(tsim);
-                g_physics.update(step, 0.0f, 0.0f, false, 0.0f);
-                g_felling.update(C.x, C.z, step);
+                g_physics.step_player(step, 0.0f, 0.0f, false, 0.0f);
+                bodies_frame(step);
+                felling_frame(C.x, C.z);
                 for (const engine::TreeFelling::Impact& im : g_felling.impacts()) {
                     const uint64_t key = (uint64_t(im.faller) << 32) ^ im.struck;
                     if (first_blow.find(key) == first_blow.end()) first_blow[key] = tsim;
@@ -44716,7 +44749,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 std::fclose(pf);
             }
             const bool ok = g_felling.load("build/trees.bin", wg.field_id(), err, mismatch);
-            for (int i = 0; i < 5; ++i) { g_felling.update(g_camera.x, g_camera.z); frame(0.0f); }
+            for (int i = 0; i < 5; ++i) { felling_frame(g_camera.x, g_camera.z); frame(0.0f); }
             float pos[3], rot[4];
             bool active = false;
             const bool have = g_felling.log_pose(want_id, pos, rot, active);
@@ -44873,7 +44906,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
 
         // What physics has between the character and the trunk, before any
         // walking: a ray from the standing point at knee and chest height.
-        for (int i = 0; i < 3; ++i) { g_felling.update(g_feet[0], g_feet[2]); frame(0.0f); }
+        for (int i = 0; i < 3; ++i) { felling_frame(g_feet[0], g_feet[2]); frame(0.0f); }
         for (int k = 0; k < 2; ++k) {
             const float hy = k == 0 ? 0.5f : 1.3f;
             const float from[3] = {stand_x, wg.height(stand_x, stand_z) + hy, stand_z};
@@ -44922,7 +44955,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             // 9.1 s on the test tree against 3.2 before.
             if (total >= 26.0 || (felled && total - felled_at > 16.0)) break;
 
-            g_felling.update(g_feet[0], g_feet[2], float(dt));
+            felling_frame(g_feet[0], g_feet[2]);
             if (g_felling.colliders() > colliders_seen) colliders_seen = g_felling.colliders();
             float vx = 0.0f, vz = 0.0f;
             if (total >= 2.45 && total < 2.5) grounded_at_walk = g_physics.character_grounded();
@@ -44933,9 +44966,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 if (el > 1e-3f) { vx = ex / el * 3.0f; vz = ez / el * 3.0f; }
             }
             sync_sea(float(total));
-            g_physics.update(float(dt), vx, vz, false, 0.0f);
+            g_physics.step_player(float(dt), vx, vz, false, 0.0f);
             if (g_physics.character_grounded()) ++grounded_frames;
             g_physics.character_position(g_feet);
+            bodies_frame(float(dt));
             if (total >= 2.5 && total < 4.0) {
                 const float ex = tree.x - g_feet[0], ez = tree.z - g_feet[2];
                 const float ax = std::sqrt(ex * ex + ez * ez);
@@ -45211,7 +45245,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 sync_physics_terrain();
                 sync_sea(tsim);
                 push_frame(dt_s);
-                g_physics.update(dt_s, vx, vz, false, 0.0f);
+                g_physics.step_player(dt_s, vx, vz, false, 0.0f);
                 g_physics.character_position(g_feet);
                 // The player is a thing a log can hit, through all of the
                 // shoving: walking into firewood hands the log momentum
@@ -45219,7 +45253,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // player any back. Phase 9 reports what it cost them.
                 g_felling.set_player(g_feet, 2.0f * g_physics.character_half_extent(),
                                      g_physics.character_radius());
-                g_felling.update(g_feet[0], g_feet[2], dt_s);
+                bodies_frame(dt_s);
+                felling_frame(g_feet[0], g_feet[2]);
                 // The wood a billeted log leaves on the ground, and the
                 // bundles' own frame: the window loop's own call, so this
                 // test exercises the caller and not just the layer.
@@ -45880,10 +45915,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                     // Held where they stand -- a test of the blow, not of
                     // whether the capsule is shoved out of the way.
                     g_physics.place_character(stand[0], stand[1] + 0.05f, stand[2]);
-                    g_physics.update(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
+                    g_physics.step_player(1.0f / 60.0f, 0.0f, 0.0f, false, 0.0f);
                     g_physics.character_position(g_feet);
                     g_felling.set_player(g_feet, ph, pr);
-                    g_felling.update(g_feet[0], g_feet[2], 1.0f / 60.0f);
+                    bodies_frame(1.0f / 60.0f);
+                    felling_frame(g_feet[0], g_feet[2]);
                     // Never drained, so felling keeps adding to one entry
                     // per log: the totals are read once it is over.
                     blows = int(g_felling.player_hits().size());
@@ -46004,9 +46040,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 t11 += dt_s;
                 sync_physics_terrain();
                 sync_sea(t11);
-                g_physics.update(dt_s, 0.0f, 0.0f, false, 0.0f);
+                g_physics.step_player(dt_s, 0.0f, 0.0f, false, 0.0f);
                 g_physics.character_position(g_feet);
-                g_felling.update(g_feet[0], g_feet[2], dt_s);
+                bodies_frame(dt_s);
+                felling_frame(g_feet[0], g_feet[2]);
                 frame(t11);
             };
             // WAIT FOR REST, not for a fixed time. Whether the half has
@@ -51330,7 +51367,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // Trees: colliders round the player, pieces posed by physics, crowns
         // shed and their debris aged out; then any swing, save or load the
         // window asked for this frame.
-        g_felling.update(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z, float(dt));
+        felling_frame(g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[2] : g_camera.z);
         cpu.lap("felling (trunk colliders, logs)");
         drops_frame(float(dt));
         thrown_frame(float(dt));

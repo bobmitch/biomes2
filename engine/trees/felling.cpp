@@ -1,8 +1,7 @@
 #include "engine/trees/felling.h"
-#include "engine/trees/felled_save.h"
+#include "engine/world/game_world.h"
 #include "engine/world/prop_shapes.h"
 #include "engine/physics/physics_world.h"
-#include "engine/render/renderer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -116,7 +115,9 @@ bool topple_lean(const float rot[4], float out[3]) {
     return true;
 }
 
-const uint32_t kMagic = kTreeSaveMagic, kFormat = kTreeSaveFormat;
+// trees.bin's header: these two, the field id, the stumps, the pieces.
+const uint32_t kMagic = 0x45455254u;   // "TREE"
+const uint32_t kFormat = 3u;           // 1: logs. 2: unused. 3: stumps and pieces.
 
 // WHAT A FALLING THING HAS STRUCK, in `Piece::struck`: one map for every kind of
 // target, so each kind has 32 bits of its own. A tree's key is its id; a log's
@@ -125,6 +126,8 @@ const uint64_t kBuildKey = 0x200000000ull;    // + the piece's id
 const uint64_t kPlayerKey = 0x300000000ull;   // + the player's id
 
 }  // namespace
+
+bool TreeFelling::ready() const { return world_ && physics_ && shapes_ && !shapes_->trees.empty(); }
 
 int TreeFelling::hits_needed(float trunk_r) const {
     // Two swings and one more per 6 cm of diameter: a birch sapling in a
@@ -138,13 +141,12 @@ int TreeFelling::hits_needed(float trunk_r) const {
 // -- comes from here, so a piece and the half it breaks into are measured
 // the same way.
 void TreeFelling::piece_geometry(Piece& p) const {
-    const TreeRenderer& tr = renderer_->trees();
-    const TreeModel& m = tr.model(p.model / kTreeVariants, p.model % kTreeVariants);
+    const TreeShape& m = shapes_->model(p.model);
     float cut_x = 0.0f, cut_z = 0.0f, cut_r = 0.0f;
-    trunk_axis_at(m, kCutHeight, cut_x, cut_z, cut_r);
+    m.axis_at(kCutHeight, cut_x, cut_z, cut_r);
     float rlo = 0.0f, rhi = 0.0f;
-    trunk_axis_at(m, p.lo, p.ax_lo[0], p.ax_lo[1], rlo);
-    trunk_axis_at(m, p.hi, p.ax_hi[0], p.ax_hi[1], rhi);
+    m.axis_at(p.lo, p.ax_lo[0], p.ax_lo[1], rlo);
+    m.axis_at(p.hi, p.ax_hi[0], p.ax_hi[1], rhi);
     if (cut_r <= 1e-4f) {
         // No profile (an impossible model): fall back to the trunk radius.
         cut_r = rlo = rhi = m.trunk_radius;
@@ -192,30 +194,27 @@ TreeFelling::Piece* TreeFelling::make_piece(const Piece& from, float lo, float h
     return &pieces_[p.key];
 }
 
-void TreeFelling::update(float x, float z, float dt) {
-    if (!renderer_ || !physics_) return;
-    // Rocks (layer 9) near the player get their colliders here too: every
-    // mode that has a player already calls this, and a rock is a prop like
-    // a trunk -- static, diffed by id.
-    renderer_->rocks().sync_colliders(physics_, world_->rock_field().rocks(),
-                                      world_->rock_field().version(), x, z);
-    const TreeRenderer& tr = renderer_->trees();
-    if (!tr.ready()) return;
+void TreeFelling::stream(const std::vector<std::array<float, 2> >& round) {
+    if (!ready()) return;
     TreeField& field = world_->tree_field();
 
-    // Trunk colliders: rebuilt when the player has moved a few metres or the
+    // Trunk colliders: rebuilt when somebody has moved a few metres or the
     // standing set changed. A diff by id, so a tree keeps its body.
-    const float dx = x - last_x_, dz = z - last_z_;
-    if (dx * dx + dz * dz > 9.0f || field.version() != field_version_) {
-        last_x_ = x; last_z_ = z;
+    bool moved = round.size() != round_.size() || field.version() != field_version_;
+    for (size_t i = 0; i < round.size() && !moved; ++i)
+        moved = std::hypot(round[i][0] - round_[i][0], round[i][1] - round_[i][1]) > 3.0f;
+    if (moved) {
+        round_ = round;
         field_version_ = field.version();
         std::unordered_map<uint32_t, uint32_t> keep;
         const std::vector<worldgen::TreeInstance>& st = field.standing();
         const float r2 = kColliderRadius * kColliderRadius;
         for (size_t i = 0; i < st.size(); ++i) {
             const worldgen::TreeInstance& t = st[i];
-            const float ex = t.x - x, ez = t.z - z;
-            if (ex * ex + ez * ez > r2) continue;
+            bool close = false;
+            for (const std::array<float, 2>& p : round)
+                close = close || (t.x - p[0]) * (t.x - p[0]) + (t.z - p[1]) * (t.z - p[1]) <= r2;
+            if (!close) continue;
             std::unordered_map<uint32_t, uint32_t>::iterator it = colliders_.find(t.id);
             if (it != colliders_.end()) {
                 // Kept while the tree stays put; a tree dropping into a dug
@@ -230,7 +229,7 @@ void TreeFelling::update(float x, float z, float dt) {
                 colliders_.erase(it);
             }
             float a[3], b[3], r = 0.0f;
-            if (!trunk_capsule(t, tree_shape(tr.model(t.species, t.variant)), tr.look(t.species).nominal_height, a, b, r)) continue;
+            if (!trunk_capsule(t, shapes_->tree(t), shapes_->species[size_t(t.species)].nominal_height, a, b, r)) continue;
             const uint32_t h = physics_->add_static_capsule(a, b, r);
             if (h) { keep[t.id] = h; collider_y_[t.id] = t.y; }
         }
@@ -240,7 +239,10 @@ void TreeFelling::update(float x, float z, float dt) {
         }
         colliders_.swap(keep);
     }
+}
 
+void TreeFelling::step(float dt) {
+    if (!ready() || dt <= 0.0f) return;
     // Every piece as physics has it, the crown of any log that has finished
     // falling, and the rest of one that has stopped moving.
     std::vector<uint64_t> shed;
@@ -249,7 +251,6 @@ void TreeFelling::update(float x, float z, float dt) {
         bool active = false;
         physics_->body_pose(p.body, p.pos, p.rot, active);
         p.age += dt;
-        if (dt <= 0.0f) continue;
         // A round that has become wood on the ground: it only has to get
         // out of the way. Nothing else in this loop applies to it.
         if (p.fading) {
@@ -262,7 +263,7 @@ void TreeFelling::update(float x, float z, float dt) {
         // surface -- a log turning about its length is rolling, which is
         // motion -- but a tree still on its crown turns about its BUTT,
         // which barely moves while the top is doing twenty metres a second.
-        const TreeModel& fm = tr.model(p.model / kTreeVariants, p.model % kTreeVariants);
+        const TreeShape& fm = shapes_->model(p.model);
         const float arm = p.crowned ? ((std::max)(fm.top, p.hi) - p.lo) * p.scale : p.r;
         const float sp = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]) +
                          std::sqrt(ang[0] * ang[0] + ang[1] * ang[1] + ang[2] * ang[2]) * arm;
@@ -296,7 +297,7 @@ void TreeFelling::update(float x, float z, float dt) {
         // and size from the landing's energy (landing_dust), beside the turf
         // and soil the same energy has always decided.
         if (p.slow_s > kDustForget) p.dust_n = 0;
-        if (renderer_ && sp > kDustSpeed && p.dust_n < Piece::kDustMarks) {
+        if (sp > kDustSpeed && p.dust_n < Piece::kDustMarks) {
             const std::vector<PhysicsWorld::Touch>& ts = physics_->touches();
             for (size_t ti = 0; ti < ts.size() && p.dust_n < Piece::kDustMarks; ++ti) {
                 if (ts[ti].body != p.body || ts[ti].prop) continue;
@@ -326,9 +327,9 @@ void TreeFelling::update(float x, float z, float dt) {
                 // throws nothing at all: that band was the dust.
                 landing_dust(q, joules, spread);
                 if (joules > kTurfJoules)
-                    renderer_->emit_particles("grass_blade", at, up, spread);
+                    burst("grass_blade", at, up, spread);
                 if (joules > kDirtJoules)
-                    renderer_->emit_particles("dirt", at, up, spread);
+                    burst("dirt", at, up, spread);
             }
         }
         if (!p.crowned && active) roll_frame(p, dt, lin);
@@ -415,16 +416,12 @@ void TreeFelling::update(float x, float z, float dt) {
             ++it;
         }
     }
-
-    publish();
 }
 
-// What the renderer draws of all of it: a stump per felled tree, a band of
-// the mesh per piece, and a band of the crown per clump of debris. Its own
-// function so a still -- which never runs update -- can draw a loaded save.
-void TreeFelling::publish() {
-    if (!renderer_) return;
-    std::vector<TreeGpuInstance> extra;
+// What is drawn of all of it: a stump per felled tree, a band of the mesh per
+// piece, and a band of the crown per clump of debris.
+void TreeFelling::draw_list(std::vector<TreeGpuInstance>& extra) const {
+    extra.clear();
     extra.reserve(stumps_.size() + pieces_.size() + debris_.size());
     for (std::unordered_map<uint32_t, Stump>::const_iterator it = stumps_.begin(); it != stumps_.end(); ++it) {
         const Stump& s = it->second;
@@ -444,6 +441,7 @@ void TreeFelling::publish() {
         TreeGpuInstance g = {};
         for (int k = 0; k < 3; ++k) g.pos[k] = p.pos[k];
         for (int k = 0; k < 4; ++k) g.rot[k] = p.rot[k];
+        physics_->body_drawn(p.body, g.pos, g.rot);
         g.scale = p.scale;
         g.model = p.model;
         g.hit_time = p.hit_time;
@@ -468,9 +466,11 @@ void TreeFelling::publish() {
         // d.pos is the band's middle; the instance wants the model's origin.
         const float off_local[3] = {0.0f, 0.5f * (d.lo + d.hi) * d.scale, 0.0f};
         float off[3];
-        qrot(d.rot, off_local, off);
-        for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k] - off[k];
+        for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k];
         for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
+        physics_->body_drawn(d.body, g.pos, g.rot);
+        qrot(g.rot, off_local, off);
+        for (int k = 0; k < 3; ++k) g.pos[k] -= off[k];
         g.scale = d.scale;
         g.model = d.model;
         g.mode = tree_mode(kTreeDebris, d.fade);
@@ -480,7 +480,27 @@ void TreeFelling::publish() {
         g.clip_hi = d.hi;
         extra.push_back(g);
     }
-    renderer_->set_tree_extras(extra);
+}
+
+void TreeFelling::clear() {
+    if (!physics_) return;
+    for (auto& p : pieces_) {
+        release_hinge(p.second);
+        if (p.second.body) physics_->remove_body(p.second.body);
+    }
+    for (Debris& d : debris_) if (d.body) physics_->remove_body(d.body);
+    for (auto& s : stumps_) {
+        if (s.second.body) physics_->remove_body(s.second.body);
+        world_->tree_field().set_felled(s.first, false);
+    }
+    pieces_.clear();
+    debris_.clear();
+    stumps_.clear();
+    damage_.clear();
+    dropped_.clear();
+    impacts_.clear();
+    player_hits_.clear();
+    build_hits_.clear();
 }
 
 void TreeFelling::set_player(const float feet[3], float height, float radius) {
@@ -536,17 +556,17 @@ void TreeFelling::release_hinge(Piece& p) {
 // row stacked 54 deep 2.6 ms. Fewer and larger covers the same ground for
 // less overdraw, and a tree lands at up to six places (kDustMarks).
 void TreeFelling::landing_dust(const float q[3], float joules, float spread) {
-    if (!renderer_ || joules < 150.0f) return;
+    if (joules < 150.0f) return;
     const float t = (std::max)(0.0f, (std::min)(1.0f, std::log10(joules / 300.0f) / 2.22f));
     // ...and is HEARD, on the same log scale: a billet's thud to a bole's
     // slam (docs/adr-020-audio.md). The event's cooldown keeps a tree that
     // touches down at six places a frame from playing six times.
-    if (sound_) sound_("log_land", q, 0.35f + 0.65f * t);
+    if (show_.sound) show_.sound("log_land", q, 0.35f + 0.65f * t);
     const int n = 2 + int(t * 4.0f + 0.5f);
     const float size = 0.6f + 1.0f * t;
     const float at[3] = {q[0], q[1] + 0.45f * size, q[2]};
     const float up[3] = {0.0f, 1.0f, 0.0f};
-    const int got = renderer_->emit_particles("dust", at, up, spread, size, n);
+    const int got = burst("dust", at, up, spread, size, n);
     if (got > 0) { ++fx_.landing_bursts; fx_.landing_dust += got; }
 }
 
@@ -600,7 +620,7 @@ void TreeFelling::roll_frame(Piece& p, float dt, const float lin[3]) {
     const float lost = 0.41421356f * p.mass * 9.81f * v * dt;
     p.roll_owed += lost;
     fx_.roll_joules += lost;
-    if (p.roll_owed < kRollJoules || p.roll_cool > 0.0f || !renderer_) return;
+    if (p.roll_owed < kRollJoules || p.roll_cool > 0.0f) return;
     p.roll_owed = (std::min)(p.roll_owed - kRollJoules, kRollJoules);   // no backlog
     p.roll_cool = kRollGap;
     // Kicked up and back along the way it is going.
@@ -609,12 +629,12 @@ void TreeFelling::roll_frame(Piece& p, float dt, const float lin[3]) {
     const float kick[3] = {bx * 0.6f, 1.0f, bz * 0.6f};
     const float at[3] = {q[0], q[1] + 0.05f, q[2]};
     const float spread = (std::max)(p.r, 0.12f);
-    const int grit = renderer_->emit_particles("grit", at, kick, spread, 1.0f, 6);
+    const int grit = burst("grit", at, kick, spread, 1.0f, 6);
     int dust = 0;
     if ((fx_.roll_bursts & 1) == 0) {
         const float size = (std::min)(0.75f, 0.35f + 0.12f * v);
         const float dat[3] = {q[0], q[1] + 0.45f * size, q[2]};
-        dust = renderer_->emit_particles("dust", dat, kick, spread, size, 1);
+        dust = burst("dust", dat, kick, spread, size, 1);
     }
     ++fx_.roll_bursts;
     fx_.roll_grit += grit;
@@ -629,7 +649,6 @@ void TreeFelling::roll_frame(Piece& p, float dt, const float lin[3]) {
 // puff of sawdust over the middle that sinks as the round fades, so the
 // round seems to dissolve into it and leave the bundle behind.
 void TreeFelling::firewood_burst(const Piece& q, const float centre[3]) {
-    if (!renderer_) return;
     float a[3], b[3];
     model_point(q.pos, q.rot, q.scale, q.ax_lo[0], q.lo, q.ax_lo[1], a);
     model_point(q.pos, q.rot, q.scale, q.ax_hi[0], q.hi, q.ax_hi[1], b);
@@ -641,17 +660,16 @@ void TreeFelling::firewood_burst(const Piece& q, const float centre[3]) {
     // along all of it.
     const float spread = (std::max)(q.r, 0.5f * al * 0.6f);
     ++fx_.firewood_rounds;
-    fx_.splinters += renderer_->emit_particles("splinter", centre, ax, spread);
-    fx_.bark_flakes += renderer_->emit_particles("bark_flake", centre, ax, spread);
+    fx_.splinters += burst("splinter", centre, ax, spread);
+    fx_.bark_flakes += burst("bark_flake", centre, ax, spread);
     const float up[3] = {0.0f, 1.0f, 0.0f};
     const float puff = (std::max)(0.6f, (std::min)(1.4f, q.r / 0.15f));
-    fx_.sawdust += renderer_->emit_particles("sawdust", centre, up, q.r, puff);
+    fx_.sawdust += burst("sawdust", centre, up, q.r, puff);
 }
 
 void TreeFelling::shed_crown(Piece& p) {
     release_hinge(p);
-    const TreeRenderer& tr = renderer_->trees();
-    const TreeModel& m = tr.model(p.model / kTreeVariants, p.model % kTreeVariants);
+    const TreeShape& m = shapes_->model(p.model);
     float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0};
     bool active = false;
     physics_->body_velocity(p.body, vel, spin);
@@ -721,7 +739,7 @@ void TreeFelling::shed_crown(Piece& p) {
         // burst from each clump as it comes away, spread over the clump.
         {
             const float down[3] = {0.0f, -1.0f, 0.0f};
-            fx_.crown_leaves += renderer_->emit_particles("leaf", centre, down, r, 1.0f, 18);
+            fx_.crown_leaves += burst("leaf", centre, down, r, 1.0f, 18);
         }
     }
 }
@@ -729,8 +747,7 @@ void TreeFelling::shed_crown(Piece& p) {
 TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, const float base[3],
                                       const float stand_rot[4], const float away[3], bool knocked,
                                       bool uprooted) {
-    const TreeRenderer& tr = renderer_->trees();
-    const TreeModel& m = tr.model(model / kTreeVariants, model % kTreeVariants);
+    const TreeShape& m = shapes_->model(model);
     const float s = scale;
     const float r = m.trunk_radius * s * 0.85f;
 
@@ -805,8 +822,7 @@ TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, 
     // the centre of mass at half the height instead of a third.
     physics_->remove_body(p->body);
     p->crowned = true;
-    const std::vector<float>& prof = m.lod[0].trunk_y;
-    const float trunk_top = prof.empty() ? m.top : prof.back();
+    const float trunk_top = m.trunk_top();
     p->body = physics_->add_log(p->pos, p->rot, p->r, y0 * s, y1 * s,
                                 (std::max)(trunk_top, y1) * s, tune_.crown_mass_share,
                                 spin, false);
@@ -828,8 +844,7 @@ TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, 
 
 TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, float knock_r, float speed) {
     BlastResult out;
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return out;
-    const TreeRenderer& tr = renderer_->trees();
+    if (!ready()) return out;
     // A copy: felling takes each tree out of the field's standing list.
     const std::vector<worldgen::TreeInstance> st = world_->tree_field().standing();
     for (const worldgen::TreeInstance& t : st) {
@@ -838,7 +853,7 @@ TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, fl
         if (d > knock_r) continue;
         float away[3] = {1.0f, 0.0f, 0.0f};
         if (d > 1e-3f) { away[0] = dx / d; away[2] = dz / d; }
-        const float s = t.height / tr.look(t.species).nominal_height;
+        const float s = shapes_->scale(t);
         float rot[4];
         tree_standing_rotation(t, rot);
         const float base[3] = {t.x, t.y, t.z};
@@ -866,13 +881,12 @@ TreeFelling::BlastResult TreeFelling::blast(const float c[3], float uproot_r, fl
 }
 
 bool TreeFelling::fell_toward(uint32_t id, const float dir[3], bool knocked) {
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return false;
-    const TreeRenderer& tr = renderer_->trees();
+    if (!ready()) return false;
     const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (size_t i = 0; i < st.size(); ++i) {
         if (st[i].id != id) continue;
         const worldgen::TreeInstance t = st[i];
-        const float s = t.height / tr.look(t.species).nominal_height;
+        const float s = shapes_->scale(t);
         float away[3] = {dir[0], 0.0f, dir[2]};
         const float al = std::sqrt(away[0] * away[0] + away[2] * away[2]);
         if (al > 1e-4f) { away[0] /= al; away[2] /= al; } else { away[0] = 1.0f; }
@@ -909,7 +923,6 @@ bool TreeFelling::fell_toward(uint32_t id, const float dir[3], bool knocked) {
 // not saw it down.
 void TreeFelling::impacts_frame() {
     if (pieces_.empty()) return;
-    const TreeRenderer& tr = renderer_->trees();
     const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     struct Knock { uint32_t id = 0, by = 0; float away[3] = {0, 0, 0}; };
     std::vector<Knock> knocked;
@@ -947,10 +960,10 @@ void TreeFelling::impacts_frame() {
         // otherwise sweep nothing past 7 m and never reach what it is
         // falling on. Once shed, the trunk is all there is.
         float a[3], b[3];
-        const TreeModel& fm = tr.model(p.model / kTreeVariants, p.model % kTreeVariants);
+        const TreeShape& fm = shapes_->model(p.model);
         const float reach = p.crowned ? (std::max)(p.hi, fm.top) : p.hi;
         float rx = p.ax_hi[0], rz = p.ax_hi[1], rr = 0.0f;
-        if (p.crowned) trunk_axis_at(fm, reach, rx, rz, rr);
+        if (p.crowned) fm.axis_at(reach, rx, rz, rr);
         model_point(pos, rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], a);
         model_point(pos, rot, p.scale, rx, reach, rz, b);
         float crown_c[3] = {0, 0, 0};
@@ -1073,7 +1086,6 @@ void TreeFelling::impacts_frame() {
         // is a bigger spray than one, not ten of them.
         auto impact_fx = [&](uint64_t struck, const Hit& h, float added, const float* shake_c,
                              float shake_r) {
-            if (!renderer_) return;
             float& owed = p.fx_owed[struck];
             owed += added;
             if (owed < 0.5f * tune_.impact_per_chop) return;
@@ -1082,17 +1094,17 @@ void TreeFelling::impacts_frame() {
             const float root = std::sqrt(chops);
             const float back[3] = {-h.n[0], 0.9f, -h.n[2]};
             const int chips = (std::min)(48, int((h.crown ? 4.0f : 12.0f) * root + 0.5f));
-            int got = renderer_->emit_particles("wood_chip", h.onto, back, 0.12f, 1.0f, chips);
+            int got = burst("wood_chip", h.onto, back, 0.12f, 1.0f, chips);
             fx_.impact_chips += got;
             const float down[3] = {0.0f, -1.0f, 0.0f};
             const int leaves = (std::min)(64, int(10.0f * root + 0.5f));
             if (h.crown) {
-                const int l = renderer_->emit_particles("leaf", h.at, down, crown_r * 0.6f, 1.0f, leaves);
+                const int l = burst("leaf", h.at, down, crown_r * 0.6f, 1.0f, leaves);
                 fx_.impact_leaves += l;
                 got += l;
             }
             if (shake_c) {
-                const int l = renderer_->emit_particles("leaf", shake_c, down, shake_r, 1.0f, leaves);
+                const int l = burst("leaf", shake_c, down, shake_r, 1.0f, leaves);
                 fx_.impact_leaves += l;
                 got += l;
             }
@@ -1105,8 +1117,8 @@ void TreeFelling::impacts_frame() {
         const float lo_z = (std::min)(a[2], b[2]), hi_z = (std::max)(a[2], b[2]);
         for (size_t i = 0; p.stage == 0 && i < st.size(); ++i) {
             const worldgen::TreeInstance& t = st[i];
-            const TreeModel& m = tr.model(t.species, t.variant);
-            const float ts = t.height / tr.look(t.species).nominal_height;
+            const TreeShape& m = shapes_->tree(t);
+            const float ts = shapes_->scale(t);
             const float tr_r = m.trunk_radius * ts;
             const float pad = p.r + crown_r + tr_r + 0.5f;
             if (t.x < lo_x - pad || t.x > hi_x + pad || t.z < lo_z - pad || t.z > hi_z + pad) continue;
@@ -1287,12 +1299,11 @@ void TreeFelling::impacts_frame() {
         else billet(q->second, -100.0f);
     }
     for (size_t i = 0; i < knocked.size(); ++i) {
-        const TreeRenderer& trr = renderer_->trees();
         const std::vector<worldgen::TreeInstance>& now = world_->tree_field().standing();
         for (size_t j = 0; j < now.size(); ++j) {
             if (now[j].id != knocked[i].id) continue;
             const worldgen::TreeInstance t = now[j];
-            const float s = t.height / trr.look(t.species).nominal_height;
+            const float s = shapes_->scale(t);
             float rot[4];
             tree_standing_rotation(t, rot);
             const float base[3] = {t.x, t.y, t.z};
@@ -1311,8 +1322,7 @@ bool TreeFelling::target(const float eye[3], const float dir[3], const worldgen:
                          uint64_t* piece, float* dist) const {
     *tree = nullptr;
     *piece = 0;
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return false;
-    const TreeRenderer& tr = renderer_->trees();
+    if (!ready()) return false;
     const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
 
     // Nearest trunk the ray meets within reach: a vertical cylinder per tree,
@@ -1326,8 +1336,8 @@ bool TreeFelling::target(const float eye[3], const float dir[3], const worldgen:
         const worldgen::TreeInstance& t = st[i];
         const float ox = eye[0] - t.x, oz = eye[2] - t.z;
         if (ox * ox + oz * oz > 64.0f) continue;
-        const TreeModel& m = tr.model(t.species, t.variant);
-        const float s = t.height / tr.look(t.species).nominal_height;
+        const TreeShape& m = shapes_->tree(t);
+        const float s = shapes_->scale(t);
         const float r = m.trunk_radius * s * 1.15f;   // a little generous: bark, flare
         if (hl2 < 1e-6f) continue;
         // |o + d t|^2 = r^2 in the plane.
@@ -1375,15 +1385,13 @@ bool TreeFelling::wood_in_reach(const float eye[3], const float dir[3], float& d
 }
 
 int TreeFelling::species_hardness(int species) const {
-    if (!renderer_ || !renderer_->trees().ready()) return 1;
-    const TreeRenderer& tr = renderer_->trees();
-    if (species < 0 || species >= tr.species_count()) return 1;
-    return tr.look(species).hardness;
+    if (!shapes_ || species < 0 || size_t(species) >= shapes_->species.size()) return 1;
+    return shapes_->species[size_t(species)].hardness;
 }
 
 int TreeFelling::chop(const float eye[3], const float dir[3], float time, float damage, Blow* out, int tier) {
     if (out) *out = Blow();
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
+    if (!ready()) return kChopNothing;
     const worldgen::TreeInstance* best = nullptr;
     uint64_t best_piece = 0;
     target(eye, dir, &best, &best_piece, nullptr);
@@ -1396,12 +1404,11 @@ int TreeFelling::chop(const float eye[3], const float dir[3], float time, float 
 }
 
 void TreeFelling::wood_near(const float p[3], float radius, std::vector<WoodShape>& out) const {
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return;
-    const TreeRenderer& tr = renderer_->trees();
+    if (!ready()) return;
     const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (const worldgen::TreeInstance& t : st) {
-        const TreeModel& m = tr.model(t.species, t.variant);
-        const float s = t.height / tr.look(t.species).nominal_height;
+        const TreeShape& m = shapes_->tree(t);
+        const float s = shapes_->scale(t);
         const float r = m.trunk_radius * s * 1.15f;   // a little generous: bark, flare
         const float ox = p[0] - t.x, oz = p[2] - t.z;
         if (ox * ox + oz * oz > (radius + r) * (radius + r)) continue;
@@ -1435,7 +1442,7 @@ void TreeFelling::wood_near(const float p[3], float radius, std::vector<WoodShap
 
 int TreeFelling::chop_wood(const WoodShape& w, float time, float damage, Blow* out, int tier) {
     if (out) *out = Blow();
-    if (!renderer_ || !physics_ || !renderer_->trees().ready()) return kChopNothing;
+    if (!ready()) return kChopNothing;
     if (w.piece) return chop_piece(w.key, time, damage, out, tier);
     for (const worldgen::TreeInstance& t : world_->tree_field().standing())
         if (t.id == uint32_t(w.key)) {
@@ -1447,7 +1454,6 @@ int TreeFelling::chop_wood(const WoodShape& w, float time, float damage, Blow* o
 
 int TreeFelling::chop_tree(const worldgen::TreeInstance& t, float time, float damage, Blow* out, int tier) {
     Blow blow;
-    const TreeRenderer& tr = renderer_->trees();
     // Harder wood than the axe: it bounces off and takes nothing.
     if (tier > 0 && species_hardness(t.species) > tier) {
         blow.result = kChopTooHard;
@@ -1456,13 +1462,13 @@ int TreeFelling::chop_tree(const worldgen::TreeInstance& t, float time, float da
         if (out) *out = blow;
         return kChopTooHard;
     }
-    const TreeModel& m = tr.model(t.species, t.variant);
-    const float s = t.height / tr.look(t.species).nominal_height;
+    const TreeShape& m = shapes_->tree(t);
+    const float s = shapes_->scale(t);
     const float trunk_r = m.trunk_radius * s;
     const float health = tree_health(trunk_r);
     const float took = damage_[t.id] + damage;
     damage_[t.id] = took;
-    renderer_->tree_hit(t.id, time);
+    if (show_.shake) show_.shake(t.id, time);
     blow.tree = t.id;
     blow.need = hits_needed(trunk_r);
     blow.hits = (std::min)(blow.need, int(took / (std::max)(0.01f, tune_.chop_damage) + 0.999f));
@@ -1736,9 +1742,8 @@ bool TreeFelling::tree_info(uint32_t id, float base[3], float& height, float& tr
     const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (size_t i = 0; i < st.size(); ++i) {
         if (st[i].id != id) continue;
-        const TreeRenderer& tr = renderer_->trees();
-        const TreeModel& m = tr.model(st[i].species, st[i].variant);
-        const float s = st[i].height / tr.look(st[i].species).nominal_height;
+        const TreeShape& m = shapes_->tree(st[i]);
+        const float s = shapes_->scale(st[i]);
         base[0] = st[i].x; base[1] = st[i].y; base[2] = st[i].z;
         height = st[i].height;
         trunk_r = m.trunk_radius * s;
@@ -1785,6 +1790,7 @@ bool TreeFelling::save(const char* path, uint32_t field_id, std::string& error) 
 
 bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, bool& mismatch) {
     mismatch = false;
+    if (!ready()) { error = "no trees to measure the logs by"; return false; }
     FILE* f = std::fopen(path, "rb");
     if (!f) { error = std::string("could not open ") + path; return false; }
     uint32_t magic = 0, fmt = 0, fid = 0, ns = 0, np = 0;
@@ -1803,7 +1809,6 @@ bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, 
         error = "tree save is for a different world";
         return false;
     }
-    const TreeRenderer& tr = renderer_->trees();
     for (uint32_t i = 0; i < ns; ++i) {
         Stump s;
         if (std::fread(&s.id, 4, 1, f) != 1 || std::fread(&s.model, 4, 1, f) != 1 ||
@@ -1814,7 +1819,8 @@ bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, 
             return false;
         }
         if (stumps_.count(s.id)) continue;
-        const TreeModel& m = tr.model(s.model / kTreeVariants, s.model % kTreeVariants);
+        if (s.model >= shapes_->trees.size()) { std::fclose(f); error = "a stump of no known tree"; return false; }
+        const TreeShape& m = shapes_->model(s.model);
         s.r = m.trunk_radius * s.scale * 0.85f;
         s.top = kCutHeight * s.scale;
         if (!no_flare_bend()) world_->tree_field().ground_slope(s.id, s.base[0], s.base[2], s.slope);
@@ -1840,6 +1846,7 @@ bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, 
             error = "truncated tree save";
             return false;
         }
+        if (seed.model >= shapes_->trees.size()) { std::fclose(f); error = "a log of no known tree"; return false; }
         const float none[3] = {0, 0, 0};
         // Asleep where it came to rest; the first touch wakes it. Its crown
         // went when it fell, whenever that was.

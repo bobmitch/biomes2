@@ -121,6 +121,9 @@ struct TreeModel {
 // thick it is there. Clamped to the profile's ends; radius 0 if the model
 // carries no profile.
 void trunk_axis_at(const TreeModel& m, float y, float& x, float& z, float& r);
+// The same off the profile alone, for whoever keeps that and not the mesh.
+void trunk_axis_at(const std::vector<float>& ty, const std::vector<float>& tr, const std::vector<float>& tx,
+                   const std::vector<float>& tz, float y, float& x, float& z, float& r);
 
 TreeModel build_tree_model(const TreeLook& look, uint32_t species, uint32_t variant);
 

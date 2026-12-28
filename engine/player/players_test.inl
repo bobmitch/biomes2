@@ -343,6 +343,156 @@ int run_players_test() {
         }
     }
 
+    // ---- a tree, whatever the frames -------------------------------------------------
+    // What falls is stepped sixty times a second (docs/adr-036): the same tree comes
+    // down the same way, is drawn coming down evenly, and is shoved as hard by somebody
+    // walking into it, at any frame rate. The FALL is compared to the centimetre; where a
+    // thing stops once it has hit the ground is not, since Jolt's contacts do not come out
+    // the same twice at one rate either.
+    std::fprintf(f, "\nC2. one tree felled at three frame rates\n");
+    {
+        fresh();
+        for (int k = 0; k < 3; ++k) two.feet[k] = home[k] + (k == 1 ? 0.0f : 600.0f);
+        const std::vector<worldgen::TreeInstance> now = g_world.tree_field().standing();
+        size_t pick = now.size();
+        float dir[3] = {0, 0, 0}, best = 1e30f, tall = 0.0f;
+        for (size_t i = 0; i < now.size(); ++i) {
+            float b[3], h = 0.0f, r = 0.0f, ux = 0.0f, uz = 0.0f;
+            int n = 0;
+            const float d2 = (now[i].x - home[0]) * (now[i].x - home[0]) + (now[i].z - home[2]) * (now[i].z - home[2]);
+            if (d2 > 60.0f * 60.0f || d2 < 100.0f || d2 >= best || !g_felling.tree_info(now[i].id, b, h, r, n) || h < 10.0f || r < 0.15f) continue;
+            // Down onto level ground, so where it stops is not a hill's to say.
+            if (!tree_lean(now[i], ux, uz) || !fall_clear(now, i, ux, uz, h, 3.0f)) continue;
+            bool level = true;
+            for (float u = 0.2f; u <= 1.01f; u += 0.2f)
+                level = level && std::fabs(g_world.ground().height(now[i].x + ux * u * h, now[i].z + uz * u * h) - b[1]) < 1.2f;
+            for (const worldgen::RockInstance& k : g_world.rock_field().rocks()) {
+                const float ex = k.x - now[i].x, ez = k.z - now[i].z, along = ex * ux + ez * uz;
+                level = level && (along < -2.0f || along > h + 2.0f || std::fabs(ez * ux - ex * uz) > 1.0f + 0.7f * k.size);
+            }
+            if (!level) continue;
+            best = d2; pick = i; dir[0] = ux; dir[2] = uz; tall = h;
+        }
+        check(pick < now.size(), "a tree near the start with a clear, level way to fall");
+        const float rates[3] = {60.0f, 144.0f, 37.0f};
+        const float marks[4] = {0.5f, 1.0f, 1.5f, 1.9f};
+        const char* saved = "build/players_trees.bin";
+        float off_at[3] = {0, 0, 0}, rest_at[3][3] = {{0}}, knock[3] = {0, 0, 0}, seen[3][4][3] = {{{0}}};
+        int marked[3] = {0, 0, 0};
+        for (int r = 0; r < 3 && pick < now.size(); ++r) {
+            const worldgen::TreeInstance t = now[pick];
+            g_felling.clear();
+            g_body_steps.reset();
+            const float fdt = 1.0f / rates[r];
+            auto frame = [&](float vx, float vz) {
+                step_window_physics(fdt, tsim, vx, vz, false, 0.0f);
+                tsim += fdt;
+                felling_frame(g_feet[0], g_feet[2]);
+                drops_frame(fdt);
+            };
+            g_physics.place_character(hold[0], hold[1] + 0.05f, hold[2]);
+            for (int i = 0; i < 10; ++i) frame(0.0f, 0.0f);
+            g_body_steps.reset();         // cut on a step, so all three count from one moment
+            g_felling.fell_toward(t.id, dir, false);
+            // Where the top of it is drawn, frame by frame.
+            std::vector<engine::TreeGpuInstance> list;
+            auto top = [&](float p[3]) {
+                g_felling.draw_list(list);
+                for (const engine::TreeGpuInstance& g : list) {
+                    if (g.id != t.id || (g.mode & 0xFu) != engine::kTreeLog) continue;
+                    const float y[3] = {0.0f, tall, 0.0f};
+                    engine::build::piece_point(g.pos, g.rot, y, p);
+                    return true;
+                }
+                return false;
+            };
+            float was[3], at[3], v_was = 0.0f, uneven = 0.0f, secs = 0.0f;
+            int drawn = 0;
+            bool had = top(was), touched = false;
+            for (; secs < 12.0f; secs += fdt) {
+                frame(0.0f, 0.0f);
+                if (off_at[r] == 0.0f && g_felling.debris() > 0) off_at[r] = secs + fdt;
+                touched = touched || off_at[r] > 0.0f || !g_physics.touches().empty();
+                if (!top(at)) { had = false; continue; }
+                // Where it is drawn at each mark, between the frames either side of it.
+                const int m = marked[r];
+                if (m < 4 && secs + fdt >= marks[m] && had && !touched) {
+                    const float u = (marks[m] - secs) / fdt;
+                    for (int k = 0; k < 3; ++k) seen[r][m][k] = was[k] + (at[k] - was[k]) * u;
+                    ++marked[r];
+                }
+                const float v = std::sqrt((at[0] - was[0]) * (at[0] - was[0]) + (at[1] - was[1]) * (at[1] - was[1]) + (at[2] - was[2]) * (at[2] - was[2])) / fdt;
+                // Well on its way and still in the air: it only gets faster, and evenly (in a
+                // straight line from one step to the next, so never judged over less than one).
+                if (had && v > 3.0f && v_was > 3.0f && at[1] > t.y + 0.6f * tall) {
+                    uneven = (std::max)(uneven, std::fabs(v - v_was) / (std::max)(fdt, float(engine::server::kStep)));
+                    ++drawn;
+                }
+                v_was = had ? v : 0.0f;
+                had = true;
+                for (int k = 0; k < 3; ++k) was[k] = at[k];
+            }
+            float rot[4];
+            bool active = true;
+            const bool lies = g_felling.log_pose(t.id, rest_at[r], rot, active) && !active;
+            float lin = 0.0f, ang = 0.0f;
+            // Somebody jogs into the middle of one log, the first go's, lying as it was
+            // saved: six times over, from a little further off each time, since how hard
+            // one of them is turns on where a stride happens to end.
+            std::string ferr;
+            bool mis = false;
+            if (r == 0) g_felling.save(saved, g_world.ground().field_id(), ferr);
+            for (int go = 0; go < 6; ++go) {
+                g_felling.clear();
+                g_felling.load(saved, g_world.ground().field_id(), ferr, mis);
+                g_body_steps.reset();
+                std::vector<engine::TreeFelling::Shape> sh;
+                g_felling.shapes(sh);
+                for (const engine::TreeFelling::Shape& l : sh) {
+                    if (!l.capsule || l.tree != t.id) continue;
+                    const float mx = 0.5f * (l.a[0] + l.b[0]), mz = 0.5f * (l.a[2] + l.b[2]), ll = std::hypot(l.b[0] - l.a[0], l.b[2] - l.a[2]);
+                    const float sx = -(l.b[2] - l.a[2]) / ll, sz = (l.b[0] - l.a[0]) / ll, off = 2.0f + 0.023f * float(go);
+                    const float px = mx + off * sx, pz = mz + off * sz;
+                    g_physics.place_character(px, g_world.ground_below(px, pz, l.a[1] + 3.0f) + 0.05f, pz);
+                    for (float s = 0.0f; s < 0.3f; s += fdt) frame(0.0f, 0.0f);
+                    bool met = false;
+                    float lin = 0.0f, ang = 0.0f, most = 0.0f;
+                    for (float s = 0.0f, after = 0.0f; s < 1.5f && after < 0.15f; s += fdt) {
+                        frame(met ? 0.0f : -sx * 5.0f, met ? 0.0f : -sz * 5.0f);
+                        met = met || !g_physics.bumps().empty();
+                        if (met) after += fdt;
+                        if (met && g_felling.piece_motion(t.id, lin, ang)) most = (std::max)(most, lin);
+                    }
+                    knock[r] += most / 6.0f;
+                    break;
+                }
+            }
+            std::snprintf(buf, sizeof buf, "at %.0f frames a second a %.0f m tree is down in %.2f s, its top never drawn gaining more than %.0f m/s a second over %d frames in the air; it lies still%s",
+                          rates[r], tall, off_at[r], uneven, drawn, lies ? "" : " (NOT)");
+            check(off_at[r] > 0.5f && lies && drawn > 4 && uneven < 45.0f, buf);
+        }
+        if (pick < now.size()) {
+            float spread = 0.0f, apart = marked[0] + marked[1] + marked[2] == 12 ? 0.0f : 99.0f;
+            for (int r = 0; r < 3; ++r) {
+                spread = (std::max)(spread, std::hypot(rest_at[r][0] - rest_at[0][0], rest_at[r][2] - rest_at[0][2]));
+                for (int m = 0; m < 4; ++m)
+                    apart = (std::max)(apart, std::hypot(std::hypot(seen[r][m][0] - seen[0][m][0], seen[r][m][1] - seen[0][m][1]), seen[r][m][2] - seen[0][m][2]));
+            }
+            std::snprintf(buf, sizeof buf, "half a second in, one, one and a half and nearly two, its top is drawn in the same place, within %.1f cm", 100.0f * apart);
+            check(apart < 0.03f, buf);
+            std::snprintf(buf, sizeof buf, "... and the logs lie within %.2f m of each other", spread);
+            check(spread < 1.5f, buf);
+            // (At 37 a stride is 14 cm and two goes in six go over the log without a knock, as
+            // they did before what falls had steps of its own: gaps.md.)
+            std::snprintf(buf, sizeof buf, "jogged into, the log is knocked to %.2f m/s at 60 and %.2f at 144 (%.2f at 37)", knock[0], knock[1], knock[2]);
+            check(knock[0] > 0.5f && std::fabs(knock[1] / knock[0] - 1.0f) < 0.15f && knock[2] > 0.3f, buf);
+        }
+        std::remove(saved);
+        g_felling.clear();
+        g_world.drops().clear();
+        g_body_steps.reset();
+    }
+
     // ---- D. the rest of the world ---------------------------------------------------
     std::fprintf(f, "\nD. loot, trees, stations, dying and the story\n");
     {
@@ -437,7 +587,7 @@ int run_players_test() {
                 for (int i = 0; i < 360 && !died; ++i) {
                     step();
                     publish_character();
-                    g_felling.update(g_feet[0], g_feet[2], dt);
+                    felling_frame(g_feet[0], g_feet[2]);
                     felling_hits_frame(dt);
                     low = (std::min)(low, two.surv.health());
                     died = two.surv.dead();

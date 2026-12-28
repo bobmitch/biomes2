@@ -10,6 +10,7 @@
 #ifndef ENGINE_ROCK_FIELD_H
 #define ENGINE_ROCK_FIELD_H
 
+#include "engine/world/stream_at.h"
 #include "worldgen/world.h"
 
 #include <condition_variable>
@@ -37,7 +38,9 @@ public:
 
     // Keep tiles out to `radius` metres resident around (x, z). Returns true
     // if the resident set changed.
-    bool update(float x, float z, float radius);
+    // Round several points, each to its own radius, or round one.
+    bool update(const std::vector<StreamAt>& at);
+    bool update(float x, float z, float radius) { return update(std::vector<StreamAt>(1, StreamAt{x, z, radius})); }
 
     const std::vector<worldgen::RockInstance>& rocks() const { return rocks_; }
 
@@ -102,8 +105,7 @@ private:
     std::vector<std::pair<TileKey, Tile> > done_;
     std::vector<std::thread> threads_;
     bool stop_ = false;
-    int  last_cx_ = 1 << 30, last_cz_ = 1 << 30;
-    float last_radius_ = -1.0f;
+    StreamSet round_;
 };
 
 // The rotation a rock is drawn and collided with: its yaw, and a tilt of up

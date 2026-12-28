@@ -201,14 +201,13 @@ void DropRenderer::prepare(UINT frame, const Drops& drops, const float cam[3], c
                     planes[p][3] < -bound) in = false;
             if (!in) continue;
             DropGpu g = {};
-            for (int k = 0; k < 3; ++k) g.pos[k] = d.pos[k];
+            drops.drawn(d, g.pos, g.rot);
             // The pop: from 80% through a swell past full and back, eased.
             {
                 const float t = d.pop;
                 const float e = 1.0f - (1.0f - t) * (1.0f - t);
                 g.scale = drops.scale_for(d) * (0.8f + 0.2f * e + 0.09f * std::sin(3.14159265f * e)) * d.shrink;
             }
-            for (int k = 0; k < 4; ++k) g.rot[k] = d.rot[k];
             const float* t = d.own_tint ? d.tint : tint_of(d.item);
             for (int k = 0; k < 3; ++k) g.tint[k] = t[k];
             g.fade = d.fade;

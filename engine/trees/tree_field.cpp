@@ -104,11 +104,9 @@ void TreeField::worker() {
     }
 }
 
-bool TreeField::update(float x, float z, float radius) {
+bool TreeField::update(const std::vector<StreamAt>& at) {
     if (!world_) return false;
     const float tile_m = kTreeTileCells * world_->table().trees.cell;
-    const int cx = int(std::floor(x / tile_m)), cz = int(std::floor(z / tile_m));
-    const int reach = int(std::ceil(radius / tile_m)) + 1;
 
     // Finished tiles.
     {
@@ -121,39 +119,22 @@ bool TreeField::update(float x, float z, float radius) {
         done_.clear();
     }
 
-    // Requeue when the camera crosses a tile or the radius changes: nearest
+    // Requeue when somebody crosses a tile or a radius changes: nearest
     // missing tiles first, so what is about to be looked at arrives first.
-    if (cx != last_cx_ || cz != last_cz_ || radius != last_radius_) {
-        last_cx_ = cx; last_cz_ = cz; last_radius_ = radius;
-        std::vector<std::pair<float, TileKey> > want;
-        for (int j = cz - reach; j <= cz + reach; ++j) {
-            for (int i = cx - reach; i <= cx + reach; ++i) {
-                const float tx = (i + 0.5f) * tile_m - x, tz = (j + 0.5f) * tile_m - z;
-                const float d = std::sqrt(tx * tx + tz * tz) - 0.7072f * tile_m;
-                if (d > radius) continue;
-                TileKey k; k.x = i; k.z = j;
-                if (tiles_.count(k)) continue;
-                want.push_back(std::make_pair(d, k));
-            }
-        }
-        std::sort(want.begin(), want.end(),
-                  [](const std::pair<float, TileKey>& a, const std::pair<float, TileKey>& b) {
-                      return a.first < b.first;
-                  });
+    if (round_.moved(at, tile_m)) {
+        const std::vector<std::pair<int, int> > want =
+            StreamSet::wanted(at, tile_m, [this](int i, int j) { return tiles_.count(TileKey{i, j}) != 0; });
         {
             std::lock_guard<std::mutex> lk(mu_);
             queue_.clear();
-            for (size_t i = 0; i < want.size(); ++i) {
-                if (!in_flight_.count(want[i].second)) queue_.push_back(want[i].second);
+            for (const std::pair<int, int>& w : want) {
+                const TileKey k = {w.first, w.second};
+                if (!in_flight_.count(k)) queue_.push_back(k);
             }
         }
         cv_.notify_all();
-
-        // Drop tiles a tile and a half beyond the radius: far enough that
-        // turning round does not regenerate them, near enough to bound memory.
         for (auto it = tiles_.begin(); it != tiles_.end();) {
-            const float tx = (it->first.x + 0.5f) * tile_m - x, tz = (it->first.z + 0.5f) * tile_m - z;
-            if (std::sqrt(tx * tx + tz * tz) > radius + 1.5f * tile_m + 0.7072f * tile_m) {
+            if (StreamSet::left_behind(at, tile_m, it->first.x, it->first.z)) {
                 it = tiles_.erase(it);
                 dirty_ = true;
             } else {

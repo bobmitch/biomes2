@@ -1,7 +1,7 @@
 // What there is to stand on and walk into where there is no renderer to read it
 // back from (docs/adr-036-multiplayer.md, "What is hard" 1): the ground round
 // everyone, built from the field and the digs on workers (ground_tile.h), and
-// the trunks and rocks on it, all put into a PhysicsWorld.
+// the rocks on it, all put into a PhysicsWorld. The trunks are felling's.
 #ifndef ENGINE_SERVER_GROUND_WORLD_H
 #define ENGINE_SERVER_GROUND_WORLD_H
 
@@ -24,7 +24,7 @@ namespace server {
 class GroundWorld {
 public:
     using Points = std::vector<std::array<float, 3> >;
-    // Ground is kept this far out from everyone, trunks and rocks as far as the
+    // Ground is kept this far out from everyone, rocks as far as the
     // game keeps them: a creature has a body to 38 m.
     static constexpr float kReach = 48.0f, kProps = 40.0f;
 
@@ -36,7 +36,7 @@ public:
     void invalidate(const float lo[3], const float hi[3]);   // dug
     bool has(float x, float z) const;                        // collided with there
 
-    struct Stats { size_t tiles = 0, waiting = 0, props = 0; long long built = 0; double ms = 0.0; };
+    struct Stats { size_t tiles = 0, waiting = 0, rocks = 0; long long built = 0; double ms = 0.0; };
     const Stats& stats() const { return stats_; }
 
 private:
@@ -61,10 +61,10 @@ private:
     std::unordered_map<Key, Tile, KeyHash> tiles_;
 
     struct Prop { uint32_t body = 0; float y = 0.0f, size = 0.0f; bool seen = false; };
-    std::unordered_map<uint64_t, Prop> trunks_, rocks_;
+    std::unordered_map<uint64_t, Prop> rocks_;
     std::vector<int> rock_mesh_;
     Points props_at_;
-    unsigned long long trees_v_ = ~0ull, rocks_v_ = ~0ull;
+    unsigned long long rocks_v_ = ~0ull;
     Stats stats_;
 
     std::mutex mu_;

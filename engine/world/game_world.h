@@ -15,8 +15,7 @@
 // says otherwise. The placement workers are inside the fields.
 //
 // Still the client's, and for a later step: the bushes a swing breaks
-// (Undergrowth), the caves' mushrooms and felled trees' logs (TreeFelling),
-// which measure themselves by the models they are drawn with.
+// (Undergrowth) and the caves' mushrooms.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_GAME_WORLD_H
 #define ENGINE_GAME_WORLD_H
@@ -29,6 +28,7 @@
 #include "engine/world/seed_ground.h"
 #include "engine/world/weather.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -87,7 +87,13 @@ public:
     Drops& drops() { return drops_; }
     const Drops& drops() const { return drops_; }
 
-    // Tiles round (x, z), a call a frame; `wait` until they are all in.
+    // Trees and rocks are kept round EVERYBODY in the world as well as round
+    // whoever asks: out to kPeopleReach, which is what can be touched there.
+    using People = std::vector<std::array<float, 2> >;
+    static constexpr float kPeopleReach = 192.0f;
+    void keep_round(const People& p) { people_ = p; }
+    // Tiles round (x, z) and everybody, a call a frame; `wait` until they are
+    // all in. A radius of 0: round everybody alone.
     void stream_rocks(float x, float z, float radius, bool wait);
     void stream_trees(float x, float z, float radius, bool wait);
     void stream_forage(float x, float z, bool wait, const Forage::BoxFn& on_new = Forage::BoxFn());
@@ -247,6 +253,8 @@ private:
     BrickStore edits_;
     std::shared_mutex edits_mutex_;
     EditFn on_edit_;
+    People people_;
+    std::vector<StreamAt> stream_round(float x, float z, float radius) const;
     std::function<void()> on_edits_loaded_;
 
     TreeField tree_field_;

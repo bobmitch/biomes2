@@ -172,6 +172,7 @@ if(BIOMES2_SERVER)
     engine/server/simulation.cpp
     engine/server/ground_world.cpp
     engine/server/ground_tile.cpp
+    engine/trees/felling.cpp
     engine/nav/nav_tile.cpp
     engine/nav/nav_world.cpp
     engine/mobs/combat.cpp
@@ -316,7 +317,6 @@ if(BIOMES2_ENGINE)
     engine/svdag/brick_pager.cpp
     engine/field/world_gpu.cpp
     engine/trees/tree_renderer.cpp
-    engine/trees/felling.cpp
     engine/foliage/foliage_renderer.cpp
     engine/foliage/trample.cpp
     engine/foliage/undergrowth.cpp

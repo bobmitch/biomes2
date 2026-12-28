@@ -15,6 +15,7 @@
 #ifndef ENGINE_TREE_FIELD_H
 #define ENGINE_TREE_FIELD_H
 
+#include "engine/world/stream_at.h"
 #include "worldgen/world.h"
 
 #include <atomic>
@@ -95,7 +96,9 @@ public:
     // Keep tiles out to `radius` metres resident around (x, z); queue what is
     // missing, nearest first; drop what is far outside. Collects finished
     // tiles. Returns true if the standing set changed.
-    bool update(float x, float z, float radius);
+    // Round several points, each to its own radius, or round one.
+    bool update(const std::vector<StreamAt>& at);
+    bool update(float x, float z, float radius) { return update(std::vector<StreamAt>(1, StreamAt{x, z, radius})); }
 
     // Every standing tree resident, minus the felled ones. Valid until the
     // next update that returns true.
@@ -178,8 +181,7 @@ private:
     std::vector<std::pair<TileKey, Tile> > done_;
     std::vector<std::thread> threads_;
     bool stop_ = false;
-    int  last_cx_ = 1 << 30, last_cz_ = 1 << 30;
-    float last_radius_ = -1.0f;
+    StreamSet round_;
     double gen_ms_total_ = 0.0;
     unsigned long long tiles_generated_ = 0;
 };

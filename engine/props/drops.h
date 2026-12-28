@@ -113,7 +113,9 @@ public:
         // On the GROUND this frame, as physics has it (a thing flying is not,
         // nor one against a trunk): what presses the grass.
         bool  grounded = false;
-        float prev[3] = {0, 0, 0};    // last frame's pos: the catch is swept
+        float prev[3] = {0, 0, 0};    // last step's pos: the catch is swept
+        float prev_rot[4] = {0, 0, 0, 1};
+        bool  moved = false;          // by the last step, from there: drawn between (drawn)
         // A GIB (ADR-018): its own size and colour, and a life in seconds.
         bool  gib = false;
         float size = 0.0f;            // metres across; 0 the shape's own
@@ -252,8 +254,11 @@ public:
     // both falling to nothing at the edge. Flying drops have bodies, which
     // PhysicsWorld::blast shoves. Returns how many were thrown.
     int shove(const float c[3], float radius, float speed, float lift);
-    // Physics poses, settling, despawn. `game_s` is Survival's clock.
+    // ONE STEP, after the bodies' own (ADR-036 phase 3): physics poses, settling,
+    // despawn. `game_s` is the world's clock.
     void update(float dt, double game_s);
+    // Where one is to be DRAWN: between its last two steps.
+    void drawn(const Drop& d, float pos[3], float rot[4]) const;
     // The touch catch: every AIRBORNE drop older than the grace whose path
     // this frame passed within `radius` (plus its own) of the segment a-b --
     // the player's capsule. The caller gives and takes.

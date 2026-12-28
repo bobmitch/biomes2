@@ -2,8 +2,8 @@
 // THE SERVER, as far as it goes (docs/adr-036-multiplayer.md phase 3, step 2):
 // a program with no window and no graphics that opens a world's save and keeps
 // it running -- the ground and what was dug from it, the trees and rocks, the
-// plants, what lies on the ground, what is built, the creatures, the clock and
-// the weather. It is the game's own GameWorld and Simulation, and it is what
+// logs of the felled, the plants, what lies on the ground, what is built, the
+// creatures, the clock and the weather. It is the game's own GameWorld and Simulation, and it is what
 // will become the dedicated server.
 //
 //   server <world folder> [--seconds <n>]   open it and run (until Ctrl-C)
@@ -23,7 +23,6 @@
 #include "engine/save/saves.h"
 #include "engine/server/ground_world.h"
 #include "engine/server/simulation.h"
-#include "engine/trees/felled_save.h"
 #include "engine/world/game_world.h"
 #include "engine/world/prop_shapes.h"
 #include "worldgen/generator_version.h"
@@ -50,8 +49,8 @@ double ms_since(Clock::time_point t) {
 }
 
 // A server needs what can be touched, not what can be seen, so this is far under
-// the renderer's draw distances. (The streams go round ONE point: see gaps.md.)
-const float kReach = 192.0f;
+// the renderer's draw distances: GameWorld::kPeopleReach round everybody. (The
+// plants go round the first of them alone: see gaps.md.)
 using engine::server::kStep;
 
 // Somebody in the world, as far as the simulation is told of them.
@@ -62,6 +61,7 @@ struct Person {
     float level_db = 60.0f;      // a jog, in daylight
     float visibility = 1.0f, lux = 50000.0f;
     int blows = 0;               // landed on them, for them to judge
+    int trees = 0;               // ... and trees that came down on them
 };
 
 struct Server {
@@ -76,7 +76,6 @@ struct Server {
     engine::progress::WorldClock clock;
     engine::player::ItemTable items;
     engine::Mining mining;
-    size_t felled = 0;
     double t = 0.0;                      // seconds of play since it started
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
 
@@ -96,6 +95,8 @@ struct Server {
         builds.init(&pieces, &physics);
         physics.set_column_height([this](float x, float z) { return world.ground().height(x, z); });
         world.drops().set_physics(&physics);
+        sim.init_bodies(world, physics);
+        sim.felling.set_tuning(items.logs);
         engine::RockMeshes rocks;
         if (!sim.props.build(world.ground().table(), "worldgen/data/archetypes.json", &rocks, err)) return false;
         if (!sim.load_table(world, "game/data/creatures.json", err) || !sim.init_nav(world, builds, 3, err) ||
@@ -171,10 +172,22 @@ struct Server {
             });
         });
     }
-    void nav_round() {
-        std::vector<std::array<float, 2> > at2;
-        for (const Person& p : people) at2.push_back({{p.feet[0], p.feet[2]}});
-        sim.stream_nav(at2);
+    // The trees, rocks and navmesh round everybody, and the trunks among them to
+    // walk into.
+    std::vector<std::array<float, 2> > flat_round() const {
+        std::vector<std::array<float, 2> > r;
+        for (const Person& p : people) r.push_back({{p.feet[0], p.feet[2]}});
+        return r;
+    }
+    void stream(bool wait) {
+        const std::vector<std::array<float, 2> > r = flat_round();
+        world.keep_round(r);
+        world.stream_rocks(0.0f, 0.0f, 0.0f, wait);
+        world.stream_trees(0.0f, 0.0f, 0.0f, false);
+        if (wait) world.stream_trees(0.0f, 0.0f, 0.0f, true);
+        world.stream_forage(at[0], at[1], wait);
+        world.settle_on_ground(float(t), wait);
+        sim.felling.stream(r);
     }
 
     // One file of a save: absent is fine (nothing of that kind happened), but
@@ -193,12 +206,9 @@ struct Server {
         if (!read(dir + "/edits.bin", err, [&](std::string& e) {
                 return world.load_edits((dir + "/edits.bin").c_str(), e, mis);
             })) return false;
-        std::vector<uint32_t> down;
         if (!read(dir + "/trees.bin", err, [&](std::string& e) {
-                return engine::read_felled((dir + "/trees.bin").c_str(), fid, down, e);
+                return sim.felling.load((dir + "/trees.bin").c_str(), fid, e, mis);
             })) return false;
-        for (uint32_t id : down) world.tree_field().set_felled(id, true);
-        felled = down.size();
         if (!read(dir + "/forage.bin", err, [&](std::string& e) {
                 return world.forage().load((dir + "/forage.bin").c_str(), fid, e);
             })) return false;
@@ -221,19 +231,15 @@ struct Server {
 
     // Everything round the start, waited for.
     void settle() {
-        world.stream_rocks(at[0], at[1], kReach, true);
-        world.stream_trees(at[0], at[1], kReach, false);
-        world.stream_trees(at[0], at[1], kReach, true);
-        world.stream_forage(at[0], at[1], true);
-        world.settle_on_ground(float(t), true);
+        stream(true);
         for (Person& p : people) stand(p, p.feet[0], p.feet[2]);
         ground.update(round(), true);
         builds.update(round());
         builds_changed();
-        nav_round();
+        sim.stream_nav(flat_round());
         while (!sim.nav.settled()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            nav_round();
+            sim.stream_nav(flat_round());
         }
     }
 
@@ -243,17 +249,13 @@ struct Server {
         world.set_game_time(clock.seconds());
         world.update_weather(t);
         world.finish_async_dig();
-        world.stream_rocks(at[0], at[1], kReach, false);
-        world.stream_trees(at[0], at[1], kReach, false);
-        world.stream_forage(at[0], at[1], false);
-        world.settle_on_ground(float(t), false);
-        world.drops().update(float(dt), clock.seconds());
+        stream(false);
         builds.tick_fuel(clock.seconds());
         builds_changed();
         const std::vector<std::array<float, 3> > r = round();
         ground.update(r);
         builds.update(r);
-        nav_round();
+        sim.stream_nav(flat_round());
         engine::SeaParams sea;
         sea.on = true;
         sea.level = world.ground().params().sea_level;
@@ -263,7 +265,19 @@ struct Server {
         sea.time = float(t);
         physics.set_sea(sea);
         creatures();
-        physics.update_bodies(float(dt));
+        std::vector<engine::TreeFelling::Body> under;
+        for (const Person& p : people) {
+            engine::TreeFelling::Body b;
+            b.player = p.id;
+            for (int k = 0; k < 3; ++k) b.feet[k] = p.feet[k];
+            under.push_back(b);
+        }
+        sim.felling.set_players(under);
+        sim.step_bodies(float(dt), float(dt));
+        // A tree on somebody is theirs to feel, as a blow is.
+        for (const engine::TreeFelling::PlayerHit& h : sim.felling.player_hits())
+            for (Person& p : people) p.trees += p.id == h.player ? 1 : 0;
+        sim.felling.clear_player_hits();
     }
 
     void describe() {
@@ -274,9 +288,9 @@ struct Server {
                     engine::Weather::sky_name(world.weather().sky_of(w.storm)), double(w.wind_speed),
                     double(world.rain_falling()));
         std::printf("  dug: %zu voxels in %zu bricks\n", world.edits().edited_voxels(), world.edits().brick_count());
-        std::printf("  round the start (%.0f, %.0f): %zu trees standing (%zu felled in the world), %zu rocks "
+        std::printf("  round the start (%.0f, %.0f): %zu trees standing (%zu felled in the world, %zu logs lying), %zu rocks "
                     "(%zu mined), %zu plants (%zu picked)\n",
-                    double(at[0]), double(at[1]), world.tree_field().standing().size(), felled,
+                    double(at[0]), double(at[1]), world.tree_field().standing().size(), sim.felling.felled(), sim.felling.pieces(),
                     world.rock_field().rocks().size(), mining.all().size(), world.forage().plants().size(),
                     world.forage().picked_count());
         std::printf("  lying on the ground: %zu; built: %zu pieces, %zu cells of them solid\n", lying, builds.pieces().size(),
@@ -284,7 +298,7 @@ struct Server {
         std::printf("  creatures: %zu awake, %zu asleep in their zones; navmesh %zu tiles; ground %zu tiles, %zu trunks "
                     "and rocks to walk into\n",
                     sim.creatures.live().size(), sim.creatures.frozen_count(), sim.nav.stats().tiles, ground.stats().tiles,
-                    ground.stats().props);
+                    ground.stats().rocks + sim.felling.colliders());
     }
 };
 
@@ -318,7 +332,7 @@ int run(const std::string& dir, double seconds) {
     std::printf("  not read yet:");
     for (const char* f : {"rafts.txt", "bushes.bin", "world_state.txt"})
         if (engine::saves::file_exists(dir + "/" + f)) std::printf(" %s", f);
-    std::printf(" (and trees.bin's logs)\n");
+    std::printf("\n");
     std::fflush(stdout);
 
     // Sixty steps a second by the clock on the wall. One that falls behind
@@ -343,6 +357,25 @@ int run(const std::string& dir, double seconds) {
 }
 
 // --- the self test -----------------------------------------------------------------
+
+using worldgen::TreeInstance;
+
+// The trunk nearest somebody, and whether physics has it: what a ray at it, from a
+// metre off its bark, meets there (1 for a trunk).
+const TreeInstance* nearest_trunk(const Server& s, const Person& p) {
+    const TreeInstance* best = nullptr;
+    float d = 35.0f;
+    for (const TreeInstance& t : const_cast<Server&>(s).world.tree_field().standing()) {
+        const float e = std::hypot(t.x - p.feet[0], t.z - p.feet[2]);
+        if (e < d && t.height > 6.0f) { d = e; best = &t; }
+    }
+    return best;
+}
+int trunk_ahead(const Server& s, const TreeInstance& t) {
+    const float from[3] = {t.x + 1.5f, t.y + 1.3f, t.z}, dir[3] = {-1.0f, 0.0f, 0.0f};
+    int prop = 0;
+    return s.physics.probe_ray(from, dir, 2.0f, prop) >= 0.0f ? prop : 0;
+}
 
 // The creatures, with somebody for them to find, on ground, trunks and walls that
 // nothing but this program made.
@@ -480,6 +513,18 @@ void creatures_test(const std::function<void(bool, const char*)>& check) {
     check(s->ground.has(s->at[0], s->at[1]) && s->ground.has(bx, bz) && s->sim.nav.has_tile(bx, bz) && s->sim.loco.near_count() == 2,
           "both have ground, a navmesh, and a creature with a body beside them");
 
+    // ... and trunks to walk into, there as here: three hundred metres past where
+    // the trees round the start end.
+    {
+        const TreeInstance* trunk[2] = {nearest_trunk(*s, s->people[0]), nearest_trunk(*s, s->people[1])};
+        int prop[2] = {0, 0}, rocks = 0;
+        for (int i = 0; i < 2; ++i) prop[i] = trunk[i] ? trunk_ahead(*s, *trunk[i]) : 0;
+        for (const worldgen::RockInstance& r : s->world.rock_field().rocks())
+            rocks += std::hypot(r.x - bx, r.z - bz) < 150.0f;
+        std::snprintf(line, sizeof line, "a tree near each of them stops a ray (%d and %d), and %d rocks lie round the far one", prop[0], prop[1], rocks);
+        check(prop[0] && prop[1] && rocks > 0, line);
+    }
+
     // What lives and what is built, through files.
     const std::string dir = "build/server_test/";
     const uint32_t fid = s->world.ground().field_id();
@@ -496,6 +541,105 @@ void creatures_test(const std::function<void(bool, const char*)>& check) {
           back ? "both and the wall come back from a save" : err.c_str());
     std::remove((dir + "mobs.bin").c_str());
     std::remove((dir + "structures.bin").c_str());
+}
+
+// A tree cut down with nobody to see it: it falls, comes to rest, and lies there in
+// another server that opens the save.
+void felling_test(const std::function<void(bool, const char*)>& check) {
+    using engine::TreeFelling;
+    char line[240];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->sim.table.spawns.clear();
+    s->settle();
+    // One with room to come down, the way it leans, on ground that is collided with.
+    const std::vector<TreeInstance> st = s->world.tree_field().standing();
+    const TreeInstance* t = nullptr;
+    float lean[3] = {0, 0, 0}, tall = 0.0f, trunk = 0.0f, best = 28.0f;
+    for (const TreeInstance& c : st) {
+        float base[3], h = 0.0f, r = 0.0f, q[4];
+        int hits = 0;
+        const float d = std::hypot(c.x - s->at[0], c.z - s->at[1]);
+        if (d > best || d < 4.0f || !s->sim.felling.tree_info(c.id, base, h, r, hits) || h < 8.0f || h > 18.0f || r < 0.1f) continue;
+        engine::tree_standing_rotation(c, q);
+        const float ux = 2.0f * (q[0] * q[1] - q[3] * q[2]), uz = 2.0f * (q[1] * q[2] + q[3] * q[0]), l = std::hypot(ux, uz);
+        if (l < 0.01f) continue;
+        bool room = true;
+        for (const TreeInstance& o : st) {
+            const float ex = o.x - c.x, ez = o.z - c.z, along = (ex * ux + ez * uz) / l;
+            room = room && (o.id == c.id || along < -1.0f || along > h + 2.0f || std::fabs(ez * ux - ex * uz) / l > 2.5f);
+        }
+        if (!room) continue;
+        t = &c;
+        best = d;
+        tall = h;
+        trunk = r;
+        lean[0] = ux / l;
+        lean[2] = uz / l;
+    }
+    check(t != nullptr, "a tree near the start with room to fall");
+    if (!t) return;
+    const TreeInstance tree = *t;
+    TreeFelling& F = s->sim.felling;
+    check(trunk_ahead(*s, tree) != 0, "its trunk stands in the way");
+    // An axe's blows, from beside it.
+    const float eye[3] = {tree.x - lean[2] * 1.5f, tree.y + 1.4f, tree.z + lean[0] * 1.5f}, at_it[3] = {lean[2], 0.0f, -lean[0]};
+    int blows = 0, r = TreeFelling::kChopNothing;
+    while (blows < 40 && r != TreeFelling::kChopFelled) { r = F.chop(eye, at_it, float(s->t), F.tuning().chop_damage); ++blows; }
+    std::snprintf(line, sizeof line, "%d blows of an axe bring a %.0f m one down", blows, double(tall));
+    check(r == TreeFelling::kChopFelled && s->world.tree_field().is_felled(tree.id), line);
+    float pos[3], rot[4], rested = -1.0f, shed = -1.0f;
+    bool active = true;
+    for (int i = 0; i < 60 * 20 && rested < 0.0f; ++i) {
+        s->step(kStep);
+        if (shed < 0.0f && F.debris() > 0) shed = float(i + 1) * float(kStep);
+        if (F.log_pose(tree.id, pos, rot, active) && !active && shed >= 0.0f) rested = float(i + 1) * float(kStep);
+    }
+    auto log_of = [&](Server& w, TreeFelling::Shape& out) {
+        std::vector<TreeFelling::Shape> sh;
+        w.sim.felling.shapes(sh);
+        for (const TreeFelling::Shape& f : sh) if (f.capsule && f.tree == tree.id) { out = f; return true; }
+        return false;
+    };
+    TreeFelling::Shape lay;
+    const bool have = log_of(*s, lay);
+    // Both ends of it, over the ground the world says is there.
+    float over[2] = {99.0f, 99.0f};
+    for (int e = 0; e < 2 && have; ++e) {
+        const float* p = e ? lay.b : lay.a;
+        over[e] = p[1] - s->world.ground_below(p[0], p[2], p[1] + 1.0f);
+    }
+    const float flat = have ? std::fabs(lay.b[1] - lay.a[1]) / std::hypot(lay.b[0] - lay.a[0], lay.b[2] - lay.a[2]) : 9.0f;
+    std::snprintf(line, sizeof line, "it falls, its crown off at %.1f s, and lies still at %.1f s, its ends %.2f and %.2f m over the ground", double(shed),
+                  double(rested), double(over[0]), double(over[1]));
+    check(shed > 0.5f && rested > shed && have && flat < 0.7f && over[0] > -0.1f && over[1] > -0.1f && (std::min)(over[0], over[1]) < trunk + 0.4f, line);
+    // The navmesh hears of it: made again there, with the log in it.
+    s->settle();
+    {
+        const float mid[3] = {0.5f * (lay.a[0] + lay.b[0]), 0.5f * (lay.a[1] + lay.b[1]) - lay.r, 0.5f * (lay.a[2] + lay.b[2])}, ext[3] = {0.1f, 0.6f, 0.1f};
+        float on[3];
+        const bool there = s->sim.nav.nearest(mid, ext, engine::nav::kFlagWalk, on) && std::hypot(on[0] - mid[0], on[2] - mid[2]) < 0.05f && on[1] < mid[1] + 0.2f;
+        check(!there, "nobody can walk through where it lies");
+    }
+
+    const std::string dir = "build/server_test";
+    const uint32_t fid = s->world.ground().field_id();
+    const bool saved = F.save((dir + "/trees.bin").c_str(), fid, err);
+    std::unique_ptr<Server> b(new Server);
+    const bool opened = saved && b->open(0, err) && b->sim.felling.load((dir + "/trees.bin").c_str(), fid, err, active);
+    check(opened, opened ? "the save opens in another server" : err.c_str());
+    if (opened) {
+        b->sim.table.spawns.clear();
+        b->settle();
+        for (int i = 0; i < 120; ++i) b->step(kStep);
+        TreeFelling::Shape again;
+        const bool got = log_of(*b, again);
+        const float moved = got ? std::hypot(std::hypot(again.a[0] - lay.a[0], again.a[1] - lay.a[1]), again.a[2] - lay.a[2]) : 99.0f;
+        std::snprintf(line, sizeof line, "the log is where it lay two seconds on (%.3f m), and the tree is not standing", double(moved));
+        check(got && moved < 0.02f && b->world.tree_field().is_felled(tree.id) && b->sim.felling.felled() == s->sim.felling.felled(), line);
+    }
+    std::remove((dir + "/trees.bin").c_str());
 }
 
 int self_test() {
@@ -586,6 +730,7 @@ int self_test() {
               "both have the same weather at the same moment");
     }
     creatures_test(check);
+    felling_test(check);
     // Another seed's save is refused.
     std::unique_ptr<Server> c(new Server);
     if (c->open(1, err)) check(!c->load(dir, err), "a world of another seed refuses it");

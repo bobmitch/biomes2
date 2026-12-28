@@ -8,6 +8,21 @@
 
 namespace engine {
 
+TreeShape tree_shape(const TreeModel& m) {
+    TreeShape s;
+    s.trunk_radius = m.trunk_radius;
+    s.crown_base = m.crown_base;
+    s.top = m.top;
+    s.radius = m.radius;
+    s.crown_centre = m.crown_centre;
+    s.crown_r = m.crown_r;
+    s.trunk_y = m.lod[0].trunk_y;
+    s.trunk_r = m.lod[0].trunk_r;
+    s.trunk_x = m.lod[0].trunk_x;
+    s.trunk_z = m.lod[0].trunk_z;
+    return s;
+}
+
 bool trunk_capsule(const worldgen::TreeInstance& t, const TreeShape& s, float nominal_height, float a[3], float b[3], float& r) {
     const float k = t.height / nominal_height;
     r = s.trunk_radius * k * 0.9f;
@@ -53,6 +68,7 @@ bool PropShapes::build(const worldgen::ArchetypeTable& t, const char* json_path,
             for (size_t s = w; s < looks.size(); s += n) {
                 species[s].nominal_height = looks[s].nominal_height;
                 species[s].roots = looks[s].roots;
+                species[s].hardness = looks[s].hardness;
                 for (uint32_t v = 0; v < kTreeVariants; ++v)
                     trees[s * kTreeVariants + v] = tree_shape(build_tree_model(looks[s], uint32_t(s), v));
             }
