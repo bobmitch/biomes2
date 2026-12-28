@@ -342,6 +342,32 @@ void BrickStore::apply(const SpherePlan& plan) {
     ++generation_;
 }
 
+void BrickStore::put(const BrickKey& k, const Brick* b) {
+    const bool had = bricks_.count(k) != 0;
+    if (!b) bricks_.erase(k);
+    else {
+        bool created = false;
+        touch(k, created) = *b;
+    }
+    if (had) dirty_.push_back(k);
+    // Its columns, whose tops may have come down: from every brick that reaches them.
+    // One that was not here can only have raised them.
+    if (had)
+        for (int z = -1; z < kBrickSide; ++z)
+            for (int x = -1; x < kBrickSide; ++x)
+                column_top_.erase((uint64_t(uint32_t(k.x * kBrickSide + x)) << 32) | uint64_t(uint32_t(k.z * kBrickSide + z)));
+    for (const auto& kv : bricks_) {
+        const BrickKey& o = kv.first;
+        if (had ? std::abs(o.x - k.x) > 1 || std::abs(o.z - k.z) > 1 : !(o == k)) continue;
+        for (int i = 0; i < kBrickVoxels; ++i) {
+            if ((kv.second.edited[i >> 5] & (1u << (i & 31))) == 0 || kv.second.density[i] >= 0.0f) continue;
+            mark_column(o.x * kBrickSide + i % kBrickSide, o.y * kBrickSide + (i / kBrickSide) % kBrickSide,
+                        o.z * kBrickSide + i / (kBrickSide * kBrickSide));
+        }
+    }
+    ++generation_;
+}
+
 bool BrickStore::edited_at(int vx, int vy, int vz, float& out_d) const {
     if (bricks_.empty()) return false;
     BrickKey key;

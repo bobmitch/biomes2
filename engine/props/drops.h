@@ -313,6 +313,15 @@ public:
     // Whose it is to take back by coming near (`auto_pickup`): who threw it. 0,
     // as after a load, is anybody's.
     void set_thrower(uint32_t id, int player);
+    // --- as another machine is told of it (ADR-036 phase 3, server/things.h) ---
+    // A thing, not a picture: no gib, nothing fading out, no arrow standing where it hit.
+    static bool lasting(const Drop& d) { return !d.gib && !d.going && d.stays_s <= 0.0f; }
+    const Drop* find(uint32_t id) const { for (const Drop& d : d_) if (d.id == id) return &d; return nullptr; }
+    // One as the host has it, id and all; and one that is gone. It has no body
+    // while it moves: whoever tells of it says where it is.
+    void put(const Drop& d);
+    void remove(uint32_t id);
+
     size_t pulling() const;
     size_t flying() const;
     void clear();

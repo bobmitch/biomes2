@@ -26,6 +26,7 @@
 #include "engine/svdag/brick_store.h"
 #include "engine/trees/tree_field.h"
 #include "engine/world/seed_ground.h"
+#include "engine/world/touched.h"
 #include "engine/world/weather.h"
 
 #include <array>
@@ -168,6 +169,14 @@ public:
     uint64_t prepared_discarded() const { return held_discarded_; }
     double async_dig_ms() const { return async_ms_; }         // the plan, on its worker
     double async_apply_ms() const { return async_apply_ms_; } // the write, on the main thread
+    // EVERY DIG THAT WROTE ANYTHING, in the order it was written, since they were last
+    // taken: what everybody else has to do to their ground, in that order. True if
+    // it is more than that (a load, or nobody has asked for a long time): then what
+    // the bricks are like now is all there is to go by.
+    struct DigOp { float at[3] = {0, 0, 0}, radius = 0.0f, strength = 0.0f; unsigned char material = 0; };
+    bool take_digs(std::vector<DigOp>& out);
+    // A brick as the host has it (null: none), and whoever draws or stands on it told.
+    void put_brick(const BrickKey& k, const Brick* b);
     // Bumped by every dig that wrote anything, sync or not.
     uint64_t dig_serial() const { return dig_serial_; }
     // The world box the last dig that wrote anything actually changed:
@@ -246,7 +255,11 @@ private:
     BrickStore::SpherePlan async_plan_;
     std::function<void(const int*, size_t, float*)> edit_base(bool background = false) const;
     std::function<float(float, float, float, float)> edit_air_above() const;
-    void dig_done(const float lo[3], const float hi[3]);
+    void dig_done(const DigOp& d, const float lo[3], const float hi[3]);
+    void told(const float lo[3], const float hi[3]);
+    std::vector<DigOp> digs_;
+    bool digs_lost_ = false;
+    DigOp async_op_;
     void settle_rocks(float dt, bool settle);
 
     SeedGround ground_;

@@ -20,7 +20,8 @@
 // EVERY WRITE GOES THROUGH place / remove / damage, which mark the cell
 // dirty and bump a generation. Nothing else may touch the map. That is the
 // discipline that keeps the five in step, and it is cheap now and
-// impossible to retrofit.
+// impossible to retrofit. What changes ABOUT one (health, fuel, meat) goes
+// through `write`, which is what tells the other players (ADR-036).
 //
 // Collision is ONE STATIC MESH PER CELL, not a body per piece: a planar
 // wall of forty panels is one shape. The pieces stay individual in the map,
@@ -32,6 +33,7 @@
 #define ENGINE_BUILD_STRUCTURES_H
 
 #include "engine/build/piece_table.h"
+#include "engine/world/touched.h"
 
 #include <array>
 #include <cstdint>
@@ -169,6 +171,11 @@ public:
 
     const std::vector<Placed>& pieces() const { return p_; }
     const Placed* find(uint32_t id) const;
+    // What has changed about any of them, or come or gone. That a thing has cooked or
+    // been rained on a little more is not in it: those run on by the clock.
+    Touched& touched() { return touched_; }
+    // One as the host has it, id and all, in place of what is here by that id.
+    void put(const Placed& q);
     size_t cells() const { return cells_.size(); }
     size_t bodies() const;
     uint64_t generation() const { return gen_; }
@@ -363,6 +370,11 @@ private:
                uint64_t(uint32_t(cz) & 0x1FFFFF);
     }
     static void cell_of(const float p[3], int c[3]);
+    // THE ONLY WAY TO ONE THAT CAN BE WRITTEN: whoever is to change a piece gets it
+    // here, and that it changed is noted.
+    Placed* write(uint32_t id);
+    void insert(Placed q);
+    Touched touched_;
     void dirty_at(const float p[3]);
     void rebuild(uint64_t key, Cell& c);
     void box_world(const Placed& q, float lo[3], float hi[3]) const;

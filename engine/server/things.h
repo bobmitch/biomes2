@@ -1,0 +1,73 @@
+// ---------------------------------------------------------------------------
+// WHAT A WORLD IS MADE OF past its seed, as messages carry it (docs/adr-036-
+// multiplayer.md phase 3): every kind of thing (messages.h, What) by its number,
+// read out of the stores, put into them, taken away again, and a MARK of each that
+// is the same on two machines when the thing is. One place, for both ends: the feed
+// reads what the mirror puts.
+//
+// A thing's number: a brick's is its place, a tree's, a rock's and a plant's the
+// generator's own, and a piece's, a log's and a drop's the host's.
+//
+// A NEW KIND OF THING adds a What, a state in messages.h with its fields, and a case
+// to each of these. `differences` is apart from all that on purpose: it compares two
+// worlds by what the stores hold, so a field nobody sends shows up in it.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_SERVER_THINGS_H
+#define ENGINE_SERVER_THINGS_H
+
+#include "engine/props/drops.h"
+#include "engine/server/messages.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace engine {
+class GameWorld;
+class Mining;
+class TreeFelling;
+struct Brick;
+struct BrickKey;
+namespace build { class Structures; }
+namespace player { class ItemTable; }
+namespace server {
+
+struct Stores {
+    GameWorld* world = nullptr;
+    build::Structures* builds = nullptr;      // its table may not have loaded: then nothing is built
+    Mining* mining = nullptr;
+    TreeFelling* felling = nullptr;
+    const player::ItemTable* items = nullptr;
+};
+
+uint64_t brick_number(const BrickKey& k);
+BrickKey brick_at(uint64_t n);
+
+// Every one there is, in no order.
+void things(const Stores& s, What w, std::vector<uint64_t>& out);
+// One as it is now, a Tell::Thing. False if there is none. Not a brick, whose parts
+// are for `brick_parts`.
+bool read(const Stores& s, What w, uint64_t key, Event& out);
+bool read(const Stores& s, const Drops::Drop& d, Event& out);
+void brick_parts(uint64_t key, const Brick& b, std::vector<Event>& out);
+// ... and as a message has it, and away with it. False if the stores have no place
+// for it: a kind of piece or item that is in no table here.
+bool put(const Stores& s, const Event& e);
+void take(const Stores& s, What w, uint64_t key);
+// The same for the same thing, never 0; 0 if there is none. What runs on by itself
+// between messages is left out: how long meat has cooked, and where a thing is
+// that is still moving.
+uint32_t mark(const Stores& s, What w, uint64_t key);
+uint32_t mark(Event thing);              // ... of one that has been read
+// Where it is, x and z, by its number and what it is like. False if nothing says.
+bool place_of(const Stores& s, What w, uint64_t key, float at[2]);
+
+// Two worlds, thing by thing and field by field: what is not the same, in words, at
+// most `most` of them, and how many in all. Drops further than `reach` from `near_to`
+// are not asked after, nor anything in the air or on its way to somebody.
+size_t differences(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out);
+
+}  // namespace server
+}  // namespace engine
+
+#endif

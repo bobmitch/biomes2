@@ -178,8 +178,8 @@ TreeFelling::Piece* TreeFelling::make_piece(const Piece& from, float lo, float h
     p.stage = stage;
     p.lo = lo;
     p.hi = hi;
-    for (int k = 0; k < 3; ++k) p.pos[k] = pos[k];
-    for (int k = 0; k < 4; ++k) p.rot[k] = rot[k];
+    for (int k = 0; k < 3; ++k) p.pos[k] = p.lay_pos[k] = pos[k];
+    for (int k = 0; k < 4; ++k) p.rot[k] = p.lay_rot[k] = rot[k];
     piece_geometry(p);
     p.health = p.max_health;
     const float a[3] = {p.ax_lo[0] * p.scale, p.lo * p.scale, p.ax_lo[1] * p.scale};
@@ -250,6 +250,7 @@ void TreeFelling::step(float dt) {
         Piece& p = it->second;
         bool active = false;
         physics_->body_pose(p.body, p.pos, p.rot, active);
+        lie(p, active);
         p.age += dt;
         // A round that has become wood on the ground: it only has to get
         // out of the way. Nothing else in this loop applies to it.
@@ -497,6 +498,7 @@ void TreeFelling::clear() {
     debris_.clear();
     stumps_.clear();
     damage_.clear();
+    touched_.everything();
     dropped_.clear();
     impacts_.clear();
     player_hits_.clear();
@@ -754,6 +756,7 @@ TreeFelling::Piece* TreeFelling::fell(uint32_t id, uint32_t model, float scale, 
     // The tree stops standing: out of the field's list, its collider gone.
     world_->tree_field().set_felled(id, true);
     damage_.erase(id);
+    touched_.note(id);
     std::unordered_map<uint32_t, uint32_t>::iterator c = colliders_.find(id);
     if (c != colliders_.end()) { physics_->remove_body(c->second); colliders_.erase(c); }
 
@@ -1136,8 +1139,7 @@ void TreeFelling::impacts_frame() {
             }
             peak = h.energy;
             const float health = tree_health(tr_r);
-            const float took = damage_[t.id] + dmg;
-            damage_[t.id] = took;
+            const float took = hurt_tree(t.id, dmg);
             const bool down = took >= health;
             record(uint64_t(t.id), false, 0, t.id, h, dmg, down);
             if (!down) continue;
@@ -1477,8 +1479,7 @@ int TreeFelling::chop_tree(const worldgen::TreeInstance& t, float time, float da
     const float s = shapes_->scale(t);
     const float trunk_r = m.trunk_radius * s;
     const float health = tree_health(trunk_r);
-    const float took = damage_[t.id] + damage;
-    damage_[t.id] = took;
+    const float took = hurt_tree(t.id, damage);
     if (show_.shake) show_.shake(t.id, time);
     blow.tree = t.id;
     blow.need = hits_needed(trunk_r);
@@ -1776,6 +1777,128 @@ bool TreeFelling::tree_info(uint32_t id, float base[3], float& height, float& tr
     return false;
 }
 
+// What follows from which tree it was and where: its width, its top, the lie of
+// the ground under it, and a body where there is anything to walk into it.
+void TreeFelling::stump_body(Stump& s) const {
+    const TreeShape& m = shapes_->model(s.model);
+    s.r = m.trunk_radius * s.scale * 0.85f;
+    s.top = kCutHeight * s.scale;
+    if (!no_flare_bend()) world_->tree_field().ground_slope(s.id, s.base[0], s.base[2], s.slope);
+    if (!physics_) return;
+    const float a[3] = {s.base[0], s.base[1] - 0.4f, s.base[2]};
+    const float b[3] = {s.base[0], s.base[1] + s.top - s.r, s.base[2]};
+    s.body = physics_->add_static_capsule(a, b, s.r);
+}
+
+// --- as another machine is told of it -------------------------------------------
+
+bool TreeFelling::tree_state(uint32_t id, TreeState& out) const {
+    out = TreeState();
+    out.id = id;
+    out.felled = world_ && world_->tree_field().is_felled(id);
+    const auto d = damage_.find(id);
+    if (d != damage_.end()) out.damage = d->second;
+    const auto s = stumps_.find(id);
+    if (s != stumps_.end()) {
+        out.stump = true;
+        out.model = s->second.model;
+        out.scale = s->second.scale;
+        for (int k = 0; k < 3; ++k) out.base[k] = s->second.base[k];
+        for (int k = 0; k < 4; ++k) out.rot[k] = s->second.rot[k];
+    }
+    return out.felled || out.stump || d != damage_.end();
+}
+
+void TreeFelling::put_tree(const TreeState& t) {
+    if (!world_ || !shapes_ || (t.stump && t.model >= shapes_->trees.size())) return;
+    touched_.note(t.id);
+    world_->tree_field().set_felled(t.id, t.felled);
+    if (t.damage > 0.0f) damage_[t.id] = t.damage; else damage_.erase(t.id);
+    const auto was = stumps_.find(t.id);
+    if (was != stumps_.end()) {
+        if (was->second.body) physics_->remove_body(was->second.body);
+        stumps_.erase(was);
+    }
+    if (!t.stump) return;
+    Stump s;
+    s.id = t.id;
+    s.model = t.model;
+    s.scale = t.scale;
+    for (int k = 0; k < 3; ++k) s.base[k] = t.base[k];
+    for (int k = 0; k < 4; ++k) s.rot[k] = t.rot[k];
+    stump_body(s);
+    stumps_[s.id] = s;
+}
+
+void TreeFelling::touched_trees(std::vector<uint64_t>& ids) const {
+    if (world_) for (uint32_t id : world_->tree_field().all_felled()) ids.push_back(id);
+    for (const auto& d : damage_) if (!world_ || !world_->tree_field().is_felled(d.first)) ids.push_back(d.first);
+}
+
+void TreeFelling::logs(std::vector<uint64_t>& keys) const {
+    for (const auto& p : pieces_) if (!p.second.fading) keys.push_back(p.first);
+}
+
+void TreeFelling::lie(Piece& p, bool active) const {
+    float d2 = 0.0f, r2 = 0.0f;
+    for (int k = 0; k < 3; ++k) d2 += (p.pos[k] - p.lay_pos[k]) * (p.pos[k] - p.lay_pos[k]);
+    for (int k = 0; k < 4; ++k) r2 += (p.rot[k] - p.lay_rot[k]) * (p.rot[k] - p.lay_rot[k]);
+    // Half the angle between them is about the length of their difference.
+    const bool stirred = std::sqrt(d2) + 2.0f * std::sqrt(r2) * p.hi * p.scale > kStirred;
+    if (active) { p.moving = p.moving || stirred; return; }
+    if (stirred)
+        for (int k = 0; k < 4; ++k) { p.lay_rot[k] = p.rot[k]; if (k < 3) p.lay_pos[k] = p.pos[k]; }
+    p.moving = false;
+}
+
+bool TreeFelling::log_state(uint64_t key, LogState& out) const {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end() || it->second.fading) return false;
+    const Piece& p = it->second;
+    out.key = key;
+    out.tree = p.tree;
+    out.model = p.model;
+    out.scale = p.scale;
+    out.stage = p.stage;
+    out.crowned = p.crowned;
+    out.moving = p.moving;
+    out.lo = p.lo;
+    out.hi = p.hi;
+    out.health = p.health;
+    for (int k = 0; k < 3; ++k) out.pos[k] = p.moving ? p.pos[k] : p.lay_pos[k];
+    for (int k = 0; k < 4; ++k) out.rot[k] = p.moving ? p.rot[k] : p.lay_rot[k];
+    return true;
+}
+
+// With no body: whoever tells of it says where it is, and nothing here may move it.
+void TreeFelling::put_log(const LogState& s) {
+    if (!shapes_ || s.model >= shapes_->trees.size()) return;
+    take_log(s.key);
+    Piece p;
+    p.key = s.key;
+    p.tree = s.tree;
+    p.model = s.model;
+    p.scale = s.scale;
+    p.stage = s.stage;
+    p.crowned = s.crowned;
+    p.moving = s.moving;
+    p.lo = s.lo;
+    p.hi = s.hi;
+    for (int k = 0; k < 3; ++k) p.pos[k] = p.lay_pos[k] = s.pos[k];
+    for (int k = 0; k < 4; ++k) p.rot[k] = p.lay_rot[k] = s.rot[k];
+    piece_geometry(p);
+    p.health = s.health;
+    next_piece_ = (std::max)(next_piece_, s.key);
+    pieces_[s.key] = p;
+}
+
+void TreeFelling::take_log(uint64_t key) {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end()) return;
+    if (it->second.body) { release_hinge(it->second); physics_->remove_body(it->second.body); }
+    pieces_.erase(it);
+}
+
 bool TreeFelling::save(const char* path, uint32_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("could not open ") + path; return false; }
@@ -1843,17 +1966,12 @@ bool TreeFelling::load(const char* path, uint32_t field_id, std::string& error, 
         }
         if (stumps_.count(s.id)) continue;
         if (s.model >= shapes_->trees.size()) { std::fclose(f); error = "a stump of no known tree"; return false; }
-        const TreeShape& m = shapes_->model(s.model);
-        s.r = m.trunk_radius * s.scale * 0.85f;
-        s.top = kCutHeight * s.scale;
-        if (!no_flare_bend()) world_->tree_field().ground_slope(s.id, s.base[0], s.base[2], s.slope);
         world_->tree_field().set_felled(s.id, true);
         damage_.erase(s.id);
+        touched_.note(s.id);
         std::unordered_map<uint32_t, uint32_t>::iterator c = colliders_.find(s.id);
         if (c != colliders_.end()) { physics_->remove_body(c->second); colliders_.erase(c); }
-        const float a[3] = {s.base[0], s.base[1] - 0.4f, s.base[2]};
-        const float b[3] = {s.base[0], s.base[1] + s.top - s.r, s.base[2]};
-        s.body = physics_->add_static_capsule(a, b, s.r);
+        stump_body(s);
         stumps_[s.id] = s;
     }
     for (uint32_t i = 0; i < np; ++i) {

@@ -131,6 +131,8 @@ public:
                      const std::function<float(float, float, float, float)>& air_above,
                      SpherePlan& out) const;
     void apply(const SpherePlan& plan);
+    // A brick as somebody else has it, in place of what is here (null: none).
+    void put(const BrickKey& k, const Brick* b);
 
     // Every brick overlapping a world box, by key. Turning those into GPU
     // slots is the pager's job.

@@ -39,6 +39,7 @@ Mining::Strike Mining::strike(uint64_t id, float health, int chunks, float damag
     Strike s;
     if (health <= 0.0f || chunks < 1) { s.gone = true; s.left = 0.0f; return s; }
     Node& nd = taken_[id];
+    touched_.note(id);
     float& t = nd.taken;
     const float per = health / float(chunks);
     // Chunks are counted from the damage taken, so a blow that crosses two
@@ -76,7 +77,7 @@ bool Mining::save(const char* path, uint32_t field_id, std::string& error) const
 bool Mining::load(const char* path, uint32_t field_id, std::string& error, bool& mismatch) {
     mismatch = false;
     FILE* f = std::fopen(path, "rb");
-    if (!f) { taken_.clear(); return true; }   // nothing mined in this world yet
+    if (!f) { clear(); return true; }   // nothing mined in this world yet
     char magic[8] = {};
     uint32_t fid = 0, n = 0;
     bool ok = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "MINED001", 8) == 0 &&
@@ -98,6 +99,7 @@ bool Mining::load(const char* path, uint32_t field_id, std::string& error, bool&
     std::fclose(f);
     if (!ok) { error = std::string("cannot read ") + path; return false; }
     taken_.swap(got);
+    touched_.everything();
     return true;
 }
 

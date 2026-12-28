@@ -1,5 +1,7 @@
 #include "engine/server/messages.h"
 
+#include "engine/svdag/brick_store.h"
+
 #include <cmath>
 #include <cstring>
 
@@ -17,6 +19,11 @@ const char* why_text(Why w) {
     static const char* k[size_t(Why::kCount)] = {"", "malformed", "no such player", "not there", "out of reach", "not yours",
         "full", "rain", "no fuel", "nothing to stand on", "no station", "too deep", "not ready", "refused", "too many waiting"};
     return w < Why::kCount ? k[size_t(w)] : "?";
+}
+
+const char* what_name(What w) {
+    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop"};
+    return w < What::kCount ? k[size_t(w)] : "?";
 }
 
 namespace {
@@ -95,6 +102,13 @@ template <class A> void real(A& a, float& v, float lo, float hi) {
     if (A::kReads) { bits = uint32_t(w); std::memcpy(&v, &bits, 4); }
     if (!(v >= lo && v <= hi)) a.ok = false;              // no number at all fails both
 }
+template <class A> void real64(A& a, double& v, double lo, double hi) {
+    uint64_t w = 0;
+    std::memcpy(&w, &v, 8);
+    a.raw(w, 8);
+    if (A::kReads) std::memcpy(&v, &w, 8);
+    if (!(v >= lo && v <= hi)) a.ok = false;
+}
 template <class A> void point(A& a, float p[3]) { for (int k = 0; k < 3; ++k) real(a, p[k], -kFarthest, kFarthest); }
 // A direction: a unit vector, or near enough to be made one.
 template <class A> void way(A& a, float d[3]) {
@@ -102,11 +116,22 @@ template <class A> void way(A& a, float d[3]) {
     const float l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     if (!(l2 > 0.9f && l2 < 1.1f)) a.ok = false;
 }
+// A rotation, near enough.
+template <class A> void turned(A& a, float q[4]) {
+    float l2 = 0.0f;
+    for (int k = 0; k < 4; ++k) { real(a, q[k], -1.01f, 1.01f); l2 += q[k] * q[k]; }
+    if (!(l2 > 0.9f && l2 < 1.1f)) a.ok = false;
+}
+// How many follow. False, and nothing to be made of them, if that is out of its range.
+template <class A, class V> bool many(A& a, V& v, size_t least, size_t most, int bytes = 1) {
+    uint64_t n = v.size();
+    whole(a, n, least, most, bytes);
+    if (!a.ok) return false;
+    if (A::kReads) v.resize(size_t(n));
+    return true;
+}
 template <class A> void stacks(A& a, std::vector<Stack>& s, size_t least) {
-    uint64_t n = s.size();
-    whole(a, n, least, kMaxStacks, 1);
-    if (!a.ok) return;
-    if (A::kReads) s.assign(size_t(n), Stack());
+    if (!many(a, s, least, kMaxStacks)) return;
     for (Stack& k : s) {
         num(a, k.item, 0, 65535);
         num(a, k.count, 1, 65535);
@@ -216,13 +241,179 @@ template <class A> void fields(A& a, Answer& r) {
     }
 }
 
+const double kLongest = 1.0e12;           // of any clock, seconds: thirty thousand years
+const float kSized = 1000.0f;
+
+// A thing's number. Those of 32 bits go as 32.
+template <class A> void key(A& a, What w, uint64_t& k) {
+    if (w == What::Brick || w == What::Log || w == What::Ore) { u64(a, k); return; }
+    whole(a, k, 0, 0xFFFFFFFFull, 4);
+}
+
+template <class A> void fields(A& a, ClockState& c) {
+    real64(a, c.game_s, 0.0, kLongest);
+    real64(a, c.play_s, 0.0, kLongest);
+    real(a, c.rate, 0.0f, 1.0e6f);
+    real64(a, c.start, -kLongest, kLongest);
+    real(a, c.storm, -1.0f, 1.0f);
+    real(a, c.wind, -1.0f, 100.0f);
+    real(a, c.heading, -1.0f, 10.0f);
+    real(a, c.swell, -1.0f, 100.0f);
+    real(a, c.rain, -1.0f, 1.0f);
+}
+template <class A> void fields(A& a, DigState& d) {
+    point(a, d.at);
+    real(a, d.radius, 0.05f, 200.0f);
+    flag(a, d.fill);
+    byte(a, d.material, 255);
+}
+template <class A> void fields(A& a, BrickPart& b) {
+    flag(a, b.first);
+    flag(a, b.last);
+    num(a, b.word, 0, kBrickMaskWords - 1);
+    if (!a.ok || !many(a, b.mask, 1, size_t(kBrickMaskWords - b.word))) return;
+    // Which of the words hold any, then those.
+    size_t held = 0;
+    for (size_t i = 0; i < b.mask.size(); i += 8) {
+        uint8_t some = 0;
+        for (size_t k = i; k < i + 8 && k < b.mask.size(); ++k) if (b.mask[k]) some = uint8_t(some | (1u << (k - i)));
+        byte(a, some, 255);
+        for (size_t k = i; k < i + 8; ++k) {
+            const bool on = (some >> (k - i)) & 1;
+            if (k >= b.mask.size()) { if (on) a.ok = false; continue; }
+            if (on) u32(a, b.mask[k], 1);
+            for (uint32_t m = b.mask[k]; m; m &= m - 1) ++held;
+        }
+    }
+    if (!a.ok) return;
+    // As many as the mask says, said once.
+    if (A::kReads) b.density.resize(held);
+    if (b.density.size() != held || held * 4 > kMaxMessage) { a.ok = false; return; }
+    for (float& d : b.density) real(a, d, -1.0e6f, 1.0e6f);
+    bool alike = b.material.size() <= 1;
+    flag(a, alike);
+    if (A::kReads) b.material.resize(alike ? (held ? 1 : 0) : held);
+    if (b.material.size() != (alike ? (held ? 1u : 0u) : held)) { a.ok = false; return; }
+    for (uint8_t& m : b.material) byte(a, m, 255);
+}
+template <class A> void fields(A& a, PieceState& p) {
+    num(a, p.type, 0, 65535);
+    point(a, p.pos);
+    for (float& t : p.turn) real(a, t, -1.01f, 1.01f);
+    const float l2 = p.turn[0] * p.turn[0] + p.turn[1] * p.turn[1];
+    if (!(l2 > 0.9f && l2 < 1.1f)) a.ok = false;
+    real(a, p.health, -1.0e9f, 1.0e9f);
+    real64(a, p.placed_s, 0.0, kLongest);
+    flag(a, p.grounded);
+    flag(a, p.world);
+    flag(a, p.out);
+    // Most of what is built never burns and never cooks, and says so in a byte each.
+    bool burns = p.burns_until != 0.0 || p.doused || p.doused_at != 0.0;
+    flag(a, burns);
+    if (burns) {
+        real64(a, p.burns_until, -kLongest, kLongest);
+        flag(a, p.doused);
+        real64(a, p.doused_at, 0.0, kLongest);
+    }
+    bool cooks = false;
+    for (int k = 0; k < 4; ++k) cooks = cooks || p.rule[k] >= 0;
+    flag(a, cooks);
+    if (cooks) {
+        real64(a, p.cooked_at, 0.0, kLongest);
+        for (int k = 0; k < 4; ++k) { num(a, p.rule[k], -1, 100); real(a, p.cooked[k], 0.0f, 1.0e9f); }
+    }
+}
+template <class A> void fields(A& a, TreeState& t) {
+    real(a, t.damage, 0.0f, 1.0e9f);
+    flag(a, t.felled);
+    flag(a, t.stump);
+    if (!a.ok || !t.stump) return;
+    num(a, t.model, 0, 65535);
+    real(a, t.scale, 0.0f, kSized);
+    point(a, t.base);
+    turned(a, t.rot);
+}
+template <class A> void fields(A& a, LogState& l) {
+    u32(a, l.tree);
+    num(a, l.model, 0, 65535);
+    num(a, l.stage, 0, 2);
+    flag(a, l.crowned);
+    flag(a, l.moving);
+    real(a, l.scale, 0.0f, kSized);
+    real(a, l.lo, -kSized, kSized);
+    real(a, l.hi, -kSized, kSized);
+    real(a, l.health, -1.0e9f, 1.0e9f);
+    point(a, l.pos);
+    turned(a, l.rot);
+}
+template <class A> void fields(A& a, DropState& d) {
+    num(a, d.item, -1, 65535);
+    num(a, d.count, 0, 1 << 30);
+    num(a, d.shape, 0, 10);
+    point(a, d.pos);
+    turned(a, d.rot);
+    real64(a, d.spawn_s, -kLongest, kLongest);
+    real(a, d.wear, 0.0f, 1.0f);
+    flag(a, d.flying);
+    flag(a, d.lit);
+    flag(a, d.stuck);
+    num(a, d.thrower, 0, kMaxPlayer);
+    flag(a, d.pulled);
+    if (a.ok && d.pulled) { num(a, d.puller, 0, kMaxPlayer); byte(a, d.by, 3); }
+    if (!a.ok || d.item >= 0) return;
+    if (!many(a, d.owner, 0, kMaxName)) return;
+    for (char& c : d.owner) {
+        uint8_t u = uint8_t(c);
+        byte(a, u, 255);
+        if (u < 0x20 || u == 0x7F) a.ok = false;
+        if (A::kReads) c = char(u);
+    }
+    stacks(a, d.contents, 0);
+}
+
 template <class A> void fields(A& a, Event& e) {
     pick(a, e.tell);
-    u32(a, e.seq, 1);
-    u32(a, e.drop, 1);
-    num(a, e.item, 0, 65535);
-    num(a, e.count, 1, 65535);
-    byte(a, e.by, 3);
+    if (!a.ok) return;
+    if (e.tell == Tell::Thing || e.tell == Tell::Gone || e.tell == Tell::Marks) {
+        pick(a, e.what);
+        if (!a.ok) return;
+        key(a, e.what, e.key);
+    }
+    switch (e.tell) {
+    case Tell::Arrived:
+        u32(a, e.drop, 1);
+        num(a, e.item, 0, 65535);
+        num(a, e.count, 1, 65535);
+        byte(a, e.by, 3);
+        break;
+    case Tell::Clock: fields(a, e.clock); break;
+    case Tell::Dig: fields(a, e.dig); break;
+    case Tell::Gone: break;
+    case Tell::Ready: flag(a, e.whole); break;
+    case Tell::Marks:
+        key(a, e.what, e.last);
+        if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;
+        for (size_t i = 0; i < e.marks.size() && a.ok; ++i) {
+            key(a, e.what, e.marks[i].first);
+            u32(a, e.marks[i].second);
+            // In order and in the stretch it speaks for.
+            if (e.marks[i].first < e.key || e.marks[i].first > e.last || (i && e.marks[i].first <= e.marks[i - 1].first)) a.ok = false;
+        }
+        break;
+    case Tell::Thing:
+        switch (e.what) {
+        case What::Brick: fields(a, e.brick); break;
+        case What::Piece: fields(a, e.piece); break;
+        case What::Tree: fields(a, e.tree); break;
+        case What::Log: fields(a, e.log); break;
+        case What::Ore: real(a, e.ore.taken, 0.0f, 1.0e9f); real(a, e.ore.left, 0.0f, 1.0f); break;
+        case What::Plant: flag(a, e.plant.picked); real64(a, e.plant.when, 0.0, kLongest); num(a, e.plant.blows, 0, 255); break;
+        case What::Drop: fields(a, e.lying); break;
+        case What::kCount: a.ok = false; break;
+        }
+        break;
+    case Tell::kCount: a.ok = false; break;
+    }
 }
 
 template <class A> void fields(A& a, Message& m) {
@@ -231,8 +422,21 @@ template <class A> void fields(A& a, Message& m) {
     switch (m.kind) {
     case Kind::Request: fields(a, m.request); break;
     case Kind::Answer:  fields(a, m.answer); break;
-    case Kind::Event:   fields(a, m.event); break;
-    case Kind::Ack:     u32(a, m.ack, 1); break;
+    case Kind::Events:
+        u32(a, m.first, 1);
+        if (!many(a, m.events, 1, kMaxEvents)) return;
+        for (Event& e : m.events) { fields(a, e); if (!a.ok) return; }
+        break;
+    case Kind::Ack:
+        u32(a, m.ack);
+        if (!many(a, m.ahead, 0, kMaxAhead)) return;
+        for (uint32_t& f : m.ahead) u32(a, f, 1);
+        break;
+    case Kind::Amiss:
+        pick(a, m.what);
+        if (!a.ok || !many(a, m.keys, 1, kMaxMarks)) return;
+        for (uint64_t& k : m.keys) key(a, m.what, k);
+        break;
     case Kind::kCount:  a.ok = false; break;
     }
 }
@@ -254,6 +458,18 @@ bool encode(const Message& m, std::vector<uint8_t>& out) {
     if (a.ok && out.size() <= kMaxMessage) return true;
     out.clear();
     return false;
+}
+
+size_t event_bytes(const Event& e, std::vector<uint8_t>* out) {
+    std::vector<uint8_t> mine;
+    std::vector<uint8_t>& to = out ? *out : mine;
+    const size_t had = to.size();
+    Writer a(to);
+    Event copy = e;
+    fields(a, copy);
+    if (a.ok && to.size() - had + kEventsHead <= kMaxMessage) return to.size() - had;
+    to.resize(had);
+    return 0;
 }
 
 bool decode(const uint8_t* bytes, size_t n, Message& m) {

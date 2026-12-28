@@ -3978,7 +3978,7 @@ seconds, so nobody has seen it.
 - **Some things are still done straight to the world**: throwing and arrows leaving the hand, bushes,
   the caves' mushrooms, rafts and ships, offerings, crafting, sleeping, a grave being laid.
 - **The asker still reads the host's world** to aim, to draw the ghost, to know what a spit has on it:
-  there is one world in the program. Only the CHANGES go by message.
+  the game has no copy of its own to draw (a `Mirror` could be it). Only the CHANGES go by message.
 - **The digger waits for their hole** (decision 5 says at once): it needs ground of their own.
 - **A run of walls waits for each wall** at a real ping, since the next snaps to the last.
 - **A blow refused has still trained the arm and worn the axe**: both are spent at the swing.
@@ -3990,6 +3990,25 @@ seconds, so nobody has seen it.
   order, not playing with the delay.
 - Nobody is dropped for not answering: a request is asked again for ever. Phase 4 decides when
   somebody has gone.
+
+## Multiplayer: the world's changes sent out (ADR-036 phase 3, 2026-12-28)
+
+- **Joining a world with a great crater is slow**: 398 bricks are 4 MB, 29 s at the 128 KB/s a player is
+  allowed, and they cannot begin before it is there if they stand by it. The host could keep the big digs
+  as the spheres they were, with the save, and send those.
+- **How fast a player may be sent to is a constant** (`Feed::rate`), where decision 7 wants it measured.
+  The sockets library measures it; phase 4 has it to use.
+- **A joiner is not asked who they are.** Version, generator and tables are to be compared first (decision
+  5): items and pieces go by their place in the tables.
+- **An answer and the event of what it did travel apart**: a player told "placed" has the wall itself up to
+  a twentieth of a second and a ping's wobble before or after.
+- **A log or a drop that moves is only told of as moving**, and where it is once it lies. In a second world
+  it stands still meanwhile.
+- **A log lapped by the sea is told of again and again**, about twice a second at most, as it stirs and lies.
+- **Not sent**: bushes and the caves' mushrooms (the renderer's), arrows standing where they hit, vessels,
+  the story, which piece was built against which (`Placed::contacts`, read by nobody yet).
+- **A tree torn out by a blast stands again after a load** (from the code, not tried): `trees.bin` holds
+  stumps, and it left none.
 
 ## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
 
