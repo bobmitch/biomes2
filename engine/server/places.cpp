@@ -1,0 +1,293 @@
+#include "engine/server/places.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace engine {
+namespace server {
+
+namespace {
+
+float flat(const Place& a, const Place& b) { return std::hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]); }
+float apart(const Place& a, const Place& b) { return std::hypot(flat(a, b), a.pos[1] - b.pos[1]); }
+
+// Between two moments of one path, `u` of the way.
+Place between(const Place& a, const Place& b, float u) {
+    Place p = u < 0.5f ? a : b;
+    for (int k = 0; k < 3; ++k) p.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * u;
+    p.yaw = a.yaw + std::remainder(b.yaw - a.yaw, 6.2831853f) * u;
+    p.speed = a.speed + (b.speed - a.speed) * u;
+    p.pitch = a.pitch + (b.pitch - a.pitch) * u;
+    float dot = 0.0f, l2 = 0.0f;
+    for (int k = 0; k < 4; ++k) dot += a.rot[k] * b.rot[k];
+    const float s = dot < 0.0f ? -1.0f : 1.0f;
+    for (int k = 0; k < 4; ++k) { p.rot[k] = s * a.rot[k] * (1.0f - u) + b.rot[k] * u; l2 += p.rot[k] * p.rot[k]; }
+    if (l2 > 1.0e-6f) for (float& q : p.rot) q /= std::sqrt(l2);
+    return p;
+}
+
+}  // namespace
+
+// --- the other end's clock --------------------------------------------------------
+
+void ClockGuess::hear(double when, double here) {
+    const double off = when - here;
+    // Two seconds late is a bad moment; two seconds late twenty times over is another clock.
+    low_ = any_ && off < best_ - 2.0 ? low_ + 1 : 0;
+    if (!any_ || off > best_ + 2.0 || low_ >= 20) { best_ = shown_ = off; at_ = here; any_ = true; low_ = 0; return; }
+    best_ = (std::max)(best_, off);
+}
+
+// Two clocks do not run quite alike: the best there has been is believed less by the
+// second. What is shown goes to it gently, or everything drawn by it would start.
+void ClockGuess::run(double here) {
+    const double dt = here - at_;
+    at_ = here;
+    if (!any_ || dt <= 0.0) return;
+    best_ -= 0.002 * dt;
+    const double d = best_ - shown_, most = 0.05 * dt;
+    shown_ += (std::max)(-most, (std::min)(most, d));
+}
+
+// --- what a player's machine keeps ---------------------------------------------------
+
+void Tracks::hear(const Places& p) {
+    clock_.hear(p.when, here_);
+    for (const Place& q : p.all) {
+        Moment m;
+        m.t = p.when - double(q.ago);
+        m.p = q;
+        ++tally.heard;
+        add(Key(int(q.of), q.key), m, false);
+    }
+}
+
+void Tracks::told(const Place& p, double when) {
+    Moment m;
+    m.t = when;
+    m.p = p;
+    add(Key(int(p.of), p.key), m, true);
+}
+
+void Tracks::gone(Place::Of of, uint64_t key, double when, bool died) {
+    const auto it = tracks_.find(Key(int(of), key));
+    if (it == tracks_.end() || it->second.m.empty()) return;
+    Track& t = it->second;
+    // Nothing is known of it past this, whatever its clock said.
+    while (t.m.size() > 1 && t.m.back().t > when) t.m.pop_back();
+    Moment m = t.m.back();
+    m.t = (std::max)(m.t, when);
+    m.end = true;
+    m.died = died;
+    t.m.push_back(m);
+}
+
+// It is where the first of them says until the second: nothing was seen of the way, or
+// it lay here and lies there (a number handed out again, in a world loaded anew).
+bool Tracks::jumps(const Moment& a, const Moment& b) {
+    if (a.p.still && b.p.still && apart(a.p, b.p) > 0.5f) return true;
+    return a.end || a.p.cuts != b.p.cuts || (!a.p.still && !a.held && b.t - a.t > double(kLost + 1.5f * kPace[a.p.pace & 3]));
+}
+
+void Tracks::add(const Key& k, const Moment& m, bool sure) {
+    Track& t = tracks_[k];
+    size_t i = t.m.size();
+    while (i > 0 && t.m[i - 1].t > m.t + 1.0e-6) --i;
+    // Where it lies is as the event has it, to the last figure; a place is within a
+    // quarter of a centimetre of that.
+    auto lies = [](const Moment& at, Moment& q) {
+        if (!at.p.still || !q.p.still || at.end || q.end || apart(at.p, q.p) > 0.02f) return false;
+        const int pace = q.p.pace;
+        q.p = at.p;
+        q.p.pace = pace;
+        return true;
+    };
+    if (i > 0 && t.m[i - 1].t > m.t - 1.0e-6) {          // the same moment again
+        if (!sure || t.m[i - 1].end) return;
+        t.m[i - 1] = m;
+        for (size_t k = i; k < t.m.size() && lies(m, t.m[k]); ++k) {}
+        return;
+    }
+    if (i < t.m.size() && (i == 0 || (t.set && m.t < t.at))) {   // before anything that is still of use
+        ++tally.late;
+        for (size_t k = i; sure && k < t.m.size() && lies(m, t.m[k]); ++k) {}
+        return;
+    }
+    // One that has stood here since long ago set out only just now, not then: as long
+    // ago as it takes to have come so far.
+    if (i > 0 && i == t.m.size() && t.m.back().p.still && !m.p.still && !jumps(t.m.back(), m)) {
+        const float pace = kPace[m.p.pace & 3];
+        // How fast a log or a drop goes is not said, and a body's speed is slow to rise.
+        const bool body = m.p.of == Place::Of::Creature || m.p.of == Place::Of::Person;
+        const float took = (std::max)(pace, (std::min)(0.5f, apart(t.m.back().p, m.p) / (std::max)(body ? 2.0f : 4.0f, m.p.speed)));
+        if (m.t - t.m.back().t > double(took) + 1.0e-3) {
+            Moment stood = t.m.back();
+            stood.t = m.t - double(took);
+            stood.held = true;
+            // Its clock ran on while it stood, and nothing is seen of putting that back.
+            if (t.set && t.at > stood.t) t.at = stood.t;
+            t.m.push_back(stood);
+            i = t.m.size();
+        }
+    }
+    t.m.insert(t.m.begin() + std::ptrdiff_t(i), m);
+    if (!sure && i > 0) lies(t.m[i - 1], t.m[i]);
+    for (size_t k = i + 1; sure && k < t.m.size() && lies(t.m[i], t.m[k]); ++k) {}
+    while (t.m.size() > 256) t.m.pop_front();
+}
+
+size_t Tracks::before(const Track& t) {
+    size_t i = 0;
+    while (i + 1 < t.m.size() && t.m[i + 1].t <= t.at) ++i;
+    return i;
+}
+
+void Tracks::update(float dt) {
+    if (dt <= 0.0f) return;
+    here_ += double(dt);
+    clock_.run(here_);
+    const double now = clock_.now(here_);
+    bool stalled = false;
+    for (auto it = tracks_.begin(); it != tracks_.end();) {
+        Track& t = it->second;
+        t.cut = false;
+        if (t.m.empty()) { it = tracks_.erase(it); continue; }
+        const Moment& last = t.m.back();
+        if (!clock_.any()) clock_.hear(last.t, here_);        // nothing but events yet
+        const double goal = now - double(kPast[last.p.pace & 3]) - double(slack_);
+        if (!t.set) {                                         // seen for the first time
+            t.at = goal;
+            t.set = true;
+        }
+        const size_t was = before(t);
+        const double behind = goal - t.at;
+        if (std::fabs(behind) > double(kLost)) {
+            t.cut = true;
+            t.at = goal;
+        } else t.at += double(dt) * (std::max)(0.5, (std::min)(1.5, 1.0 + 4.0 * behind));
+        const bool rests = last.p.still || last.end;
+        const bool dry = !rests && t.at > last.t;
+        if (dry) {
+            t.at = last.t;
+            // Of those that come often: one that has gone out of the others' reach is
+            // sent less, and the word of that may be what has not come.
+            if (!t.dry && last.p.pace == 0) { ++tally.stalls; stalled = true; }
+        }
+        t.dry = dry;
+        const size_t is = before(t);
+        for (size_t k = was; k < is; ++k) t.cut = t.cut || jumps(t.m[k], t.m[k + 1]);
+        if (t.cut) ++tally.cuts;
+        for (size_t k = 0; k < is; ++k) t.m.pop_front();
+        // Done with: at its end, and nothing after it for a while.
+        const bool over = t.m.size() == 1 && ((t.m[0].end && t.at > t.m[0].t + double(kLost)) ||
+                                              (it->first.first == int(Place::Of::Person) && now - t.m[0].t > double(kAway)));
+        it = over ? tracks_.erase(it) : std::next(it);
+    }
+    // A line that does not bring them in time is given more, at once, and it is taken
+    // back slowly.
+    if (stalled) slack_ = (std::min)(kMostSlack, slack_ + 0.05f);
+    else slack_ = (std::max)(0.0f, slack_ - 0.01f * dt);
+}
+
+bool Tracks::drawn(Place::Of of, uint64_t key, Seen& out) const {
+    const auto it = tracks_.find(Key(int(of), key));
+    if (it == tracks_.end() || !it->second.set || it->second.m.empty()) return false;
+    const Track& t = it->second;
+    const Moment& a = t.m[before(t)];
+    if (t.at < a.t || a.end) return false;                    // not yet, or no longer
+    out = Seen();
+    out.at = t.at;
+    out.cut = t.cut;
+    out.p = a.p;
+    const size_t i = before(t);
+    const Moment* b = i + 1 < t.m.size() ? &t.m[i + 1] : nullptr;
+    if (b && !jumps(a, *b) && !b->end) {
+        out.p = between(a.p, b->p, float((t.at - a.t) / (b->t - a.t)));
+        out.gap = a.held ? kLost : float(b->t - a.t);         // when it really set out is not known
+    }
+    // What runs on by the second, from whichever of the two says it.
+    const Moment& says = a.p.blow || !b || jumps(a, *b) ? a : *b;
+    out.p.blow = says.p.blow;
+    out.p.at = says.p.at;
+    out.p.lands = says.p.blow ? float(says.t + double(says.p.lands) - t.at) : 0.0f;
+    out.p.stagger = (std::max)(0.0f, a.p.stagger - float(t.at - a.t));
+    out.p.fore = a.p.fore;
+    if (out.p.blow && a.p.stagger > 0.0f && &says == &a) out.p.blow = false;
+    return true;
+}
+
+bool Tracks::died(Place::Of of, uint64_t key) const {
+    const auto it = tracks_.find(Key(int(of), key));
+    if (it == tracks_.end() || it->second.m.empty()) return false;
+    const Moment& a = it->second.m[before(it->second)];
+    return a.end && a.died && it->second.at >= a.t;
+}
+
+std::vector<Tracks::Key> Tracks::all() const {
+    std::vector<Key> k;
+    for (const auto& t : tracks_) k.push_back(t.first);
+    return k;
+}
+
+bool Tracks::newest(Place::Of of, uint64_t key, Place& p, double& when) const {
+    const auto it = tracks_.find(Key(int(of), key));
+    if (it == tracks_.end() || it->second.m.empty()) return false;
+    p = it->second.m.back().p;
+    when = it->second.m.back().t;
+    return true;
+}
+
+// --- what the host keeps of people ---------------------------------------------------
+
+void Bodies::take(int player, const Places& p, double here) {
+    for (const Place& q : p.all) {
+        if (q.of != Place::Of::Person || q.key != uint64_t(player)) { ++tally.absurd; continue; }   // of themselves alone
+        Seat& s = seats_[player];
+        s.clock.hear(p.when, here);
+        const double said = p.when - double(q.ago);
+        if (s.any && said <= s.said) continue;
+        // As long as they say it took, but no longer than it has.
+        const double took = s.any ? (std::min)(said - s.said, here - s.came + 0.5) : 0.0;
+        const bool jumps = !s.any || s.jump;
+        if (!jumps && (flat(q, s.last) > kSlack + kFastest * float(took) ||
+                       std::fabs(q.pos[1] - s.last.pos[1]) > kSlack + kFalling * float(took))) { ++tally.absurd; continue; }
+        if (s.any && s.jump) s.cuts = (s.cuts + 1) % kCuts;
+        s.jump = false;
+        s.last = q;
+        s.last.ago = 0.0f;
+        s.last.cuts = s.cuts;
+        s.said = said;
+        s.came = here;
+        // On our clock, and never before the one before it.
+        s.when = (std::max)(s.any ? s.when + 1.0e-3 : 0.0, (std::min)(here, here + (said - s.clock.now(here))));
+        s.any = true;
+        ++tally.taken;
+    }
+}
+
+void Bodies::run(double here) { for (auto& s : seats_) s.second.clock.run(here); }
+
+bool Bodies::at(int player, Place& p, double& when) const {
+    const auto it = seats_.find(player);
+    if (it == seats_.end() || !it->second.any) return false;
+    p = it->second.last;
+    when = it->second.when;
+    return true;
+}
+
+bool Saying::due(Place& p, float dt) {
+    since_ += dt;
+    const bool same = apart(p, last_) < 0.01f && std::fabs(std::remainder(p.yaw - last_.yaw, 6.2831853f)) < 0.01f &&
+                      std::fabs(p.pitch - last_.pitch) < 0.02f && p.crouched == last_.crouched && p.rolling == last_.rolling &&
+                      p.guarding == last_.guarding && p.swimming == last_.swimming && p.grounded == last_.grounded && p.stagger <= 0.0f;
+    still_ = same ? still_ + dt : 0.0f;
+    p.still = same && still_ > 0.05f;
+    p.pace = 0;
+    if (since_ < kPace[0] - 1.0e-4f || (still_ > kTail && since_ < 1.0f)) return false;
+    since_ = 0.0f;
+    last_ = p;
+    return true;
+}
+
+}  // namespace server
+}  // namespace engine

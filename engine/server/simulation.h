@@ -86,6 +86,10 @@ public:
     // `left`: until the frame's moment, this step included (update_bodies).
     void step_bodies(float dt, float left);
 
+    // Seconds stepped so far, the creatures' and the bodies': what moves is where it is
+    // as of these, not as of the frame.
+    double stepped = 0.0, bodies_stepped = 0.0;
+
     // Where a creature is to be DRAWN: between its last two steps. Anything that
     // moved it since (a test, a load, a script) is believed instead.
     void drawn(const mobs::Mob& m, float between, float pos[3], float& yaw) const;
@@ -147,8 +151,8 @@ public:
     // what a blow builds on them goes by the armour, guard and dodge their own
     // machine judged it with, and what stops it by how they move, so they are
     // theirs, like their health.
-    struct Afflicted { Afflictions a; uint64_t serial = 0; };
-    std::unordered_map<uint32_t, Afflicted> afflicted;     // by creature
+    using Afflicted = mobs::Suffering;
+    mobs::Sufferings afflicted;                            // by creature
     // `k` times what a blow `builds`; `by` a player, 0 nobody.
     void afflict(const mobs::Mob& m, const float builds[kConditions], float k, int by);
     void step_conditions(float dt);

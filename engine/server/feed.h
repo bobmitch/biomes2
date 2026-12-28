@@ -20,7 +20,7 @@
 //   pieces   Structures::write, insert and remove: there is no other way to one
 //   trees    TreeFelling::hurt_tree and fell; ore Mining::strike; plants Forage::pick and
 //            strike (touched.h in each)
-//   logs and drops are moved by physics and by dozens of rules, so they are looked
+//   logs, drops and creatures are moved by physics and by dozens of rules, so they are looked
 //            at instead: every one, each time, against the mark of it as last told
 // What somebody forgets all the same is found by the MARKS: a round of every thing a
 // player has been told of, over and over, a few at a time (things.h). Theirs differs:
@@ -32,11 +32,21 @@
 // is told of wherever it is: it is what the place looks like from the next hill, and
 // most of it is a few bytes.
 //
+// WHAT IS ON THE MOVE is besides sent as places (places.h), each kPace by how far off
+// it is: all of it twenty times a second within kClose, half as often to twice that,
+// five times a second to the end of sight, and a creature whose blow is meant for them
+// always as if it were beside them. People go further (kSeen), and past that once a
+// second, for the map. Nothing for what is still. There are only so many bytes for it
+// (`places_rate`), and where they do not go round, whoever has waited longest for their
+// own pace goes first, a blow and a person before the rest, the nearest of any that
+// have waited alike.
+//
 // With nobody joined it does nothing.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_SERVER_FEED_H
 #define ENGINE_SERVER_FEED_H
 
+#include "engine/server/places.h"
 #include "engine/server/things.h"
 #include "engine/world/game_world.h"
 
@@ -54,8 +64,11 @@ class Link;
 
 const float kNear = 192.0f;              // metres, flat: as far as anything there can be touched
 const float kFarWait = 1.0f;             // seconds
-const float kSight = 192.0f;             // drops are told of from here,
+const float kSight = 192.0f;             // drops and creatures are told of from here,
 const float kOutOfSight = 224.0f;        // ... and forgotten past here
+const float kClose = 48.0f;              // places every kPace[0] within this, [1] to twice it, then [2]
+const float kSeen = 96.0f;               // people: [0], [1] to twice it, then [3]
+const float kHurtEvery = 0.2f;           // seconds between one word of a creature and the next: it may be burning
 const float kRound = 96.0f;              // told of all within this, they can begin to play
 
 class Feed {
@@ -65,11 +78,21 @@ public:
 
     // Somebody has come, with the seed and nothing else, and somebody has gone.
     void join(int player);
-    void leave(int player) { seats_.erase(player); }
+    void leave(int player) { seats_.erase(player); bodies.forget(player); }
     bool joined(int player) const { return seats_.count(player) != 0; }
     size_t joined() const { return seats_.size(); }
     // Where they are, x and z: false for nobody by that number.
     std::function<bool(int player, float at[2])> where;
+    // The people whose bodies are this machine's own to move, as they stand (`ago` back).
+    std::function<void(std::vector<Place>&)> people;
+    // ... and everybody else, as they say. What they say goes to its `take`, at time().
+    Bodies bodies;
+    // The clock everything told is stamped with: seconds of play since this began.
+    double time() const { return time_; }
+    // The moment on it that one of these is where it is as of: they go by steps, not
+    // by whatever time the last frame was at.
+    double stamp(What w) const;
+
     // The host's world has been replaced under them, or what was on its way to them
     // was lost: they are told of everything again.
     void restart();
@@ -86,17 +109,20 @@ public:
     // unacknowledged. The line's own business once it can measure itself.
     float rate = 128.0f * 1024.0f;
     size_t window = 64 * 1024;
+    float places_rate = 24.0f * 1024.0f; // of `rate`, for places: they never wait for the rest
     float marks_every = 1.0f;            // seconds between one stretch of marks and the next, a player
 
     size_t owed(int player) const;
     struct Tally {
-        uint64_t digs = 0, dig_as_bricks = 0, bricks = 0, things = 0, gone = 0, marks = 0, amiss = 0, clocks = 0;
+        uint64_t digs = 0, dig_as_bricks = 0, bricks = 0, things = 0, gone = 0, marks = 0, amiss = 0, clocks = 0, places = 0, held_back = 0;
     } tally;
 
 private:
     static const int kKinds = int(What::kCount);
     struct Owe { double due = 0.0; float at[2] = {0, 0}; bool placed = false, force = false; };
     using Turn = std::pair<float, std::pair<int, uint64_t> >;   // how far off, and which
+    using Which = std::pair<int, uint64_t>;                     // Place::Of, and its number
+    struct Said { double of = -1.0, at = -1.0e9; };             // the moment last sent, and when
     struct Seat {
         std::set<uint64_t> known[kKinds];                    // told of, and not that it has gone
         std::unordered_map<uint64_t, Owe> owed[kKinds];
@@ -114,6 +140,9 @@ private:
         bool  clocked = false;
         float since_clock = 0.0f;
         ClockState clock;                                    // as they were last told
+        std::map<Which, Said> said;                          // places
+        std::unordered_map<uint64_t, double> hurt;           // creatures: when last told of
+        float breath = 0.0f;                                 // bytes of places they may be sent now
     };
     void owe(Seat& t, What w, uint64_t key, bool force = false);
     void owe_all(Seat& t, What w);
@@ -124,13 +153,25 @@ private:
     void send(int player, Seat& t);
     bool send_one(int player, Seat& t, What w, uint64_t key);
     void marks(int player, Seat& t, float dt);
+    void beat();
+    void walk(float dt);
+    void places(int player, Seat& t, float dt);
     ClockState now(float rate) const;
 
     Stores s_;
     Link* link_ = nullptr;
     std::map<int, Seat> seats_;
     std::vector<GameWorld::DigOp> digs_;                     // since last time
-    std::unordered_map<uint64_t, uint32_t> seen_[2];         // logs and drops, as last looked at
+    std::unordered_map<uint64_t, uint32_t> seen_[3];         // logs, drops and creatures, as last looked at
+    // What is on the move, or was a moment ago: once for everybody.
+    struct Walker { float pos[3] = {0, 0, 0}; double t = 0.0; int cuts = 0; float quiet = 0.0f; bool here = false; };
+    struct Mover { Place p; double t = 0.0; };
+    std::map<Which, Walker> walkers_;
+    std::vector<Mover> movers_;
+    std::map<int, Saying> saying_;
+    int era_ = 0;                                            // of the world: on every Place::cuts, so nothing crosses from one to the next
+    struct Beat { double was = -1.0, off = 0.0; } beats_[2]; // the creatures' steps and the bodies', on time()
+    double time_ = 0.0;
     float since_ = 0.0f;
 };
 

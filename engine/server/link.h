@@ -13,6 +13,10 @@
 //
 // EVENTS ARE ACTED ON IN THE ORDER THEY WERE TOLD, each once: what has overtaken
 // another waits for it. They travel as many to a message as fit.
+//
+// PLACES ARE THE OTHER KIND (decision 7): the newest is all that counts, so they are
+// sent once and never again, and one that comes after a newer has is thrown away.
+// They share the road with the rest and nothing else: neither waits for the other.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_SERVER_LINK_H
 #define ENGINE_SERVER_LINK_H
@@ -54,6 +58,11 @@ public:
     void amiss(int player, What what, const std::vector<uint64_t>& keys);
     std::function<void(int player, What, uint64_t key)> on_amiss;
 
+    // Where things are just now: `up` a player's own body, else what the host has for
+    // them. All of it is of one moment, however many messages it takes; at once if direct.
+    void cast(int player, bool up, const Places& p);
+    std::function<void(int player, bool up, const Places&)> on_places;
+
     // Seconds pass: what has arrived is served, then answered.
     void update(float dt);
     // ... as many as it takes for everything asked to be answered. False if a
@@ -69,8 +78,9 @@ public:
     bool waiting(int player, Ask a, uint64_t target) const;
     size_t waiting() const;
 
-    // `down`: what the host sent, kWrap a message included.
-    struct Tally { uint64_t sent = 0, lost = 0, twice = 0, bad = 0, asked = 0, bytes = 0, down = 0, events = 0, again = 0; } tally;
+    // `down`: what the host sent, kWrap a message included; `places` as much of that as
+    // was places, and `stale` how many came after a newer.
+    struct Tally { uint64_t sent = 0, lost = 0, twice = 0, bad = 0, asked = 0, bytes = 0, down = 0, events = 0, again = 0, places = 0, stale = 0; } tally;
     static const size_t kWrap = 28 + 20;     // IP and UDP, and about what a sockets library adds
 
 private:
@@ -85,11 +95,13 @@ private:
         uint32_t told = 0;                 // the last the host has sent
         std::vector<Event> post;           // ... and what it has yet to
         std::map<uint32_t, Untold> untold; // messages not acknowledged, by their first
+        uint32_t cast[2] = {0, 0}, caught[2] = {0, 0};   // the last places sent and heard, down and up
     };
     struct Parcel { float at = 0.0f; int player = 0; bool up = false; std::vector<uint8_t> bytes; };
     void send(int player, bool up, const Message& m);
     void carry(int player, bool up, const std::vector<uint8_t>& bytes);
     void hear(int player, Message& m);
+    void catch_places(int player, bool up, const Places& p);
     void arrived(const Parcel& p);
     void answered(int player, const Answer& a);
     float roll();

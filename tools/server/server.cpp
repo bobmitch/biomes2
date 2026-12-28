@@ -10,7 +10,7 @@
 //   server --self-test [part]               a world made, saved, opened and
 //                                           compared; exit code = failures. One
 //                                           part alone: world, creatures, felling,
-//                                           hits, messages, changes or bandwidth
+//                                           hits, messages, changes, moving or bandwidth
 //                                           (they can run side by side)
 //   server <world folder> --join            open it, and have somebody join: what
 //                                           they are sent, and that it is that world
@@ -32,6 +32,7 @@
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
+#include "engine/server/watch.h"
 #include "engine/world/game_world.h"
 #include "engine/world/prop_shapes.h"
 #include "worldgen/generator_version.h"
@@ -75,6 +76,8 @@ struct Person {
     int trees = 0;               // ... and trees that came down on them
     std::map<int, int> bag;      // what they carry, item and count: theirs to keep (decision 8)
     int room = 1 << 20;          // ... and what more of anything fits
+    bool elsewhere = false;      // their machine moves them, and says where they are
+    float speed = 0.0f;
 };
 
 struct Server {
@@ -157,6 +160,10 @@ struct Server {
             return p != nullptr;
         };
         link.on_amiss = [this](int id, engine::server::What w, uint64_t key) { feed.amiss(id, w, key); };
+        link.on_places = [this](int id, bool up, const engine::server::Places& p) { if (up) feed.bodies.take(id, p, feed.time()); };
+        feed.people = [this](std::vector<engine::server::Place>& out) {
+            for (const Person& p : people) if (!p.elsewhere) out.push_back(body(p));
+        };
         link.on_event = [this](int id, const engine::server::Event& e) {
             Person* p = person(id);
             if (!p) return;
@@ -179,7 +186,20 @@ struct Server {
         q.mining = &me.mining;
         q.felling = &me.sim.felling;
         q.items = &items;
+        q.creatures = &me.sim.creatures;
+        q.suffering = &me.sim.afflicted;
+        q.sim = &sim;
         return q;
+    }
+
+    static engine::server::Place body(const Person& p) {
+        engine::server::Place b;
+        b.of = engine::server::Place::Of::Person;
+        b.key = uint64_t(p.id);
+        for (int k = 0; k < 3; ++k) b.pos[k] = p.feet[k];
+        b.yaw = p.yaw;
+        b.speed = p.speed;
+        return b;
     }
 
     Person* person(int id) {
@@ -327,6 +347,14 @@ struct Server {
         world.finish_async_dig();
         // What they have asked for since the last step, before anything moves.
         link.update(float(dt));
+        for (Person& p : people) {
+            engine::server::Place b;
+            double when = 0.0;
+            if (!p.elsewhere || !feed.bodies.at(p.id, b, when)) continue;
+            for (int k = 0; k < 3; ++k) p.feet[k] = b.pos[k];
+            p.yaw = b.yaw;
+            p.speed = b.speed;
+        }
         stream(false);
         sim.step_fires(float(dt));
         builds_changed();
@@ -1092,7 +1120,10 @@ bool all_of_it(const Event& a, const Event& b) {
     auto are = [](const auto* x, const auto* y, int n) { for (int k = 0; k < n; ++k) if (!(x[k] == y[k])) return false; return true; };
     const auto &c = a.clock, &d = b.clock;
     if (!(a.tell == b.tell && a.drop == b.drop && a.item == b.item && a.count == b.count && a.by == b.by && a.what == b.what && a.key == b.key &&
-          a.last == b.last && a.whole == b.whole && a.marks == b.marks)) return false;
+          a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died)) return false;
+    const auto &g = a.creature, &h = b.creature;
+    if (!(g.id == h.id && g.kind == h.kind && g.stars == h.stars && g.health == h.health && g.anim == h.anim && g.bleeding == h.bleeding &&
+          g.burning == h.burning && g.moving == h.moving && are(g.pos, h.pos, 3) && g.yaw == h.yaw)) return false;
     if (!(c.game_s == d.game_s && c.play_s == d.play_s && c.rate == d.rate && c.start == d.start && c.storm == d.storm && c.wind == d.wind &&
           c.heading == d.heading && c.swell == d.swell && c.rain == d.rain)) return false;
     if (!(are(a.dig.at, b.dig.at, 3) && a.dig.radius == b.dig.radius && a.dig.fill == b.dig.fill && a.dig.material == b.dig.material)) return false;
@@ -1119,6 +1150,48 @@ bool all_of_it(const Event& a, const Event& b) {
     return true;
 }
 
+// ... and of a place, whatever it is of.
+bool all_of_it(const engine::server::Place& a, const engine::server::Place& b) {
+    for (int k = 0; k < 4; ++k) if (a.rot[k] != b.rot[k] || (k < 3 && a.pos[k] != b.pos[k])) return false;
+    return a.of == b.of && a.key == b.key && a.ago == b.ago && a.pace == b.pace && a.cuts == b.cuts && a.still == b.still && a.yaw == b.yaw &&
+           a.speed == b.speed && a.grounded == b.grounded && a.swimming == b.swimming && a.anim == b.anim && a.blow == b.blow && a.lands == b.lands &&
+           a.at == b.at && a.stagger == b.stagger && a.fore == b.fore && a.crouched == b.crouched && a.rolling == b.rolling && a.guarding == b.guarding &&
+           a.pitch == b.pitch;
+}
+// One of each, with something in every field.
+// `kept`: whether what is sent of each is what was put in it, as near as it is sent.
+std::vector<engine::server::Place> one_of_each_place(bool* kept = nullptr) {
+    std::vector<engine::server::Place> all;
+    if (kept) *kept = true;
+    for (int k = 0; k < int(engine::server::Place::Of::kCount); ++k) {
+        engine::server::Place p;
+        p.of = engine::server::Place::Of(k);
+        p.key = p.of == engine::server::Place::Of::Person ? 7 : 0x123456789Aull;
+        p.ago = 0.0312f; p.pace = 2; p.cuts = 5; p.still = true;
+        p.pos[0] = -8120.503f; p.pos[1] = 41.259f; p.pos[2] = 19999.9f;
+        p.rot[0] = 0.5f; p.rot[1] = -0.1f; p.rot[2] = 0.7f; p.rot[3] = 0.5f;
+        p.yaw = -2.5f; p.speed = 5.04f; p.grounded = false; p.swimming = true;
+        p.anim = 2; p.blow = true; p.lands = -0.2504f; p.at = 3; p.stagger = 0.613f; p.fore = true;
+        p.crouched = p.rolling = p.guarding = true; p.pitch = -0.7f;
+        const engine::server::Place q = p;
+        engine::server::as_sent(p);
+        all.push_back(p);
+        if (!kept) continue;
+        auto near_to = [](float a, float b, float by) { return std::fabs(a - b) <= by; };
+        bool ok = p.of == q.of && p.key == q.key && p.pace == q.pace && p.cuts == q.cuts && p.still == q.still && near_to(p.ago, q.ago, 1.0e-4f);
+        for (int c = 0; c < 3; ++c) ok = ok && near_to(p.pos[c], q.pos[c], 0.0025f);
+        const bool person = p.of == engine::server::Place::Of::Person;
+        if (person || p.of == engine::server::Place::Of::Creature)
+            ok = ok && near_to(std::remainder(p.yaw - q.yaw, 6.2831853f), 0.0f, 1.0e-3f) && near_to(p.speed, q.speed, 0.06f) && p.grounded == q.grounded &&
+                 p.swimming == q.swimming && near_to(p.stagger, q.stagger, 0.02f) && p.fore == q.fore &&
+                 (person ? p.crouched && p.rolling && p.guarding && near_to(p.pitch, q.pitch, 0.01f)
+                         : p.anim == q.anim && p.blow && near_to(p.lands, q.lands, 1.0e-3f) && p.at == q.at);
+        else for (int c = 0; c < 4; ++c) ok = ok && near_to(p.rot[c], q.rot[c], 1.0e-4f);
+        *kept = *kept && ok;
+    }
+    return all;
+}
+
 // One of every kind of event, with something in every field that kind has.
 std::vector<Event> one_of_each() {
     std::vector<Event> all;
@@ -1127,6 +1200,8 @@ std::vector<Event> one_of_each() {
         e.tell = t;
         e.what = w;
         if (t == Tell::Thing || t == Tell::Gone) e.key = w == What::Brick || w == What::Log || w == What::Ore ? 0x123456789Aull : 0x89ABCDEFull;
+        if ((t == Tell::Thing || t == Tell::Gone) && engine::server::moves(w)) { e.when = 1234.5678; e.cuts = 5; }
+        e.died = t == Tell::Gone && w == What::Creature;
         all.push_back(e);
         return all.back();
     };
@@ -1166,6 +1241,13 @@ std::vector<Event> one_of_each() {
         e.lying.flying = e.lying.lit = e.lying.stuck = e.lying.pulled = true; e.lying.thrower = 2; e.lying.puller = 3; e.lying.by = 2;
         e.lying.owner = "Odysseus"; e.lying.contents = {{4, 12, 0.0f}, {9, 1, 0.625f}};
     }
+    {
+        Event& e = add(Tell::Thing, What::Creature);
+        float r[4];
+        pose(e.creature.pos, r);
+        e.creature.id = 12; e.creature.kind = 3; e.creature.stars = 2; e.creature.health = 31.5f; e.creature.anim = 2; e.creature.yaw = -2.5f;
+        e.creature.bleeding = e.creature.burning = e.creature.moving = true;
+    }
     for (int k = 0; k < int(What::kCount); ++k) add(Tell::Gone, What(k));
     { Event& e = add(Tell::Marks, What::Piece); e.key = 5; e.last = 900; e.marks = {{5, 0u}, {6, 0xDEADBEEFu}, {900, 1u}}; }
     add(Tell::Ready).whole = true;
@@ -1180,8 +1262,11 @@ struct Friend {
     engine::build::Structures builds;
     engine::Mining mining;
     engine::TreeFelling felling;
+    engine::mobs::Creatures creatures;
+    engine::mobs::Sufferings suffering;
     engine::server::Stores stores;
     engine::server::Mirror mirror;
+    engine::server::Watch watch;
 
     bool open(Server& s, int player, std::string& err) {
         id = player;
@@ -1194,7 +1279,11 @@ struct Friend {
         stores.mining = &mining;
         stores.felling = &felling;
         stores.items = &s.items;
+        creatures.set_table(&s.sim.table);
+        stores.creatures = &creatures;
+        stores.suffering = &suffering;
         mirror.init(stores);
+        mirror.say = [&s, this](const engine::server::Places& p) { s.link.cast(id, true, p); };
         mirror.amiss = [&s, this](What w, const std::vector<uint64_t>& keys) { s.link.amiss(id, w, keys); };
         return true;
     }
@@ -1687,7 +1776,7 @@ void changes_test(const std::function<void(bool, const char*)>& check) {
         for (const engine::build::Placed& p : std::vector<engine::build::Placed>(s->builds.pieces())) {
             if (hit < 5) { s->builds.damage(p.id, 1.0f); ++hit; }
         }
-        for (int i = 0; i < 30 && (i == 0 || s->feed.owed(3)); ++i) step(1);
+        for (int i = 0; i < 30 && (s->feed.owed(3) || !s->link.backlog(3)); ++i) step(1);
         const size_t lost = s->link.backlog(3);
         s->link.clear();
         s->feed.restart();
@@ -1702,6 +1791,538 @@ void changes_test(const std::function<void(bool, const char*)>& check) {
     s->people.resize(1);
     s->link.rough(0.0f, 0.0f);
     s->link.on_event = arrives;
+}
+
+// WHAT MOVES, as somebody else sees it (places.h): creatures fighting, a tree coming
+// down, things thrown and people running about, through memory, over a bad line and
+// over a worse. How far each is drawn from where the host had it at that moment, that
+// nothing goes further in a frame than it can, and that all of it agrees at the end.
+void moving_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    using engine::Drops;
+    using engine::mobs::Mob;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    s->settle();
+    Simulation& S = s->sim;
+    const float home[2] = {s->people[0].feet[0], s->people[0].feet[2]};
+    for (int id = 2; id <= 3; ++id) {
+        Person p;
+        p.id = id;
+        p.elsewhere = true;
+        s->stand(p, home[0] + 4.0f * float(id), home[1]);
+        s->people.push_back(p);
+    }
+    std::map<int, std::unique_ptr<Friend> > friends;
+    // Each one's own body, where their machine has it, and where it has been.
+    struct Own { Person p; std::vector<std::array<float, 4> > been; bool here = true; };
+    std::map<int, Own> own;
+    for (const Person& p : s->people) own[p.id].p = p;
+    size_t told = 0, short_of = 0, places = 0, disorder = 0;
+    std::map<int, uint32_t> ticks;
+    std::map<Tracks::Key, size_t> count;                    // places heard by 2, of each
+    std::map<int, double> heard_at, longest;                // between one lot of places and the next
+    const auto arrives = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) {
+        const auto f = friends.find(id);
+        if (e.tell == Tell::Arrived || f == friends.end()) { arrives(id, e); return; }
+        Message m, back;
+        m.kind = Kind::Events;
+        m.first = 1;
+        m.events.assign(1, e);
+        std::vector<uint8_t> b;
+        ++told;
+        if (!encode(m, b) || !decode(b.data(), b.size(), back) || !all_of_it(e, back.events[0])) ++short_of;
+        f->second->mirror.hear(e);
+    };
+    const auto up = s->link.on_places;
+    s->link.on_places = [&](int id, bool from_them, const Places& p) {
+        for (const Place& q : p.all) {
+            Message m, back;
+            m.kind = Kind::Places;
+            m.places.tick = 1;
+            m.places.all.assign(1, q);
+            std::vector<uint8_t> b;
+            ++places;
+            if (!encode(m, b) || !decode(b.data(), b.size(), back) || !all_of_it(q, back.places.all[0])) ++short_of;
+            if (!from_them && id == 2) ++count[Tracks::Key(int(q.of), q.key)];
+        }
+        if (from_them) { up(id, from_them, p); return; }
+        disorder += p.tick < ticks[id] ? 1 : 0;
+        ticks[id] = p.tick;
+        if (heard_at.count(id)) longest[id] = (std::max)(longest[id], s->t - heard_at[id]);
+        heard_at[id] = s->t;
+        friends[id]->mirror.hear(p);
+    };
+    auto join = [&](int id) {
+        std::unique_ptr<Friend> f(new Friend);
+        if (!f->open(*s, id, err)) { check(false, err.c_str()); return false; }
+        friends[id] = std::move(f);
+        s->feed.join(id);
+        return true;
+    };
+    auto far = [](const float a[3], const float b[3]) { return std::hypot(std::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]); };
+    // Of people, by the way they went: which moment of theirs is drawn is not known here.
+    struct Seen { float off = 0.0f, step = 0.0f, behind = 0.0f, blow = 0.0f; size_t looks = 0, missing = 0, blows = 0, blow_lost = 0; } seen;
+    std::map<std::pair<int, int>, std::array<float, 3> > was;
+    std::map<uint64_t, std::vector<double> > lands;         // the host's blows, each by when it lands
+    std::map<std::pair<int, uint64_t>, double> blow_seen;
+    std::function<void(int, Own&)> walk;                    // moves somebody a step
+    bool watch = false;
+    auto step = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            for (auto& o : own) {
+                if (walk) walk(o.first, o.second);
+                Person& p = o.second.p;
+                o.second.been.push_back({{p.feet[0], p.feet[1], p.feet[2], p.speed}});
+                if (o.first == 1) s->people[0] = p;
+                else if (friends.count(o.first)) friends[o.first]->mirror.me(Server::body(p));
+            }
+            s->step(kStep);
+            own[1].p.blows = s->people[0].blows;
+            for (const Mob& m : S.creatures.live()) {
+                float left = 0.0f;
+                int at = 0;
+                if (!S.combat.blow(m.id, left, at) || left <= 0.0f) continue;
+                const double when = s->feed.stamp(What::Creature) + double(left);
+                std::vector<double>& l = lands[m.serial];
+                if (l.empty() || std::fabs(l.back() - when) > 0.05) l.push_back(when);
+            }
+            for (auto& f : friends) {
+                f.second->watch.note(s->stores(), s->feed);
+                f.second->mirror.update(float(kStep));
+                if (!watch) continue;
+                const Tracks& t = f.second->mirror.tracks;
+                f.second->watch.at(t, s->feed.time(), float(kStep));
+                for (const Tracks::Key& k : t.all()) {
+                    Tracks::Seen q;
+                    if (k.first != int(Place::Of::Creature) || !t.drawn(Place::Of::Creature, k.second, q) || !q.p.blow || q.p.lands <= 0.0f || q.p.lands > 0.3f) continue;
+                    double best = 1.0e9;
+                    for (double when : lands[k.second]) best = (std::min)(best, std::fabs(when - (q.at + double(q.p.lands))));
+                    seen.blow = (std::max)(seen.blow, float(best));
+                    double& last = blow_seen[std::make_pair(f.first, k.second)];
+                    if (std::fabs(last - (q.at + double(q.p.lands))) > 0.3) ++seen.blows;
+                    last = q.at + double(q.p.lands);
+                }
+                for (const auto& o : own) {
+                    if (o.first == f.first) continue;
+                    const std::pair<int, int> who(f.first, o.first);
+                    Tracks::Seen q;
+                    if (!t.drawn(Place::Of::Person, uint64_t(o.first), q)) { ++seen.missing; was.erase(who); continue; }
+                    ++seen.looks;
+                    float off = 1.0e9f, speed = 1.0f;
+                    size_t at = 0;
+                    const auto& been = o.second.been;
+                    const size_t from = been.size() > 90 ? been.size() - 90 : 0;
+                    for (size_t k = from; k < been.size(); ++k) {
+                        const float d = far(been[k].data(), q.p.pos);
+                        if (d < off + 1.0e-4f) { off = (std::min)(off, d); at = k; }
+                        speed = (std::max)(speed, been[k][3]);
+                    }
+                    seen.off = (std::max)(seen.off, off);
+                    if (o.second.p.speed > 1.0f) seen.behind = (std::max)(seen.behind, float(been.size() - 1 - at) * float(kStep));
+                    const auto w = was.find(who);
+                    if (w != was.end() && !q.cut) seen.step = (std::max)(seen.step, (far(w->second.data(), q.p.pos) - 0.012f) / (speed * float(kStep)));
+                    was[who] = {{q.p.pos[0], q.p.pos[1], q.p.pos[2]}};
+                }
+            }
+        }
+    };
+    // Round and round, one of them stopping for three seconds in every six.
+    auto about = [&](int id, Own& o) {
+        Person& p = o.p;
+        const float r = 4.0f + 3.0f * float(id), v = id == 3 && std::fmod(s->t, 6.0) < 3.0 ? 0.0f : 2.0f + float(id);
+        static std::map<int, float> turn;
+        float& a = turn[id];
+        a += v / r * float(kStep);
+        p.speed = v;
+        p.yaw = a + 1.5707963f;
+        const float x = home[0] + r * std::sin(a), z = home[1] + r * std::cos(a);
+        p.feet[0] = x;
+        p.feet[2] = z;
+        p.feet[1] = s->world.ground_below(x, z, s->world.ground().height(x, z) + 2.0f);
+    };
+    auto put = [&](const char* kind, float dx, float dz, float health) {
+        const float x = home[0] + dx, z = home[1] + dz;
+        const float at[3] = {x, s->world.ground_below(x, z, s->world.ground().height(x, z) + 2.0f), z};
+        const uint32_t id = S.creatures.spawn_at(S.table.find(kind), at, 0.0f, s->clock.seconds());
+        S.creatures.find_live(id)->health = health;
+        return id;
+    };
+    if (!join(2) || !join(3)) return;
+    walk = about;
+
+    // --- the same quarter of a minute over each line ---
+    const struct { const char* name; float ping, loss, behind; } lines[] = {
+        {"through memory", 0.0f, 0.0f, 0.25f}, {"at 150 ms and 2% loss", 0.15f, 0.02f, 0.45f}, {"at 150 ms and 30% loss", 0.15f, 0.30f, 1.0f}};
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        step(180);                                          // the clocks find each other
+        for (auto& f : friends) { f.second->watch = Watch(); f.second->mirror.tracks.tally = Tracks::Tally(); }
+        seen = Seen();
+        was.clear();
+        watch = true;
+        const uint32_t satyr = put("satyr", 13.0f, 3.0f, 500.0f), other = put("satyr", -12.0f, 6.0f, 500.0f);
+        for (int k = 0; k < 3; ++k) put("amalthea", 16.0f + 2.0f * float(k), -14.0f, 20.0f);
+        const uint64_t serial = S.creatures.find_live(satyr)->serial;
+        TreeInstance tree;
+        float near_by = 30.0f;
+        for (const TreeInstance& t : s->world.tree_field().standing()) {
+            const float d = std::hypot(t.x - home[0], t.z - home[1]);
+            if (d > 4.0f && d < near_by && t.height > 8.0f) { near_by = d; tree = t; }
+        }
+        const bool falls = near_by < 30.0f;
+        for (int i = 0; i < 60 * 15; ++i) {
+            if (i == 120 && falls)
+                for (int k = 0; k < 40 && !s->world.tree_field().is_felled(tree.id); ++k) {
+                    engine::TreeFelling::WoodShape w;
+                    w.key = tree.id;
+                    S.felling.chop_wood(w, float(s->t), 15.0f, nullptr, 0);
+                }
+            if (i % 100 == 50) {
+                const float at[3] = {home[0] + 1.0f, s->people[0].feet[1] + 2.0f, home[1]}, v[3] = {3.0f, 6.0f, float(i % 7) - 3.0f}, spin[3] = {3, 1, 2};
+                s->world.drops().throw_out("raw_mutton", 1, at, v, spin, s->clock.seconds());
+            }
+            step(1);
+        }
+        Watch::Look w;
+        uint64_t stalls = 0;
+        for (auto& f : friends) {
+            const Watch::Look& q = f.second->watch.look;
+            if (q.off > w.off) { w.off = q.off; w.what = q.what; }
+            if (q.share > w.share) { w.share = q.share; w.share_off = q.share_off; w.share_speed = q.share_speed; }
+            for (int k = 0; k < 3; ++k) w.of[k] = (std::max)(w.of[k], q.of[k]);
+            w.looks += q.looks;
+            w.off_sum += q.off_sum;
+            w.cuts += q.cuts;
+            w.step = (std::max)(w.step, q.step);
+            w.behind = (std::max)(w.behind, q.behind);
+            stalls += f.second->mirror.tracks.tally.stalls;
+        }
+        std::snprintf(line, sizeof line, "%s: %zu looks at what moves, creatures within %.3f m of where the host had them then, logs %.3f, things thrown %.3f (%.4f in the mean; the worst %s)", L.name, w.looks,
+                      double(w.of[0]), double(w.of[1]), double(w.of[2]), w.off_sum / double((std::max)(size_t(1), w.looks)), w.what.c_str());
+        check(falls && w.looks > 10000 && w.off_sum / double(w.looks) < 0.01, line);
+        // What turns or bounces between two places cuts the corner, and by more where some
+        // between them were lost: by so much, and no more.
+        std::snprintf(line, sizeof line, "... which is no more than comes of hearing only that often of it, at the speed it went (%.2f of that at most: %.3f m at %.1f m/s)", double(w.share),
+                      double(w.share_off), double(w.share_speed));
+        check(w.share < 1.0f, line);
+        std::snprintf(line, sizeof line, "... %.2f s ago at most, in no frame going further than %.2f times as fast as it went (%llu waits for word, %zu put there)", double(w.behind),
+                      double(w.step), static_cast<unsigned long long>(stalls), w.cuts);
+        check(w.behind < L.behind && w.step < 1.6f && w.cuts == 0, line);
+        std::snprintf(line, sizeof line, "... people: never off the way they went by over %.3f m, %.2f s ago at most, %.2f times as fast at most, not there in %zu looks of %zu", double(seen.off),
+                      double(seen.behind), double(seen.step), seen.missing, seen.looks);
+        check(seen.looks > 3000 && seen.off < 0.10f && seen.step < 1.6f && seen.missing == 0 && seen.behind < 2.2f * L.behind, line);
+        std::snprintf(line, sizeof line, "... %zu blows seen coming, each to land when it did, to %.3f s", seen.blows, double(seen.blow));
+        check(seen.blows >= 6 && seen.blow < 0.03f, line);
+
+        // One dies: it is drawn to where it died, or to the last place that came, and then
+        // it is not there; and they know that it died.
+        {
+            const Mob* m = S.creatures.find_live(satyr);
+            Simulation::Strike b;
+            b.id = satyr;
+            b.damage = 1.0e6f;
+            const float end[3] = {m->pos[0], m->pos[1], m->pos[2]};
+            S.strike(b);
+            const double when = s->feed.time();
+            bool last_there = true, ok = true, knew = false, kind = true;
+            float gone_after = -1.0f, off = 9.0f;
+            for (int i = 0; i < 300; ++i) {
+                step(1);
+                const Tracks& t = friends[2]->mirror.tracks;
+                Tracks::Seen q;
+                const bool there = t.drawn(Place::Of::Creature, serial, q);
+                if (there) { off = far(end, q.p.pos); kind = kind && friends[2]->mirror.creature(serial); }
+                if (!there && last_there) gone_after = float(s->feed.time() - when);
+                ok = ok && (last_there || !there);          // it does not come back
+                last_there = there;
+                knew = knew || t.died(Place::Of::Creature, serial);
+            }
+            std::snprintf(line, sizeof line, "... one dies, and is drawn until %.2f s after, to %.2f m from where: told that it died%s", double(gone_after), double(off), kind ? "" : " (but not what it was)");
+            check(ok && knew && kind && gone_after > 0.05f && gone_after < 0.3f + 2.0f * L.behind && off < 0.35f + 2.0f * L.loss && !friends[2]->mirror.creature(serial), line);
+        }
+        // One catches fire: they see it burn, and its health go, and that it is over.
+        {
+            const float burns[engine::kConditions] = {0.0f, 1.0e4f};
+            const uint64_t who = S.creatures.find_live(other)->serial;
+            S.afflict(*S.creatures.find_live(other), burns, 1.0f, 1);
+            const float whole = S.creatures.find_live(other)->health;
+            const uint64_t words = s->feed.tally.things;
+            int burning = 0, wrong = 0;
+            float late = 0.0f, lost = 0.0f;
+            for (int i = 0; i < 60 * 8; ++i) {
+                step(1);
+                const Mob *m = S.creatures.find_live(other), *q = friends[2]->creatures.by_serial(who);
+                if (!m || !q) { ++wrong; continue; }
+                const auto a = S.afflicted.find(m->id), b = friends[2]->suffering.find(m->id);
+                const bool on = a != S.afflicted.end() && a->second.a.on(engine::kBurning), seen_on = b != friends[2]->suffering.end() && b->second.a.on(engine::kBurning);
+                burning += on ? 1 : 0;
+                late += on != seen_on ? float(kStep) : 0.0f;
+                lost = (std::max)(lost, std::fabs(q->health - m->health) / (std::max)(1.0f, whole - m->health + 5.0f));
+            }
+            const float left = S.creatures.find_live(other)->health, theirs = friends[2]->creatures.by_serial(who)->health;
+            std::snprintf(line, sizeof line, "... one burns for %.1f s and they see it burn (%.2f s out in all), its health with it (%.1f of %.1f), in %llu words", double(burning) * kStep, double(late),
+                          double(theirs), double(left), static_cast<unsigned long long>(s->feed.tally.things - words));
+            check(wrong == 0 && burning > 60 && late < 1.0f + 4.0f * L.loss && left < whole - 1.0f && theirs == left, line);
+        }
+        // One is put somewhere else, thirty metres off: there, and never between.
+        {
+            Mob* m = S.creatures.find_live(other);
+            const uint64_t who = m->serial;
+            const float a[3] = {m->pos[0], m->pos[1], m->pos[2]};
+            S.creatures.find_live(other)->pos[0] += a[0] > home[0] ? -30.0f : 30.0f;
+            float x = m->pos[0];
+            m->pos[1] = s->world.ground_below(x, a[2], s->world.ground().height(x, a[2]) + 2.0f);
+            const float b[3] = {x, m->pos[1], a[2]};
+            S.loco.clear();                                 // its body with it
+            float between = 0.0f;
+            bool there = false;
+            for (int i = 0; i < 90; ++i) {
+                step(1);
+                Tracks::Seen q;
+                if (!friends[3]->mirror.tracks.drawn(Place::Of::Creature, who, q)) continue;
+                const float da = std::hypot(q.p.pos[0] - a[0], q.p.pos[2] - a[2]), db = std::hypot(q.p.pos[0] - b[0], q.p.pos[2] - b[2]);
+                between = (std::max)(between, (std::min)(da, db));
+                there = there || db < 6.0f;
+            }
+            std::snprintf(line, sizeof line, "... one put thirty metres off is there without crossing (never over %.1f m from both)", double(between));
+            check(there && between < 9.0f, line);
+        }
+        // A drop's number given to another, lying elsewhere: no more does that cross.
+        {
+            Drops& D = s->world.drops();
+            const float a[3] = {home[0] - 3.0f, s->people[0].feet[1], home[1] - 3.0f};
+            const uint32_t id = D.add("stone", 1, a, s->clock.seconds());
+            step(120);
+            Drops::Drop d = *D.find(id);
+            const float x = d.pos[0];
+            d.pos[0] += 12.0f;
+            D.put(d);
+            float between = 0.0f;
+            bool there = false;
+            for (int i = 0; i < 90; ++i) {
+                step(1);
+                Tracks::Seen q;
+                if (!friends[3]->mirror.tracks.drawn(Place::Of::Drop, id, q)) continue;
+                const float g = std::fabs(q.p.pos[0] - x);
+                between = (std::max)(between, (std::min)(g, std::fabs(12.0f - g)));
+                there = there || g > 11.9f;
+            }
+            std::snprintf(line, sizeof line, "... and a drop that lies elsewhere under the same number is there without crossing (%.2f m)", double(between));
+            check(there && between < 0.1f, line);
+            // Another world opened, and that number in the air there.
+            d.pos[0] = x;
+            d.flying = true;
+            D.put(d);
+            s->feed.restart();
+            between = 0.0f;
+            there = false;
+            for (int i = 0; i < 90; ++i) {
+                step(1);
+                Tracks::Seen q;
+                if (!friends[3]->mirror.tracks.drawn(Place::Of::Drop, id, q)) continue;
+                const float g = std::fabs(q.p.pos[0] - x);
+                between = (std::max)(between, (std::min)(g, std::fabs(12.0f - g)));
+                there = there || g < 0.1f;
+            }
+            std::snprintf(line, sizeof line, "... nor one on its way in another world the host has opened (%.2f m)", double(between));
+            check(there && between < 0.1f, line);
+            D.remove(id);
+        }
+        // Then all is let lie, and is the same: what they were last told on its way is
+        // where it lies.
+        walk = [&](int, Own& o) { o.p.speed = 0.0f; };
+        watch = false;
+        step(60 * 14);
+        size_t n = 0, rest = 0, exact = 0, wrong_way = 0;
+        std::string how;
+        for (int i = 0; i < 8; ++i) {
+            how.clear();
+            n = 0;
+            for (auto& f : friends) { size_t k = 0; how += apart(*s, *f.second, s->people[0], k); n += k; }
+            if (n == 0) break;
+            step(25);
+        }
+        for (auto& f : friends) {
+            const Stores h = s->stores();
+            for (What k : {What::Creature, What::Log, What::Drop}) {
+                std::vector<uint64_t> ids;
+                things(h, k, ids);
+                for (uint64_t id : ids) {
+                    Place p;
+                    bool moving = false;
+                    Tracks::Seen q;
+                    if (!place_now(h, k, id, p, moving) || moving || std::hypot(p.pos[0] - home[0], p.pos[2] - home[1]) > 150.0f) continue;
+                    ++rest;
+                    if (!f.second->mirror.tracks.drawn(place_of_kind(k), id, q)) { ++wrong_way; continue; }
+                    if (far(q.p.pos, p.pos) == 0.0f) ++exact;
+                    else how += std::string(what_name(k)) + " " + std::to_string(id) + " is " + std::to_string(far(q.p.pos, p.pos)) + " m out; ";
+                }
+            }
+        }
+        std::snprintf(line, sizeof line, "... at the end both have the host's world, creatures and all%s", (n ? ": " + std::to_string(n) + " things differ -- " + how : std::string()).c_str());
+        check(n == 0, line);
+        std::snprintf(line, sizeof line, "... and of %zu things that lie still every one is drawn exactly where the host has it (%zu) %s", rest, exact, n ? "" : how.c_str());
+        check(rest >= 6 && exact == rest && wrong_way == 0, line);
+        for (const Mob& m : std::vector<Mob>(S.creatures.live())) S.creatures.remove(m.id);
+        walk = about;
+        step(60);
+    }
+    // Four times the ping, and one in a few overtakes another.
+    s->link.rough(0.6f, 0.05f);
+    step(600);
+    std::snprintf(line, sizeof line, "nothing said to them is lost in its bytes (%zu events, %zu places), and none is heard after a newer (%llu came late and were thrown away)", told, places,
+                  static_cast<unsigned long long>(s->link.tally.stale));
+    check(short_of == 0 && disorder == 0 && s->link.tally.stale > 0 && s->link.tally.bad == 0, line);
+
+    // --- neither line waits for the other: a great hole is on its way ---
+    s->link.rough(0.15f, 0.05f);
+    step(300);
+    longest.clear();
+    heard_at.clear();
+    {
+        const uint32_t who = put("satyr", 13.0f, 3.0f, 500.0f);
+        step(60);
+        const float x = home[0] + 60.0f, z = home[1];
+        s->feed.leave(3);
+        s->link.forget(3);
+        friends.erase(3);
+        s->world.dig(x, s->world.ground().height(x, z), z, 14.0f, -4.0f, 1);
+        s->feed.rate = 40.0f * 1024.0f;
+        if (!join(3)) return;
+        longest.clear();
+        heard_at.clear();
+        size_t busy = 0;
+        int i = 0;
+        for (; i < 60 * 60 && !friends[3]->mirror.whole(); ++i) { step(1); busy += s->link.backlog(3) > 0 ? 1 : 0; }
+        std::snprintf(line, sizeof line, "while the world is still coming to somebody new (%.1f s of it), they hear where things are every %.2f s at worst", double(i) * kStep, longest[3]);
+        check(i > 120 && busy > 60 && friends[3]->mirror.whole() && longest[3] < 0.4, line);
+        s->feed.rate = 128.0f * 1024.0f;
+        S.creatures.remove(who);
+    }
+
+    // --- people: what is absurd ---
+    s->link.rough(0.15f, 0.02f);
+    step(120);
+    {
+        const uint64_t absurd = s->feed.bodies.tally.absurd;
+        const float at[3] = {own[2].p.feet[0], own[2].p.feet[1], own[2].p.feet[2]};
+        float moved = 0.0f;
+        walk = [&](int id, Own& o) { if (id == 2) { o.p.speed = 0.0f; o.p.feet[0] = at[0] + 300.0f; } else about(id, o); };
+        for (int i = 0; i < 120; ++i) { step(1); moved = (std::max)(moved, std::fabs(s->person(2)->feet[0] - at[0])); }
+        std::snprintf(line, sizeof line, "somebody who says they are three hundred metres off in a moment is not believed (%llu times; %.1f m)", static_cast<unsigned long long>(s->feed.bodies.tally.absurd - absurd), double(moved));
+        check(s->feed.bodies.tally.absurd > absurd + 4 && moved < 4.0f, line);
+        s->feed.bodies.let_jump(2);
+        float between = 0.0f;
+        bool there = false;
+        for (int i = 0; i < 300; ++i) {
+            step(1);
+            Tracks::Seen q;
+            if (!friends[3]->mirror.tracks.drawn(Place::Of::Person, 2, q)) continue;
+            const float d = std::fabs(q.p.pos[0] - at[0]);
+            between = (std::max)(between, (std::min)(d, std::fabs(300.0f - d)));
+            there = there || d > 299.0f;
+        }
+        std::snprintf(line, sizeof line, "... unless the host knows of it, and then they are there without crossing (%.1f m from both at most)", double(between));
+        check(there && between < 4.0f && s->person(2)->feet[0] > at[0] + 299.0f, line);
+        // Somebody else's body is not theirs to move.
+        Places p;
+        p.when = 1.0;
+        Place q = Server::body(own[1].p);
+        q.pos[0] += 1.0f;
+        as_sent(q);
+        p.all.push_back(q);
+        const uint64_t was_absurd = s->feed.bodies.tally.absurd;
+        s->link.cast(2, true, p);
+        step(30);
+        engine::server::Place b;
+        double when = 0.0;
+        check(s->feed.bodies.tally.absurd > was_absurd && !s->feed.bodies.at(1, b, when), "nobody can say where somebody else is");
+        // They leave, and are not there.
+        own.erase(2);
+        s->feed.leave(2);
+        s->link.forget(2);
+        friends.erase(2);
+        s->people.erase(s->people.begin() + 1);
+        walk = about;
+        step(60 * 11);
+        Tracks::Seen z;
+        check(!friends[3]->mirror.tracks.drawn(Place::Of::Person, 2, z) && friends[3]->mirror.tracks.drawn(Place::Of::Person, 1, z), "one who has left is gone from the others, and one who has not is not");
+    }
+
+    // --- how often, by how far off ---
+    {
+        s->link.rough(0.0f, 0.0f);
+        walk = [&](int, Own& o) { o.p.speed = 0.0f; };
+        Person p;
+        p.id = 2;
+        p.elsewhere = true;
+        s->stand(p, home[0], home[1]);
+        s->people.push_back(p);
+        own[2].p = p;
+        for (auto& o : own) { s->stand(o.second.p, home[0] + float(o.first), home[1]); }
+        // One of them far off, or there would be nobody awake there.
+        s->stand(own[1].p, home[0] + 205.0f, home[1]);
+        // Nothing walks or falls but by hand.
+        S.loco.clear();
+        S.loco.set(&S.table, &S.nav, nullptr, s->world.ground().table().sea_level);
+        S.loco.held = [](uint32_t) { return true; };
+        if (!join(2)) return;
+        const float away[5] = {20.0f, 70.0f, 110.0f, 210.0f, 25.0f};
+        uint32_t ids[5];
+        uint64_t serials[5];
+        for (int k = 0; k < 5; ++k) {
+            ids[k] = put("hermit", k == 4 ? -away[k] : away[k], 0.0f, 100.0f);
+            serials[k] = S.creatures.find_live(ids[k])->serial;
+        }
+        step(120);
+        count.clear();
+        for (int i = 0; i < 600; ++i) {
+            // Driven along by hand, all but the last.
+            for (int k = 0; k < 4; ++k) if (Mob* m = S.creatures.find_live(ids[k])) m->pos[0] += (i / 60 % 2 ? -1.0f : 1.0f) * 2.0f * float(kStep);
+            step(1);
+        }
+        float rate[5];
+        for (int k = 0; k < 5; ++k) rate[k] = float(count[Tracks::Key(int(Place::Of::Creature), serials[k])]) / 10.0f;
+        const float still = float(count[Tracks::Key(int(Place::Of::Person), 1)]) / 10.0f;
+        std::snprintf(line, sizeof line, "of one 20 m off they hear %.1f times a second, 70 m %.1f, 110 m %.1f, 210 m %.1f; of one standing %.1f, and of a person standing %.1f", double(rate[0]),
+                      double(rate[1]), double(rate[2]), double(rate[3]), double(rate[4]), double(still));
+        const bool awake = S.creatures.find_live(ids[3]) != nullptr;
+        check(awake && rate[0] > 18.0f && rate[1] > 8.5f && rate[1] < 11.0f && rate[2] > 4.3f && rate[2] < 5.5f && rate[3] == 0.0f && rate[4] == 0.0f && still > 0.7f && still < 1.3f, line);
+
+        // Too many for the line: nobody is left out, and the nearest are heard of most.
+        std::vector<uint64_t> many;
+        std::vector<uint32_t> many_ids;
+        for (int k = 0; k < 120; ++k) {
+            const uint32_t id = put("hermit", 5.0f + 0.3f * float(k), 30.0f * std::sin(float(k)), 100.0f);
+            many_ids.push_back(id);
+            many.push_back(S.creatures.find_live(id)->serial);
+        }
+        step(60);
+        count.clear();
+        s->feed.places_rate = 8.0f * 1024.0f;
+        const uint64_t bytes = s->link.tally.places, held = s->feed.tally.held_back;
+        s->link.rough(0.05f, 0.0f);
+        for (int i = 0; i < 600; ++i) {
+            for (uint32_t id : many_ids) if (Mob* m = S.creatures.find_live(id)) m->pos[0] += (i / 60 % 2 ? -1.0f : 1.0f) * 2.0f * float(kStep);
+            step(1);
+        }
+        size_t least = 1000000, most = 0;
+        for (uint64_t k : many) { const size_t c = count[Tracks::Key(int(Place::Of::Creature), k)]; least = (std::min)(least, c); most = (std::max)(most, c); }
+        // Both of them hear it.
+        const double kb = double(s->link.tally.places - bytes) / 10.0 / 1024.0 / 2.0;
+        std::snprintf(line, sizeof line, "a hundred and twenty of them on a line of 8 KB/s: %.1f KB/s of places, each heard of %.1f to %.1f times a second", kb, double(least) / 10.0, double(most) / 10.0);
+        check(s->feed.tally.held_back > held && kb < 10.5 && least >= 15 && most <= 200, line);
+        s->feed.places_rate = 24.0f * 1024.0f;
+    }
+    s->link.rough(0.0f, 0.0f);
 }
 
 // WHAT IT COSTS: a minute of ordinary play, two people at work within sight of each
@@ -1778,7 +2399,7 @@ void bandwidth_test(const std::function<void(bool, const char*)>& check) {
     // Answers and arrivals of the first player's are on the same line here: they count too.
     const double mean = double(s->link.tally.down - before) / double(seconds);
     const uint64_t worst = *std::max_element(each.begin(), each.end());
-    std::snprintf(line, sizeof line, "a minute of two people at work: %.2f KB/s down to one of them, %.2f in the worst second (the target is 32, the creatures and bodies to come)",
+    std::snprintf(line, sizeof line, "a minute of two people at work: %.2f KB/s down to one of them, %.2f in the worst second (the target is 32)",
                   mean / 1024.0, double(worst) / 1024.0);
     check(mean > 0.0 && mean < 8.0 * 1024.0 && worst < 32 * 1024, line);
     // Then everything there is, to somebody new.
@@ -1794,6 +2415,89 @@ void bandwidth_test(const std::function<void(bool, const char*)>& check) {
     const std::string how = apart(*s, *friends[3], s->people[0], amiss);
     std::snprintf(line, sizeof line, "joining it: %.1f KB in %.1f s%s", double(s->link.tally.down - had) / 1024.0, double(n) * kStep, how.c_str());
     check(friends[3]->mirror.whole() && amiss == 0, line);
+    friends.erase(3);
+
+    // A FIGHT, the busiest there is with four: they stand together, running about, five
+    // satyrs at them and a herd running from it all, and a tree comes down.
+    s.reset(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->sim.table.spawns.clear();
+    s->settle();
+    const auto mine = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) { if (e.tell == Tell::Arrived || !friends.count(id)) mine(id, e); else friends[id]->mirror.hear(e); };
+    const auto up = s->link.on_places;
+    s->link.on_places = [&](int id, bool from_them, const Places& q) { if (from_them) up(id, true, q); else if (friends.count(id)) friends[id]->mirror.hear(q); };
+    s->link.rough(0.15f, 0.02f);
+    const float cx = s->people[0].feet[0], cz = s->people[0].feet[2];
+    std::vector<Person> own(4);
+    for (int k = 0; k < 4; ++k) {
+        own[size_t(k)].id = k + 1;
+        s->stand(own[size_t(k)], cx + 2.0f * float(k), cz);
+        if (k == 0) continue;
+        own[size_t(k)].elsewhere = true;
+        s->people.push_back(own[size_t(k)]);
+        if (!join(k + 1)) { check(false, err.c_str()); return; }
+    }
+    auto put = [&](const char* kind, float dx, float dz) {
+        const float at[3] = {cx + dx, s->world.ground_below(cx + dx, cz + dz, s->world.ground().height(cx + dx, cz + dz) + 2.0f), cz + dz};
+        s->sim.creatures.find_live(s->sim.creatures.spawn_at(s->sim.table.find(kind), at, 0.0f, s->clock.seconds()))->health = 1.0e4f;
+    };
+    for (int k = 0; k < 5; ++k) put("satyr", 14.0f * std::sin(float(k)), 14.0f * std::cos(float(k)));
+    for (int k = 0; k < 5; ++k) put("amalthea", 20.0f + 2.0f * float(k), 10.0f);
+    TreeInstance falls;
+    best = 1.0e9f;
+    for (const TreeInstance& k : s->world.tree_field().standing()) {
+        const float d = std::hypot(k.x - cx, k.z - cz);
+        if (d > 5.0f && d < best && k.height > 8.0f) { best = d; falls = k; }
+    }
+    uint64_t from = 0, from_places = 0, up0 = 0;
+    each.clear();
+    std::vector<double> ms;
+    for (int i = 0; i < 60 * 25; ++i) {
+        for (Person& q : own) {
+            const float a = float(i) * float(kStep) * 0.8f + 1.6f * float(q.id), r = 4.0f + float(q.id);
+            q.speed = 0.8f * r;
+            q.yaw = a + 1.57f;
+            q.feet[0] = cx + r * std::sin(a);
+            q.feet[2] = cz + r * std::cos(a);
+            q.feet[1] = ground(q.feet[0], q.feet[2]);
+            if (q.id == 1) s->people[0] = q; else friends[q.id]->mirror.me(Server::body(q));
+        }
+        if (i == 60 * 8)
+            for (int k = 0; k < 40 && !s->world.tree_field().is_felled(falls.id); ++k) {
+                engine::TreeFelling::WoodShape w;
+                w.key = falls.id;
+                s->sim.felling.chop_wood(w, float(s->t), 15.0f, nullptr, 0);
+            }
+        if (i % 20 == 0) {
+            // Everybody hits something.
+            const std::vector<engine::mobs::Mob>& live = s->sim.creatures.live();
+            Simulation::Strike b;
+            b.id = live[size_t(i / 20) % 5].id;
+            b.damage = 5.0f;
+            b.poise = 4.0f;
+            s->sim.strike(b);
+        }
+        s->step(kStep);
+        if (i % 30 == 7) {                                    // one more than it would, to time it
+            const Clock::time_point a = Clock::now();
+            s->feed.update(0.0f, s->clock.rate(), true);
+            ms.push_back(ms_since(a));
+        }
+        for (int k = 2; k <= 4; ++k) friends[k]->mirror.update(float(kStep));
+        // Not the joining.
+        if (i == 60 * 5) { from = last = s->link.tally.down; from_places = s->link.tally.places; up0 = s->link.tally.bytes; }
+        if (i > 60 * 5 && i % 60 == 0) { each.push_back(s->link.tally.down - last); last = s->link.tally.down; }
+    }
+    std::sort(ms.begin(), ms.end());
+    const double over = double(each.size()) * 3.0 * 1024.0;
+    const double fight = double(last - from) / over, of_places = double(s->link.tally.places - from_places) / over;
+    const double most = double(*std::max_element(each.begin(), each.end())) / 3.0 / 1024.0;
+    std::snprintf(line, sizeof line, "a fight, four players, five satyrs, a herd and a tree coming down: %.1f KB/s down to each, %.1f of it places, %.1f in the worst second, against 32; telling them takes the host %.3f ms", fight,
+                  of_places, most, ms[ms.size() / 2]);
+    check(s->world.tree_field().is_felled(falls.id) && fight > 2.0 && most < 32.0 && up0 > 0, line);
 }
 
 // WHAT A PLAYER ASKS FOR (link.h, host.h): the bytes, somebody who does each thing
@@ -1883,7 +2587,16 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         a.what = What::Ore;
         a.keys = {3, 0x123456789Aull};
         samples.push_back(a);
+        a = Message();
+        a.kind = Kind::Places;
+        a.places.tick = 700;
+        a.places.when = 123.4567;
+        a.places.all = one_of_each_place();
+        samples.push_back(a);
     }
+    bool kept = false;
+    one_of_each_place(&kept);
+    check(kept, "a place is sent to a quarter of a centimetre, with everything the body is doing");
     size_t round = 0, cut = 0, cuts = 0, longest = 0, extra = 0, other = 0;
     std::vector<std::vector<uint8_t> > wire;
     for (const Message& m : samples) {
@@ -1894,6 +2607,8 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
                         same_answer(m.answer, m.kind == Kind::Answer ? back.answer : m.answer) &&
                         back.first == m.first && back.events.size() == m.events.size() &&
                         std::equal(m.events.begin(), m.events.end(), back.events.begin(), [](const Event& x, const Event& y) { return all_of_it(x, y); }) &&
+                        back.places.tick == m.places.tick && back.places.when == m.places.when && back.places.all.size() == m.places.all.size() &&
+                        std::equal(m.places.all.begin(), m.places.all.end(), back.places.all.begin(), [](const Place& x, const Place& y) { return all_of_it(x, y); }) &&
                         back.ack == m.ack && back.ahead == m.ahead && back.what == m.what && back.keys == m.keys;
         round += ok ? 1 : 0;
         longest = (std::max)(longest, b.size());
@@ -1925,6 +2640,7 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
             ++in;
             if (m.kind == Kind::Request && !valid(m.request)) ++wrong;
             for (const Event& e : m.events) wrong += event_bytes(e) > 0 ? 0 : 1;
+            for (const Place& p : m.places.all) wrong += place_bytes(p) > 0 ? 0 : 1;
             for (const std::vector<Stack>* s : {&m.request.stacks, &m.answer.gives})
                 for (const Stack& k : *s) wrong += s->size() <= kMaxStacks && k.item >= 0 && k.count > 0 && k.wear >= 0.0f && k.wear <= 1.0f ? 0 : 1;
         }
@@ -2621,7 +3337,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"changes", changes_test}, {"bandwidth", bandwidth_test}};
+        {"changes", changes_test}, {"moving", moving_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

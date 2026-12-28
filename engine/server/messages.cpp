@@ -2,6 +2,7 @@
 
 #include "engine/svdag/brick_store.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -22,7 +23,7 @@ const char* why_text(Why w) {
 }
 
 const char* what_name(What w) {
-    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop"};
+    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop", "a creature"};
     return w < What::kCount ? k[size_t(w)] : "?";
 }
 
@@ -121,6 +122,30 @@ template <class A> void turned(A& a, float q[4]) {
     float l2 = 0.0f;
     for (int k = 0; k < 4; ++k) { real(a, q[k], -1.01f, 1.01f); l2 += q[k] * q[k]; }
     if (!(l2 > 0.9f && l2 < 1.1f)) a.ok = false;
+}
+// A number of steps from `lo`, in so many bytes: what is read is what was written, and
+// written again the same.
+template <class A> void steps(A& a, float& v, float lo, float step, int bytes) {
+    const double top = double((1ull << (8 * bytes)) - 1), n = std::floor((double(v) - double(lo)) / double(step) + 0.5);
+    if (!A::kReads && !(n >= 0.0 && n <= top)) { a.ok = false; return; }      // nor no number at all
+    uint64_t w = A::kReads ? 0 : uint64_t(n);
+    a.raw(w, bytes);
+    if (A::kReads) v = float(double(lo) + double(w) * double(step));
+}
+// A number that is mostly small, seven bits at a time.
+template <class A> void small(A& a, uint64_t& v) {
+    uint64_t left = v, got = 0;
+    for (int k = 0; k < 10; ++k) {
+        uint64_t b = (left & 127) | (left > 127 ? 128 : 0);
+        a.raw(b, 1);
+        if (!a.ok) return;
+        if (k && b == 0) { a.ok = false; return; }                            // said longer than it is
+        if (k == 9 && b > 1) { a.ok = false; return; }
+        got |= (b & 127) << (7 * k);
+        left >>= 7;
+        if (b < 128) { if (A::kReads) v = got; return; }
+    }
+    a.ok = false;
 }
 // How many follow. False, and nothing to be made of them, if that is out of its range.
 template <class A, class V> bool many(A& a, V& v, size_t least, size_t most, int bytes = 1) {
@@ -371,6 +396,61 @@ template <class A> void fields(A& a, DropState& d) {
     stacks(a, d.contents, 0);
 }
 
+template <class A> void fields(A& a, CreatureState& c) {
+    u32(a, c.id, 1);
+    num(a, c.kind, 0, 255);
+    num(a, c.stars, 0, 15);
+    real(a, c.health, 0.0f, 1.0e9f);
+    num(a, c.anim, 0, 3);
+    flag(a, c.bleeding);
+    flag(a, c.burning);
+    flag(a, c.moving);
+    point(a, c.pos);
+    real(a, c.yaw, -1.0e4f, 1.0e4f);
+}
+
+const float kPlaceStep = 1.0f / 256.0f, kTurnStep = 6.2831853f / 65536.0f;
+const float kAgoLeast = -3.2f, kLandsLeast = -30.0f;
+
+// About seventeen bytes a creature, twenty-one a log.
+template <class A> void fields(A& a, Place& p) {
+    // What it is of, its pace, whether it is still, its cuts: a byte.
+    uint8_t head = uint8_t(uint32_t(p.of) | uint32_t(p.pace) << 2 | (p.still ? 16u : 0u) | uint32_t(p.cuts) << 5);
+    if (p.pace < 0 || p.pace > 3 || p.cuts < 0 || p.cuts >= kCuts || p.of >= Place::Of::kCount) { a.ok = false; return; }
+    byte(a, head, 255);
+    if (A::kReads) { p.of = Place::Of(head & 3); p.pace = (head >> 2) & 3; p.still = (head & 16) != 0; p.cuts = head >> 5; }
+    small(a, p.key);
+    if (p.of == Place::Of::Person && (p.key < 1 || p.key > uint64_t(kMaxPlayer))) a.ok = false;
+    steps(a, p.ago, kAgoLeast, 1.0e-4f, 2);
+    for (float& x : p.pos) { steps(a, x, -32768.0f, kPlaceStep, 3); if (!(std::fabs(x) <= kFarthest)) a.ok = false; }
+    if (!a.ok) return;
+    if (p.of == Place::Of::Log || p.of == Place::Of::Drop) {
+        float l2 = 0.0f;
+        for (float& q : p.rot) { steps(a, q, -1.0f, 1.0f / 32767.0f, 2); l2 += q * q; }
+        if (!(l2 > 0.9f && l2 < 1.1f)) a.ok = false;
+        return;
+    }
+    steps(a, p.yaw, 0.0f, kTurnStep, 2);
+    steps(a, p.speed, 0.0f, 0.1f, 1);
+    const bool person = p.of == Place::Of::Person;
+    bool staggers = p.stagger > 0.0f;
+    uint8_t f = uint8_t((p.grounded ? 1 : 0) | (p.swimming ? 2 : 0) | (staggers ? 4 : 0) | (p.fore ? 8 : 0));
+    if (person) f = uint8_t(f | (p.crouched ? 16 : 0) | (p.rolling ? 32 : 0) | (p.guarding ? 64 : 0));
+    else f = uint8_t(f | (p.blow ? 16 : 0) | (uint32_t(p.anim) & 3) << 5);
+    byte(a, f, 127);
+    if (A::kReads) {
+        p.grounded = (f & 1) != 0;
+        p.swimming = (f & 2) != 0;
+        staggers = (f & 4) != 0;
+        p.fore = (f & 8) != 0;
+        if (person) { p.crouched = (f & 16) != 0; p.rolling = (f & 32) != 0; p.guarding = (f & 64) != 0; }
+        else { p.blow = (f & 16) != 0; p.anim = (f >> 5) & 3; }
+    }
+    if (staggers) steps(a, p.stagger, 0.02f, 0.02f, 1);
+    if (person) { steps(a, p.pitch, -1.6f, 0.0125f, 1); return; }
+    if (p.blow) { steps(a, p.lands, kLandsLeast, 1.0e-3f, 2); num(a, p.at, 0, kMaxPlayer); }
+}
+
 template <class A> void fields(A& a, Event& e) {
     pick(a, e.tell);
     if (!a.ok) return;
@@ -378,6 +458,7 @@ template <class A> void fields(A& a, Event& e) {
         pick(a, e.what);
         if (!a.ok) return;
         key(a, e.what, e.key);
+        if (e.tell != Tell::Marks && moves(e.what)) { real64(a, e.when, 0.0, kLongest); byte(a, e.cuts, kCuts - 1); }
     }
     switch (e.tell) {
     case Tell::Arrived:
@@ -388,7 +469,7 @@ template <class A> void fields(A& a, Event& e) {
         break;
     case Tell::Clock: fields(a, e.clock); break;
     case Tell::Dig: fields(a, e.dig); break;
-    case Tell::Gone: break;
+    case Tell::Gone: if (e.what == What::Creature) flag(a, e.died); break;
     case Tell::Ready: flag(a, e.whole); break;
     case Tell::Marks:
         key(a, e.what, e.last);
@@ -409,6 +490,7 @@ template <class A> void fields(A& a, Event& e) {
         case What::Ore: real(a, e.ore.taken, 0.0f, 1.0e9f); real(a, e.ore.left, 0.0f, 1.0f); break;
         case What::Plant: flag(a, e.plant.picked); real64(a, e.plant.when, 0.0, kLongest); num(a, e.plant.blows, 0, 255); break;
         case What::Drop: fields(a, e.lying); break;
+        case What::Creature: fields(a, e.creature); break;
         case What::kCount: a.ok = false; break;
         }
         break;
@@ -436,6 +518,12 @@ template <class A> void fields(A& a, Message& m) {
         pick(a, m.what);
         if (!a.ok || !many(a, m.keys, 1, kMaxMarks)) return;
         for (uint64_t& k : m.keys) key(a, m.what, k);
+        break;
+    case Kind::Places:
+        u32(a, m.places.tick, 1);
+        real64(a, m.places.when, 0.0, kLongest);
+        if (!many(a, m.places.all, 1, 255)) return;
+        for (Place& p : m.places.all) { fields(a, p); if (!a.ok) return; }
         break;
     case Kind::kCount:  a.ok = false; break;
     }
@@ -470,6 +558,33 @@ size_t event_bytes(const Event& e, std::vector<uint8_t>* out) {
     if (a.ok && to.size() - had + kEventsHead <= kMaxMessage) return to.size() - had;
     to.resize(had);
     return 0;
+}
+
+size_t place_bytes(const Place& p) {
+    std::vector<uint8_t> b;
+    Writer a(b);
+    Place copy = p;
+    fields(a, copy);
+    return a.ok ? b.size() : 0;
+}
+
+void as_sent(Place& p) {
+    const float turn = 6.2831853f;
+    p.yaw -= turn * std::floor(p.yaw / turn);
+    if (!(p.yaw < turn - 0.5f * kTurnStep)) p.yaw = 0.0f;
+    p.speed = (std::max)(0.0f, (std::min)(25.5f, p.speed));
+    p.stagger = p.stagger > 0.0f ? (std::max)(0.02f, (std::min)(5.1f, p.stagger)) : 0.0f;
+    p.pitch = (std::max)(-1.6f, (std::min)(1.58f, p.pitch));
+    p.lands = (std::max)(kLandsLeast, (std::min)(30.0f, p.lands));
+    p.ago = (std::max)(-3.2f, (std::min)(3.3f, p.ago));
+    std::vector<uint8_t> b;
+    Writer w(b);
+    fields(w, p);
+    if (!w.ok) return;                                    // it will be refused where it is sent
+    Reader r(b.data(), b.size());
+    Place q;
+    fields(r, q);
+    if (r.done()) p = q;
 }
 
 bool decode(const uint8_t* bytes, size_t n, Message& m) {

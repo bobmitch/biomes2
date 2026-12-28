@@ -5,8 +5,8 @@ the `Player` struct, creatures minding several, and the rest of the world with t
 the world is out of the renderer, and a windowless server opens a save and runs its creatures,
 whatever falls in it, and what a hit does to either, and what a player does to the world is
 a message the host answers, and what becomes of the world is told to whoever has joined it, so
-that a second world built from the seed is the same one.
-Nothing else is built.
+that a second world built from the seed is the same one, with the creatures, logs, thrown things and
+people in it moving as they do in the first. Nothing else is built.
 
 ## Goal
 
@@ -284,7 +284,7 @@ Each phase leaves the game playable and every existing test passing.
      `mirror.*` a player's own copy of the world, `things.*` what a world is made of past its seed): dug
      ground, what is built and burning and cooking, trees struck and felled, logs, ore, plants, what lies
      about, the clock and the weather. A second `GameWorld` made from the seed and fed nothing else ends up
-     the host's. Not in it: anything's place while it moves, creatures, other people's bodies.
+     the host's. What moves is the next step's.
 
      **Every player is OWED things.** A thing that changes is owed to them, and sent whole, as it is when
      its turn comes. A wall struck ten times while the line was busy goes once. A dig alone is sent as an
@@ -321,8 +321,66 @@ Each phase leaves the game playable and every existing test passing.
 
      `--mirror` puts that second world into any run of the game and compares the two at its end
      (`build/mirror.txt`).
-   - To come: what moves, sent as places (creatures, rolling logs, other players); the game drawing a copy
-     of its own, and the digger's hole at once.
+   - **Built:** what MOVES, sent beside them (`engine/server/places.*`): creatures, logs that fall or roll,
+     things in flight, and other people's bodies, which each one's machine sends up and the host hands on.
+     These are the second kind of message (7): sent once, never again, and one that comes after a newer is
+     thrown away. The two kinds share the road and nothing else, so neither waits for the other.
+
+     **How a creature is split between them.** Reliable, because it must arrive: that it is there, its
+     kind, stars, health, whether it grazes or is alert, that it bleeds or burns, that it died or only
+     went out of sight, and WHERE IT STANDS WHEN IT IS STILL. Newest-only, because the next one makes a
+     lost one good: where it is on its way, its facing and speed, whether it swims or falls, a stagger,
+     and the blow it is making: how long until it lands, and whom it is for. Both say WHEN, on the
+     host's clock, and go into one line of moments at the other end, so it does not matter which came
+     first: the last place on the way and the place it lies are two moments of one path. Logs and drops
+     are split the same way. A creature that burns is told of five times a second at most. What it is
+     minded to do, where it is going and what it remembers stay with the host.
+
+     **How far in the past it is drawn: 0.15 s** on the host's clock as it is known here (which is the
+     shortest road's delay behind, 60 ms at 150 ms of ping), 0.25 and 0.45 s for what is sent less often. That
+     is three sendings, so one lost is not seen. It is always BETWEEN two moments that have come, never
+     guessed beyond the last. Where nothing has come in time the thing stands, and then goes up to half as
+     fast again until it has caught up: late, but only ever where the host had it. A line that keeps this
+     up is given up to 0.2 s more, taken back slowly. Not taken: guessing on from the last speed, which is
+     wrong at every turn and has to be slid back, and a blend back to the right place, which goes where
+     nothing went. What was PUT somewhere, a thaw or a teleport, says so with a count that a lost
+     message cannot hide, and is there with nothing between.
+
+     A blow's landing is told as a moment, so it is drawn landing when its body is: whoever is hit judges it
+     by what they see (4).
+
+     **How often, by distance:** twenty times a second within 48 m, ten to 96, five to 192, and a creature
+     whose blow is for you always twenty. People twenty to 96 m, ten to 192, once a second beyond, for the
+     map. Nothing for what is still, but for a person's once a second. Out of 24 KB/s: where that is not
+     enough, whoever has waited longest for their turn goes first, blows and people before the rest, then
+     the nearest. So a crowd is all seen, only less often.
+
+     **A person's place is believed** unless it is absurd: over 25 m/s along the ground, or 90 up or down.
+     Then it is not handed on and they stay where they were, until the host itself has moved them
+     (`Bodies::let_jump`).
+
+     **Measured** (`server --self-test moving`; two watching a fight, a tree falling, things thrown and
+     people running, a quarter of a minute on each line; the worst of any run):
+
+     | | through memory | 150 ms, 2% loss | 150 ms, 30% loss |
+     | --- | --- | --- | --- |
+     | a creature, from where the host had it at that moment | 0.13 m | 0.12 m | 0.30 m |
+     | a falling log | 0.07 m | 0.07 m | 0.57 m |
+     | a thing thrown (it cuts the corner where it bounces) | 0.14 m | 0.30 m | 0.58 m |
+     | all of them, in the mean | 0.002 m | 0.001 m | 0.002 m |
+     | drawn how long after | 0.21 s | 0.42 s | 0.48 s |
+
+     All of that is corners cut between two places that came: a body that went no faster than v can be
+     v x gap / 2 off the straight way between them, and the test holds every look to it.
+
+     Every blow is seen to land to the millisecond, and all that lies still lies exactly where the host has it.
+     A fight of four players and five satyrs, with a herd and a tree falling: **4.3 KB/s down to each**, 5.4
+     in the worst second, against a target of 32. Telling them takes the host 0.01 ms.
+     The 4K frame of a copy of a played world, old and new by turns, three runs each: 12.98 to 13.15 ms in the
+     median against 12.89 to 13.03 turning, 8.96 to 9.05 against 8.91 to 9.07 flying.
+
+     `--mirror` holds creatures against each other too, and says how far what moved was from where it was.
+   - To come: the game drawing a copy of its own, and the digger's hole at once.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.

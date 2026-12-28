@@ -11,10 +11,14 @@
 // A NEW KIND OF THING adds a What, a state in messages.h with its fields, and a case
 // to each of these. `differences` is apart from all that on purpose: it compares two
 // worlds by what the stores hold, so a field nobody sends shows up in it.
+//
+// Of a creature the host alone has where it is going, what it remembers and what it is
+// minded to do: nobody else runs it.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_SERVER_THINGS_H
 #define ENGINE_SERVER_THINGS_H
 
+#include "engine/mobs/creatures.h"
 #include "engine/props/drops.h"
 #include "engine/server/messages.h"
 
@@ -31,6 +35,7 @@ struct BrickKey;
 namespace build { class Structures; }
 namespace player { class ItemTable; }
 namespace server {
+class Simulation;
 
 struct Stores {
     GameWorld* world = nullptr;
@@ -38,6 +43,9 @@ struct Stores {
     Mining* mining = nullptr;
     TreeFelling* felling = nullptr;
     const player::ItemTable* items = nullptr;
+    mobs::Creatures* creatures = nullptr;     // none, and there are none
+    mobs::Sufferings* suffering = nullptr;    // ... and which bleed or burn
+    const Simulation* sim = nullptr;          // the host's alone: what moves them
 };
 
 uint64_t brick_number(const BrickKey& k);
@@ -49,6 +57,7 @@ void things(const Stores& s, What w, std::vector<uint64_t>& out);
 // are for `brick_parts`.
 bool read(const Stores& s, What w, uint64_t key, Event& out);
 bool read(const Stores& s, const Drops::Drop& d, Event& out);
+bool read(const Stores& s, const mobs::Mob& m, Event& out);
 void brick_parts(uint64_t key, const Brick& b, std::vector<Event>& out);
 // ... and as a message has it, and away with it. False if the stores have no place
 // for it: a kind of piece or item that is in no table here.
@@ -62,9 +71,16 @@ uint32_t mark(Event thing);              // ... of one that has been read
 // Where it is, x and z, by its number and what it is like. False if nothing says.
 bool place_of(const Stores& s, What w, uint64_t key, float at[2]);
 
+// WHERE ONE THAT MOVES IS just now and what it is doing (places.h): of the host's, out
+// of the simulation, and of what an event said. False if it is not one, or is gone.
+// `moving`: on its way.
+bool place_now(const Stores& s, What w, uint64_t key, Place& p, bool& moving);
+bool place_told(const Event& e, Place& p, bool& moving);
+Place::Of place_of_kind(What w);
+
 // Two worlds, thing by thing and field by field: what is not the same, in words, at
-// most `most` of them, and how many in all. Drops further than `reach` from `near_to`
-// are not asked after, nor anything in the air or on its way to somebody.
+// most `most` of them, and how many in all. Drops and creatures further than `reach`
+// from `near_to` are not asked after, nor anything in the air or on its way to somebody.
 size_t differences(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out);
 
 }  // namespace server

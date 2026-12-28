@@ -3,6 +3,7 @@
 #include "engine/build/structures.h"
 #include "engine/player/items.h"
 #include "engine/rocks/mining.h"
+#include "engine/server/simulation.h"
 #include "engine/trees/felling.h"
 #include "engine/world/game_world.h"
 
@@ -92,6 +93,25 @@ bool read_drop(const Stores& s, const Drops::Drop& d, DropState& o) {
     return true;
 }
 
+bool read_creature(const Stores& s, const mobs::Mob& m, CreatureState& c) {
+    c.id = m.id;
+    c.kind = m.kind;
+    c.stars = m.stars;
+    c.health = (std::max)(0.0f, m.health);
+    c.anim = m.anim;
+    if (s.suffering) {
+        const auto it = s.suffering->find(m.id);
+        if (it != s.suffering->end() && it->second.serial == m.serial) {
+            c.bleeding = it->second.a.on(kBleeding);
+            c.burning = it->second.a.on(kBurning);
+        }
+    }
+    c.moving = m.moving;
+    copy(m.moving ? m.pos : m.lay_pos, c.pos, 3);
+    c.yaw = std::remainder(m.moving ? m.yaw : m.lay_yaw, 6.2831853f);
+    return true;
+}
+
 }  // namespace
 
 uint64_t brick_number(const BrickKey& k) {
@@ -112,6 +132,7 @@ void things(const Stores& s, What w, std::vector<uint64_t>& out) {
     case What::Ore: for (const auto& n : s.mining->all()) out.push_back(n.first); break;
     case What::Plant: s.world->forage().all_done(out); break;
     case What::Drop: for (const Drops::Drop& d : s.world->drops().drops()) if (Drops::lasting(d)) out.push_back(d.id); break;
+    case What::Creature: if (s.creatures) for (const mobs::Mob& m : s.creatures->live()) out.push_back(m.serial); break;
     case What::kCount: break;
     }
 }
@@ -171,6 +192,10 @@ bool read(const Stores& s, What w, uint64_t key, Event& e) {
         const Drops::Drop* d = s.world->drops().find(uint32_t(key));
         return d && read(s, *d, e);
     }
+    case What::Creature: {
+        const mobs::Mob* m = s.creatures ? s.creatures->by_serial(key) : nullptr;
+        return m && read(s, *m, e);
+    }
     case What::Brick: case What::kCount: break;
     }
     return false;
@@ -182,6 +207,14 @@ bool read(const Stores& s, const Drops::Drop& d, Event& e) {
     e.what = What::Drop;
     e.key = d.id;
     return read_drop(s, d, e.lying);
+}
+
+bool read(const Stores& s, const mobs::Mob& m, Event& e) {
+    e = Event();
+    e.tell = Tell::Thing;
+    e.what = What::Creature;
+    e.key = m.serial;
+    return read_creature(s, m, e.creature);
 }
 
 void brick_parts(uint64_t key, const Brick& b, std::vector<Event>& out) {
@@ -331,6 +364,32 @@ bool put(const Stores& s, const Event& e) {
         s.world->drops().put(d);
         return true;
     }
+    case What::Creature: {
+        const CreatureState& c = e.creature;
+        const mobs::CreatureTable* t = s.creatures ? s.creatures->table() : nullptr;
+        if (e.key == 0 || !t || c.kind < 0 || size_t(c.kind) >= t->kinds.size()) return false;
+        mobs::Mob m;
+        m.serial = e.key;
+        m.id = c.id;
+        m.kind = c.kind;
+        m.stars = c.stars;
+        m.health = c.health;
+        m.anim = c.anim;
+        m.moving = c.moving;
+        copy(c.pos, m.pos, 3);
+        copy(c.pos, m.lay_pos, 3);
+        m.yaw = m.lay_yaw = c.yaw;
+        s.creatures->put_live(m);
+        if (!s.suffering) return true;
+        // Whether, and not how long yet: that is the host's to say, by saying it is over.
+        mobs::Suffering q;
+        q.serial = m.serial;
+        q.a.left[kBleeding] = c.bleeding ? 1.0f : 0.0f;
+        q.a.left[kBurning] = c.burning ? 1.0f : 0.0f;
+        if (c.bleeding || c.burning) (*s.suffering)[m.id] = q;
+        else s.suffering->erase(m.id);
+        return true;
+    }
     case What::Brick: case What::kCount: break;
     }
     return false;
@@ -349,6 +408,13 @@ void take(const Stores& s, What w, uint64_t key) {
         break;
     case What::Plant: s.world->forage().put(uint32_t(key), Forage::Done()); break;
     case What::Drop: s.world->drops().remove(uint32_t(key)); break;
+    case What::Creature: {
+        const mobs::Mob* m = s.creatures ? s.creatures->by_serial(key) : nullptr;
+        if (!m) break;
+        if (s.suffering) s.suffering->erase(m->id);
+        s.creatures->take_live(key);
+        break;
+    }
     case What::kCount: break;
     }
 }
@@ -385,6 +451,9 @@ uint32_t mark(Event e) {
         std::memset(e.lying.rot, 0, sizeof e.lying.rot);
         e.lying.rot[3] = 1.0f;
     }
+    if (e.creature.moving) { std::memset(e.creature.pos, 0, sizeof e.creature.pos); e.creature.yaw = 0.0f; }
+    e.when = 0.0;
+    e.cuts = 0;
     static thread_local std::vector<uint8_t> b;
     b.clear();
     return event_bytes(e, &b) ? mix(b.data(), b.size()) : 0;
@@ -421,9 +490,60 @@ bool place_of(const Stores& s, What w, uint64_t key, float at[2]) {
         if (d) { at[0] = d->pos[0]; at[1] = d->pos[2]; }
         return d != nullptr;
     }
+    case What::Creature: {
+        const mobs::Mob* m = s.creatures ? s.creatures->by_serial(key) : nullptr;
+        if (m) { at[0] = m->pos[0]; at[1] = m->pos[2]; }
+        return m != nullptr;
+    }
     case What::kCount: break;
     }
     return false;
+}
+
+// --- what moves --------------------------------------------------------------------
+
+Place::Of place_of_kind(What w) { return w == What::Log ? Place::Of::Log : w == What::Drop ? Place::Of::Drop : Place::Of::Creature; }
+
+bool place_now(const Stores& s, What w, uint64_t key, Place& p, bool& moving) {
+    Event e;
+    if (!moves(w) || !read(s, w, key, e) || !place_told(e, p, moving)) return false;
+    if (w != What::Creature || !s.sim) return true;
+    const uint32_t id = e.creature.id;
+    if (const mobs::Locomotion::Body* b = s.sim->loco.body(id)) {
+        if (b->serial == key) { p.speed = b->speed; p.grounded = b->grounded; p.swimming = b->swimming; }
+    }
+    p.blow = s.sim->combat.blow(id, p.lands, p.at);
+    const Poise* q = s.sim->combat.poise(id);
+    if (q && q->staggered()) { p.stagger = q->left; p.fore = q->fore; }
+    return true;
+}
+
+bool place_told(const Event& e, Place& p, bool& moving) {
+    p = Place();
+    p.of = place_of_kind(e.what);
+    p.key = e.key;
+    p.cuts = e.cuts;
+    switch (e.what) {
+    case What::Creature:
+        copy(e.creature.pos, p.pos, 3);
+        p.yaw = e.creature.yaw;
+        p.anim = e.creature.anim;
+        moving = e.creature.moving;
+        break;
+    case What::Log:
+        copy(e.log.pos, p.pos, 3);
+        copy(e.log.rot, p.rot, 4);
+        moving = e.log.moving;
+        break;
+    case What::Drop:
+        copy(e.lying.pos, p.pos, 3);
+        copy(e.lying.rot, p.rot, 4);
+        moving = e.lying.flying || e.lying.pulled;
+        break;
+    default: return false;
+    }
+    p.still = !moving;
+    return true;
 }
 
 // --- two worlds ------------------------------------------------------------------
@@ -458,6 +578,16 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         std::vector<uint64_t> of_a, of_b;
         things(a, w, of_a);
         things(b, w, of_b);
+        if (w == What::Creature) {
+            // By the first's word: in the second one on its way is where it set out.
+            auto away = [&](uint64_t k) {
+                const mobs::Mob* m = a.creatures ? a.creatures->by_serial(k) : nullptr;
+                if (!m && b.creatures) m = b.creatures->by_serial(k);
+                return !m || std::hypot(m->pos[0] - near_to[0], m->pos[2] - near_to[1]) > reach;
+            };
+            of_a.erase(std::remove_if(of_a.begin(), of_a.end(), away), of_a.end());
+            of_b.erase(std::remove_if(of_b.begin(), of_b.end(), away), of_b.end());
+        }
         if (w == What::Drop) {
             auto other = [&](const Stores& s) {
                 return [&asked, &s](uint64_t k) { const Drops::Drop* d = s.world->drops().find(uint32_t(k)); return !d || !asked(*d); };
@@ -569,6 +699,25 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         for (size_t i = 0; same && i < p.contents.size(); ++i)
             same = p.contents[i].item == q.contents[i].item && p.contents[i].count == q.contents[i].count && p.contents[i].wear == q.contents[i].wear;
         l.is("contents", same, true);
+    });
+    each(What::Creature, [&](uint64_t key, Look& l) {
+        const mobs::Mob &p = *a.creatures->by_serial(key), &q = *b.creatures->by_serial(key);
+        l.is("id", p.id, q.id);
+        l.is("kind", p.kind, q.kind);
+        l.is("stars", p.stars, q.stars);
+        l.is("health", p.health, q.health);
+        l.is("doing", p.anim, q.anim);
+        l.is("moving", p.moving, q.moving);
+        auto has = [&](const Stores& s, const mobs::Mob& m, int c) {
+            if (!s.suffering) return false;
+            const auto it = s.suffering->find(m.id);
+            return it != s.suffering->end() && it->second.serial == m.serial && it->second.a.on(c);
+        };
+        l.is("bleeding", has(a, p, kBleeding), has(b, q, kBleeding));
+        l.is("burning", has(a, p, kBurning), has(b, q, kBurning));
+        if (p.moving) return;
+        l.are("place", p.lay_pos, q.lay_pos, 3);
+        l.is("facing", std::fabs(std::remainder(p.lay_yaw - q.lay_yaw, 6.2831853f)) < 1.0e-4f, true);
     });
     return n;
 }
