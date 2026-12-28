@@ -283,6 +283,11 @@ local function update_plates()
 				bar)
 		end
 	end
+	-- Other people: their names, nearest first, at whatever distance they are listed.
+	for _, p in ipairs(engine.people()) do
+		out[#out + 1] = string.format('<div class="plate" style="left: %.1f%%; top: %.1f%%;"><div class="pname person">%s</div></div>',
+			p.sx * 100, p.sy * 100, esc(p.name))
+	end
 	set("plates", table.concat(out))
 end
 

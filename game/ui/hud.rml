@@ -294,6 +294,7 @@
 			color: #f3e6cc;
 			font-effect: outline(1dp #000000c0);
 		}
+		.plate .person { color: #fff1d6; font-size: 19dp; }
 		.plate .pstars img { width: 13dp; height: 13dp; margin: 0 1dp; }
 		.plate .pbar {
 			position: relative;

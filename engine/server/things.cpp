@@ -37,13 +37,6 @@ uint32_t mix(const void* p, size_t n, uint64_t h = 0xCBF29CE484222325ull) {
 
 bool built(const Stores& s) { return s.builds && s.builds->table(); }
 
-// The name on a grave, as it can be sent.
-std::string sendable(const std::string& name) {
-    std::string out;
-    for (char c : name) if (uint8_t(c) >= 0x20 && uint8_t(c) != 0x7F && out.size() < kMaxName) out += c;
-    return out;
-}
-
 bool read_piece(const Stores& s, uint64_t key, PieceState& p) {
     const build::Placed* q = built(s) ? s.builds->find(uint32_t(key)) : nullptr;
     if (!q) return false;
@@ -114,6 +107,21 @@ bool read_creature(const Stores& s, const mobs::Mob& m, CreatureState& c) {
 
 }  // namespace
 
+static_assert(kWorn == player::kWearSlots, "what a person wears, as it is sent");
+
+std::string sendable(const std::string& name) {
+    std::string out;
+    for (char c : name) if (uint8_t(c) >= 0x20 && uint8_t(c) != 0x7F && out.size() < kMaxName) out += c;
+    // Not half a letter.
+    size_t i = out.size();
+    while (i > 0 && (uint8_t(out[i - 1]) & 0xC0) == 0x80) --i;
+    if (i > 0 && uint8_t(out[i - 1]) >= 0xC0) {
+        const uint8_t head = uint8_t(out[i - 1]);
+        if (out.size() - i + 1 < size_t(head >= 0xF0 ? 4 : head >= 0xE0 ? 3 : 2)) out.resize(i - 1);
+    }
+    return out;
+}
+
 uint64_t brick_number(const BrickKey& k) {
     return (uint64_t(uint32_t(k.x + kHalf)) << 42) | (uint64_t(uint32_t(k.y + kHalf)) << 21) | uint64_t(uint32_t(k.z + kHalf));
 }
@@ -133,6 +141,7 @@ void things(const Stores& s, What w, std::vector<uint64_t>& out) {
     case What::Plant: s.world->forage().all_done(out); break;
     case What::Drop: for (const Drops::Drop& d : s.world->drops().drops()) if (Drops::lasting(d)) out.push_back(d.id); break;
     case What::Creature: if (s.creatures) for (const mobs::Mob& m : s.creatures->live()) out.push_back(m.serial); break;
+    case What::Person: if (s.looks) for (const auto& p : s.looks->all) out.push_back(uint64_t(p.first)); break;
     case What::kCount: break;
     }
 }
@@ -195,6 +204,13 @@ bool read(const Stores& s, What w, uint64_t key, Event& e) {
     case What::Creature: {
         const mobs::Mob* m = s.creatures ? s.creatures->by_serial(key) : nullptr;
         return m && read(s, *m, e);
+    }
+    case What::Person: {
+        if (!s.looks || key > uint64_t(kMaxPlayer)) return false;
+        const auto it = s.looks->all.find(int(key));
+        if (it == s.looks->all.end()) return false;
+        e.person = it->second.is;
+        return true;
     }
     case What::Brick: case What::kCount: break;
     }
@@ -390,6 +406,11 @@ bool put(const Stores& s, const Event& e) {
         else s.suffering->erase(m.id);
         return true;
     }
+    case What::Person: {
+        if (!s.looks || !s.items || e.key == 0 || e.key > uint64_t(kMaxPlayer) || !wearable(e.person, *s.items)) return false;
+        s.looks->set(int(e.key), e.person, e.when);
+        return true;
+    }
     case What::Brick: case What::kCount: break;
     }
     return false;
@@ -415,6 +436,7 @@ void take(const Stores& s, What w, uint64_t key) {
         s.creatures->take_live(key);
         break;
     }
+    case What::Person: if (s.looks) s.looks->all.erase(int(key)); break;
     case What::kCount: break;
     }
 }
@@ -495,14 +517,23 @@ bool place_of(const Stores& s, What w, uint64_t key, float at[2]) {
         if (m) { at[0] = m->pos[0]; at[1] = m->pos[2]; }
         return m != nullptr;
     }
-    case What::kCount: break;
+    // Wherever they are: there are not many of them.
+    case What::Person: case What::kCount: break;
     }
     return false;
 }
 
+bool wearable(const PersonState& p, const player::ItemTable& items) {
+    for (int k = 0; k < kWorn; ++k)
+        if (p.wears[k] >= 0 && (!items.valid(p.wears[k]) || items[p.wears[k]].kind != player::ItemKind::Wear || items[p.wears[k]].wear.slot != k)) return false;
+    return p.hand < 0 || (items.valid(p.hand) && items[p.hand].kind == player::ItemKind::Tool);
+}
+
 // --- what moves --------------------------------------------------------------------
 
-Place::Of place_of_kind(What w) { return w == What::Log ? Place::Of::Log : w == What::Drop ? Place::Of::Drop : Place::Of::Creature; }
+Place::Of place_of_kind(What w) {
+    return w == What::Log ? Place::Of::Log : w == What::Drop ? Place::Of::Drop : w == What::Person ? Place::Of::Person : Place::Of::Creature;
+}
 
 bool place_now(const Stores& s, What w, uint64_t key, Place& p, bool& moving) {
     Event e;
@@ -718,6 +749,17 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         if (p.moving) return;
         l.are("place", p.lay_pos, q.lay_pos, 3);
         l.is("facing", std::fabs(std::remainder(p.lay_yaw - q.lay_yaw, 6.2831853f)) < 1.0e-4f, true);
+    });
+    each(What::Person, [&](uint64_t key, Look& l) {
+        const PersonState &p = a.looks->all.at(int(key)).is, &q = b.looks->all.at(int(key)).is;
+        l.is("name", p.name, q.name);
+        l.is("there", p.there, q.there);
+        l.are("wears", p.wears, q.wears, kWorn);
+        l.is("in hand", p.hand, q.hand);
+        l.is("lit", p.lit, q.lit);
+        l.is("shield on the arm", p.on_arm, q.on_arm);
+        l.is("bleeding", p.bleeding, q.bleeding);
+        l.is("burning", p.burning, q.burning);
     });
     return n;
 }

@@ -38,8 +38,9 @@ bool Mirror::hear(const Event& e) {
             ++tally.things;
             Place p;
             bool moving = false;
-            if (place_told(e, p, moving)) {
-                tracks.told(p, e.when);
+            // Where a person is, only their places say.
+            if (place_told(e, p, moving)) tracks.told(p, e.when);
+            if (moves(e.what)) {
                 Kept& k = kept_[int(place_of_kind(e.what))][e.key];
                 if (k.gone) k.was.clear();                    // the number given out again
                 k.gone = false;
@@ -242,29 +243,16 @@ bool Mirror::bursts(uint64_t serial, double& when) const {
 
 void Mirror::update(float dt) {
     if (dt > 0.0f) {
-        here_ += double(dt);
         tracks.update(dt);
         // Done, and the ground came as it left it instead of as a dig: it is in that.
         for (Guess& g : guesses_) if (g.since >= 0.0f) g.since += dt;
         while (!guesses_.empty() && guesses_.front().since > 2.0f) settle([&] { guesses_.pop_front(); });
         Place p;
         double when = 0.0;
-        for (int of = 0; of < 3; ++of)
+        for (int of = 0; of < int(Place::Of::kCount); ++of)
             for (auto it = kept_[of].begin(); it != kept_[of].end();)
                 it = it->second.gone && !tracks.newest(Place::Of(of), it->first, p, when) ? kept_[of].erase(it) : std::next(it);
-        since_me_ += dt;
-        if (have_me_ && say && since_me_ >= kPace[0] - 1.0e-4f) {
-            p = me_;
-            p.of = Place::Of::Person;
-            if (saying_.due(p, since_me_)) {
-                Places out;
-                out.when = here_;
-                as_sent(p);
-                out.all.push_back(p);
-                say(out);
-            }
-            since_me_ = 0.0f;
-        }
+        voice.update(dt);
     }
     if (rate_ <= 0.0f || dt <= 0.0f) return;
     const double on[2] = {double(dt) * double(rate_), double(dt)};

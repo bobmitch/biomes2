@@ -6,7 +6,8 @@ the world is out of the renderer, and a windowless server opens a save and runs 
 whatever falls in it, and what a hit does to either, and what a player does to the world is
 a message the host answers, and what becomes of the world is told to whoever has joined it, so
 that a second world built from the seed is the same one, with the creatures, logs, thrown things and
-people in it moving as they do in the first. Nothing else is built.
+people in it moving as they do in the first; and a player's copy of the world can be drawn, with
+everybody else in it. Nothing else is built: there is no second machine yet.
 
 ## Goal
 
@@ -425,9 +426,45 @@ Each phase leaves the game playable and every existing test passing.
      frame turning: 13.01 ms before; 12.98 to 13.10 with the switch off; 13.13 to 13.23 with it on, 13.07 to
      13.19 at 150 ms. Switching it on makes the second world, which stops the game about four seconds.
      Played at 4K: a small lag in kicking logs and felling trees, well within what is reasonable.
-   - To come: ANOTHER PLAYER'S BODY drawn. Only its place is sent. It wants their name, what they wear and
-     hold, and the swing, dodge or guard they are in, split between the two lines as a creature's are; and
-     an outfit and an animator for each of them where the renderer has one player's.
+   - **Built: ANOTHER PLAYER'S BODY is drawn**, in the host's world and in a copy of it.
+
+     **What is sent, and which way.** What a body LOOKS LIKE must arrive, and is said when it changes
+     (`What::Person`; up from their own machine as a request, `Ask::Look`): the name, what each part shows,
+     the tool in hand, whether a torch burns in it, whether the shield is on the arm or the back, that they
+     bleed or burn, and that there is a body at all. What it is DOING goes with its place, twenty times a
+     second: how it moves and where it looks, and one ACT with its clock: a swing, a dodge, a guard and when
+     it was last struck, an arm drawn to throw and the throw, a bow drawn and loosed, a flinch, and what
+     with. An act is its moment of beginning, not a word of it: an act that lost its first message is seen
+     from where it has got to, and one is never begun twice. Not sent, being worked out from those: the
+     arrow on the string, the hand a throw has emptied, the pose.
+
+     **What had to become one for each person.** The player's own drawing was written for one:
+
+     | One player's | Now |
+     | --- | --- |
+     | `g_anim`, fed by `update_character` from physics, the camera and the keys | an animator each, fed from what was said of them. Which move they are in and how far (`move_of`) is one function for everybody |
+     | the clothes (`dress_player`) | what each shows, through the same `outfit_of`: one outfit a combination, whoever wears it |
+     | right hand, shield, bow and string (`set_held`, `place_shield`, `place_bow`) | the same four for each body (`CharacterRenderer::set_creature_dress`) |
+     | last frame's pose and grips, for motion vectors | by a number of the body's, new when it was put somewhere |
+     | hair, the hat on it and the clothes it lies on | by that number: the hair system already kept eight |
+     | the carried torch (the renderer's own light 0) | a light each, as a thrown torch has, with the hand cleared from round it |
+     | fire and blood on them | as creatures have it |
+
+     Their bodies go in with the creatures' (`set_creatures`), first, so they are never what is left out.
+
+     **Nobody plays them yet.** `--friends <n>` (or "Scripted friends" under Network in the tuning panel)
+     puts up to three beside the player, who keep up with them and run through all of it. Every other one is
+     "elsewhere": a body the host does not move, heard of by the queue alone.
+
+     **Measured.** Two friends doing the same things side by side, one moved by the host and one elsewhere,
+     drawn from both worlds: every pose of their hands and head is one they were really in, and each of theirs
+     is seen, to 11 cm at worst; each swing, dodge, throw and flinch is begun once; nothing is seen between
+     where they fell and where they woke. The same at 150 ms with 2% lost. In the library alone, at 30% lost as
+     well. A fight of four, everybody swinging, is 4.7 KB/s to each (4.3 before), 5.9 in the worst second,
+     against 32. At 4K on a copy of a played save, by turns, three runs each, the median of a frame turning:
+     12.79 to 12.93 ms before, 12.84 to 12.93 alone now, and about 0.6 ms for each friend close by, strand hair,
+     clothes, shadows and torch included (13.6, 14.1 and 14.7 with one, two and three).
+
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.

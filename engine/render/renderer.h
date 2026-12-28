@@ -778,6 +778,12 @@ public:
     int                    hair_surface_over(const std::vector<const CharacterModel*>& worn, std::string& error);
     void                   set_player_hat(const float* plane, const float* gap) { hair_.set_hat(CharacterRenderer::kPlayerHairId, plane, gap); }
     void                   wear_hair_surface(int s) { hair_.wear(CharacterRenderer::kPlayerHairId, s); }
+    // The same for a body among the creatures', by its number there: what its hair lies
+    // on and the hat on it (null for none). -1 and null once it is gone.
+    void                   dress_hair(uint64_t body, int surface, const float* plane, const float* gap) {
+        hair_.wear(CharacterRenderer::hair_id(body), surface);
+        hair_.set_hat(CharacterRenderer::hair_id(body), plane, gap);
+    }
     void                   set_hair_style(const std::string& id) { hair_style_ = id; }
     // The bodies a creature reload is about to free: no groom is kept for them.
     void                   hair_forget_bodies();

@@ -1693,7 +1693,7 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   person nothing shows that it is up.
 - **The off arm belongs to the move**: with a shield on it, a thrust or a throw still
   waves it about as if it were empty.
-- **Only the player is drawn with a shield**: a creature, and later another player, has
+- **Only players are drawn with a shield**: a creature has
   one held thing.
 - **Only the spear and the torch use it.** The picks still swing the sword slash;
   a two-handed one needs the left hand held to the haft.
@@ -3776,7 +3776,7 @@ difference; not run down.
 - **The bow (2026-12-27)** was played once and felt right. In first person only the
   crosshair shows it is drawn. An arrow in a creature hangs on one joint, so where skin
   bends between two it can slide a little; a creature with no posed body (out of drawing
-  range) keeps none. Another player's bow is not drawn (nor is their shield). There is one bow and
+  range) keeps none. There is one bow and
   one arrow; fire arrows are not built.
 - **The throw's clip is `Punch_Cross`**: the library has no throw, and the thing
   leaves on the click, not at a moment in the clip.
@@ -4010,8 +4010,6 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: what moves, sent out (ADR-036 phase 3, 2026-12-28)
 
-- **Of a person only their body's place is sent**: not their name, what they wear or hold, or the blow
-  they are swinging. That is what a friend is drawn from, so it is the next step's.
 - **The host uses a friend's last place as it came**, twenty times a second and half a ping old, so a
   creature aims a little behind somebody running on a bad line, and it moves in steps. They could be run on
   from their speed. Phase 4 will show whether it matters.
@@ -4025,8 +4023,6 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: a player's copy drawn (ADR-036 phase 3, 2026-12-28)
 
-- **Nobody else's body is drawn.** Their place comes; nothing poses it, and their name, clothes, what they hold
-  and what they are swinging are not sent.
 - **Sounds and dust are the host's, and come first**: a tree is heard to land, and its dust is up, 0.15 s and
   half the ping before it is seen to.
 - **The player still walks among the host's bodies**: a log is bumped into where the host has it, which on a bad
@@ -4041,6 +4037,26 @@ seconds, so nobody has seen it.
 - **Switching it on stops the game about four seconds**, and costs a second world's memory.
 - **While the copy is drawn the host keeps trees and rocks only 192 m round people**, so switching back streams
   the rest in again.
+
+## Multiplayer: another player's body (ADR-036 phase 3, 2026-12-28)
+
+- **A death leaves no body.** They are gone from where they fell, a grave is there, and they stand where they
+  woke. A ragdoll would be each machine's own, as a creature's is.
+- **Who may put somebody somewhere is still the host's word alone** (`Feed::let_jump`). When one elsewhere dies
+  and wakes, their own machine decides it, and there is no request to say so: their next place is refused as
+  absurd. The first job of joining over a real line.
+- **Only their picture is there**: no wake or splash from their swimming, no footsteps, no grit off their boots,
+  and no sound. They press the grass.
+- **The first time anybody wears a combination of clothes** its outfit is made in that frame, 60 to 120 ms.
+- **Everybody is the local player's body and hair**: which pack and which groom a friend has is not sent.
+- **Their shadow in a fire's or a torch's cached faces** is redrawn only when the face is, as a creature's is.
+- **Their health is not sent**, so there is no bar over them. Friends are not on the map either.
+- **Hair is kept for eight heads in all**, satyrs' two each among them; past that a friend has the sculpted hair.
+- **What they look like and where they are come on two lines.** Each is held to its moment, but a look that had
+  to be sent again (2% of them, on a bad line) can come after its moment has been drawn, and for that fifth of a
+  second they hold what they held before.
+- **One seated in a vessel** is drawn crouched where they are; the vessel is not sent.
+- **`--friends` people walk through trees and rocks**: they have no body in physics.
 
 ## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
 

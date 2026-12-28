@@ -174,6 +174,7 @@ const engine::Drops& drawn_drops();
 const std::vector<engine::mobs::Mob>& drawn_mobs();
 const engine::mobs::Mob* drawn_mob(uint32_t id);
 const engine::mobs::Sufferings& drawn_suffering();
+const std::vector<sv::Person>& drawn_people();   // everybody there is to see, this machine's own among them or not
 float drawn_time(float t);                    // the frame's clock as that world has it: wind, waves
 void copy_wood();                             // its felled wood, handed to the renderer
 uint32_t copy_guess(const sv::Request& q);    // this player's own dig, seen at once (0: not guessed)
@@ -383,6 +384,12 @@ void zoom(float notches) {
 // and whether it holds the facing to the look.
 const engine::Move* move_now(float& u);
 bool  move_faces();
+// WHAT SOMEBODY IS AT, one thing at a time, out of all that a Player holds of it, and the
+// move that is, for anybody: `shield` the one on their arm, -1 none. What is sent of a
+// person is the first, so what others see is made by the second as their own machine makes it.
+void what_at(const engine::player::Player& p, sv::Act& act, float& t, int& with);
+int  held_tool(const engine::player::Player& p);      // the tool in their hand, -1 none
+const engine::Move* move_of(sv::Act act, float t, int with, int shield, float& u);
 // A committed swing (docs/adr-031): the body is its own until it is through.
 // swing_yaw and swing_pitch are where it was aimed, or the look with none.
 bool  swing_locked();
@@ -2125,6 +2132,7 @@ float body_height_of(const engine::player::Player& p) {
 // wait: with --net-rough on, everything it asks still goes through the bytes and
 // the bad line, but the line's own clock is run on until it is answered.
 bool  g_link_live = false;
+extern int g_friends_want;               // people nobody plays (engine/server/friends.inl)
 float g_frame_t = 0.0f;           // the frame's clock, which a struck tree shakes by
 // A request by `p`, the hand it is done with put in.
 sv::Request asking(sv::Ask a, uint64_t target, const engine::player::Player& p = g_me) {
@@ -4955,6 +4963,21 @@ void stamp_trample() {
                g_crouch ? kCrouchPushStrength : kPushStrength);
     }
 
+    // Other people, as themselves.
+    {
+        static std::map<int, std::pair<float, float> > last;
+        std::map<int, std::pair<float, float> > now;
+        for (const sv::Person& p : drawn_people()) {
+            if (p.id == g_me.id) continue;
+            const auto it = last.find(p.id);
+            const bool on = it != last.end() && std::hypot(p.at[0] - it->second.first, p.at[2] - it->second.second) < 3.0f;
+            tm.add(on ? it->second.first : p.at[0], on ? it->second.second : p.at[2], p.at[0], p.at[2], p.crouched ? kCrouchPushRadius : kPushRadius,
+                   p.crouched ? kCrouchPushStrength : kPushStrength);
+            now[p.id] = std::make_pair(p.at[0], p.at[2]);
+        }
+        last.swap(now);
+    }
+
     // Creatures, nearest first, as far out as blades draw -- past that the
     // clump cards carry the ground and a trail is under a pixel. Their width
     // is the body capsule combat and the navmesh use, so a large one lays a
@@ -5514,6 +5537,9 @@ BodyNow body_now(const engine::mobs::Mob& m) {
     return b;
 }
 
+// Everybody else's bodies, put at the head of those lists (with the clothes, below).
+void publish_people(float dt, std::vector<float>& bones, std::vector<float>& tints, std::vector<int>& models, std::vector<uint64_t>& ids,
+                    std::vector<engine::CharacterRenderer::Dress>& dress);
 void publish_creatures(float dt, const float from[3]) {
     g_arrow_draws.clear();
     body_arrows_age(dt);
@@ -5547,7 +5573,11 @@ void publish_creatures(float dt, const float from[3]) {
     models.clear();
     ids.clear();
     std::unordered_map<uint32_t, bool> seen;
-    size_t drawn = 0;
+    // Other people first: they are never what there is no room for.
+    static std::vector<engine::CharacterRenderer::Dress> dress;
+    publish_people(dt, bones, tints, models, ids, dress);
+    size_t drawn = models.size();
+    grooms.assign(drawn, g_renderer.player_groom());
     for (size_t i = 0; i < n; ++i) {
         const engine::mobs::Mob& m = live[order[i]];
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
@@ -5747,6 +5777,7 @@ void publish_creatures(float dt, const float from[3]) {
     cr.set_creature_pelts(pelts);
     held.resize(drawn, -1);
     cr.set_creature_held(held, sockets);
+    cr.set_creature_dress(dress);
     body_flames();
 }
 
@@ -6140,6 +6171,185 @@ void dress_player() {
     static int hair = -1;
     if (o.hair != hair) g_renderer.wear_hair_surface(hair = o.hair);
     g_renderer.set_player_hat(o.hatted ? o.hat.plane : nullptr, o.hatted ? o.hat.gap : nullptr);
+}
+
+// EVERYBODY ELSE'S BODY (docs/adr-036 phase 3): what the player's own is drawn with, one
+// each, and fed from what is known of them (sv::Person) where theirs is from physics, the
+// camera and the keys. It goes in with the creatures', dressed.
+void affliction_shows(engine::player::Afflicted& s, const float feet[3], float r, float h, float dt);
+struct Fellow {
+    engine::CharacterAnimator anim;
+    engine::player::Afflicted shown;      // the fire and the blood on them, as drawn
+    float at[3] = {0, 0, 0}, yaw = 0.0f;
+    uint64_t body = 0;                    // to the renderer: another once they have been put somewhere
+    int   surface = -1;                   // what their hair lies on, and whose hat is on it
+    const Outfit* hat = nullptr;
+    uint32_t torch = 0;                   // the light they carry
+    int   clothes = 0, holds = 0;         // meshes drawn on them and with them, for the test
+    bool  seen = false;
+};
+std::map<int, Fellow> g_fellows;
+void fellow_gone(Fellow& f) {
+    if (f.torch) g_renderer.remove_light(f.torch);
+    if (f.shown.light) g_renderer.remove_light(f.shown.light);
+    if (f.body) g_renderer.dress_hair(f.body, -1, nullptr, nullptr);
+    f.torch = f.shown.light = 0;
+}
+// Every one of them made again: the tables were read afresh, or it is another world.
+void fellows_forget() {
+    for (auto& f : g_fellows) fellow_gone(f.second);
+    g_fellows.clear();
+}
+
+// How the animator is to pose one, and what the right hand holds (-1 nothing).
+void fellow_input(const sv::Person& p, engine::LocomotionInput& in, int& item) {
+    const sv::PersonState& L = p.is;
+    const int bow = g_items.valid(L.hand) && g_items[L.hand].bow.has ? L.hand : -1;
+    const int shield = L.on_arm ? L.wears[engine::player::kWearShield] : -1;
+    in.speed = p.speed;
+    in.grounded = p.grounded;
+    in.swimming = p.swimming;
+    in.vertical = p.vertical;
+    in.crouch = p.crouched;
+    in.torch = L.lit;
+    in.aim_pitch = p.pitch;
+    // The arrow is in the hand while the bow is drawn, and what is thrown is gone from it
+    // before the next is in it.
+    item = bow >= 0 ? (p.act == sv::Act::Draw ? g_items.find(g_items[bow].bow.ammo) : -1) : L.hand;
+    if (p.act == sv::Act::Thrown && g_items.valid(p.with) && p.act_t < 0.7f * g_items[p.with].thrown.recover_s) item = -1;
+    in.held = item >= 0;
+    if (g_items.valid(item) && !g_items[item].held.hold_anim.empty()) {
+        in.hold_anim = g_items[item].held.hold_anim.c_str();
+        in.hold_weight = g_items[item].held.hold_weight;
+    }
+    in.held_mid = item >= 0 && size_t(item) * 3 + 1 < g_thrown_mid.size() ? g_thrown_mid[size_t(item) * 3 + 1] : 0.0f;
+    in.bow = bow >= 0;
+    in.bow_up = p.act == sv::Act::Draw || p.act == sv::Act::Loosed;
+    in.shield_up = p.act == sv::Act::Guard && shield >= 0;
+    if (p.stagger >= 0.0f) {
+        in.move = g_moves.find(g_items.tuning.poise.moves[p.fore ? 1 : 0]);
+        in.move_u = p.stagger;
+    } else if (p.act == sv::Act::Dodge && p.with >= 0 && size_t(p.with) < g_items.tuning.loads.size()) {
+        const engine::player::PlayerTuning::Dodge& d = g_items.tuning.loads[size_t(p.with)].dodge;
+        in.body_clip = d.clip.c_str();
+        in.body_t = d.clip_s[0] + (d.clip_s[1] - d.clip_s[0]) * (std::min)(1.0f, p.act_t / d.time_s);
+        in.crouch = false;
+        in.grounded = true;
+    } else in.move = move_of(p.act, p.act_t, p.with, shield, in.move_u);
+}
+
+void publish_people(float dt, std::vector<float>& bones, std::vector<float>& tints, std::vector<int>& models, std::vector<uint64_t>& ids,
+                    std::vector<engine::CharacterRenderer::Dress>& dress) {
+    dress.clear();
+    for (engine::player::Player* p : g_players) p->flinched += dt;
+    engine::CharacterRenderer& cr = g_renderer.character();
+    for (auto& f : g_fellows) f.second.seen = false;
+    static std::vector<float> one;
+    for (const sv::Person& p : drawn_people()) {
+        if (p.id == g_me.id || !cr.ready() || !g_anim.ready() || dress.size() >= size_t(sv::kMaxPlayer) / 8) continue;
+        Fellow& f = g_fellows[p.id];
+        f.seen = true;
+        if (!f.anim.ready()) {
+            f.anim.bind(&cr.model(), g_anim.clips() ? &g_anim_lib : nullptr);
+            f.anim.set_scale(g_anim.scale());
+        }
+        for (int k = 0; k < 3; ++k) f.at[k] = p.at[k];
+        f.yaw = p.yaw;
+        const uint64_t body = (uint64_t(1) << 59) | uint64_t(p.id) | (uint64_t(p.cuts & 0xffffu) << 16);
+        if (body != f.body) {
+            if (f.body) g_renderer.dress_hair(f.body, -1, nullptr, nullptr);
+            f.body = body;
+            f.surface = -1;
+            f.hat = nullptr;
+            f.anim.drop_move();
+        }
+        // Their clothes, as the player's own are: one outfit a combination, whoever wears it.
+        Worn worn;
+        for (int k = 0; k < engine::player::kWearSlots; ++k) worn[size_t(k)] = p.is.wears[k];
+        worn[size_t(engine::player::kWearShield)] = -1;
+        const Outfit& o = outfit_of(worn);
+        f.anim.set_sole(o.sole);
+        const Outfit* hat = o.hatted ? &o : nullptr;
+        if (f.surface != o.hair || f.hat != hat) {
+            g_renderer.dress_hair(f.body, o.hair, hat ? o.hat.plane : nullptr, hat ? o.hat.gap : nullptr);
+            f.surface = o.hair;
+            f.hat = hat;
+        }
+
+        engine::LocomotionInput in;
+        in.dt = dt;
+        int item = -1;
+        fellow_input(p, in, item);
+        // A blow that is a clip and not a move is started once, and then goes by the act's own
+        // clock; what cuts it short here cuts it short there.
+        const char* clip = nullptr;
+        float length = 0.0f;
+        if (p.act == sv::Act::Swing && !in.move) {
+            const engine::player::ToolStats& t = g_items.valid(p.with) ? g_items[p.with].tool : g_items.tuning.fist;
+            clip = t.anim.c_str();
+            length = t.anim_s;
+        } else if (p.act == sv::Act::Thrown && !in.move && g_items.valid(p.with)) {
+            clip = g_items[p.with].thrown.anim.c_str();
+            length = g_items[p.with].thrown.anim_s;
+        } else if (p.act == sv::Act::Flinch) clip = "Hit_Chest";
+        if (clip) {
+            if (p.began) f.anim.trigger_action(clip, length);
+            f.anim.set_action_time((std::max)(0.0f, p.act_t - dt));
+        } else if (p.stagger >= 0.0f || p.act == sv::Act::Dodge || p.act == sv::Act::Guard) f.anim.set_action_time(-1.0f);
+        f.anim.update(in);
+        f.anim.skin(f.at, f.yaw, one);
+
+        engine::CharacterRenderer::Dress d;
+        d.worn = o.meshes;
+        float m[12], nock[12];
+        auto model = [](int it) { return it >= 0 && size_t(it) < g_held_models.size() ? g_held_models[size_t(it)] : -1; };
+        const bool grips = f.anim.held_matrix(f.at, f.yaw, m);
+        if (model(item) >= 0 && grips) d.hold(engine::CharacterRenderer::kRight, model(item), m);
+        float flame[3];
+        bool burns = p.is.lit;
+        if (burns && model(item) >= 0 && grips && size_t(item) * 4 + 3 < g_held_flame.size() && g_held_flame[size_t(item) * 4 + 3] > 0.5f) {
+            const float* fp = &g_held_flame[size_t(item) * 4];
+            for (int k = 0; k < 3; ++k) flame[k] = m[k * 4] * fp[0] + m[k * 4 + 1] * fp[1] + m[k * 4 + 2] * fp[2] + m[k * 4 + 3];
+            flame[1] += kTorchFlameAbove;
+        } else if (burns && f.anim.joint_world(cr.model().find("hand_r"), f.at, f.yaw, flame)) flame[1] += 0.25f;
+        else burns = false;
+        const int sh = p.is.wears[engine::player::kWearShield];
+        if (model(sh) >= 0 && f.anim.shield_matrix(f.at, f.yaw, !p.is.on_arm, m)) d.hold(engine::CharacterRenderer::kShield, model(sh), m);
+        const int bow = in.bow ? p.is.hand : -1;
+        if (model(bow) >= 0 && f.anim.bow_matrix(f.at, f.yaw, g_items[bow].bow.brace_m, p.act == sv::Act::Draw, m, nock)) {
+            d.hold(engine::CharacterRenderer::kBow, model(bow), m);
+            d.hold(engine::CharacterRenderer::kString, model(bow), nock);
+        }
+        f.clothes = int(d.worn.size());
+        f.holds = 0;
+        for (const int held : d.held) f.holds += held >= 0 ? 1 : 0;
+        dress.push_back(d);
+
+        bones.insert(bones.end(), one.begin(), one.end());
+        tints.insert(tints.end(), 3, 1.0f);
+        models.push_back(o.body > 0 ? o.body : 0);
+        ids.push_back(body);
+
+        // The torch in it: a light that goes with it, like a thrown one's.
+        if (!burns) {
+            if (f.torch) g_renderer.remove_light(f.torch);
+            f.torch = 0;
+        } else if (!f.torch || !g_renderer.move_light(f.torch, flame)) {
+            engine::LocalLight l = engine::make_torch();
+            for (int k = 0; k < 3; ++k) l.pos[k] = flame[k];
+            l.bounce = false;
+            l.clear = engine::kTorchBodyClear;
+            f.torch = g_renderer.add_light(l);
+        }
+        f.shown.a.left[engine::kBleeding] = p.is.bleeding ? 1.0f : 0.0f;
+        f.shown.a.left[engine::kBurning] = p.is.burning ? 1.0f : 0.0f;
+        if (dt > 0.0f) affliction_shows(f.shown, f.at, 0.3f, 1.7f, dt);
+    }
+    for (auto it = g_fellows.begin(); it != g_fellows.end();) {
+        if (it->second.seen) { ++it; continue; }
+        fellow_gone(it->second);
+        it = g_fellows.erase(it);
+    }
 }
 
 // THE PLAYER'S SWING, at a sapling (layer 10's struck kind): any swing --
@@ -6782,6 +6992,8 @@ void body_flames() {
     engine::CharacterRenderer& cr = g_renderer.character();
     if (g_player_afflicted.flame > 0.0f && cr.ready())
         on_man(g_player_afflicted, g_anim, cr.model(), g_feet, g_char_yaw, 1.7f);
+    for (const auto& f : g_fellows)
+        if (f.second.shown.flame > 0.0f && cr.ready()) on_man(f.second.shown, f.second.anim, cr.model(), f.second.at, f.second.yaw, 1.7f);
     for (const engine::mobs::Mob& m : drawn_mobs()) {
         const auto it = g_afflicted_shown.find(m.id);
         if (it == g_afflicted_shown.end() || it->second.serial != m.serial || it->second.flame <= 0.0f) continue;
@@ -6854,6 +7066,7 @@ void conditions_frame(float dt) {
 
     for (engine::player::Player* who : g_players) {
         engine::player::Player& p = *who;
+        if (p.elsewhere) continue;                                 // theirs to run, and to say
         const bool here = who == &g_me;
         engine::player::Survival& surv = p.surv;
         if (!p.on_foot || !g_surv_run || surv.dead()) {
@@ -6881,7 +7094,7 @@ void conditions_frame(float dt) {
             surv.damage(hurt);
             if (here) g_hurt = (std::max)(g_hurt, 0.3f);
         }
-        affliction_shows(s, p.feet, 0.3f, 1.7f, dt);
+        if (here) affliction_shows(s, p.feet, 0.3f, 1.7f, dt);      // anybody else's where they are drawn (publish_people)
     }
 
     if (!drawing_copy()) creature_conditions_shown(dt);     // else by the frame (creatures_frame)
@@ -7044,6 +7257,37 @@ std::vector<engine::ui::CreatureView> creature_views() {
         for (auto it = g_creature_hurt_at.begin(); it != g_creature_hurt_at.end();)
             it = drawn_mob(it->first) ? std::next(it) : g_creature_hurt_at.erase(it);
     }
+    return out;
+}
+
+// THE NAMES of the people in view, over their heads: further than a creature's, since a
+// friend is looked for, and not through a hill.
+std::vector<engine::ui::PersonView> person_views() {
+    std::vector<engine::ui::PersonView> out;
+    const float w = float(g_renderer.width()), h = float(g_renderer.height());
+    const float aspect = h > 0.0f ? w / h : 1.0f, th = 0.5773503f;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    for (const sv::Person& p : drawn_people()) {
+        if (p.id == g_me.id) continue;
+        const float tall = p.swimming ? 1.5f : p.crouched ? 1.2f : 1.75f;
+        const float head[3] = {p.at[0], p.at[1] + tall + 0.15f, p.at[2]}, chest[3] = {p.at[0], p.at[1] + 0.6f * tall, p.at[2]};
+        const float d[3] = {head[0] - eye[0], head[1] - eye[1], head[2] - eye[2]};
+        const float z = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+        engine::ui::PersonView v;
+        v.dist = std::hypot(std::hypot(p.at[0] - g_feet[0], p.at[1] - g_feet[1]), p.at[2] - g_feet[2]);
+        if (z < 0.3f || v.dist > 120.0f) continue;
+        const float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (z * th * aspect);
+        const float ny = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (z * th);
+        if (std::fabs(nx) > 1.05f || std::fabs(ny) > 1.05f || (!minds_clear(eye, head) && !minds_clear(eye, chest))) continue;
+        v.id = p.id;
+        v.name = p.is.name;
+        v.sx = 0.5f + 0.5f * nx;
+        v.sy = 0.5f - 0.5f * ny;
+        out.push_back(v);
+    }
+    std::sort(out.begin(), out.end(), [](const engine::ui::PersonView& a, const engine::ui::PersonView& b) { return a.dist < b.dist; });
     return out;
 }
 
@@ -8097,6 +8341,7 @@ struct MirrorWorld {
     engine::TreeFelling felling;
     engine::mobs::Creatures creatures;
     engine::mobs::Sufferings suffering;
+    sv::Looks looks;
     sv::Mirror mirror;
     sv::Stores stores;
     sv::Watch watch;                         // how well it has what moves
@@ -8108,6 +8353,8 @@ MirrorWorld* g_mirror = nullptr;             // --mirror's is never deleted: it 
 bool g_mirror_checked = false;               // --mirror
 bool g_copy_want = false, g_copy_shown = false;
 bool g_mirror_fed = false;                   // the queue has run since the bodies last did
+sv::Looks g_looks;                           // how everybody looks, as the others are told of it
+sv::People g_people;                         // everybody else, as the host's own world has them drawn
 sv::Stores world_stores() {
     sv::Stores s;
     s.world = &g_world;
@@ -8118,6 +8365,7 @@ sv::Stores world_stores() {
     s.creatures = &g_creatures;
     s.suffering = &g_afflicted;
     s.sim = &g_sim;
+    s.looks = &g_looks;
     return s;
 }
 void mirror_report() {
@@ -8170,6 +8418,7 @@ void mirror_open() {
     m->creatures.set_table(&g_creature_table);
     m->stores.creatures = &m->creatures;
     m->stores.suffering = &m->suffering;
+    m->stores.looks = &m->looks;
     m->mirror.init(m->stores);
     m->mirror.amiss = [](sv::What w, const std::vector<uint64_t>& keys) { g_link.amiss(kMirrorId, w, keys); };
     m->picture.init(m->stores, m->mirror);
@@ -8198,6 +8447,7 @@ const engine::mobs::Mob* drawn_mob(uint32_t id) {
     return nullptr;
 }
 const engine::mobs::Sufferings& drawn_suffering() { return g_copy_shown ? g_mirror->picture.suffering() : g_afflicted; }
+const std::vector<sv::Person>& drawn_people() { return g_copy_shown ? g_mirror->picture.people.all() : g_people.all(); }
 float drawn_time(float t) { return g_copy_shown ? float(g_mirror->mirror.play_time()) : t; }
 
 bool copy_body(const engine::mobs::Mob& m, BodyNow& b) {
@@ -8308,6 +8558,7 @@ void copy_show(bool on) {
     if (on) corpses_pay_all();
     for (Corpse& c : g_corpses) if (c.rag) g_physics.remove_ragdoll(c.rag);
     g_corpses.clear();
+    fellows_forget();
     // With no body here, the host still says when one would have burst.
     g_sim.watched = on;
     if (FILE* f = std::fopen("build/startup.txt", "a")) {
@@ -8354,17 +8605,69 @@ sv::Place body_place(const engine::player::Player& p) {
     for (int k = 0; k < 3; ++k) b.pos[k] = p.feet[k];
     b.yaw = p.yaw;
     b.speed = p.speed;
+    b.grounded = p.grounded;
+    b.swimming = p.swimming;
+    b.pitch = p.pitch;
+    b.crouched = p.crouch;
     if (&p == &g_me) {
         b.grounded = g_physics.character_supported();
         b.swimming = g_physics.medium() == engine::Medium::Swimming;
         b.pitch = g_camera.pitch;
+        if (raft_aboard()) { b.grounded = b.crouched = true; b.swimming = false; }      // seated at the helm
     }
-    b.crouched = p.crouch;
-    b.rolling = p.dodge.on;
-    b.guarding = p.guard.up;
+    if (p.swing.aimed()) b.pitch = p.swing.aim_pitch();
     b.stagger = p.poise.left;
     b.fore = p.poise.fore;
+    what_at(p, b.act, b.act_t, b.with);
     return b;
+}
+// ... and what it is drawn from.
+sv::PersonState person_state(const engine::player::Player& p) {
+    const bool here = &p == &g_me;
+    sv::PersonState s;
+    s.name = sv::sendable(here ? g_char_name : p.name);
+    s.there = p.on_foot && !(g_surv_run && p.surv.dead());
+    s.bleeding = p.afflicted.a.on(engine::kBleeding);
+    s.burning = p.afflicted.a.on(engine::kBurning);
+    if (!g_surv_ok) return s;
+    for (int k = 0; k < engine::player::kWearSlots; ++k) s.wears[k] = p.surv.shown(k);
+    s.hand = held_tool(p);
+    s.lit = here ? g_renderer.carried_torch() : p.surv.hand() == engine::player::ToolUse::Torch;
+    s.on_arm = shield_on_arm(p) >= 0;
+    return s;
+}
+// WHERE EVERYBODY ELSE IS in the host's own world, for a picture of it: those this machine
+// moves as they stand, and those another does a moment ago, as their friends see them.
+void people_frame(float dt) {
+    static double now = 0.0;
+    now += double(dt);
+    g_people.begin();
+    for (const engine::player::Player* p : g_players) {
+        if (p == &g_me) continue;
+        if (!p->elsewhere) { g_people.see(p->id, body_place(*p), now, false, person_state(*p), g_items, dt); continue; }
+        sv::Tracks::Seen at;
+        sv::PersonState is;
+        if (g_feed.bodies.drawn(p->id, at, is)) g_people.see(p->id, at.p, at.at, at.cut, is, g_items, dt);
+    }
+    g_people.end();
+}
+// Those another machine moves, where it last said they are: what the world does to them, and
+// what they can reach, goes by that.
+void elsewhere_frame() {
+    for (engine::player::Player* p : g_players) {
+        sv::Place b;
+        double when = 0.0;
+        if (!p->elsewhere || !g_feed.bodies.at(p->id, b, when)) continue;
+        for (int k = 0; k < 3; ++k) p->feet[k] = b.pos[k];
+        p->yaw = b.yaw;
+        p->pitch = b.pitch;
+        p->speed = b.speed;
+        p->crouch = b.crouched;
+        p->grounded = b.grounded;
+        p->swimming = b.swimming;
+        const auto l = g_looks.all.find(p->id);
+        p->on_foot = l != g_looks.all.end() && l->second.is.there;
+    }
 }
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
 void server_setup() {
@@ -8397,8 +8700,13 @@ void server_setup() {
         else if (g_mirror && id == kMirrorId) g_mirror->mirror.hear(p);
     };
     g_feed.people = [](std::vector<sv::Place>& out) {
-        for (const engine::player::Player* p : g_players) out.push_back(body_place(*p));
+        for (const engine::player::Player* p : g_players) {
+            if (p->elsewhere) continue;
+            out.push_back(body_place(*p));
+            g_looks.set(p->id, person_state(*p), g_feed.time());
+        }
     };
+    g_server.look = [](int id, const sv::PersonState& s, double when) { g_looks.set(id, s, g_feed.bodies.look(id, s, when, g_feed.time())); };
     if (std::string(GetCommandLineA()).find("--mirror") != std::string::npos) {
         g_mirror_checked = true;
         std::remove("build/mirror.txt");
@@ -8424,6 +8732,7 @@ void link_frame(float t, float dt) {
     if (catching) dt = 1.0f / 60.0f;
     g_link.update(dt);
     g_feed.update(dt, g_paused || catching ? 0.0f : g_clock.rate());
+    elsewhere_frame();
     if (g_mirror) mirror_step(dt);
     copy_switch();
     g_mirror_fed = true;
@@ -8620,6 +8929,7 @@ void felling_hits_frame(float dt) {
 // enough for a creature's body (the clipmap's LOD 0 and 1).
 const float kGroundReach = 90.0f;
 void creatures_frame(float dt, bool paused, float aspect) {
+    people_frame(paused ? 0.0f : dt);
     if (!g_creatures_ok) return;
     const float player[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
                              g_walk ? g_feet[2] : g_camera.z};
@@ -8866,51 +9176,117 @@ engine::player::ThrowArm& g_arm = g_me.arm;
 bool throw_hand_empty() { return g_arm.follow >= 0.0f && g_arm.follow < 0.7f * g_arm.follow_s; }
 bool throw_arm_busy() { return g_arm.on || g_arm.follow >= 0.0f; }
 
+int held_tool(const engine::player::Player& p) {
+    if (!g_surv_ok) return -1;
+    const int slot = p.surv.equipped();
+    if (!engine::player::Inventory::valid(slot)) return -1;
+    const int it = p.surv.inventory().at(slot).item;
+    return !p.surv.inventory().at(slot).empty() && g_items.valid(it) && g_items[it].kind == engine::player::ItemKind::Tool ? it : -1;
+}
+void what_at(const engine::player::Player& p, sv::Act& act, float& t, int& with) {
+    act = sv::Act::None;
+    t = 0.0f;
+    with = -1;
+    if (p.poise.staggered()) return;
+    if (p.dodge.on) {
+        act = sv::Act::Dodge;
+        t = p.dodge.t;
+        const std::vector<engine::player::PlayerTuning::Load>& all = p.surv.tuning().loads;
+        for (size_t i = 0; i < all.size(); ++i) if (&all[i] == &p.surv.load()) with = int(i);
+        return;
+    }
+    if (p.guard.up) {
+        act = sv::Act::Guard;
+        t = (std::min)(p.guard.knock, sv::kActMost);
+        return;
+    }
+    if ((p.bow.on || p.bow.recovering()) && g_items.valid(p.bow.item)) {
+        act = p.bow.on ? sv::Act::Draw : sv::Act::Loosed;
+        t = p.bow.on ? p.bow.draw : p.bow.after;
+        with = p.bow.item;
+        return;
+    }
+    const ThrowArm& arm = p.arm;
+    if (arm.on && g_items.valid(arm.item)) {
+        const engine::player::ThrowStats& s = g_items[arm.item].thrown;
+        act = sv::Act::Throw;
+        with = arm.item;
+        if (const engine::Move* m = g_moves.find(s.move)) {
+            if (arm.quick && arm.t < s.draw_s) t = -1.0f + (m->drawn + 1.0f) * arm.t / s.draw_s;
+            else {
+                const float from = arm.quick ? m->drawn : arm.u0, t0 = arm.quick ? s.draw_s : 0.0f;
+                const float span = arm.len - t0;
+                const float k = span > 1e-4f ? (arm.t - t0) / span : 1.0f;
+                t = from * (1.0f - (k > 1.0f ? 1.0f : k));
+            }
+        }
+        return;
+    }
+    if (arm.follow >= 0.0f) {
+        act = sv::Act::Thrown;
+        t = arm.follow;
+        with = arm.item;
+        return;
+    }
+    const int hand = held_tool(p);
+    const bool aims = p.aim.aiming() && hand >= 0 && g_items[hand].thrown.has;
+    if (p.swing.busy() && !(aims && p.swing.tool().move.empty())) {
+        act = sv::Act::Swing;
+        t = p.swing.time();
+        with = hand;
+    } else if (aims) {
+        act = sv::Act::Aim;
+        t = p.arm.draw;
+        with = hand;
+    } else if (p.flinched < 0.5f) {
+        act = sv::Act::Flinch;
+        t = p.flinched;
+    }
+}
+
+const engine::Move* move_of(sv::Act act, float t, int with, int shield, float& u) {
+    const bool has = g_items.valid(with);
+    switch (act) {
+    case sv::Act::Guard:     // knocked back in a twentieth of a second, and up again over a quarter
+        u = t < 0.05f ? 0.4f * t / 0.05f : (std::max)(0.0f, 0.4f * (1.0f - (t - 0.05f) / 0.25f));
+        return g_moves.find(shield >= 0 ? g_items[shield].wear.shield.move : g_items.tuning.guard.move);
+    case sv::Act::Draw: case sv::Act::Loosed: {
+        const engine::Move* m = has ? g_moves.find(g_items[with].bow.move) : nullptr;
+        if (m) u = act == sv::Act::Draw ? -1.0f + (m->drawn + 1.0f) * t : t / g_items[with].bow.recover_s;
+        return m;
+    }
+    case sv::Act::Throw:
+        u = t;
+        return has ? g_moves.find(g_items[with].thrown.move) : nullptr;
+    case sv::Act::Thrown: {
+        const float follow = has ? g_items[with].thrown.recover_s : 0.0f;
+        u = follow > 1e-4f ? (std::min)(1.0f, t / follow) : 1.0f;
+        return has ? g_moves.find(g_items[with].thrown.move) : nullptr;
+    }
+    case sv::Act::Swing: {
+        const engine::player::ToolStats& s = has ? g_items[with].tool : g_items.tuning.fist;
+        if (s.move.empty()) return nullptr;
+        u = engine::strike_u(t, s.impact_s, s.recover_s);
+        return g_moves.find(s.move);
+    }
+    case sv::Act::Aim: {
+        const engine::Move* m = has ? g_moves.find(g_items[with].thrown.move) : nullptr;
+        if (m) u = -1.0f + (m->drawn + 1.0f) * t;
+        return m;
+    }
+    default: return nullptr;
+    }
+}
 const engine::Move* move_now(float& u) {
     if (g_poise.staggered()) {
         u = g_poise.u();
         return g_moves.find(g_surv.tuning().poise.moves[g_poise.fore ? 1 : 0]);
     }
-    if (g_dodge.on) return nullptr;
-    if (g_guard.up) {        // knocked back in a twentieth of a second, and up again over a quarter
-        const float k = g_guard.knock;
-        u = k < 0.05f ? 0.4f * k / 0.05f : (std::max)(0.0f, 0.4f * (1.0f - (k - 0.05f) / 0.25f));
-        const int sh = shield_on_arm(g_me);
-        return g_moves.find(sh >= 0 ? g_items[sh].wear.shield.move : g_surv.tuning().guard.move);
-    }
-    if ((g_archer.on || g_archer.recovering()) && g_items.valid(g_archer.item)) {
-        const engine::Move* m = g_moves.find(g_items[g_archer.item].bow.move);
-        if (m) u = g_archer.on ? -1.0f + (m->drawn + 1.0f) * g_archer.draw : g_archer.after / g_archer.after_s;
-        return m;
-    }
-    if (g_arm.on && g_items.valid(g_arm.item)) {
-        const engine::player::ThrowStats& t = g_items[g_arm.item].thrown;
-        const engine::Move* m = g_moves.find(t.move);
-        if (!m) return nullptr;
-        if (g_arm.quick && g_arm.t < t.draw_s) u = -1.0f + (m->drawn + 1.0f) * g_arm.t / t.draw_s;
-        else {
-            const float from = g_arm.quick ? m->drawn : g_arm.u0, t0 = g_arm.quick ? t.draw_s : 0.0f;
-            const float span = g_arm.len - t0;
-            const float k = span > 1e-4f ? (g_arm.t - t0) / span : 1.0f;
-            u = from * (1.0f - (k > 1.0f ? 1.0f : k));
-        }
-        return m;
-    }
-    if (g_arm.follow >= 0.0f) {
-        u = g_arm.follow_s > 1e-4f ? (std::min)(1.0f, g_arm.follow / g_arm.follow_s) : 1.0f;
-        return g_moves.find(g_arm.move);
-    }
-    if (g_swing.busy() && !g_swing.tool().move.empty()) {
-        const engine::player::ToolStats& t = g_swing.tool();
-        u = engine::strike_u(g_swing.time(), t.impact_s, t.recover_s);
-        return g_moves.find(t.move);
-    }
-    if (g_throw.aiming() && throwable_in_hand() >= 0) {
-        const engine::Move* m = g_moves.find(g_items[throwable_in_hand()].thrown.move);
-        if (m) u = -1.0f + (m->drawn + 1.0f) * g_arm.draw;
-        return m;
-    }
-    return nullptr;
+    sv::Act act;
+    float t = 0.0f;
+    int with = -1;
+    what_at(g_me, act, t, with);
+    return move_of(act, t, with, act == sv::Act::Guard ? shield_on_arm(g_me) : -1, u);
 }
 
 // The body goes with the look until the blow or the throw has gone.
@@ -8973,7 +9349,7 @@ int shield_on_arm(const engine::player::Player& p) {
     if (!g_surv_ok) return -1;
     const int it = p.surv.worn(engine::player::kWearShield);
     if (it < 0 || p.surv.broken(it, p.surv.worn_wear(engine::player::kWearShield))) return -1;
-    if (&p == &g_me && g_physics.medium() == engine::Medium::Swimming) return -1;
+    if (&p == &g_me ? g_physics.medium() == engine::Medium::Swimming : p.swimming) return -1;
     const int slot = p.surv.equipped();
     if (!engine::player::Inventory::valid(slot) || p.surv.inventory().at(slot).empty()) return it;
     const engine::player::ItemDef& d = g_items[p.surv.inventory().at(slot).item];
@@ -9043,6 +9419,7 @@ bool wear_player(engine::player::Player& p, float poise, float dx, float dz, flo
     const auto& P = p.surv.tuning().poise;
     if (!p.poise.blow(poise, p.surv.poise_max() + more, P.stagger_s, P.immune_s)) {
         if (here && !p.guard.up && !body_locked() && !g_swing.busy() && !throw_arm_busy() && !g_throw.aiming()) g_anim.trigger_action("Hit_Chest", 0.0f);
+        p.flinched = 0.0f;
         return false;
     }
     const float l = std::sqrt(dx * dx + dz * dz);
@@ -9229,6 +9606,7 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
         g_arm.follow = 0.0f;
         g_arm.follow_s = t.recover_s;
         g_arm.move = t.move;
+        g_arm.item = item;
     }
     sound("throw", from);
     return id;
@@ -9621,6 +9999,7 @@ void look_about(engine::player::Player& p);
 void others_frame(float dt) {
     for (engine::player::Player* p : g_players) {
         if (p == &g_me) continue;
+        if (p->elsewhere) { if (p->on_foot) look_about(*p); continue; }      // the rest is their own machine's
         engine::player::Motion m;
         m.body = m.grounded = p->on_foot;
         m.moving = p->speed > 0.3f;
@@ -11511,6 +11890,8 @@ void register_tunables() {
     range("net_ping", "Network", "Ping", 0.0f, 500.0f, 10.0f, "ms",
           [&] { return g_link.ping() * 1000.0f; }, [&](float v) { g_link.rough(v * 0.001f, g_link.loss()); });
     toggle("draw_mirror", "Network", "Draw what a player is told", [&] { return copy_wanted(); }, [&](bool b) { want_copy(b); });
+    range("friends", "Network", "Scripted friends", 0.0f, 3.0f, 1.0f, "",
+          [&] { return float(g_friends_want); }, [&](float v) { g_friends_want = int(v + 0.5f); });
     range("net_loss", "Network", "Lost", 0.0f, 30.0f, 1.0f, "%",
           [&] { return g_link.loss() * 100.0f; }, [&](float v) { g_link.rough(g_link.ping(), v * 0.01f); });
     range("flame_draught", "Lighting", "Wind on flames", 0.0f, 3.0f, 0.1f, "",
@@ -12036,6 +12417,7 @@ void setup_ui(HWND hwnd) {
     g_host.display_modes = [hwnd] { return display_modes(hwnd); };
     g_host.apply_display = [hwnd](const engine::ui::DisplayState& d) { apply_display(hwnd, d); };
     g_host.creatures = [] { return creature_views(); };
+    g_host.people = [] { return person_views(); };
     // The frame profile (F2): the CPU's laps and the GPU's live windows.
     g_host.set_profile = [](bool on) {
         engine::cpu_profile().set_enabled(on);
@@ -12462,6 +12844,7 @@ bool load_moves(std::string& note) {
     const std::string bad = moves_unknown(fresh, g_items);
     if (!bad.empty()) { note = bad; return false; }
     g_anim.drop_move();
+    fellows_forget();
     g_moves = fresh;
     note = std::to_string(g_moves.moves.size()) + " moves";
     return true;
@@ -12487,6 +12870,7 @@ bool reload_items(std::string& note) {
     const engine::player::ItemTable previous = g_items;
     g_items = fresh;
     g_recipes = fresh_r;
+    fellows_forget();
     build_held_models();   // ADR-025: a tool's look is its row's
     build_garments();
     if (!g_surv_ok) {
@@ -13290,6 +13674,8 @@ void leave_world(engine::player::Player& p) {
     clear_player_afflictions(p);
     g_players.erase(std::remove(g_players.begin(), g_players.end(), &p), g_players.end());
 }
+
+#include "engine/server/friends.inl"
 
 void init_progression() {
     // Anything that enters the bag -- found, made, a Gift, a drop -- is an
@@ -28659,6 +29045,8 @@ int run_copy_test() {
     return fails;
 }
 
+#include "engine/server/people_test.inl"
+
 // --bush-test: THE UNDERGROWTH (engine/foliage/undergrowth.h), into
 // build/bush_test.txt, exit code = failures. A, where it grows: the same on
 // every visit, on the real ground, clear of trunks, off dug and built ground.
@@ -31241,6 +31629,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 }
             }
             want_copy(cl.find("--draw-mirror") != std::string::npos);
+            // --friends <n>: people nobody plays, beside the player (friends.inl).
+            const size_t fr = cl.find("--friends ");
+            if (fr != std::string::npos) {
+                g_friends_want = std::atoi(cl.c_str() + fr + 10);
+                g_session.keep_flags += std::string(g_session.keep_flags.empty() ? "" : " ") + "--friends " + std::to_string(g_friends_want);
+            }
             for (const char* f : {"--free-build", "--debuglayer", "--map-reveal", "--draw-mirror"})
                 if (cl.find(f) != std::string::npos) g_session.keep_flags += std::string(g_session.keep_flags.empty() ? "" : " ") + f;
             // --net-rough <ms> <loss %>: what is asked of the host goes there and
@@ -38792,7 +39186,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         return r;
     }
     if (request_mode || copy_mode) {
-        const int r = request_mode ? run_request_test() : run_copy_test();
+        // --copy-test world, or people, for the one half of it.
+        const bool halves[2] = {hl.find("--copy-test people") == std::string::npos, hl.find("--copy-test world") == std::string::npos};
+        const int r = request_mode ? run_request_test() : (halves[0] ? run_copy_test() : 0) + (halves[1] ? run_people_test() : 0);
         g_minds.shutdown();
         g_loco.clear();
         g_nav.shutdown();
@@ -52212,6 +52608,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         if (w < 1.0f || h < 1.0f) continue;
 
         g_link_live = true;
+        friends_frame(float(dt));
         link_frame(t, float(dt));
         bool walk_moving = false, walk_sprinting = false;
         if (g_paused || loading_world()) {

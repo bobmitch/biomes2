@@ -98,9 +98,9 @@ void Feed::notice(std::vector<std::pair<What, uint64_t> >& changed, bool all[kKi
     taken(What::Tree, s_.felling->touched());
     taken(What::Ore, s_.mining->touched());
     taken(What::Plant, s_.world->forage().touched());
-    // Logs, drops and creatures, against how they looked.
-    for (int i = 0; i < 3; ++i) {
-        const What w = i == 0 ? What::Log : i == 1 ? What::Drop : What::Creature;
+    // Logs, drops, creatures and people, against how they looked.
+    for (int i = 0; i < 4; ++i) {
+        const What w = i == 0 ? What::Log : i == 1 ? What::Drop : i == 2 ? What::Creature : What::Person;
         std::unordered_map<uint64_t, uint32_t> now;
         if (w == What::Log) {
             s_.felling->logs(ids);
@@ -108,6 +108,9 @@ void Feed::notice(std::vector<std::pair<What, uint64_t> >& changed, bool all[kKi
         } else if (w == What::Creature) {
             Event e;
             if (s_.creatures) for (const mobs::Mob& m : s_.creatures->live()) if (read(s_, m, e)) now[m.serial] = mark(e);
+        } else if (w == What::Person) {
+            things(s_, w, ids);
+            for (uint64_t k : ids) now[k] = mark(s_, w, k);
         } else {
             Event e;
             for (const Drops::Drop& d : s_.world->drops().drops()) if (read(s_, d, e)) now[d.id] = mark(e);
@@ -241,7 +244,7 @@ bool Feed::send_one(int player, Seat& t, What w, uint64_t key) {
         ++tally.gone;
     } else known.insert(key);
     if (moves(w)) {
-        es[0].when = stamp(w);
+        es[0].when = w == What::Person && there ? s_.looks->all[int(key)].when : stamp(w);
         const auto k = walkers_.find(Which(int(place_of_kind(w)), key));
         es[0].cuts = uint8_t((era_ + (k != walkers_.end() ? k->second.cuts : 0)) % kCuts);
     }
@@ -341,7 +344,7 @@ void Feed::marks(int player, Seat& t, float dt) {
 // --- places -----------------------------------------------------------------------
 
 double Feed::stamp(What w) const {
-    if (!s_.sim) return time_;
+    if (!s_.sim || w == What::Person) return time_;
     return w == What::Creature ? s_.sim->stepped + beats_[0].off : s_.sim->bodies_stepped + beats_[1].off;
 }
 

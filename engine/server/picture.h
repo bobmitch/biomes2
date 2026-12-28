@@ -9,7 +9,7 @@
 // come to it, so nothing is missing between the one and the other.
 //
 // WHAT NOBODY SENDS IS MADE UP HERE, once each and the same way the host's own picture
-// has it: that a blow began, that a creature flinched, the crown coming off a falling
+// has it: that a blow or a swing began, that a creature flinched, the crown coming off a falling
 // tree in clumps, a round of firewood fading into the wood it is worth, a pile popping
 // up. None of it is ever asked about.
 //
@@ -24,12 +24,56 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <vector>
 
 namespace engine {
 namespace server {
+
+// EVERYBODY ELSE'S BODY, as it is to be drawn: out of a player's copy (Picture), or on the
+// host's machine out of what their own machines say (Bodies::drawn) and what it knows of
+// those it moves itself. All of one person is of one moment.
+struct Person {
+    int   id = 0;
+    PersonState is;
+    float at[3] = {0, 0, 0}, yaw = 0.0f, pitch = 0.0f;
+    float speed = 0.0f, vertical = 0.0f;
+    bool  grounded = true, swimming = false, crouched = false;
+    float stagger = -1.0f;                 // 0..1 through one, under 0 in none
+    bool  fore = false;
+    Act   act = Act::None;                 // over by itself when its tool's or its load's time is up
+    float act_t = 0.0f;
+    int   with = -1;
+    // Since the last picture:
+    bool  began = false;                   // ... that act, if it is one that runs
+    bool  staggered = false;
+    uint32_t cuts = 0;                     // goes up whenever they were put somewhere with nothing between
+};
+class People {
+public:
+    // One picture: begin, `see` each there is, end. `when`: the moment they are seen at, on
+    // whatever clock goes with `at`; dt 0 for one that is the same again.
+    void begin();
+    void see(int id, const Place& at, double when, bool cut, const PersonState& is, const player::ItemTable& items, float dt);
+    void end();
+    const std::vector<Person>& all() const { return all_; }
+    void clear() { *this = People(); }
+private:
+    struct Shown {
+        float at[3] = {0, 0, 0}, vertical = 0.0f;
+        Act act = Act::None;
+        double began = -1.0e9;             // when the act last seen began
+        bool staggers = false, seen = false;
+        uint32_t cuts = 0;
+    };
+    std::map<int, Shown> shown_;
+    std::map<int, uint32_t> gone_;         // the number the next body of each is to have
+    std::vector<Person> all_;
+};
+// How long an act that runs is seen for, seconds.
+float act_length(const player::ItemTable& items, Act a, int with);
 
 class Picture {
 public:
@@ -62,6 +106,9 @@ public:
     struct Death { mobs::Mob dead; float vel[3] = {0, 0, 0}; };
     std::vector<Death> take_deaths() { std::vector<Death> d; d.swap(deaths_); return d; }
 
+    // Everybody there is, this machine's own player among them.
+    People people;
+
     // Felled wood: stumps, logs, clumps of crown. `prev_rot` all 0 but -2 for w is one that
     // was put there (Renderer::set_tree_extras).
     const std::vector<TreeGpuInstance>& wood() const { return wood_; }
@@ -86,6 +133,7 @@ private:
     struct Lying { Drops::Drop d; float pop = 1.0f; double pulled_at = -1.0; bool seen = false; };
 
     void creatures(float dt);
+    void persons(float dt);
     void felled(float dt, float t);
     void lying(float dt);
 

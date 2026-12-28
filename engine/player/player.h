@@ -84,6 +84,10 @@ struct Player {
     float yaw = 0.0f;               // its facing, Camera's convention
     float speed = 0.0f;             // horizontal, m/s
     bool  crouch = false;
+    // The one at this machine is asked of physics and the camera; for anybody else:
+    bool  grounded = true, swimming = false;
+    float pitch = 0.0f;             // where they look, up positive
+    bool  elsewhere = false;        // another machine moves them, and says so
     float walk_v[2] = {0.0f, 0.0f};     // the way last asked of physics
     float commit_v[2] = {0.0f, 0.0f};   // ... and as a swing began
     float lunge_speed = 0.0f;
@@ -94,6 +98,7 @@ struct Player {
     Swing    swing;
     Poise    poise;
     bool     stagger_strike = false;    // a swing asked for as a stagger ends
+    float    flinched = 1e3f;            // seconds since a blow their poise held
     DodgeRun dodge;
     Guard    guard;                      // docs/adr-037
     BowDraw  bow;

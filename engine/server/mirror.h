@@ -46,8 +46,8 @@ public:
     // When the body that creature left bursts, on that clock. False: not said yet.
     bool bursts(uint64_t serial, double& when) const;
     // Where this player's own body is now. Their machine moves it, and says so.
-    void me(const Place& p) { me_ = p; have_me_ = true; }
-    std::function<void(const Places&)> say;
+    void me(const Place& p) { voice.me(p); }
+    Voice voice;
     // THEIR OWN DIG IS SEEN AT ONCE (decision 5), before the host has said so: it is
     // done here on a guess, and every word of the host's about the ground is done to the
     // ground without it, and the guess laid over that again. So what stands in the end is
@@ -94,15 +94,10 @@ private:
     float rate_ = 0.0f;
     bool ready_ = false, whole_ = false;
     struct Kept { std::deque<Event> was; bool gone = false; };
-    std::unordered_map<uint64_t, Kept> kept_[3];              // by Place::Of
+    std::unordered_map<uint64_t, Kept> kept_[int(Place::Of::kCount)];              // by Place::Of
     std::map<uint64_t, double> bursts_;
     std::deque<Guess> guesses_;
     uint32_t next_guess_ = 1;
-    Place me_;
-    bool have_me_ = false;
-    Saying saying_;
-    float since_me_ = 0.0f;
-    double here_ = 0.0;
 };
 
 }  // namespace server
