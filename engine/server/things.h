@@ -45,7 +45,7 @@ struct Stores {
     const player::ItemTable* items = nullptr;
     mobs::Creatures* creatures = nullptr;     // none, and there are none
     mobs::Sufferings* suffering = nullptr;    // ... and which bleed or burn
-    const Simulation* sim = nullptr;          // the host's alone: what moves them
+    Simulation* sim = nullptr;                // the host's alone: what moves them
 };
 
 uint64_t brick_number(const BrickKey& k);

@@ -85,6 +85,11 @@ public:
     };
     // Where to draw it now. False: it is not there, or not yet, or no longer.
     bool drawn(Place::Of of, uint64_t key, Seen& out) const;
+    // It is known of, and is not there yet at the moment that is drawn.
+    bool coming(Place::Of of, uint64_t key) const;
+    // The moment drawn just now, of what is told of most often: when what is said to
+    // happen THEN is to be seen.
+    double shown_now() const { return now() - double(kPast[0]) - double(slack_); }
     // It died there, and has been drawn to its end.
     bool died(Place::Of of, uint64_t key) const;
     // Every one there is anything to say of.

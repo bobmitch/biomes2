@@ -10,7 +10,8 @@
 //   server --self-test [part]               a world made, saved, opened and
 //                                           compared; exit code = failures. One
 //                                           part alone: world, creatures, felling,
-//                                           hits, messages, changes, moving or bandwidth
+//                                           hits, messages, changes, moving, picture or
+//                                           bandwidth
 //                                           (they can run side by side)
 //   server <world folder> --join            open it, and have somebody join: what
 //                                           they are sent, and that it is that world
@@ -31,6 +32,7 @@
 #include "engine/server/ground_world.h"
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
+#include "engine/server/picture.h"
 #include "engine/server/simulation.h"
 #include "engine/server/watch.h"
 #include "engine/world/game_world.h"
@@ -188,7 +190,7 @@ struct Server {
         q.items = &items;
         q.creatures = &me.sim.creatures;
         q.suffering = &me.sim.afflicted;
-        q.sim = &sim;
+        q.sim = &me.sim;
         return q;
     }
 
@@ -1251,6 +1253,7 @@ std::vector<Event> one_of_each() {
     for (int k = 0; k < int(What::kCount); ++k) add(Tell::Gone, What(k));
     { Event& e = add(Tell::Marks, What::Piece); e.key = 5; e.last = 900; e.marks = {{5, 0u}, {6, 0xDEADBEEFu}, {900, 1u}}; }
     add(Tell::Ready).whole = true;
+    { Event& e = add(Tell::Burst); e.key = 4567; e.when = 123.625; }
     return all;
 }
 
@@ -2327,6 +2330,374 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
 
 // WHAT IT COSTS: a minute of ordinary play, two people at work within sight of each
 // other, and what the line to one of them carries. Then joining what they made.
+// WHAT IS DRAWN of a copy (server/picture.h), held against the host's own world as it was
+// at the moment that is drawn: nothing missing between one thing and what it became, every
+// blow, flinch and stagger seen once, a death leaving one body, its loot and its bursting
+// together; and somebody's own dig seen at once and put right.
+void picture_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    using engine::Drops;
+    using engine::TreeFelling;
+    using engine::TreeGpuInstance;
+    using engine::mobs::Mob;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    s->settle();
+    Simulation& S = s->sim;
+    S.watched = true;                                       // nobody here has a body of it
+    const float home[2] = {s->people[0].feet[0], s->people[0].feet[2]};
+    Person two;
+    two.id = 2;
+    two.elsewhere = true;
+    s->stand(two, home[0] + 6.0f, home[1]);
+    s->people.push_back(two);
+    Friend f;
+    if (!f.open(*s, 2, err)) { check(false, err.c_str()); return; }
+    Picture pic;
+    pic.init(f.stores, f.mirror);
+    pic.drops.set_tuning(s->items.drops);
+    const auto arrives = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) { if (id == 2) f.mirror.hear(e); else arrives(id, e); };
+    const auto up = s->link.on_places;
+    s->link.on_places = [&](int id, bool from_them, const Places& p) { if (from_them) up(id, from_them, p); else if (id == 2) f.mirror.hear(p); };
+    s->feed.join(2);
+    std::function<void()> look;
+    int clock_back = 0;
+    double clock_off = 0.0;
+    auto step = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            const double was[2] = {f.mirror.play_time(), f.mirror.game_time()};
+            s->step(kStep);
+            f.world.stream_trees(home[0], home[1], 96.0f, false);
+            f.mirror.update(float(kStep));
+            clock_back += f.mirror.play_time() < was[0] || f.mirror.game_time() < was[1] ? 1 : 0;
+            clock_off = (std::max)(clock_off, std::fabs(f.mirror.play_time() - s->world.weather_time()));
+            pic.update(float(kStep), float(s->t));
+            if (look) look();
+        }
+    };
+    f.world.stream_trees(home[0], home[1], 96.0f, true);
+    step(240);
+    check(f.mirror.whole(), "somebody has joined, and has it all");
+    clock_back = 0;
+    clock_off = 0.0;
+    auto far = [](const float a[3], const float b[3]) { return std::hypot(std::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]); };
+    auto put = [&](const char* kind, float dx, float dz, float health) {
+        const float x = home[0] + dx, z = home[1] + dz;
+        const float at[3] = {x, s->world.ground_below(x, z, s->world.ground().height(x, z) + 2.0f), z};
+        const uint32_t id = S.creatures.spawn_at(S.table.find(kind), at, 0.0f, s->clock.seconds());
+        S.creatures.find_live(id)->health = health;
+        return id;
+    };
+    std::set<uint32_t> used;
+    const struct { const char* name; float ping, loss; } lines[] = {{"through memory", 0.0f, 0.0f}, {"at 150 ms and 2% loss", 0.15f, 0.02f}, {"at 150 ms and 20% loss", 0.15f, 0.20f}};
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        step(180);
+
+        // --- a tree: standing, or falling, and never neither ---
+        TreeInstance tree;
+        float near_by = 60.0f;
+        for (const TreeInstance& t : s->world.tree_field().standing()) {
+            const float d = std::hypot(t.x - home[0], t.z - home[1]);
+            if (d > 8.0f && d < near_by && t.height > 8.0f && !used.count(t.id) && S.props.species[size_t(t.species)].hardness <= 2) { near_by = d; tree = t; }
+        }
+        if (near_by >= 60.0f) { check(false, "there is a tree to fell"); return; }
+        used.insert(tree.id);
+        struct { int looks = 0, none = 0, both = 0, clumps = 0, falling = 0, gap = 0, worst_gap = 0; float least = 9.0f, most = 0.0f; } T;
+        const engine::TreeShape& shape = S.props.tree(tree);
+        look = [&] {
+            bool stands = false, whole = false;
+            for (const TreeInstance& t : f.world.tree_field().standing()) stands = stands || t.id == tree.id;
+            float length = 0.0f;
+            int clumps = 0;
+            for (const TreeGpuInstance& g : pic.wood()) {
+                if (g.id != tree.id) continue;
+                const uint32_t kind = g.mode & 0xF;
+                whole = whole || kind == engine::kTreeLog;
+                if (kind == engine::kTreePiece && ((g.mode >> 8) & 0xFF) == 0) length += g.clip_hi - g.clip_lo;
+                clumps += kind == engine::kTreeDebris ? 1 : 0;
+            }
+            ++T.looks;
+            const bool there = stands || whole || length > 0.0f;
+            T.none += there ? 0 : 1;
+            T.gap = there ? 0 : T.gap + 1;
+            T.worst_gap = (std::max)(T.worst_gap, T.gap);
+            T.both += stands && (whole || length > 0.0f) ? 1 : 0;
+            T.clumps = (std::max)(T.clumps, clumps);
+            T.falling += whole ? 1 : 0;
+            if (length > 0.0f) { T.least = (std::min)(T.least, length); T.most = (std::max)(T.most, length); }
+        };
+        for (int k = 0; k < 60 && !s->world.tree_field().is_felled(tree.id); ++k) {
+            TreeFelling::WoodShape w;
+            w.key = tree.id;
+            S.felling.chop_wood(w, float(s->t), 15.0f, nullptr, 0);
+        }
+        step(60 * 14);
+        std::snprintf(line, sizeof line, "%s: a tree is felled, and is seen standing, falling or lying in all but %d of %d frames (%d at a time), falling in %d, never twice over (%d); its crown comes off in %d clumps", L.name, T.none,
+                      T.looks, T.worst_gap, T.falling, T.both, T.clumps);
+        // The two words of it go one behind the other: one can be lost, and asked for again.
+        check(T.none <= (L.loss > 0.0f ? 40 : 0) && T.falling > 30 && T.both == 0 && T.clumps == S.felling.tuning().debris_pieces && shape.top > 0.0f, line);
+        // Cut in two where it lies: as long in all as it was, in every frame.
+        T.least = 9.0e9f;
+        T.most = 0.0f;
+        T.none = 0;
+        step(30);
+        {
+            const float was = T.most;
+            for (int k = 0; k < 60; ++k) {
+                std::vector<TreeFelling::WoodShape> wood;
+                S.felling.wood_near(&s->people[0].feet[0], 80.0f, wood);
+                bool cut = false;
+                for (const TreeFelling::WoodShape& w : wood) {
+                    TreeFelling::LogState l;
+                    if (cut || !w.piece || !S.felling.log_state(w.key, l) || l.tree != tree.id || l.stage != 0) continue;
+                    S.felling.chop_wood(w, float(s->t), 30.0f, nullptr, 0);
+                    cut = true;
+                }
+                if (!cut) break;
+            }
+            step(60 * 3);
+            std::snprintf(line, sizeof line, "... cut in two, it is %.2f to %.2f of its length in every frame (missing in %d)", double(T.least / was), double(T.most / was), T.none);
+            check(was > 0.0f && T.none == 0 && T.least > 0.99f * was && T.most < 1.01f * was, line);
+        }
+        look = nullptr;
+
+        // --- blows, staggers, flinches ---
+        const uint32_t satyr = put("satyr", 3.0f, 2.0f, 5000.0f);
+        const uint64_t serial = S.creatures.find_live(satyr)->serial;
+        S.combat.take_flinched();
+        struct { std::vector<double> landed, seen; int staggers = 0, flinches = 0, saw_staggers = 0, saw_flinches = 0; double off = 0.0; } B;
+        look = [&] {
+            const Picture::Body* b = pic.body(serial);
+            Tracks::Seen q;
+            if (!b || !f.mirror.tracks.drawn(Place::Of::Creature, serial, q)) return;
+            if (b->began) B.seen.push_back(q.at + double(b->lands));
+            B.saw_staggers += b->staggered ? 1 : 0;
+            B.saw_flinches += b->flinched ? 1 : 0;
+        };
+        std::vector<double>& landed = B.landed;
+        for (int i = 0; i < 60 * 14; ++i) {
+            step(1);
+            float left = 0.0f;
+            int at = 0;
+            if (S.combat.blow(satyr, left, at) && left > 0.0f) {
+                const double when = s->feed.stamp(What::Creature) + double(left);
+                if (landed.empty() || std::fabs(landed.back() - when) > 0.1) landed.push_back(when);
+            }
+        }
+        // One lost to a stagger too soon to be told of is no blow anybody saw.
+        size_t matched = 0;
+        for (double w : B.seen) { double best = 9.0; for (double h : landed) best = (std::min)(best, std::fabs(h - w)); matched += best < 0.03 ? 1 : 0; B.off = (std::max)(B.off, best); }
+        std::snprintf(line, sizeof line, "... a satyr strikes %zu times, and is seen to begin %zu blows, each once and to land when it did (%.3f s)", landed.size(), B.seen.size(), B.off);
+        check(landed.size() >= 3 && matched == B.seen.size() && B.seen.size() + 1 >= landed.size() && B.seen.size() <= landed.size(), line);
+        // Knocked off its feet.
+        auto strike = [&](uint32_t id, float poise) {
+            Simulation::Strike q;
+            q.id = id;
+            q.damage = 10.0f;
+            q.poise = poise;
+            q.dir[0] = 1.0f;
+            const uint64_t was = S.tally.staggers;
+            S.strike(q);
+            if (S.tally.staggers > was) ++B.staggers; else ++B.flinches;
+        };
+        for (int i = 0; i < 3; ++i) { strike(satyr, 1.0e4f); step(180); }
+        // One that never strikes: a blow it was making would hide a flinch.
+        look = nullptr;
+        S.creatures.remove(satyr);
+        const uint32_t ewe = put("amalthea", 4.0f, 3.0f, 5000.0f);
+        const uint64_t hers = S.creatures.find_live(ewe)->serial;
+        step(90);
+        // What it is and where it is are of one moment: struck there, it flinches there,
+        // and not as the word of it comes, which is sooner than that is drawn.
+        double struck = 0.0, early = 9.0, late = -9.0;
+        look = [&] {
+            const Picture::Body* b = pic.body(hers);
+            B.saw_staggers += b && b->staggered ? 1 : 0;
+            B.saw_flinches += b && b->flinched ? 1 : 0;
+            Tracks::Seen q;
+            if (b && b->flinched && f.mirror.tracks.drawn(Place::Of::Creature, hers, q)) {
+                early = (std::min)(early, q.at - struck);
+                late = (std::max)(late, q.at - struck);
+            }
+        };
+        const int before_it = B.saw_flinches;
+        for (int i = 0; i < 5; ++i) { strike(ewe, 1.0f); struck = s->feed.stamp(What::Creature); step(90); }
+        step(60);
+        std::snprintf(line, sizeof line, "... struck hard it is seen to stagger %d times of %d, and a sheep struck to flinch %d of %d", B.saw_staggers, B.staggers, B.saw_flinches - before_it, B.flinches);
+        check(B.staggers == 3 && B.saw_staggers == B.staggers && B.flinches == 5 && B.saw_flinches - before_it == B.flinches, line);
+        // To a step or two. Later by what the feed holds a creature's health back for
+        // (kHurtEvery), and where the word of it was lost on the way.
+        std::snprintf(line, sizeof line, "... where it was when it was struck: %.3f to %.3f s from then", early, late);
+        check(early > -2.5 * kStep && late < (L.loss > 0.0f ? 1.5 : double(kHurtEvery) + 3.0 * kStep), line);
+
+        // --- put somewhere: no way there is drawn, and the renderer is told so ---
+        {
+            const uint32_t cuts = pic.body(hers)->cuts;
+            Mob* m = S.creatures.find_live(ewe);
+            const float from = m->pos[0];
+            m->pos[0] = home[0] + (m->pos[0] > home[0] ? -10.0f : 10.0f);
+            m->pos[2] = home[1];
+            m->pos[1] = s->world.ground_below(m->pos[0], m->pos[2], s->world.ground().height(m->pos[0], m->pos[2]) + 2.0f);
+            S.loco.clear();
+            step(180);
+            const Picture::Body* b = pic.body(hers);
+            const Mob* now = S.creatures.find_live(ewe);
+            const float out = b ? far(pic.mobs()[size_t(b - pic.bodies().data())].pos, now->pos) : 99.0f;
+            std::snprintf(line, sizeof line, "... put fifteen metres off, it is there (%.2f m out), and known to have been put there (%u times)", double(out), b ? b->cuts - cuts : 0u);
+            check(b && b->cuts == cuts + 1 && out < 2.5f && std::fabs(now->pos[0] - from) > 5.0f, line);   // it runs
+        }
+
+        // --- a death: one body, where it was, and its loot comes out as that bursts ---
+        look = nullptr;
+        const uint32_t sheep = put("amalthea", -5.0f, 3.0f, 20.0f);
+        const uint64_t its = S.creatures.find_live(sheep)->serial;
+        step(90);
+        {
+            pic.take_deaths();
+            const Mob dead = *S.creatures.find_live(sheep);
+            std::set<uint32_t> before;
+            for (const Drops::Drop& d : s->world.drops().drops()) before.insert(d.id);
+            size_t bodies = 0;
+            float off = 9.0f;
+            double burst = -1.0, loot = -1.0, warned = -1.0;
+            int none = 0;
+            bool gone = false;
+            Simulation::Strike q;
+            q.id = sheep;
+            q.damage = 1.0e6f;
+            S.strike(q);
+            for (int i = 0; i < 60 * 8; ++i) {
+                step(1);
+                for (const Picture::Death& d : pic.take_deaths()) { ++bodies; off = far(d.dead.pos, dead.pos); gone = gone || d.dead.serial == its; }
+                none += !pic.body(its) && bodies == 0 ? 1 : 0;
+                double at = 0.0;
+                const double now = f.mirror.tracks.shown_now();
+                if (warned < 0.0 && f.mirror.bursts(its, at)) warned = at - now;
+                if (burst < 0.0 && f.mirror.bursts(its, at) && now >= at) burst = s->t;
+                if (loot < 0.0) for (const Drops::Drop& d : pic.drops.drops()) if (!before.count(d.id)) loot = s->t;
+            }
+            std::snprintf(line, sizeof line, "... a sheep dies: %zu body, %.2f m from where, in no frame neither alive nor dead (%d); told %.1f s before that it bursts, and its loot is seen %.2f s from then", bodies, double(off), none, warned, loot - burst);
+            // It dies running: by no more than it goes between one word of it and the next.
+            check(bodies == 1 && gone && off < 8.0f * (kPace[0] + 0.02f) * (L.loss < 0.1f ? 1.0f : 3.0f) && none == 0 && warned > 1.5 && burst > 0.0 && loot > 0.0 && std::fabs(loot - burst) < (L.loss < 0.1f ? 0.12 : 0.5), line);
+        }
+
+        // --- picked up: seen to go all the way ---
+        {
+            Drops& D = s->world.drops();
+            const float at[3] = {home[0] + 2.0f, s->people[0].feet[1], home[1] + 1.0f};
+            const uint32_t id = D.add("stone", 3, at, s->clock.seconds());
+            step(90);
+            Request q = s->asking(s->people[0], Ask::PickUp);
+            q.target = id;
+            for (int k = 0; k < 3; ++k) q.point[k] = s->people[0].feet[k] + (k == 1 ? 1.0f : 0.0f);
+            float last[3] = {0, 0, 0};
+            int seen_in = 0;
+            look = [&] { for (const Drops::Drop& d : pic.drops.drops()) if (d.id == id) { for (int k = 0; k < 3; ++k) last[k] = d.pos[k]; seen_in += d.pulled ? 1 : 0; } };
+            s->link.ask(1, q, nullptr);
+            step(150);
+            look = nullptr;
+            bool there = false;
+            for (const Drops::Drop& d : pic.drops.drops()) there = there || d.id == id;
+            std::snprintf(line, sizeof line, "... a stone picked up is seen on its way for %.2f s, last %.2f m from their middle, and no more after", double(seen_in) * kStep, double(far(last, q.point)));
+            check(!there && seen_in > 8 && far(last, q.point) < 0.6f, line);
+        }
+        for (const Mob& m : std::vector<Mob>(S.creatures.live())) S.creatures.remove(m.id);
+        step(90);
+
+        // --- their own dig: at once, and then the host's ---
+        {
+            const int pick = s->items.find("horn_pick");
+            const float r = s->items[pick].tool.dig_radius_m;
+            Person& p = *s->person(2);
+            auto same = [&] {
+                size_t n = 0;
+                std::vector<uint64_t> a, b;
+                things(s->stores(), What::Brick, a);
+                things(f.stores, What::Brick, b);
+                std::sort(a.begin(), a.end());
+                std::sort(b.begin(), b.end());
+                if (a != b) return size_t(999);
+                for (uint64_t k : a) n += mark(s->stores(), What::Brick, k) == mark(f.stores, What::Brick, k) ? 0 : 1;
+                return n;
+            };
+            static float across = 0.0f;
+            across += 1.5f;
+            const float x = p.feet[0] + 0.5f, z = p.feet[2] - 3.0f + across;
+            const float top = std::floor(s->world.ground_below(x, z, p.feet[1] + 4.0f) * 2.0f) * 0.5f;
+            int waited = 0, late = 0;
+            std::string why;
+            float shallow = 9.0f;
+            auto dig = [&](float dx, float y, float radius) {
+                Request q = s->asking(p, Ask::Dig);
+                q.item = pick;
+                q.radius = radius;
+                q.point[0] = std::floor((x + dx) * 2.0f) * 0.5f;
+                q.point[1] = y;
+                q.point[2] = std::floor(z * 2.0f) * 0.5f;
+                for (int k = 0; k < 3; ++k) q.hit[k] = q.point[k];
+                q.dir[0] = 0.0f; q.dir[1] = -1.0f; q.dir[2] = 0.0f;
+                const uint32_t g = f.mirror.guess_dig(q.point, radius, false, 1);
+                late += f.world.edited_density(q.point[0], q.point[1], q.point[2]) > 0.0f ? 1 : 0;   // open at once
+                ++waited;
+                s->link.ask(2, q, [&, g](const Answer& a) { f.mirror.answered(g, a.ok); why += std::string(a.ok ? "ok" : why_text(a.why)) + ", "; });
+            };
+            const uint64_t right = f.mirror.tally.guessed_right, bricks = f.mirror.tally.amiss;
+            for (int i = 0; i < 6; ++i) {
+                dig(0.5f * float(i / 2), top - 0.5f * float(i % 2), r);        // within reach of where they stand
+                // Somebody else digs into the same ground meanwhile.
+                s->world.dig(x + 1.0f, top - 0.5f * float(i), z + 1.0f, 0.5f, -4.0f, 1);
+                step(7);
+            }
+            const float deep[3] = {std::floor(x * 2.0f) * 0.5f, top - 9.0f, std::floor(z * 2.0f) * 0.5f};
+            const float rock = f.world.edited_density(deep[0], deep[1], deep[2]);
+            dig(0.0f, deep[1], r);                          // further down than that pick goes: refused
+            const float guessed = f.world.edited_density(deep[0], deep[1], deep[2]);
+            step(120);
+            shallow = f.world.edited_density(deep[0], deep[1], deep[2]);
+            const size_t differ = same();
+            std::snprintf(line, sizeof line, "... %d digs of their own are all open at once (%d not), %llu were the host's too, and with somebody else digging there the ground ends the host's (%zu bricks differ, %zu guesses left, %llu asked for again) %s", waited, late,
+                          static_cast<unsigned long long>(f.mirror.tally.guessed_right - right), differ, f.mirror.guesses(), static_cast<unsigned long long>(f.mirror.tally.amiss - bricks), why.c_str());
+            check(late == 0 && differ == 0 && f.mirror.guesses() == 0 && f.mirror.tally.guessed_right - right == 6 && f.mirror.tally.amiss == bricks, line);
+            std::snprintf(line, sizeof line, "... and one that is refused is rock again (%.2f, guessed %.2f, now %.2f)", double(rock), double(guessed), double(shallow));
+            // Through memory it is refused before anybody could look.
+            check(rock > 0.0f && (guessed <= 0.0f || L.ping <= 0.0f) && shallow == rock, line);
+        }
+    }
+    // --- a person put a little way off by the host: there, not slid there ---
+    {
+        s->link.rough(0.0f, 0.0f);
+        step(120);
+        Person& p = s->people[0];
+        Tracks::Seen q;
+        const float x = p.feet[0];
+        auto move = [&](bool said) {
+            float between = 0.0f;
+            const float a = p.feet[0], b = a + 3.0f;
+            p.feet[0] = b;
+            if (said) s->feed.let_jump(1);
+            for (int i = 0; i < 90; ++i) {
+                step(1);
+                if (f.mirror.tracks.drawn(Place::Of::Person, 1, q)) between = (std::max)(between, (std::min)(std::fabs(q.p.pos[0] - a), std::fabs(q.p.pos[0] - b)));
+            }
+            return between;
+        };
+        const float slid = move(false), put_there = move(true);
+        // What waves and clouds go by. Behind by the road's half and what it wobbles, or one lost.
+        std::snprintf(line, sizeof line, "their clock never goes back (%d), and is never more than %.2f s from the host's", clock_back, clock_off);
+        check(clock_back == 0 && clock_off < 0.5, line);
+        std::snprintf(line, sizeof line, "somebody the host puts three metres off is there with nothing between, once it says so (%.2f m from both at most; %.2f if it does not)", double(put_there), double(slid));
+        check(put_there < 0.05f && slid > 0.5f && p.feet[0] > x + 5.9f, line);
+    }
+}
+
 void bandwidth_test(const std::function<void(bool, const char*)>& check) {
     using namespace engine::server;
     char line[400];
@@ -3337,7 +3708,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"changes", changes_test}, {"moving", moving_test}, {"bandwidth", bandwidth_test}};
+        {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

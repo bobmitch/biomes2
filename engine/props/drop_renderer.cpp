@@ -222,7 +222,7 @@ void DropRenderer::prepare(UINT frame, const Drops& drops, const float cam[3], c
             // Where it was last frame (motion vectors); new in view, here.
             {
                 const auto was = prev_xf_.find(d.id);
-                const float* w = was != prev_xf_.end() ? was->second.data() : nullptr;
+                const float* w = was != prev_xf_.end() && !d.cut ? was->second.data() : nullptr;
                 for (int k = 0; k < 3; ++k) g.prev_pos[k] = w ? w[k] : g.pos[k];
                 g.prev_scale = w ? w[3] : g.scale;
                 for (int k = 0; k < 4; ++k) g.prev_rot[k] = w ? w[4 + k] : g.rot[k];

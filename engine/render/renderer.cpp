@@ -4726,7 +4726,7 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
             TreeGpuInstance& g = list[i];
             const uint64_t k = key(g);
             const auto it = tree_extra_prev_.find(k);
-            const float* was = it != tree_extra_prev_.end() ? it->second.data() : nullptr;
+            const float* was = it != tree_extra_prev_.end() && g.prev_rot[3] > -1.5f ? it->second.data() : nullptr;
             for (int c = 0; c < 3; ++c) g.prev_pos[c] = was ? was[c] : g.pos[c];
             for (int c = 0; c < 4; ++c) g.prev_rot[c] = was ? was[3 + c] : g.rot[c];
             for (int c = 0; c < 3; ++c) tree_extras_moving_ |= g.prev_pos[c] != g.pos[c];
@@ -6520,6 +6520,24 @@ void Renderer::ground_reloaded() {
     near_.invalidate_all();
 }
 
+void Renderer::show_world(GameWorld& w) {
+    if (&w == world_) return;
+    world_->on_edit(nullptr);
+    world_->on_edits_loaded(nullptr);
+    world_ = &w;
+    world_->on_edit([this](const float lo[3], const float hi[3]) { ground_edited(lo, hi); });
+    world_->on_edits_loaded([this] { ground_reloaded(); });
+    near_.set_world(&ground(), &world_->edits(), &world_->edits_lock());   // its worker is stopped and begun again
+    foliage_.set_edits(&world_->edits());
+    std::vector<BrickKey> old;
+    world_->edits().take_dirty(old);     // all of it is taken up again
+    tree_field_seen_ = ~0ull;
+    tree_dirty_ = true;
+    ground_reloaded();
+    const float lo[3] = {-1.0e9f, -1.0e9f, -1.0e9f}, hi[3] = {1.0e9f, 1.0e9f, 1.0e9f};
+    shadows_changed(lo, hi);
+}
+
 void Renderer::update_weather(double t) {
     world_->update_weather(t);
     // A frame after the weather has moved on: no strike until record_scene
@@ -6753,7 +6771,7 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
     if (drops_on_ && drop_draw_.ready() && mode_ != Mode::Wireframe) {
         float dvp[16];
         build_view_proj(view, dvp);
-        drop_draw_.prepare(UINT(frame_), world_->drops(), view.cam_pos, dvp);
+        drop_draw_.prepare(UINT(frame_), drops_from_ ? *drops_from_ : world_->drops(), view.cam_pos, dvp);
     }
     if (build_on_ && builds_.ready() && structures_ && mode_ != Mode::Wireframe) {
         float bvp[16];

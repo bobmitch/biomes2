@@ -167,6 +167,14 @@ public:
     bool die(uint32_t id, int killer);
     void leave(uint32_t id);                     // ... without the story hearing
     void pay(uint64_t serial, const float* at);  // Mob::serial; null: where it stood
+    // WHEN IT BURSTS IS TOLD to whoever else has a body of it lying (server/feed.h),
+    // before it does: the loot is one, and comes out of every body at one time. A body
+    // here says it, as it begins to swell. With none here and somebody elsewhere to see
+    // it (`watched`), it is kBurstAfter from the death.
+    bool watched = false;
+    void bursts(uint64_t serial, float in_s);
+    struct Bursting { uint64_t serial = 0; double at = 0.0; };    // on bodies_stepped's clock
+    std::vector<Bursting> take_bursting() { std::vector<Bursting> b; b.swap(bursting_); return b; }
     void pay_all();
     bool owes(uint64_t serial) const;
     std::vector<std::pair<size_t, int> > roll_loot(const mobs::Mob& m, uint64_t* h_out = nullptr) const;
@@ -211,7 +219,7 @@ public:
 private:
     struct Pose { float before[3], after[3], yaw0 = 0.0f, yaw1 = 0.0f; };
     struct Parry { uint32_t id; float poise, dx, dz; };
-    struct Owed { mobs::Mob dead; float t; };
+    struct Owed { mobs::Mob dead; float t, waits; };
     bool built() const { return builds_ && builds_->table(); }
     void refund(int type, const float where[3], float fuel_left);
     void trees_on_builds();                      // what felling may land on, and
@@ -220,6 +228,7 @@ private:
 
     std::vector<Parry> parried_;
     std::vector<Owed> owed_;
+    std::vector<Bursting> bursting_;
     std::vector<std::array<float, 3> > hearths_;
     build::CoverCheck cover_;
     double cooked_to_ = -1.0;                    // the clock, as of the last step_fires
@@ -239,6 +248,8 @@ const double kSneakUnawareS = 3.0;
 // A body has this long to burst before its loot comes out without it, s. The
 // slowest there is lies down, swells and bursts in under 13.
 const float kBodyWaits = 30.0f;
+// From a death to its loot where only others see the body: to fall, lie a moment and swell.
+const float kBurstAfter = 3.6f;
 
 // Past this nobody makes out a creature appearing.
 const float kMakeOut = 250.0f;

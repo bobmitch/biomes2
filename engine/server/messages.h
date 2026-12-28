@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 3;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 4;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -210,6 +210,7 @@ enum class Tell : uint8_t {
     Marks,      // what, from key to last: the things there are, and a mark of each to tell
                 // them by, 0 for one that is on its way to them
     Ready,      // everything near them has been sent; `whole`, everything there is
+    Burst,      // key: the body that creature left bursts at `when`, and its loot is out
     kCount
 };
 struct Event {
@@ -223,7 +224,7 @@ struct Event {
     What what = What::Brick;
     uint64_t key = 0, last = 0;
     bool whole = false;
-    double when = 0.0;                   // one that moves: the moment this is of, on the host's clock of play
+    double when = 0.0;                   // one that moves: the moment this is of, on the host's clock of play. Burst: when
     uint8_t cuts = 0;                    // ... and Place::cuts
     bool died = false;                   // Gone, a creature: it did not just go out of sight
     ClockState clock;

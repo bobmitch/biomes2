@@ -3977,9 +3977,9 @@ seconds, so nobody has seen it.
 
 - **Some things are still done straight to the world**: throwing and arrows leaving the hand, bushes,
   the caves' mushrooms, rafts and ships, offerings, crafting, sleeping, a grave being laid.
-- **The asker still reads the host's world** to aim, to draw the ghost, to know what a spit has on it:
-  the game has no copy of its own to draw (a `Mirror` could be it). Only the CHANGES go by message.
-- **The digger waits for their hole** (decision 5 says at once): it needs ground of their own.
+- **The asker still reads the host's world** to aim, to draw the ghost, to know what a spit has on it, also
+  where a copy is drawn (below). Only the CHANGES go by message.
+- **The digger waits for their hole** unless a copy is drawn: only that has ground of their own.
 - **A run of walls waits for each wall** at a real ping, since the next snaps to the last.
 - **A blow refused has still trained the arm and worn the axe**: both are spent at the swing.
 - **Over a bad line two answers can come in the other order**, so two messages on the screen can.
@@ -4010,13 +4010,8 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: what moves, sent out (ADR-036 phase 3, 2026-12-28)
 
-- **Nothing draws it yet.** `Mirror::tracks` answers where each thing is to be drawn; the game still draws
-  the host's own. `--mirror` holds the two against each other and says how far apart they were.
 - **Of a person only their body's place is sent**: not their name, what they wear or hold, or the blow
   they are swinging. That is what a friend is drawn from, so it is the next step's.
-- **The host does not say when it has moved somebody.** `Bodies::let_jump` is there, and nothing calls it
-  but the test: waking in a bed, entering a world and a night slept must. Until then they are refused
-  until as long has gone by as the way would take at 25 m/s.
 - **The host uses a friend's last place as it came**, twenty times a second and half a ping old, so a
   creature aims a little behind somebody running on a bad line, and it moves in steps. They could be run on
   from their speed. Phase 4 will show whether it matters.
@@ -4027,6 +4022,25 @@ seconds, so nobody has seen it.
 - **Twenty times a second is counted in frames**: at 144 a second it is 18.
 - **Where two creatures' steps and the bodies' come apart by over a tenth of a second**, time having been
   dropped, everything of that kind is a tenth of a second out for a moment.
+
+## Multiplayer: a player's copy drawn (ADR-036 phase 3, 2026-12-28)
+
+- **Nobody else's body is drawn.** Their place comes; nothing poses it, and their name, clothes, what they hold
+  and what they are swinging are not sent.
+- **Sounds and dust are the host's, and come first**: a tree is heard to land, and its dust is up, 0.15 s and
+  half the ping before it is seen to.
+- **The player still walks among the host's bodies**: a log is bumped into where the host has it, which on a bad
+  line is up to a quarter of a second from where it is drawn. Trunks and rocks are the host's too.
+  Played: the lag shows a little in kicking a log and in felling a tree, and is well within reason.
+- **Aiming at wood, plants, drops and pieces, the ghost and a spit's food ask the host's world.** Only a dig and
+  a creature are aimed at where they are drawn. A thing THROWN is judged where the host has a creature.
+- **A crown comes apart more simply** in a copy: its clumps fall and slide with no physics.
+- **Arrows standing where they hit** are this machine's own; vessels, bushes and cave mushrooms are the host's in
+  both worlds.
+- **A body bursts when it is told to**, so one still rolling down a hill at 3.6 s bursts as it rolls.
+- **Switching it on stops the game about four seconds**, and costs a second world's memory.
+- **While the copy is drawn the host keeps trees and rocks only 192 m round people**, so switching back streams
+  the rest in again.
 
 ## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
 
@@ -4039,3 +4053,23 @@ seconds, so nobody has seen it.
   the spit in one step.
 - **In `server` nobody hears of a death**: the story (`Effects::dying`) is not there yet, so a
   boss that died there would leave no Gift.
+
+## Multiplayer: to discuss, nothing decided (2026-12-28)
+
+Two ideas of the user's, for around phase 4, when two machines show what the lag is really like.
+
+- **Packing dug ground smaller for somebody joining.** Only a world with much digging wants it: a 90 m crater
+  is 4 MB, 29 s, where an ordinary save is 30 KB and play a few KB/s. In order: keep a great dig as the sphere
+  it was, with the save (a few bytes; no good for ground picked at thousands of times); send each point of a
+  brick as its difference from what its neighbours foretell; then a common compressor (zstd, LZ4) over that.
+  The last two are perhaps 5 to 10 times smaller: a GUESS, to be measured on a played save's bricks first.
+  They touch only how a brick is packed, and could shrink `edits.bin` too.
+- **Moving felled wood here first, the host's word after**, as a player's own dig is. Physics does not come out
+  the same twice once things touch, so one machine's has to be the true one.
+  - Worth guessing: a log KICKED (moved at once, then eased to where the host has it), and the START of a tree's
+    fall, on its hinge, until it meets anything.
+  - The host's alone: where a tree lands and what it hits, and whatever two players touch at once.
+  - If guessing is not enough: LENDING a log to whoever touched it last, with nobody else near, and taken back
+    when somebody comes. It feels best and the handing over is the hard part.
+  - Local already, and to stay so: ripples, wakes, splashes, trampled grass, gore, bodies. Waves, wind and
+    clouds are worked out by each machine from the shared clock and weather.

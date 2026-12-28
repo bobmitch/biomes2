@@ -195,6 +195,22 @@ public:
         build_targets_.assign(t, t + n);
     }
     void clear_build_targets() { build_targets_.clear(); }
+    // A LOG, or a piece of one: `moving` from when it has left where it lay by more
+    // than kStirred until physics has it still, and then its pose is only where it is
+    // by now. Lying, it is where it came to lie: on a slope, or where the sea laps at
+    // it, one wakes and settles again all day by a hand's breadth, which is nobody's
+    // business. A round fading into wood is a picture and not among them.
+    static constexpr float kStirred = 0.1f;      // metres, at its further end
+    struct LogState {
+        uint64_t key = 0;
+        uint32_t tree = 0, model = 0;
+        float    scale = 1.0f;
+        int      stage = 0;
+        bool     crowned = false, moving = false;
+        float    lo = 0.0f, hi = 0.0f, health = 0.0f;
+        float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+    };
+
     // Everything of a felled tree that is moving: a point and how far from it it
     // could touch something, crown and all. None and there is nothing to hand it.
     void moving(std::vector<std::array<float, 4> >& out) const;
@@ -220,6 +236,18 @@ public:
     // The stumps, pieces and debris as they are to be DRAWN: between the
     // bodies' last two steps (PhysicsWorld::set_between).
     void draw_list(std::vector<TreeGpuInstance>& out) const;
+    // ... and one at a time, for whoever has them from somebody else (server/picture.h):
+    // the stumps, a log as `s` has it, and the crown of one that is about to lose it, in
+    // the clumps it comes off as. `fade` 1 is all there.
+    void look_stumps(std::vector<TreeGpuInstance>& out) const;
+    bool look(const LogState& s, float fade, TreeGpuInstance& out) const;
+    struct Clump {
+        uint32_t tree = 0, model = 0;
+        float    scale = 1.0f, lo = 0.0f, hi = 0.0f, r = 0.3f;
+        float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};    // its middle
+    };
+    void crown_of(const LogState& s, std::vector<Clump>& out) const;
+    static void look(const Clump& c, float fade, TreeGpuInstance& out);
     // Everything felled gone and every tree standing again: another world, or
     // a test's next go.
     void clear();
@@ -276,21 +304,6 @@ public:
     void put_tree(const TreeState& s);
     void touched_trees(std::vector<uint64_t>& ids) const;    // every one
     Touched& touched() { return touched_; }
-    // A LOG, or a piece of one: `moving` from when it has left where it lay by more
-    // than kStirred until physics has it still, and then its pose is only where it is
-    // by now. Lying, it is where it came to lie: on a slope, or where the sea laps at
-    // it, one wakes and settles again all day by a hand's breadth, which is nobody's
-    // business. A round fading into wood is a picture and not among them.
-    static constexpr float kStirred = 0.1f;      // metres, at its further end
-    struct LogState {
-        uint64_t key = 0;
-        uint32_t tree = 0, model = 0;
-        float    scale = 1.0f;
-        int      stage = 0;
-        bool     crowned = false, moving = false;
-        float    lo = 0.0f, hi = 0.0f, health = 0.0f;
-        float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
-    };
     bool log_state(uint64_t key, LogState& out) const;
     void put_log(const LogState& s);
     void take_log(uint64_t key);
