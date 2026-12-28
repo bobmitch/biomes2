@@ -1377,6 +1377,12 @@ void PhysicsWorld::update(float dt, float vx, float vz, bool jump, float swim) {
         }
         touched_.swap(touching);
     }
+    update_bodies(dt);
+}
+
+void PhysicsWorld::update_bodies(float dt) {
+    if (!impl_) return;
+    if (dt > 0.05f) dt = 0.05f;
     // The static bodies still need the broadphase kept current as chunks come
     // and go. A falling log is the one dynamic body; two collision steps at
     // the 50 ms clamp keep a toppling trunk from tunnelling a heightfield.

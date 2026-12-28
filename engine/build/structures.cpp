@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cmath>
+#include <utility>
 #include <cstdio>
 #include <cstring>
 
@@ -250,7 +251,7 @@ void Structures::rebuild(uint64_t, Cell& c) {
                                        unsigned(idx.size()));
 }
 
-void Structures::update(const float player[3]) {
+void Structures::update(const std::vector<std::array<float, 3> >& round) {
     const float r2 = kPhysicsRadius * kPhysicsRadius;
     for (std::unordered_map<uint64_t, Cell>::iterator it = cells_.begin(); it != cells_.end();) {
         Cell& c = it->second;
@@ -264,10 +265,13 @@ void Structures::update(const float player[3]) {
         auto un = [](int v) { return v >= (1 << 20) ? v - (1 << 21) : v; };
         const float mid[3] = {(float(un(cx)) + 0.5f) * kCell, (float(un(cy)) + 0.5f) * kCell,
                               (float(un(cz)) + 0.5f) * kCell};
-        const float dx = mid[0] - player[0], dy = mid[1] - player[1], dz = mid[2] - player[2];
         // Not `near`: windows.h defines it as a macro, which turns this
         // into `const bool  = ...` and the error into a riddle.
-        const bool close_by = dx * dx + dy * dy + dz * dz < r2;
+        bool close_by = false;
+        for (const std::array<float, 3>& p : round) {
+            const float dx = mid[0] - p[0], dy = mid[1] - p[1], dz = mid[2] - p[2];
+            close_by = close_by || dx * dx + dy * dy + dz * dz < r2;
+        }
         if (!close_by) {
             if (c.body && physics_) {
                 physics_->remove_body(c.body);

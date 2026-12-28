@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstring>
 #include <cmath>
+#include <utility>
+#include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 

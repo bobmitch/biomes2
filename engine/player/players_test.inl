@@ -198,6 +198,48 @@ int run_players_test() {
             check(two.surv.health() == h2, "... and in the safe part of their own dodge it does not find them");
             two.dodge = DodgeRun();
         }
+        // Creatures are stepped sixty times a second (docs/adr-036): the chase is the
+        // same whatever the frames, and what is DRAWN moves evenly in every one.
+        float ran[3] = {0, 0, 0};
+        const float rates[3] = {60.0f, 144.0f, 37.0f};
+        for (int r = 0; r < 3; ++r) {
+            fresh();
+            g_steps.reset();
+            const uint32_t id = put(home, 14.0f, false);
+            const float fdt = 1.0f / rates[r];
+            stand(home);
+            two.feet[0] += 200.0f;       // out of it
+            float was[3] = {0, 0, 0}, first[2] = {0, 0}, least = 9.0f, most = 0.0f, late = 0.0f;
+            int seen = 0;
+            for (int i = 0; i < int(2.0f * rates[r]); ++i) {
+                g_physics.place_character(hold[0], hold[1] + 0.05f, hold[2]);
+                step_window_physics(fdt, tsim, 0.0f, 0.0f, false, 0.0f);
+                tsim += fdt;
+                creatures_frame(fdt, false, aspect);
+                const Mob* m = C.find_live(id);
+                const engine::mobs::Locomotion::Body* lb = g_loco.body(id);
+                if (!m || !lb) break;
+                float at[3], yaw;
+                g_sim.drawn(*m, g_steps.between(), at, yaw);
+                if (i == 0) { first[0] = at[0]; first[1] = at[2]; }
+                late = (std::max)(late, std::hypot(at[0] - m->pos[0], at[2] - m->pos[2]));
+                // Well into its run, and not yet slowing to strike.
+                const float left = std::hypot(at[0] - home[0], at[2] - home[2]);
+                if (seen && float(i) * fdt > 0.8f && left > 6.0f) {
+                    const float v = std::hypot(at[0] - was[0], at[2] - was[2]) / fdt;
+                    least = (std::min)(least, v);
+                    most = (std::max)(most, v);
+                    ++seen;
+                } else if (!seen) seen = 1;
+                for (int k = 0; k < 3; ++k) was[k] = at[k];
+                ran[r] = std::hypot(at[0] - first[0], at[2] - first[1]);
+            }
+            std::snprintf(buf, sizeof buf, "at %.0f frames a second a satyr runs %.2f m in 2 s, drawn at %.2f to %.2f m/s over %d frames, never more than %.0f cm behind its step",
+                          rates[r], ran[r], least, most, seen - 1, 100.0f * late);
+            check(seen > 5 && most - least < 0.25f * most && std::fabs(ran[r] - ran[0]) < 0.35f && late < 0.1f, buf);
+        }
+        g_steps.reset();
+        stand(there);
         {
             // Pulled off: it is on 2, and 1 strikes it.
             fresh();

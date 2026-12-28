@@ -377,6 +377,8 @@ public:
     // is vertical intent in water, -1 dive to +1 surface; `jump` counts as +1
     // there, so one key gets you out of the water and over the lip.
     void update(float dt, float vx, float vz, bool jump, float swim = 0.0f);
+    // The bodies alone, for a server: nobody on this machine to move.
+    void update_bodies(float dt);
 
     // --- What floats (ADR-026 phase 0) ------------------------------------
     // Every DYNAMIC body -- felled logs and their pieces, the crown's

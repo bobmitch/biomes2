@@ -1,4 +1,5 @@
 #include "engine/rocks/rock_renderer.h"
+#include "engine/world/prop_shapes.h"
 #include "engine/render/scene_targets.h"
 #include "engine/rocks/rock_field.h"
 #include "engine/physics/physics_world.h"
@@ -304,21 +305,11 @@ void RockRenderer::sync_colliders(PhysicsWorld* physics, const std::vector<world
         colliders_.clear();
         collider_y_.clear();
         collider_s_.clear();
-        for (const RockModel& rm : meshes_.models) {
-            std::vector<float> v(size_t(rm.vcount[1]) * 3);
-            for (uint32_t i = 0; i < rm.vcount[1]; ++i)
-                for (int k = 0; k < 3; ++k) v[size_t(i) * 3 + k] = meshes_.v[rm.vfirst[1] + i].pos[k];
-            // Wound the other way from the draw: the draw's triangles are
-            // clockwise from outside for D3D, and Jolt takes clockwise as a
-            // BACK face -- its rays ignore those, and a ray down a boulder's
-            // axis went straight through it to the terrain.
-            std::vector<unsigned> idx(rm.count[1]);
-            for (uint32_t i = 0; i < rm.count[1]; i += 3) {
-                idx[i] = meshes_.idx[rm.first[1] + i] - rm.vfirst[1];
-                idx[i + 1] = meshes_.idx[rm.first[1] + i + 2] - rm.vfirst[1];
-                idx[i + 2] = meshes_.idx[rm.first[1] + i + 1] - rm.vfirst[1];
-            }
-            phys_mesh_.push_back(physics->add_prop_mesh(v.data(), rm.vcount[1], idx.data(), rm.count[1]));
+        for (size_t m = 0; m < meshes_.models.size(); ++m) {
+            std::vector<float> v;
+            std::vector<unsigned> idx;
+            rock_collision_mesh(meshes_, m, v, idx);
+            phys_mesh_.push_back(physics->add_prop_mesh(v.data(), unsigned(v.size() / 3), idx.data(), unsigned(idx.size())));
         }
     }
     const float dx = x - last_x_, dz = z - last_z_;

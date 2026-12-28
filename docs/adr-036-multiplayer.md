@@ -2,7 +2,8 @@
 
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
 the `Player` struct, creatures minding several, and the rest of the world with them. Phase 3 is begun:
-the world is out of the renderer, and a windowless server opens a save. Nothing else is built.
+the world is out of the renderer, and a windowless server opens a save and runs its creatures.
+Nothing else is built.
 
 ## Goal
 
@@ -170,10 +171,25 @@ Each phase leaves the game playable and every existing test passing.
      Cost: none found. At 4K on a player's own save, old build and new by turns, three runs
      each: 13.05 to 13.10 ms a frame in the median against 13.00 to 13.17 standing still
      with the camera going round, 11.20 to 11.30 against 11.22 to 11.27 flying.
-   - Not in the server yet: players, creatures, buildings, logs, collision, the story. The
-     bushes a swing breaks and the caves' mushrooms are still the renderer's, and a felled
-     tree is measured by the model it is drawn with.
-   - To come: the simulation in `server` at a fixed step, and the queue between the halves.
+   - **Built:** the creatures, at a fixed step. `Simulation` (`engine/server/`) has the zones,
+     the spawning, the senses and scripts, the blows, the bodies and the navmesh, and takes
+     sixty steps a second whatever the frame rate. The game and `server` run the same one.
+     The steps run up to the frame's moment and at most one past it, and a creature is drawn
+     between the last two, at that moment: nothing is shown late, and at 60 frames a second
+     it is one step a frame, as it was. `server` makes its own ground, trunks and rocks to
+     collide with (`GroundWorld`, phase 0's tiles), loads what is built and who lives there,
+     and only COUNTS a blow on a player: judging it is that player's machine's (decision 4).
+     Cost: none found. At 4K on a copy of a save, old build and new by turns, three runs each:
+     12.99 to 13.07 ms a frame in the median against 13.00 to 13.13 standing with the camera
+     going round, 11.23 to 11.33 against 11.20 to 11.28 flying. `server` steps that save in
+     0.18 ms in the median, 0.54 at worst, 18 creatures awake.
+   - Still stepped by the frame, in the game alone: the player's body (it stays so, decision
+     3), what falls, rolls and floats, felled trees, bleeding and burning, loot, fires, rafts,
+     the story.
+   - Not in the server yet: those, and players who can join. The bushes a swing breaks and
+     the caves' mushrooms are still the renderer's, and a felled tree is measured by the model
+     it is drawn with.
+   - To come: the rest of the simulation, and the queue between the halves.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
