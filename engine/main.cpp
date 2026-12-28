@@ -86,6 +86,7 @@
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/server/link.h"
 #include "engine/server/simulation.h"
 #include "engine/progress/dialogue.h"
 #include "engine/progress/progression.h"
@@ -147,9 +148,15 @@ engine::player::Player* player_of(int id) {
 }
 // What the capsule of somebody at another machine is; this one's is physics'.
 float body_height_of(const engine::player::Player& p);
+void chop_origin(float eye[3]);
 void tell(engine::player::Player& p, const std::string& m);
 extern engine::server::Simulation g_sim;      // everything stepped sixty times a second (below)
 extern engine::TreeFelling& g_felling;
+// WHAT A PLAYER DOES TO THE WORLD LEAVES HERE AS A MESSAGE (engine/server/link.h,
+// docs/adr-036 phase 3) and is done, or refused, by g_server.
+namespace sv = engine::server;
+extern sv::Host g_server;
+extern sv::Link g_link;
 // What the player has broken out of the ore nodes (engine/rocks/mining.h),
 // saved with the world as mined.bin.
 engine::Mining       g_mining;
@@ -2081,6 +2088,43 @@ float body_height_of(const engine::player::Player& p) {
     return &p == &g_me ? g_physics.character_body_height() : p.crouch ? 1.2f : 1.7f;
 }
 
+// --- Asking the host -----------------------------------------------------------
+// The window waits for its answers as anybody would. A headless mode has nobody to
+// wait: with --net-rough on, everything it asks still goes through the bytes and
+// the bad line, but the line's own clock is run on until it is answered.
+bool  g_link_live = false;
+float g_frame_t = 0.0f;           // the frame's clock, which a struck tree shakes by
+// A request by `p`, the hand it is done with put in.
+sv::Request asking(sv::Ask a, uint64_t target, const engine::player::Player& p = g_me) {
+    sv::Request q;
+    q.ask = a;
+    q.target = target;
+    if (&p == &g_me) chop_origin(q.from);
+    else { for (int k = 0; k < 3; ++k) q.from[k] = p.feet[k]; q.from[1] += kEyeAboveFeet; }
+    return q;
+}
+void link_wait() { if (!g_link.direct() && !g_link_live) g_link.settle(); }
+void ask(const sv::Request& q, const sv::Link::Then& then, const engine::player::Player& p = g_me) {
+    g_link.ask(p.id, q, then);
+    link_wait();
+}
+// What an answer brought, into their bag. What there is no room for goes down, at
+// `beside` or where they stand: how many that was.
+int pocket(engine::player::Player& p, const std::vector<sv::Stack>& gives, const float* beside = nullptr) {
+    sv::Request down = asking(sv::Ask::SetDown, 0, p);
+    int over = 0;
+    for (const sv::Stack& s : gives) {
+        if (!g_surv_ok || !g_items.valid(s.item)) continue;
+        const int left = p.surv.give(s.item, s.count, s.wear);
+        if (left > 0) down.stacks.push_back({s.item, left, s.wear});
+        over += left;
+    }
+    if (over <= 0) return 0;
+    for (int k = 0; k < 3; ++k) down.point[k] = beside ? beside[k] : p.feet[k] + (k == 1 ? 0.5f : 0.0f);
+    ask(down, nullptr, p);
+    return over;
+}
+
 void drain_survival_messages() {
     for (const std::string& m : g_surv.take_messages()) hud_say(m);
     if (g_surv.take_broke()) sound("item_break", nullptr);
@@ -2253,18 +2297,32 @@ void pull_target(const engine::player::Player& p, float t[3]) {
 }
 int room_past_pulls(int item, const engine::player::Player& p = g_me) {
     engine::player::Inventory bag = p.surv.inventory();
+    std::vector<uint32_t> asked;            // on its way into the bag, and maybe out of the world
+    g_link.waiting(p.id, [&](const sv::Request& q) {
+        if (q.ask != sv::Ask::Take && q.ask != sv::Ask::PickUp) return;
+        if (q.item >= 0 && q.count > 0) bag.add(q.item, q.count);
+        asked.push_back(uint32_t(q.target));
+    });
     for (const engine::Drops::Drop& d : g_world.drops().drops()) {
         if (!d.pulled || d.puller != p.id) continue;
         const int it = g_items.find(d.item);
-        if (it >= 0) bag.add(it, d.count);
+        if (it >= 0 && std::find(asked.begin(), asked.end(), d.id) == asked.end()) bag.add(it, d.count);
     }
     return bag.room_for(item);
 }
-// Sets it off, `want` of it (0: all). False if it could not.
-bool pull_drop(uint32_t id, int want, engine::Drops::PullBy by, const engine::player::Player& p = g_me) {
-    float t[3];
-    pull_target(p, t);
-    return g_world.drops().pull(id, want, t, by, p.id) != 0;
+// Has it set off, `want` of it (0: all).
+void pull_drop(uint32_t id, int want, engine::Drops::PullBy by, const engine::player::Player& p = g_me) {
+    if (g_link.waiting(p.id, sv::Ask::PickUp, id)) return;
+    sv::Request q = asking(sv::Ask::PickUp, id, p);
+    q.count = want;
+    q.by = uint8_t(by);
+    pull_target(p, q.point);
+    for (const engine::Drops::Drop& d : g_world.drops().drops()) {
+        if (d.id != id) continue;
+        q.item = g_items.find(d.item);
+        if (want <= 0) q.count = d.count;
+    }
+    ask(q, nullptr, p);
 }
 // The capsule a drop is measured from.
 void body_line(const engine::player::Player& p, float a[3], float b[3], float& r) {
@@ -2382,41 +2440,45 @@ void drops_reach() {
     share_out(all, engine::Drops::PullBy::Reach);
 }
 
-// A frame of everything on its way: moved, and what arrived put in the bag.
+// A frame of everything on its way.
 void drops_pulls(float dt) {
-    using By = engine::Drops::PullBy;
-    engine::Drops& D = g_world.drops();
-    if (!D.ready() || !g_surv_ok || D.pulling() == 0) return;
+    if (!g_surv_ok) return;
     std::vector<engine::Drops::Target> to(g_players.size());
     for (size_t i = 0; i < to.size(); ++i) { to[i].player = g_players[i]->id; pull_target(*g_players[i], to[i].at); }
-    static std::vector<engine::Drops::Arrival> got;
-    D.pulls(dt, to, got);
-    for (const engine::Drops::Arrival& a : got) {
-        engine::player::Player& who = *player_of(a.player);
-        float t[3];
-        pull_target(who, t);
-        const int item = g_items.find(a.item);
-        const int room = item >= 0 ? who.surv.inventory().room_for(item) : 0;
-        const int n = room > 0 ? D.take(a.id, (std::min)(room, a.count)) : 0;
-        if (n < a.count) {
-            D.let_fall(a.id, t, g_physics.character_radius());
-            tell(who, "Your inventory is full");
-        }
-        if (n <= 0) continue;
-        who.surv.give(item, n, a.wear);
+    g_server.carry(dt, to, [](int player, const sv::Event& e) { g_link.tell(player, e); });
+    link_wait();
+}
+// ... and one that has reached them, as their own machine hears of it: it asks for
+// what the bag has room for, and has it when the host says so.
+void drop_arrived(int player, const sv::Event& e) {
+    using By = engine::Drops::PullBy;
+    engine::player::Player* p = player_of(player);
+    if (!p || !g_surv_ok || !g_items.valid(e.item)) return;
+    engine::player::Inventory bag = p->surv.inventory();
+    g_link.waiting(player, [&](const sv::Request& w) { if (w.ask == sv::Ask::Take && w.item >= 0 && w.count > 0) bag.add(w.item, w.count); });
+    sv::Request q = asking(sv::Ask::Take, e.drop, *p);
+    q.count = (std::min)(bag.room_for(e.item), e.count);
+    q.item = e.item;
+    if (q.count < e.count) tell(*p, "Your inventory is full");
+    ask(q, [player](const sv::Answer& a) {
+        engine::player::Player* who = player_of(player);
+        if (!who || !a.ok || a.gives.empty()) return;
+        const int item = a.gives[0].item, n = a.gives[0].count;
+        const By by = By(a.by);
+        pocket(*who, a.gives);
         const std::string what = (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name;
-        if (a.by == By::Key) tell(who, "+" + std::to_string(n) + " " + g_items[item].name);
-        else tell(who, (a.by == By::Catch ? "Caught: " : "Picked up: ") + what);
-        if (&who == &g_me && a.by == By::Catch) ++g_caught;
-        if (&who == &g_me && a.by == By::Reach) ++g_reached;
-        if (a.by == By::Thrown) { if (&who == &g_me) sound("pickup", nullptr); }   // not a gathering: throwing and fetching trains nothing
-        else train_pickup(who);
+        if (by == By::Key) tell(*who, "+" + std::to_string(n) + " " + g_items[item].name);
+        else tell(*who, (by == By::Catch ? "Caught: " : "Picked up: ") + what);
+        if (who == &g_me && by == By::Catch) ++g_caught;
+        if (who == &g_me && by == By::Reach) ++g_reached;
+        if (by == By::Thrown) { if (who == &g_me) sound("pickup", nullptr); }   // not a gathering: throwing and fetching trains nothing
+        else train_pickup(*who);
         // What they threw goes back into the hand it left, if that is empty.
-        if (a.held && g_items[item].kind == engine::player::ItemKind::Tool && who.surv.hand() == engine::player::ToolUse::None) {
-            equip_from_bag(item, who);
-            if (&who == &g_me) hand_light_sync();       // a torch: its light in the hand the frame it stops being its own
+        if (a.held && g_items[item].kind == engine::player::ItemKind::Tool && who->surv.hand() == engine::player::ToolUse::None) {
+            equip_from_bag(item, *who);
+            if (who == &g_me) hand_light_sync();       // a torch: its light in the hand the frame it stops being its own
         }
-    }
+    }, *p);
 }
 
 // What floats (ADR-026 phase 0): the item table's buoyancy block, as
@@ -2954,13 +3016,16 @@ void build_place() {
         hud_say(g_ghost.why.empty() ? std::string("Cannot build there") : g_ghost.why);
         return;
     }
-    const engine::player::CraftResult c = g_surv.take_for_build(r);
+    // A RAFT IS LAUNCHED, not placed (ADR-023): the vessels own it, and are not
+    // asked of the host yet.
+    const bool vessel = g_pieces[g_ghost.type].is_vessel();
+    engine::player::Survival::Holding cost;
+    const engine::player::CraftResult c = vessel ? g_surv.take_for_build(r) : g_surv.hold_for_build(r, cost);
     if (c != engine::player::CraftResult::Ok) {
         hud_say(engine::player::Survival::craft_message(c));
         return;
     }
-    // A RAFT IS LAUNCHED, not placed (ADR-023): the vessels own it.
-    if (g_pieces[g_ghost.type].is_vessel()) {
+    if (vessel) {
         const float yaw = 2.0f * std::atan2(g_ghost.rot[1], g_ghost.rot[3]);
         const uint32_t rid = g_rafts.add(g_ghost.type, g_ghost.pos, yaw);
         if (!rid) {
@@ -2975,31 +3040,37 @@ void build_place() {
         sound("build_place", g_ghost.pos);
         return;
     }
-    const uint32_t id = g_structures.place(g_ghost.type, g_ghost.pos, g_ghost.rot,
-                                           g_clock.seconds(), g_ghost.grounded);
-    if (!id) {
-        g_surv.refund(r);
-        hud_say("Cannot build there");
-        return;
-    }
-    g_build_placed = id;
+    // What it costs stays in the bag, spoken for, until the host has put it there.
+    sv::Request q = asking(sv::Ask::Place, 0);
+    q.type = g_ghost.type;
+    for (int k = 0; k < 3; ++k) q.point[k] = g_ghost.pos[k];
+    q.turn[0] = g_ghost.rot[1];
+    q.turn[1] = g_ghost.rot[3];
+    bool twice = false;            // a second click before the first is answered
+    g_link.waiting(g_me.id, [&](const sv::Request& w) {
+        twice = twice || (w.ask == sv::Ask::Place && w.type == q.type && std::fabs(w.point[0] - q.point[0]) < 0.05f &&
+                          std::fabs(w.point[1] - q.point[1]) < 0.05f && std::fabs(w.point[2] - q.point[2]) < 0.05f);
+    });
+    if (twice) { g_surv.settle(cost, false); return; }
     // THE FACING CARRIES OVER to the next piece, and the wheel is FOLDED
     // INTO IT and reset: the pose just placed already holds the turn, so
     // leaving the dial where it was would apply it twice and every piece
     // in a run would come out a notch further round.
     g_placement.keep_facing(g_ghost.rot);
     g_build_turn = 0;
-    const engine::build::PieceDef& pd = g_pieces[g_ghost.type];
-    if (pd.station.is) {
-        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Build,
-                             "Raised a " + lower_case(pd.name) + ".", std::string(), true);
-    }
-    hud_say("Built " + lower_case(pd.name));
     sound("build_place", g_ghost.pos);
-    if (g_progress_ok) g_progress.piece_placed(pd.id, g_ghost.pos, g_me.id);
-    // The navmesh is NOT told yet: stamping a building into it is phase 3
-    // (ADR-009 decision 8), along with the near field and the sky-access
-    // flood. Until then a creature walks through a wall.
+    ask(q, [cost, q](const sv::Answer& a) {
+        g_surv.settle(cost, a.ok);
+        if (!a.ok) { hud_say("Cannot build there"); return; }
+        g_build_placed = uint32_t(a.target);
+        const engine::build::PieceDef& pd = g_pieces[q.type];
+        if (pd.station.is) {
+            g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Build,
+                                 "Raised a " + lower_case(pd.name) + ".", std::string(), true);
+        }
+        hud_say("Built " + lower_case(pd.name));
+        if (g_progress_ok) g_progress.piece_placed(pd.id, q.point, g_me.id);
+    });
 }
 
 int returned_count(const engine::player::RecipeDef& r, size_t c, float fuel_left);
@@ -3027,29 +3098,15 @@ void build_remove() {
         hud_say("That is not yours to take down");
         return;
     }
+    if (g_link.waiting(g_me.id, sv::Ask::TakeDown, id)) return;
     const engine::build::Placed* q = g_structures.find(id);
     const std::string name = q ? g_pieces[q->type].name : std::string("piece");
-    // By what it is, not by who put it up or when: a save does not say.
-    const int recipe = q ? g_sim.recipe_of(int(q->type)) : -1;
-    if (recipe >= 0) {
-        g_surv.refund(recipe);
-        // A fire gives back what is left of its fuel, not what it cost.
-        const float fuel = fire_fuel_left(id);
-        if (fuel >= 0.0f && !g_surv.free_materials()) {
-            const engine::player::RecipeDef& r = g_recipes[size_t(recipe)];
-            for (size_t c = 0; c < r.cost.size(); ++c) {
-                const int back = returned_count(r, c, fuel), paid = r.cost[c].count;
-                const int item = g_items.find(r.cost[c].item);
-                if (item < 0 || back == paid) continue;
-                if (back < paid) g_surv.inventory().remove(item, paid - back);
-                else g_surv.give(item, back - paid);
-            }
-        }
-    }
-    cook_spill_at(id);   // what was on a spit goes down beside it
     if (q) sound("build_remove", q->pos);
-    g_structures.remove(id);
-    hud_say("Took back the " + lower_case(name));
+    ask(asking(sv::Ask::TakeDown, id), [name](const sv::Answer& a) {
+        if (!a.ok) { hud_say(a.why == sv::Why::NotYours ? "That is not yours to take down" : "Nothing of yours in reach"); return; }
+        if (!g_surv.free_materials()) pocket(g_me, a.gives);
+        hud_say("Took back the " + lower_case(name));
+    });
 }
 
 // --- The raft (docs/adr-023-raft.md) ------------------------------------
@@ -4055,30 +4112,33 @@ std::string cook_prompt(uint32_t id, const engine::build::PieceDef& d) {
 // E on a spit: take one thing that is done, else put one raw thing on.
 // True if it did something (or said why not).
 bool cook_use(uint32_t id, const engine::build::PieceDef& d) {
-    const std::string done = g_structures.cook_take(id);
-    if (!done.empty()) {
-        const int item = g_items.find(done);
-        if (item < 0) { hud_say("items.json does not list " + done); return true; }
-        const int left = g_surv_ok ? g_surv.give(item, 1) : 1;
-        if (left > 0) {
-            // No room: it goes down beside the spit rather than vanishing.
-            const engine::build::Placed* q = g_structures.find(id);
-            if (q && g_world.drops().ready())
-                g_world.drops().add(done, left, q->pos, g_surv_ok ? g_clock.seconds() : 0.0);
-        }
-        hud_say("+1 " + g_items[item].name + (left > 0 ? " (inventory full: set down)" : ""));
-        return true;
-    }
-    const int rule = cook_raw_in_bag(d);
-    if (rule < 0) { hud_say("You have nothing the " + lower_case(d.name) + " cooks"); return true; }
-    if (g_structures.cook_put(id, d.cook[size_t(rule)].raw) < 0) {
-        hud_say("The " + lower_case(d.name) + " is full");
-        return true;
-    }
-    g_surv.inventory().remove(g_items.find(d.cook[size_t(rule)].raw), 1);
     const engine::build::Placed* q = g_structures.find(id);
-    hud_say("You put " + item_name(d.cook[size_t(rule)].raw) + " on the " + lower_case(d.name) +
-            (q && !g_structures.cook_fire(*q) ? " -- it needs a lit fire under it" : ""));
+    if (!q || g_link.waiting(g_me.id, sv::Ask::CookTake, id) || g_link.waiting(g_me.id, sv::Ask::CookPut, id)) return true;
+    bool done = false;
+    for (int k = 0; k < engine::build::Placed::kCookSlots; ++k) done = done || g_structures.cook_stage(*q, k) >= 1;
+    if (done) {
+        const std::array<float, 3> at = {{q->pos[0], q->pos[1], q->pos[2]}};
+        ask(asking(sv::Ask::CookTake, id), [at](const sv::Answer& a) {
+            if (!a.ok || a.gives.empty()) return;
+            // No room: it goes down beside the spit rather than vanishing.
+            const int left = pocket(g_me, a.gives, at.data());
+            hud_say("+1 " + g_items[a.gives[0].item].name + (left > 0 ? " (inventory full: set down)" : ""));
+        });
+        return true;
+    }
+    const std::string spit = lower_case(d.name);
+    const int rule = cook_raw_in_bag(d);
+    if (rule < 0) { hud_say("You have nothing the " + spit + " cooks"); return true; }
+    const std::string raw = d.cook[size_t(rule)].raw;
+    sv::Request put = asking(sv::Ask::CookPut, id);
+    put.item = g_items.find(raw);
+    engine::player::Survival::Holding meat;
+    if (!g_surv.hold(put.item, 1, meat)) return true;
+    ask(put, [meat, raw, spit](const sv::Answer& a) {
+        g_surv.settle(meat, a.ok);
+        if (!a.ok) { hud_say("The " + spit + " is full"); return; }
+        hud_say("You put " + item_name(raw) + " on the " + spit + (a.lit ? "" : " -- it needs a lit fire under it"));
+    });
     return true;
 }
 
@@ -4134,6 +4194,14 @@ bool equip_from_bag(int item, engine::player::Player& p) {
     return true;
 }
 
+// What E took off a plant, or of a log.
+void picked_some(const sv::Answer& a) {
+    if (!a.ok || a.gives.empty()) return;
+    const int left = pocket(g_me, a.gives);
+    hud_say("+" + std::to_string(a.gives[0].count - left) + " " + g_items[a.gives[0].item].name + (left > 0 ? " (inventory full: the rest set down)" : ""));
+    train_pickup();
+}
+
 // E: a bundle of wood under the crosshair, else a round of firewood, else
 // a fire to feed, else the ripe forage plant there, else a glowing mushroom.
 void pick_up() {
@@ -4174,12 +4242,8 @@ void pick_up() {
         const int item = g_items.find(g_felling.tuning().wood_item);
         if (item < 0) { hud_say("items.json does not list " + g_felling.tuning().wood_item); return; }
         if (g_surv_run && g_surv.inventory().room_for(item) <= 0) { hud_say("Your inventory is full"); return; }
-        const int n = g_felling.take_wood(wp.key);
-        if (n <= 0) return;
-        const int left = g_surv_run ? g_surv.give(item, n) : 0;
-        hud_say("+" + std::to_string(n - left) + " " + g_items[item].name +
-                (left > 0 ? " (inventory full)" : ""));
-        train_pickup();
+        if (g_link.waiting(g_me.id, sv::Ask::TakeRound, wp.key)) return;
+        ask(asking(sv::Ask::TakeRound, wp.key), picked_some);
         return;
     }
     {
@@ -4210,28 +4274,21 @@ void pick_up() {
     uint32_t fire = 0;
     const engine::build::PieceDef* fdef = nullptr;
     if (aim_fire(fire, &fdef)) {
-        const engine::build::Placed* fq = g_structures.find(fire);
-        if (fq && fq->out && fire_in_rain(*fq)) {
-            hud_say("It will not light in the rain without a roof and walls");
-            return;
-        }
-        if (g_structures.relight(fire, g_world.game_time())) {   // the rain put it out: its wood is still in it
-            hud_say("The " + lower_case(fdef->name) + " catches again");
-            return;
-        }
-        const int item = g_items.find(fdef->fuel_item);
-        if (item < 0 || !g_surv_ok || g_surv.inventory().count_of(item) <= 0) {
-            hud_say("You have no " + lower_case(item >= 0 ? g_items[item].name : fdef->fuel_item) + " to add");
-            return;
-        }
-        const bool was_out = g_structures.fuel_left(fire, g_world.game_time()) <= 0.0f;
-        if (g_structures.add_fuel(fire, g_world.game_time(), 1) <= 0) {
-            hud_say("The " + lower_case(fdef->name) + " is full");
-            return;
-        }
-        g_surv.inventory().remove(item, 1);
-        hud_say(was_out ? "The " + lower_case(fdef->name) + " catches again"
-                        : "-1 " + g_items[item].name + " (" + lower_case(fdef->name) + ")");
+        if (g_link.waiting(g_me.id, sv::Ask::Fire, fire)) return;
+        const std::string name = lower_case(fdef->name), fuel_id = fdef->fuel_item;
+        const int item = g_items.find(fuel_id);
+        // One piece of its fuel, spoken for: rain may have put it out with its own
+        // wood still in it, and then none is wanted.
+        engine::player::Survival::Holding log;
+        sv::Request q = asking(sv::Ask::Fire, fire);
+        q.count = g_surv_ok && g_surv.hold(item, 1, log) ? 1 : 0;
+        ask(q, [=](const sv::Answer& a) {
+            g_surv.settle(log, a.ok && a.result != sv::kFireRelit);
+            if (a.why == sv::Why::Rain) hud_say("It will not light in the rain without a roof and walls");
+            else if (a.why == sv::Why::NoFuel) hud_say("You have no " + lower_case(item >= 0 ? g_items[item].name : fuel_id) + " to add");
+            else if (a.why == sv::Why::Full) hud_say("The " + name + " is full");
+            else if (a.ok) hud_say(a.result == sv::kFireFed ? "-1 " + g_items[item].name + " (" + name + ")" : "The " + name + " catches again");
+        });
         return;
     }
     engine::Forage::Hit fh;
@@ -4240,10 +4297,8 @@ void pick_up() {
         const int item = g_items.find(sp.item);
         if (item < 0) { hud_say(sp.name + " gives " + sp.item + ", which items.json does not list"); return; }
         if (g_surv.inventory().room_for(item) <= 0) { hud_say("Your inventory is full"); return; }
-        const int n = g_world.forage().pick(fh.id, g_world.game_time());
-        const int left = g_surv.give(item, n);
-        hud_say("+" + std::to_string(n - left) + " " + g_items[item].name + (left > 0 ? " (inventory full)" : ""));
-        train_pickup();
+        if (g_link.waiting(g_me.id, sv::Ask::PickPlant, fh.id)) return;
+        ask(asking(sv::Ask::PickPlant, fh.id), picked_some);
         return;
     }
     // A site that means something (sites.json): after anything the
@@ -4445,6 +4500,8 @@ void stealth_frame(float dt) {
 // they live by, and steps them sixty times a second whatever the frame rate; the
 // windowless server runs the same one. These are names for what is in it.
 engine::server::Simulation  g_sim;
+sv::Host g_server;
+sv::Link g_link;
 engine::server::FixedStep   g_steps;         // how far it is stepped, against the frame
 engine::TreeFelling&         g_felling = g_sim.felling;
 engine::mobs::CreatureTable& g_creature_table = g_sim.table;
@@ -4744,6 +4801,7 @@ void fill_prop_shapes() {
     const engine::RockRenderer& rr = g_renderer.rocks();
     for (size_t k = 0; k < g_world.ground().table().rocks.kinds.size(); ++k) ps.rock_family.push_back(rr.kind_family(int(k)));
     for (const engine::RockModel& m : rr.meshes().models) ps.rocks.push_back({m.height, m.radius});
+    g_sim.props.rock_looks = g_renderer.rocks().looks();
 }
 
 size_t build_world_changed() {
@@ -6029,36 +6087,22 @@ void dress_player() {
 // meant to be found by accident. True if a sapling took the blow.
 int g_sapling_leaves = 0;   // leaf particles the strikes threw, for --survival-test
 // A blow at one sapling the swing reached (swing_query's target).
-bool strike_sapling(uint32_t id, int species, const float dir[3]) {
-    // It shakes the way the blow drove it (ForageRenderer's sway).
-    const engine::Forage::Strike s = g_world.forage().strike(id, g_world.game_time(), dir[0], dir[2]);
-    if (s.gives <= 0) return false;
-    const engine::Forage::Species& sp = g_world.forage().species(species);
+bool strike_sapling(uint32_t id, const float point[3], const float dir[3]) {
+    const engine::Forage& F = g_world.forage();
+    const worldgen::ForageInstance* plant = nullptr;
+    for (const worldgen::ForageInstance& f : F.plants()) if (f.id == id) { plant = &f; break; }
+    if (!plant || !F.struck_kind(plant->species) || !F.ripe(id, g_world.game_time())) return false;
     // Leaves shaken loose from the crown, falling -- the tree's own burst.
     {
-        const float crown[3] = {s.pos[0], s.pos[1] + 0.75f * s.height, s.pos[2]};
+        const float crown[3] = {plant->x, plant->y + 0.75f * 0.6f * F.scale_of(*plant), plant->z};
         const float down[3] = {0.0f, -1.0f, 0.0f};
         g_sapling_leaves += g_renderer.emit_particles("leaf", crown, down);
     }
-    // Each wood is ONE BRANCH on the ground (Drops::Shape::Branch: never
-    // merged into a pile), at the sapling's foot on the swinger's side,
-    // each blow's turned and set a little apart from the last.
-    float to[2] = {-dir[0], -dir[2]};
-    const float tl = std::sqrt(to[0] * to[0] + to[1] * to[1]);
-    if (tl > 1e-4f) { to[0] /= tl; to[1] /= tl; }
-    const int item = g_items.find(sp.item);
-    for (int k = 0; k < s.gives; ++k) {
-        const float a = 1.1f * float(s.blows * 3 + k) - 1.1f;   // fan out round the player's side
-        const float ca = std::cos(a * 0.6f), sa = std::sin(a * 0.6f);
-        const float ox = to[0] * ca - to[1] * sa, oz = to[0] * sa + to[1] * ca;
-        const float at[3] = {s.pos[0] + ox * 0.7f, s.pos[1], s.pos[2] + oz * 0.7f};
-        if (g_world.drops().ready())
-            g_world.drops().add(sp.item, 1, at, g_surv_ok ? g_clock.seconds() : 0.0,
-                                   engine::Drops::Shape::Branch);
-        else if (item >= 0 && g_surv_ok)
-            g_surv.give(item, 1);   // no drop layer (--no-drops): straight into the bag
-    }
-    return true;
+    sv::Request q = asking(sv::Ask::StrikeSapling, id);
+    for (int k = 0; k < 3; ++k) { q.point[k] = point[k]; q.dir[k] = dir[k]; }
+    const std::shared_ptr<bool> refused = std::make_shared<bool>(false);
+    ask(q, [refused](const sv::Answer& a) { *refused = !a.ok; pocket(g_me, a.gives); });
+    return !*refused;
 }
 
 // THE PLAYER'S SWING, at a bush (engine/foliage/undergrowth.h). Any swing
@@ -6762,37 +6806,44 @@ void say_how_it_took(int kind, float through) {
     hud_say(verdict ? "That bites deep into the " + lower_case(K.name) : "The " + lower_case(K.name) + " hardly feels that");
 }
 
+// What it looks like is at once; what it did is the host's to say. False if it is
+// known to have done nothing. `thrown`: by something that has left the hand.
 bool strike_creature(uint32_t id, const float point[3], const float dir[3],
-                     const engine::player::ToolStats& tool) {
+                     const engine::player::ToolStats& tool, bool thrown = false) {
     const engine::mobs::Mob* target = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
-    if (!target) return false;
-    const std::string name = g_creature_table.kinds[size_t(target->kind)].name;
-    engine::server::Simulation::Strike s;
-    s.id = id;
-    s.by = g_me.id;
-    s.damage = tool.flesh();      // what it does to a creature, not to a tree (docs/adr-033)
-    s.types = tool.types;
-    for (int c = 0; c < engine::kConditions; ++c) s.builds[c] = tool.builds[c];
-    s.poise = tool.poise;
-    s.sneak_mult = tool.sneak_mult;
-    for (int k = 0; k < 3; ++k) { s.point[k] = point[k]; s.dir[k] = dir[k]; s.from[k] = g_feet[k]; }
-    const engine::server::Simulation::Struck r = g_sim.strike(s, [&](const engine::mobs::Mob& m, float through) {
-        say_how_it_took(m.kind, through);
+    if (!target || tool.flesh() <= 0.0f) return false;
+    const int kind = target->kind;
+    const std::string name = g_creature_table.kinds[size_t(kind)].name;
+    if (!g_creature_table.kinds[size_t(kind)].npc) {
         g_last_blow[id] = LastBlow{{point[0], point[1], point[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
         // Blood where the blow landed, thrown back towards whoever struck.
         const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
         g_renderer.emit_particles("blood", point, back);
-    });
-    if (r.npc) hud_say("The " + lower_case(name) + " steps back from the blow");
-    if (!r.landed) return false;
-    if (r.died) {
-        hud_say(r.sneak ? "Sneak attack! " + name + " dies" : name + " dies");
-    } else {
-        g_creature_hurt_at[id] = wall_s();
-        if (r.sneak) hud_say("Sneak attack on the " + name);
-        std::snprintf(g_tree_msg, sizeof g_tree_msg, "hit the %s", name.c_str());
     }
-    return true;
+    sv::Request q = asking(sv::Ask::StrikeCreature, id);
+    q.serial = target->serial;
+    q.thrown = thrown;
+    q.damage = tool.flesh();      // what it does to a creature, not to a tree (docs/adr-033)
+    q.types = tool.types;
+    for (int c = 0; c < engine::kConditions; ++c) q.builds[c] = tool.builds[c];
+    q.poise = tool.poise;
+    q.sneak_mult = tool.sneak_mult;
+    for (int k = 0; k < 3; ++k) { q.point[k] = point[k]; q.dir[k] = dir[k]; }
+    const std::shared_ptr<bool> refused = std::make_shared<bool>(false);
+    ask(q, [=](const sv::Answer& a) {
+        *refused = !a.ok;
+        if (a.npc) hud_say("The " + lower_case(name) + " steps back from the blow");
+        if (!a.ok) return;
+        say_how_it_took(kind, a.through);
+        if (a.died) {
+            hud_say(a.sneak ? "Sneak attack! " + name + " dies" : name + " dies");
+        } else {
+            g_creature_hurt_at[id] = wall_s();
+            if (a.sneak) hud_say("Sneak attack on the " + name);
+            std::snprintf(g_tree_msg, sizeof g_tree_msg, "hit the %s", name.c_str());
+        }
+    });
+    return !*refused;
 }
 
 // SOMEONE COMING TO LIVE SOMEWHERE (ADR-028, progression.lua's `arrive`):
@@ -7052,17 +7103,19 @@ bool strike_piece(uint32_t id, const float at[3], const float dir[3],
     if (!q) return false;
     const std::string name = int(q->type) < g_pieces.size()
                                  ? g_pieces[int(q->type)].name : std::string("piece");
-    const float before = q->health;
     // Chips off the timber, where the blow landed.
     {
         const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
         g_renderer.emit_particles("wood_chip", at, back);
     }
-    if (build_take_blow(id, tool.damage))
-        hud_say("The " + lower_case(name) + " comes apart");
-    else
-        std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f",
-                      lower_case(name).c_str(), double(before - tool.damage), double(before));
+    sv::Request r = asking(sv::Ask::StrikePiece, id);
+    for (int k = 0; k < 3; ++k) r.point[k] = at[k];
+    r.damage = tool.damage;
+    ask(r, [name](const sv::Answer& a) {
+        if (!a.ok) return;
+        if (a.gone) { build_world_changed(); hud_say("The " + lower_case(name) + " comes apart"); }
+        else std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f", lower_case(name).c_str(), double(a.left), double(a.whole));
+    });
     return true;
 }
 
@@ -7314,11 +7367,11 @@ bool swing_at_build(const float eye[3], const float dir[3],
 
 // The player's swing at creatures, alone: EVERY creature the wedge
 // reaches. True if any took it.
-bool swing_at_creature(const float eye[3], const float dir[3], const engine::player::ToolStats& tool) {
+bool swing_at_creature(const float eye[3], const float dir[3], const engine::player::ToolStats& tool, bool thrown = false) {
     if (!g_creatures_ok || tool.damage <= 0.0f) return false;
     bool any = false;
     for (const SwingTarget& tg : swing_query(eye, dir, tool))
-        if (tg.kind == SwingTarget::kCreature) any = strike_creature(tg.id, tg.point, dir, tool) || any;
+        if (tg.kind == SwingTarget::kCreature) any = strike_creature(tg.id, tg.point, dir, tool, thrown) || any;
     return any;
 }
 
@@ -7327,7 +7380,7 @@ bool swing_at_sapling(const float eye[3], const float dir[3], const engine::play
     if (!g_world.forage().ready()) return false;
     bool any = false;
     for (const SwingTarget& tg : swing_query(eye, dir, tool))
-        if (tg.kind == SwingTarget::kSapling) any = strike_sapling(tg.id, tg.species, dir) || any;
+        if (tg.kind == SwingTarget::kSapling) any = strike_sapling(tg.id, tg.point, dir) || any;
     return any;
 }
 
@@ -7397,40 +7450,21 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
         }
         return 2;
     }
-    // Health and chunks from the node's WHOLE size: the field draws it
-    // smaller as it is mined.
-    const float left0 = g_mining.left(r.id);
-    const float size0 = r.size / engine::RockField::mined_scale(left0);
-    const float health = engine::Mining::node_health(*k, size0);
-    const int chunks = engine::Mining::node_chunks(*k, size0);
-    const float dmg = tool.damage * action_effect(engine::player::Action::Mine, engine::player::Effect::DamageMult);
-    const engine::Mining::Strike st = g_mining.strike(r.id, health, chunks, dmg);
+    sv::Request q = asking(sv::Ask::StrikeOre, r.id);
+    for (int i = 0; i < 3; ++i) { q.point[i] = at[i]; q.dir[i] = fwd[i]; }
+    q.damage = tool.damage * action_effect(engine::player::Action::Mine, engine::player::Effect::DamageMult);
+    q.tier = tool.tier;
     ++g_ore_strikes;
-    float up[3] = {0.0f, 1.0f, 0.0f};
-    for (int c = st.broken_from; c < st.broken_to; ++c) {
-        const int n = engine::Mining::chunk_yield(*k, r.id, c);
-        // Out of the face towards the miner, up, and a little to one side
-        // of its own, from the node's id and the chunk.
-        const float side = float(int((r.id >> (c * 3)) & 7u) - 3) * 0.25f;
-        const float pos[3] = {at[0] - fwd[0] * 0.35f, at[1] + 0.25f, at[2] - fwd[2] * 0.35f};
-        const float vel[3] = {-fwd[0] * 2.2f + fwd[2] * side, 3.2f + up[1] * 0.2f * float(c & 1), -fwd[2] * 2.2f - fwd[0] * side};
-        const float spin[3] = {5.0f, 3.0f * side, 4.0f};
-        if (g_items.find(k->item) >= 0)
-            g_world.drops().throw_out(k->item, n, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
-        ++g_ore_chunks;
-        g_renderer.emit_particles("grit", pos, up);
-    }
-    if (st.broken_to > st.broken_from) sound("mine_break", at);
-    g_world.rock_field().set_mined(r.id, st.left);
-    g_world.rock_field().commit_drops();
-    if (st.gone) {
-        const float c[3] = {r.x, r.y, r.z};
-        nav_invalidate_around(c, r.size + 2.0f);
-        hud_say("The " + lower_case(ore) + " is worked out");
-    } else {
-        std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f", lower_case(ore).c_str(),
-                      double(health - g_mining.taken(r.id)), double(health));
-    }
+    ask(q, [q, ore](const sv::Answer& a) {
+        if (!a.ok) return;
+        g_ore_chunks += uint64_t(a.broken);
+        const float up[3] = {0.0f, 1.0f, 0.0f};
+        const float pos[3] = {q.point[0] - q.dir[0] * 0.35f, q.point[1] + 0.25f, q.point[2] - q.dir[2] * 0.35f};
+        for (int c = 0; c < a.broken; ++c) g_renderer.emit_particles("grit", pos, up);
+        if (a.broken > 0) sound("mine_break", q.point);
+        if (a.gone) hud_say("The " + lower_case(ore) + " is worked out");
+        else std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f", lower_case(ore).c_str(), double(a.left), double(a.whole));
+    });
     if (g_skills_ok) {
         train_action(engine::player::Action::Mine, g_skills.xp_mine);
         train_named(tool.use_skill, g_skills.xp_mine);
@@ -7564,42 +7598,55 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
         g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         return 2;
     }
-    const size_t before = g_world.edits().edited_voxels();
-    const bool dug = g_world.dig(a.centre[0], a.centre[1], a.centre[2], tool.dig_radius_m, -4.0f, 1);
-    const size_t voxels = g_world.edits().edited_voxels() - before;
     ++g_pick_digs;
     if (g_walk) g_ev_dug = true;
     sound("dig", a.hit_pos);
+    const int item = g_surv_ok && g_surv.equipped() >= 0 ? g_surv.inventory().at(g_surv.equipped()).item : -1;
+    sv::Request q = asking(sv::Ask::Dig, 0);
+    for (int k = 0; k < 3; ++k) { q.point[k] = a.centre[k]; q.hit[k] = a.hit_pos[k]; q.dir[k] = fwd[k]; }
+    q.radius = tool.dig_radius_m;
+    q.item = item;
+    const float reaches = tool.dig_depth_m, xp = g_skills_ok ? g_skills.xp_mine * tool.dig_xp : 0.0f;
+    const std::string use = tool.use_skill;
+    ask(q, [=](const sv::Answer& r) {
+        if (!r.ok) return;
+        g_pick_dig_yields += uint64_t(r.broken);
+        if (g_skills_ok && r.voxels > 0) {
+            train_action(engine::player::Action::Mine, xp);
+            train_named(use, xp);
+        }
+        std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug %d voxels, %.1f m from the original surface (the pick reaches %.1f)",
+                      r.voxels, double(depth), double(reaches));
+    });
     {
         const float back[3] = {-fwd[0] * 0.9f, 1.1f, -fwd[2] * 0.9f};
         g_renderer.emit_particles("dirt", a.hit_pos, back);
         pick_debris(a.hit_pos, fwd, false);
     }
-    if (dug && g_nav_ok) nav_invalidate_around(a.centre, tool.dig_radius_m + engine::kEditBand + 0.5f);
-    // THE YIELD: only a point this dig newly took (a re-dig of the same
-    // spot writes nothing and gives nothing), only past the soil.
-    if (voxels > 0 && !tool.dig_item.empty() && depth >= tool.dig_below_m - 1e-3f && g_items.find(tool.dig_item) >= 0) {
-        const int vx = int(std::lround(a.centre[0] / engine::kEditVoxel));
-        const int vy = int(std::lround(a.centre[1] / engine::kEditVoxel));
-        const int vz = int(std::lround(a.centre[2] / engine::kEditVoxel));
-        const uint64_t key = (uint64_t(uint32_t(vx)) * 0x9E3779B1ull) ^ (uint64_t(uint32_t(vy)) * 0x85EBCA77ull << 21) ^
-                             (uint64_t(uint32_t(vz)) * 0xC2B2AE3Dull << 42) ^ (uint64_t(g_world.ground().field_id()) << 7);
-        if (swing_roll(key) < tool.dig_chance) {
-            const float pos[3] = {a.hit_pos[0] - fwd[0] * 0.3f, a.hit_pos[1] + 0.3f, a.hit_pos[2] - fwd[2] * 0.3f};
-            const float vel[3] = {-fwd[0] * 1.8f, 3.0f, -fwd[2] * 1.8f};
-            const float spin[3] = {4.0f, 2.0f, 3.0f};
-            g_world.drops().throw_out(tool.dig_item, 1, pos, vel, spin, g_surv_ok ? g_clock.seconds() : 0.0);
-            ++g_pick_dig_yields;
-        }
-    }
-    if (g_skills_ok && voxels > 0) {
-        train_action(engine::player::Action::Mine, g_skills.xp_mine * tool.dig_xp);
-        train_named(tool.use_skill, g_skills.xp_mine * tool.dig_xp);
-    }
-    std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug %zu voxels, %.1f m from the original surface (the pick reaches %.1f)",
-                  voxels, double(depth), double(tool.dig_depth_m));
     g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return 1;
+}
+// The jackhammer, a testing tool: digs or fills where the camera looks, however deep.
+void hammer_dig(bool fill, float radius) {
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    const engine::GameWorld::AimedDig d = g_world.dig_target(eye, fwd, kDigReach, fill);
+    if (!d.hit) {
+        std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s: no ground within %.0f m", fill ? "fill" : "dig", kDigReach);
+        return;
+    }
+    if (g_walk) g_ev_dug = true;
+    sound("dig", d.hit_pos);
+    sv::Request q = asking(sv::Ask::Dig, 0);
+    for (int k = 0; k < 3; ++k) { q.point[k] = d.centre[k]; q.hit[k] = d.hit_pos[k]; q.dir[k] = fwd[k]; }
+    q.radius = radius;
+    q.fill = fill;
+    for (int i = 0; i < g_items.size(); ++i) if (g_items[i].use == engine::player::ToolUse::Dig) q.item = i;
+    const float dist = d.dist;
+    ask(q, [=](const sv::Answer& a) {
+        if (a.ok) std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s r %.2f m at %.1f m, %d voxels", fill ? "filled" : "dug", radius, dist, a.voxels);
+    });
 }
 
 int land_swing_now(float t, engine::TreeFelling::Blow* out);
@@ -7642,6 +7689,25 @@ int land_swing(float t, engine::TreeFelling::Blow* out = nullptr) {
     g_cam_dist_now = dist;
     g_crouch_cam = crouch;
     return r;
+}
+// THE chop of a swing, the one nearest the crosshair: what came of it, and whether
+// the swing had gone by before that was known.
+struct Chop { int r = engine::TreeFelling::kChopNothing; engine::TreeFelling::Blow b; bool late = false; };
+void say_chop(int r, const engine::TreeFelling::Blow& b) {
+    switch (r) {
+    case engine::TreeFelling::kChopHit:
+        std::snprintf(g_tree_msg, sizeof g_tree_msg, b.piece ? "cut %d/%d" : "chop %d/%d", b.hits, b.need);
+        break;
+    case engine::TreeFelling::kChopTooHard:
+        hud_say(too_hard_text(b.need_tier));
+        break;
+    case engine::TreeFelling::kChopFelled: hud_say("Timber!"); break;
+    case engine::TreeFelling::kChopSplit:  hud_say("The log breaks in two"); break;
+    case engine::TreeFelling::kChopBilleted:
+        hud_say("Firewood -- " + std::to_string(b.wood) + " wood to pick up");
+        break;
+    default: break;
+    }
 }
 int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     if (out) *out = engine::TreeFelling::Blow();
@@ -7701,8 +7767,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     // you, not trees: both still have their swing shielded by it. Every
     // piece the wedge reaches takes the blow; the one nearest the crosshair
     // is THE chop, whose result is returned and said.
-    int r = engine::TreeFelling::kChopNothing;
-    engine::TreeFelling::Blow b;
+    const std::shared_ptr<Chop> chop = std::make_shared<Chop>();
     bool wood_seen = false;
     int bites = 0;
     // ORE: a pick breaks every node the wedge reaches unshielded; anything
@@ -7724,17 +7789,32 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
                           (g_last_clean ? action_effect(engine::player::Action::Chop, engine::player::Effect::CritMult) : 1.0f);
         for (const SwingTarget& tg : targets) {
             if (tg.kind != SwingTarget::kWood) continue;
-            engine::TreeFelling::Blow bi;
-            const int ri = g_felling.chop_wood(tg.wood, t, dmg, &bi, tool.tier);
-            if (ri == engine::TreeFelling::kChopNothing) continue;
-            met(ri == engine::TreeFelling::kChopTooHard ? engine::player::kTouchWoodHard : engine::player::kTouchWood);
-            if (!wood_seen) {
-                r = ri; b = bi; wood_seen = true;
-                // One knock a swing, at the bite nearest the crosshair.
-                sound(ri == engine::TreeFelling::kChopTooHard ? "chop_hard" : "chop_wood", tg.point, g_last_clean ? 1.5f : 1.0f);
-                if (ri == engine::TreeFelling::kChopFelled) sound("tree_fall", tg.point);
-            }
-            if (ri == engine::TreeFelling::kChopTooHard) continue;
+            const bool hard = g_felling.too_hard(tg.wood, tool.tier) > 0, first = !wood_seen;
+            met(hard ? engine::player::kTouchWoodHard : engine::player::kTouchWood);
+            wood_seen = true;
+            // One knock a swing, at the bite nearest the crosshair.
+            if (first) sound(hard ? "chop_hard" : "chop_wood", tg.point, g_last_clean ? 1.5f : 1.0f);
+            sv::Request q = asking(sv::Ask::StrikeWood, tg.wood.key);
+            q.piece = tg.wood.piece;
+            for (int k = 0; k < 3; ++k) q.point[k] = tg.point[k];
+            q.damage = dmg;
+            q.tier = tool.tier;
+            g_frame_t = t;
+            ask(q, [first, chop, q](const sv::Answer& a) {
+                if (!first || !a.ok) return;
+                chop->r = a.result;
+                chop->b.result = a.result;
+                chop->b.tree = a.tree;
+                chop->b.piece = a.piece;
+                chop->b.stage = a.stage;
+                chop->b.hits = a.hits;
+                chop->b.need = a.need;
+                chop->b.wood = a.wood;
+                chop->b.need_tier = a.need_tier;
+                if (a.result == engine::TreeFelling::kChopFelled) sound("tree_fall", q.point);
+                if (chop->late) say_chop(chop->r, chop->b);
+            });
+            if (hard) continue;
             ++bites;
             // Wood chips where the axe bit (ADR-008 phase 2), flying back
             // towards whoever swung and upwards, as they do off a real one.
@@ -7744,33 +7824,19 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             // ... and a standing tree shakes leaves down with it. Not a felled
             // log: a bole on the ground has no crown left to shake (the crown
             // came off against the ground, see Felling).
-            if (!bi.piece) {
+            if (!tg.wood.piece) {
                 const float crown[3] = {tg.point[0], tg.point[1] + 5.0f, tg.point[2]};
                 const float down[3] = {0.0f, -1.0f, 0.0f};
                 g_renderer.emit_particles("leaf", crown, down);
             }
         }
     }
-    if (out) *out = b;
+    if (out) *out = chop->b;
     if (g_last_clean && bites > 0) hud_say("A clean bite!");
+    // Said now if the host has answered, and when it does if not.
     if (wood_seen) {
-        switch (r) {
-        case engine::TreeFelling::kChopNothing:
-            std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
-            break;
-        case engine::TreeFelling::kChopHit:
-            std::snprintf(g_tree_msg, sizeof g_tree_msg, b.piece ? "cut %d/%d" : "chop %d/%d", b.hits, b.need);
-            break;
-        case engine::TreeFelling::kChopTooHard:
-            hud_say(too_hard_text(b.need_tier));
-            break;
-        case engine::TreeFelling::kChopFelled: hud_say("Timber!"); break;
-        case engine::TreeFelling::kChopSplit:  hud_say("The log breaks in two"); break;
-        case engine::TreeFelling::kChopBilleted:
-            hud_say("Firewood -- " + std::to_string(b.wood) + " wood to pick up");
-            break;
-        default: break;
-        }
+        if (chop->r != engine::TreeFelling::kChopNothing) say_chop(chop->r, chop->b);
+        else chop->late = true;
     }
     // A WEAPON on a trunk or a log does it nothing, and does the weapon harm:
     // the one under the crosshair, so a fight among trees costs nothing extra.
@@ -7786,7 +7852,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     // line is the one the status shows.
     bool other = false;
     for (const SwingTarget& tg : targets)
-        if ((tg.kind == SwingTarget::kSapling && strike_sapling(tg.id, tg.species, fwd)) ||
+        if ((tg.kind == SwingTarget::kSapling && strike_sapling(tg.id, tg.point, fwd)) ||
             (tg.kind == SwingTarget::kBush && strike_bush(tg.bush, tg.point, fwd, tool0.damage))) {
             other = true;
             met(engine::player::kTouchPlant);
@@ -7860,7 +7926,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     } else if (!other && !piece && !wood_seen && !ore && !dug) {
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "nothing in reach");
     }
-    return r;
+    return chop->r;
 }
 
 // The creatures' blows: windups run on, and one that comes due takes health
@@ -7924,6 +7990,29 @@ void sim_effects() {
         raft_take_blow(rid, damage);
         return true;
     };
+}
+
+// The two halves of the queue, both in this program (docs/adr-036 phase 3).
+void server_setup() {
+    g_server.init(g_world, g_sim, g_structures, g_mining);
+    g_server.body = [](int id, sv::Host::Body& b) {
+        const engine::player::Player* p = player_of(id);
+        if (!p) return false;
+        // Flying, or looking out of their own eyes, the camera is where they are.
+        const bool eye = p == &g_me && (!g_walk || first_person());
+        const float cam[3] = {g_camera.x, g_camera.y, g_camera.z};
+        for (int k = 0; k < 3; ++k) { b.feet[k] = p->feet[k]; b.at[k] = eye ? cam[k] : p->feet[k]; }
+        b.radius = g_physics.character_radius();
+        return true;
+    };
+    g_server.frame_time = [] { return g_frame_t; };
+    g_link.init(g_server);
+    g_link.on_event = drop_arrived;
+}
+// A frame of it, before the frame's steps: what has arrived is served now.
+void link_frame(float t, float dt) {
+    g_frame_t = t;
+    g_link.update(dt);
 }
 
 bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
@@ -9039,7 +9128,7 @@ void thrown_step(float dt) {
             // makes a body of it, which keeps its id).
             if (t.stays_s > 0.0f && body_arrow_in(who, it, d)) D.take(d.id, 0);
             else D.spend_blow(d.id);
-            if (strike_creature(who, at, dir, blow)) {
+            if (strike_creature(who, at, dir, blow, true)) {
                 wear(d, it, engine::player::kTouchFlesh, hide);
                 ++g_thrown_hits;
                 sound("hit_creature", at, 0.7f);
@@ -9539,6 +9628,7 @@ std::string world_name() {
 // Every file the WORLD owns, into `dir`, with world.txt naming the world and
 // holding its clock. False at the first that fails.
 bool save_world(const std::string& dir, std::string& err) {
+    g_link.settle();        // nothing half done: not in the bag and still in the world
     if (!engine::saves::make_dirs(dir)) { err = "cannot make " + dir; return false; }
     const uint32_t fid = g_world.ground().field_id();
     engine::saves::WorldMeta m;
@@ -9586,6 +9676,7 @@ struct WorldLoad {
 // itself anyway and the one honest message is "that is another world".
 WorldLoad load_world(const std::string& dir) {
     WorldLoad r;
+    g_link.clear();         // it was asked of the world that is going
     const uint32_t fid = g_world.ground().field_id();
     engine::saves::WorldMeta m;
     std::string merr;
@@ -9663,6 +9754,7 @@ WorldLoad load_world(const std::string& dir) {
 // The CHARACTER: Survival's own save (inventory, health, stamina, foods, the
 // held set, the journal and its per-world marks), and never the clock.
 bool save_character(const std::string& path, std::string& err) {
+    g_link.settle();
     if (!g_surv_ok) { err = "no item table, so no character"; return false; }
     const size_t slash = path.find_last_of('/');
     if (slash != std::string::npos && !engine::saves::make_dirs(path.substr(0, slash))) {
@@ -9679,6 +9771,7 @@ bool save_character(const std::string& path, std::string& err) {
 // here, since a character carried into a world takes that world's hour.
 bool load_character(const std::string& path, std::string& err, double* legacy_clock = nullptr) {
     if (!g_surv_ok) { err = "no item table, so no character"; return false; }
+    g_link.clear();
     if (!g_surv.load(path.c_str(), err, legacy_clock)) return false;
     explored_load(path);
     g_surv.reset_fall();
@@ -9732,6 +9825,7 @@ bool save_world_atomic(const std::string& dir, std::string& err) {
 }
 
 bool save_character_atomic(const std::string& path, std::string& err) {
+    g_link.settle();
     if (!g_surv_ok) { err = "no item table, so no character"; return false; }
     const size_t slash = path.find_last_of('/');
     if (slash != std::string::npos && !engine::saves::make_dirs(path.substr(0, slash))) {
@@ -9913,20 +10007,25 @@ void die_and_wake() {
 
 // E on a grave: everything back that fits; what does not stays in it.
 void take_grave(uint32_t id) {
-    std::vector<engine::player::Carried> left;
-    int taken = 0, kinds = 0;
+    if (g_link.waiting(g_me.id, sv::Ask::TakeGrave, id)) return;
+    sv::Request q = asking(sv::Ask::TakeGrave, id);
+    engine::player::Inventory bag = g_surv.inventory();
+    int rest = 0;
     for (const auto& c : g_world.drops().grave_contents(id)) {
         const int item = g_items.find(c.item);
         if (item < 0) continue;          // an item the table has lost goes with it
-        const int over = g_surv.give(item, c.count, c.wear);
-        taken += c.count - over;
-        if (c.count - over > 0) ++kinds;
-        if (over > 0) left.push_back({c.item, over, c.wear});
+        const int over = bag.add(item, c.count, c.wear);
+        if (c.count > over) q.stacks.push_back({item, c.count - over, c.wear});
+        rest += over;
     }
-    g_world.drops().set_grave_contents(id, left);
-    if (left.empty()) hud_say("You take back your things");
-    else hud_say("You take back " + std::to_string(taken) + " things -- your inventory is full, the rest stay in the grave");
-    (void)kinds;
+    ask(q, [rest](const sv::Answer& a) {
+        if (!a.ok) return;
+        int taken = 0;
+        for (const sv::Stack& k : a.gives) taken += k.count;
+        pocket(g_me, a.gives);
+        if (rest == 0) hud_say("You take back your things");
+        else hud_say("You take back " + std::to_string(taken) + " things -- your inventory is full, the rest stay in the grave");
+    });
 }
 
 // A bed under the crosshair: its id, or false.
@@ -10957,6 +11056,11 @@ void register_tunables() {
     // flame at its authored flicker whatever the weather, which is the
     // A/B -- and how violent a campfire in a gale should look is a taste
     // nobody has had a dial for until now.
+    // THE LINE TO THE HOST (engine/server/link.h): 0 and 0 is through memory.
+    range("net_ping", "Network", "Ping", 0.0f, 500.0f, 10.0f, "ms",
+          [&] { return g_link.ping() * 1000.0f; }, [&](float v) { g_link.rough(v * 0.001f, g_link.loss()); });
+    range("net_loss", "Network", "Lost", 0.0f, 30.0f, 1.0f, "%",
+          [&] { return g_link.loss() * 100.0f; }, [&](float v) { g_link.rough(g_link.ping(), v * 0.01f); });
     range("flame_draught", "Lighting", "Wind on flames", 0.0f, 3.0f, 0.1f, "",
           [&] { return R.flame_draught_gain(); }, [&](float v) { R.set_flame_draught(v); });
     // How far a flame own centre wanders, which is what moves the
@@ -12133,6 +12237,7 @@ int reload_data(std::vector<std::string>& lines) {
         lines.push_back("nothing changed on disk");
         return 0;
     }
+    g_link.settle();        // what is asked goes by places in the old tables
     int bad = 0;
     for (size_t i = 0; i < keys.size(); ++i) {
         const std::string& key = keys[i];
@@ -12725,6 +12830,8 @@ void join_world(engine::player::Player& p) {
     g_players.push_back(&p);
 }
 void leave_world(engine::player::Player& p) {
+    g_link.settle();
+    g_link.forget(p.id);
     if (g_world.drops().ready()) g_world.drops().let_all_fall(p.id);
     clear_player_afflictions(p);
     g_players.erase(std::remove(g_players.begin(), g_players.end(), &p), g_players.end());
@@ -21506,7 +21613,7 @@ int run_progress_test(const char* cmdline) {
             const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
             for (int c = 0; c < 3; ++c) dir[c] /= len;
             engine::player::ToolStats tool;
-            tool.damage = 1.0e6f;
+            tool.damage = 1000.0f;  // kills outright, and still a blow a message may carry
             tool.reach_m = 3.0f;
             const size_t err0 = g_progress.errors();
             const bool hit = swing_at_creature(eye, dir, tool);
@@ -26098,8 +26205,9 @@ int run_boss_test() {
         // The player's own blow (swing_at_creature), from stand_m off on the
         // first of 64 bearings with a clear line to him -- the shrine
         // stands wherever this seed put it, and along +x alone v52's stood
-        // behind a rise -- with a tool long enough to reach: what is tested
-        // is who is NEAR when he dies, not the axe's reach.
+        // behind a rise -- with a tool long enough to reach, and as a thing
+        // thrown, since the host would not believe in a 66 m axe: what is
+        // tested is who is NEAR when he dies, not the axe's reach.
         int bearing = 0;
         engine::player::ToolStats t;
         t.damage = 40.0f;
@@ -26115,7 +26223,7 @@ int run_boss_test() {
             float d[3] = {tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]};
             const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             for (float& c : d) c /= l;
-            if (!swing_at_creature(eye, d, t)) {
+            if (!swing_at_creature(eye, d, t, true)) {
                 if (++bearing >= 64) {
                     std::fprintf(f, "      no clear line to him from %.0f m on any of 64 bearings\n", stand_m);
                     return false;
@@ -27269,6 +27377,351 @@ int run_map_test(HWND hwnd) {
         }
     }
     std::fprintf(f, "\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
+    std::fclose(f);
+    return fails;
+}
+
+// --request-test (docs/adr-036 phase 3, engine/server/link.h): what a player does to
+// the world, through the window's own functions -- the swing, E, the hammer -- with
+// the line as the window has it: a frame of it a frame, and nothing waited for.
+// First through memory, then at 150 ms and 2% loss, then 25%. Whatever the line, each thing
+// happens once, the wood in the world is the wood there was, and what is asked for
+// is not there until it is answered. build/request_test.txt; exit code = failures.
+int run_request_test() {
+    std::remove("build/request_test.txt");
+    FILE* f = std::fopen("build/request_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    char buf[400];
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    engine::Drops& D = g_world.drops();
+    const float dt = 1.0f / 60.0f;
+    float tsim = 0.0f;
+    g_creatures.clear();
+    g_creature_table.spawns.clear();
+    g_walk = g_surv_run = g_captured = true;
+    new_game(12.0f);
+    g_world.set_game_time(g_clock.seconds());
+    g_world.set_rain(0.0f);
+    g_cam_dist = g_cam_dist_now = 4.5f;
+    g_physics.place_character(g_spawn.x, g_spawn.ground + 0.5f, g_spawn.z);
+    load_world_for_test();
+    auto tick = [&]() {                                  // the window's order
+        link_frame(tsim, dt);
+        step_window_physics(dt, tsim, 0.0f, 0.0f, false, 0.0f);
+        update_character(dt, tsim, 0.0f, 0.0f);
+        g_clock.run(dt);
+        g_world.set_game_time(g_clock.seconds());
+        place_walk_camera(dt);
+        publish_character();
+        felling_frame(g_feet[0], g_feet[2]);
+        drops_frame(dt);
+        build_frame(dt);
+        if (g_creatures_ok) publish_creatures(dt, g_feet);
+        tsim += dt;
+    };
+    // Until everything is answered and in the bag; how long the answers took.
+    auto wait = [&]() {
+        float s = 0.0f, answered = 0.0f;
+        for (; s < 12.0f && (g_link.waiting() || D.pulling()); s += dt) { tick(); if (g_link.waiting()) answered = s + dt; }
+        return answered;
+    };
+    auto stand = [&](float x, float z) {
+        g_physics.place_character(x, g_world.ground_below(x, z, g_world.ground().height(x, z) + 3.0f) + 0.3f, z);
+        for (int i = 0; i < 40; ++i) tick();
+    };
+    auto look_at = [&](const float p[3]) {
+        for (int i = 0; i < 40; ++i) {                   // the camera swings round the player as it turns
+            const float dx = p[0] - g_camera.x, dy = p[1] - g_camera.y, dz = p[2] - g_camera.z;
+            g_camera.yaw = std::atan2(dx, dz);
+            g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+            place_walk_camera(0.0f);
+        }
+    };
+    const int wood = g_items.find("wood"), stone = g_items.find("stone"), axe = g_items.find("stone_axe"), pick = g_items.find("horn_pick"),
+              hammer = g_items.find("hammer");
+    auto hold = [&](int item) {
+        if (g_surv.inventory().count_of(item) == 0) g_surv.give(item, 1);
+        g_surv.use_slot(g_surv.equipped());              // hands empty, then this in them
+        equip_from_bag(item, g_me);
+    };
+    // Every piece of wood there is: carried, lying, in a grave, and in what is built.
+    auto in_bag = [&](int item) { return g_surv.inventory().count_of(item) + g_surv.inventory().spoken_for(item); };
+    auto all_wood = [&]() {
+        int n = in_bag(wood);
+        for (const engine::Drops::Drop& d : D.drops()) {
+            if (d.item == "wood" && !d.gib && !d.going) n += d.count;
+            for (const auto& c : d.contents) if (c.item == "wood") n += c.count;
+        }
+        for (const engine::build::Placed& q : g_structures.pieces()) {
+            const int r = g_sim.recipe_of(int(q.type));
+            if (r < 0) continue;
+            for (const auto& c : g_recipes[size_t(r)].cost) if (c.item == "wood" && !g_pieces[int(q.type)].fuelled()) n += c.count;
+        }
+        return n;
+    };
+    auto swing = [&]() {
+        g_swing.clear();
+        g_swing.begin(hand_tool());
+        for (int i = 0; i < 120; ++i) { if (g_swing.update(dt)) { land_swing(tsim); break; } tick(); }
+        g_swing.clear();
+    };
+    auto build_as = [&](const char* id, const float at[3]) {
+        build_refresh_menu();
+        build_select(id);
+        look_at(at);
+        build_frame(0.0f);
+        return g_ghost.ok;
+    };
+    auto sheep = [&](float health) {
+        const float at[3] = {g_feet[0], g_feet[1] + 0.1f, g_feet[2] + 1.8f};
+        const uint32_t id = g_creatures.spawn_at(g_creature_table.find("amalthea"), at, 0.0f, g_clock.seconds());
+        g_creatures.find_live(id)->health = health;
+        const float mid[3] = {at[0], at[1] + 0.5f, at[2]};
+        look_at(mid);
+        return id;
+    };
+
+    g_link_live = true;
+    float off = 0.0f;
+    const struct { float ping, loss; const char* how; } lines[] = {{0.0f, 0.0f, "Through memory"}, {0.15f, 0.02f, "At 150 ms and 2% loss"},
+                 {0.15f, 0.25f, "At 150 ms and 25% loss"}};
+    for (const auto& L : lines) {
+        const bool slow = L.ping > 0.0f;
+        std::fprintf(f, "\n%s\n", L.how);
+        g_link.rough(L.ping, L.loss);
+        const sv::Host::Tally was = g_server.tally;
+        const float home[2] = {g_spawn.x + off, g_spawn.z};
+        off += 9.0f;
+        g_surv.inventory().clear();
+        D.clear();
+        stand(home[0], home[1]);
+
+        // A creature: blood at once, its health when the host says.
+        {
+            hold(axe);
+            uint32_t id = sheep(500.0f);
+            const float ahead[3] = {0.0f, 0.0f, 1.0f};
+            const uint64_t before = g_server.tally.done;
+            strike_creature(id, g_creatures.find_live(id)->pos, ahead, hand_tool());
+            const engine::mobs::Mob* m = g_creatures.find_live(id);
+            const bool yet = m && m->health < 500.0f;
+            const float took = wait();
+            m = g_creatures.find_live(id);
+            const float want = 500.0f - hand_tool().flesh() * creature_through(m ? m->kind : 0, hand_tool());
+            std::snprintf(buf, sizeof buf, "a blow takes %.1f off a sheep, once, %s (%.2f s)", m ? 500.0 - double(m->health) : -1.0,
+                          slow ? "when it is answered" : "there and then", double(took));
+            check(m && std::fabs(m->health - want) < 0.01f && yet == !slow && g_server.tally.done == before + 1, buf);
+            g_creatures.remove(id);
+            // Killed by a swing: its loot, once.
+            id = sheep(1.0f);
+            const engine::mobs::Mob dead = *g_creatures.find_live(id);
+            int owed = 0, lies = 0;
+            for (const auto& r : g_sim.roll_loot(dead)) owed += r.second;
+            const uint64_t loot = g_sim.tally.loot;
+            swing();
+            wait();
+            corpses_pay_all();
+            lies = int(g_sim.tally.loot - loot);
+            std::snprintf(buf, sizeof buf, "one swing kills one, and it leaves its %d things once (%d)", owed, lies);
+            check(!g_creatures.find_live(id) && lies == owed, buf);
+            D.clear();
+        }
+        // A tree, by the swing, until it falls.
+        {
+            const worldgen::TreeInstance* t = nullptr;
+            float best = 1.0e9f;
+            for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
+                const float d = std::hypot(k.x - home[0], k.z - home[1]);
+                if (g_sim.props.species[size_t(k.species)].hardness <= 2 && std::fabs(g_world.ground().height(k.x, k.z - 1.6f) - k.y) < 0.4f && d < best) { best = d; t = &k; }
+            }
+            check(t != nullptr, "a tree to fell");
+            if (t) {
+                const worldgen::TreeInstance tree = *t;
+                stand(tree.x, tree.z - 1.6f);
+                hold(axe);
+                const size_t down = g_felling.felled();
+                float health = 0.0f, taken = 0.0f;
+                g_felling.tree_damage(tree.id, taken, health);
+                int n = 0;
+                const uint32_t falls = sound_posts("tree_fall");
+                for (; n < 40 && g_felling.felled() == down; ++n) {
+                    const float mid[3] = {tree.x, g_feet[1] + 1.2f, tree.z};
+                    look_at(mid);
+                    swing();
+                    wait();
+                }
+                const int need = int(std::ceil(health / (hand_tool().damage * action_effect(engine::player::Action::Chop, engine::player::Effect::DamageMult)) - 1e-3f));
+                std::snprintf(buf, sizeof buf, "a tree of %.0f health falls to %d swings, as it should to %d or fewer, and is heard to once", double(health), n, need);
+                check(g_felling.felled() == down + 1 && n <= need && n >= 1 && sound_posts("tree_fall") == falls + 1, buf);
+            }
+            stand(home[0], home[1]);
+        }
+        // The ground, by the swing of a pick.
+        {
+            hold(pick);
+            // Ground with nothing standing on it, which would take the swing instead.
+            for (int k = 0; k < 8; ++k) {
+                const float a = 0.7854f * float(k), x = g_feet[0] - 1.2f * std::sin(a), z = g_feet[2] - 1.2f * std::cos(a);
+                const float at[3] = {x, g_world.ground_below(x, z, g_feet[1] + 1.0f), z};
+                look_at(at);
+                float fwd[3], right[3], up[3], hand[3];
+                g_camera.basis(fwd, right, up);
+                chop_origin(hand);
+                if (swing_query(hand, fwd, hand_tool()).empty()) break;
+            }
+            const size_t had = g_world.edits().edited_voxels();
+            const uint64_t serial = g_world.dig_serial();
+            swing();
+            const bool yet = g_world.dig_serial() != serial;
+            const float took = wait();
+            std::snprintf(buf, sizeof buf, "a pick takes one hole out of the ground, %zu points of it, %s (%.2f s)", g_world.edits().edited_voxels() - had,
+                          slow ? "when it is answered" : "there and then", double(took));
+            check(g_world.dig_serial() == serial + 1 && g_world.edits().edited_voxels() > had && yet == !slow, buf);
+        }
+        // The hammer: clicked twice at once, one piece, paid for once.
+        {
+            g_surv.inventory().clear();
+            g_surv.give(wood, 45);
+            g_surv.give(stone, 10);
+            hold(hammer);
+            const int total = all_wood();
+            const size_t had = g_structures.pieces().size();
+            const float at[3] = {g_feet[0] + 2.2f, g_world.ground_below(g_feet[0] + 2.2f, g_feet[2] + 0.5f, g_feet[1] + 2.0f), g_feet[2] + 0.5f};
+            const bool can = build_as("workbench", at);
+            const int before = in_bag(wood);
+            build_place();
+            if (slow) build_place();
+            const bool yet = g_structures.pieces().size() > had;
+            const int free_now = g_surv.inventory().count_of(wood);
+            const float took = wait();
+            const int cost = before - in_bag(wood);
+            std::snprintf(buf, sizeof buf, "%s puts up one workbench for %d wood%s (%.2f s; %s)", slow ? "clicked twice before it is answered, the hammer" : "the hammer", cost,
+                          slow ? ", which is spoken for meanwhile and stays in the bag" : "", double(took), g_ghost.why.c_str());
+            check(can && g_structures.pieces().size() == had + 1 && cost > 0 && yet == !slow && free_now == before - cost && all_wood() == total, buf);
+            // Asked for from here, but they have gone by the time it is heard.
+            if (slow) {
+                const float by[3] = {g_feet[0] - 1.5f, g_world.ground_below(g_feet[0] - 1.5f, g_feet[2] + 1.5f, g_feet[1] + 2.0f), g_feet[2] + 1.5f};
+                const bool ok = build_as("wood_floor_2x2", by);
+                const int w0 = in_bag(wood);
+                build_place();
+                g_physics.place_character(home[0] + 45.0f, g_world.ground().height(home[0] + 45.0f, home[1]) + 1.0f, home[1]);
+                g_physics.character_position(g_feet);
+                g_hud_msgs.clear();
+                wait();
+                check(ok && g_structures.pieces().size() == had + 1 && g_surv.inventory().count_of(wood) == w0 && all_wood() == total,
+                      "a floor asked for by somebody 45 m away when it is heard is refused, and its wood is in the bag");
+                stand(home[0], home[1]);
+            }
+            // And taken down, twice at once.
+            hold(hammer);
+            const engine::build::Placed bench = g_structures.pieces().back();
+            const float mid[3] = {bench.pos[0], bench.pos[1] + 0.5f, bench.pos[2]};
+            look_at(mid);
+            build_remove();
+            build_remove();
+            wait();
+            std::snprintf(buf, sizeof buf, "taken down again it is all back: %d wood", in_bag(wood));
+            check(g_structures.pieces().size() == had && in_bag(wood) == before && all_wood() == total, buf);
+        }
+        // E: twice at once on a pile, on a fire.
+        {
+            const float at[3] = {g_feet[0] + 1.0f, g_feet[1] + 1.0f, g_feet[2] + 1.0f};
+            const int had = in_bag(stone);
+            D.add("stone", 7, at, g_clock.seconds());
+            look_at(D.drops().back().pos);
+            pick_up();
+            pick_up();
+            wait();
+            std::snprintf(buf, sizeof buf, "E pressed twice on seven stones is seven stones (%d)", in_bag(stone) - had);
+            check(in_bag(stone) == had + 7 && D.pulling() == 0, buf);
+            // With room for three of them.
+            engine::player::Inventory& bag = g_surv.inventory();
+            const int stack = g_items[stone].stack;
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i) if (bag.at(i).empty()) bag.add_at(i, stone, stack);
+            int most = bag.room_for(stone);
+            bag.remove(stone, 3);
+            most += 3;
+            D.clear();
+            D.add("stone", most + 4, at, g_clock.seconds());
+            look_at(D.drops().back().pos);
+            const int full = in_bag(stone);
+            pick_up();
+            wait();
+            int left = 0;
+            for (const engine::Drops::Drop& d : D.drops()) if (d.item == "stone") left += d.count;
+            std::snprintf(buf, sizeof buf, "of %d with room for %d, %d go in and %d lie there", most + 4, most, in_bag(stone) - full, left);
+            check(in_bag(stone) - full == most && left == 4, buf);
+            D.clear();
+            bag.clear();
+            g_surv.give(wood, 20);
+            g_surv.give(stone, 10);
+            hold(hammer);
+            const float hearth[3] = {g_feet[0] + 1.6f, g_world.ground_below(g_feet[0] + 1.6f, g_feet[2] - 0.6f, g_feet[1] + 2.0f), g_feet[2] - 0.6f};
+            const bool can = build_as("campfire", hearth);
+            build_place();
+            wait();
+            const uint32_t fire = g_build_placed;
+            const float fuel = g_structures.fuel_left(fire, g_world.game_time());
+            const int w0 = in_bag(wood);
+            const engine::build::Placed* q = g_structures.find(fire);
+            check(can && q, "a campfire goes up");
+            if (q) {
+                const float mid[3] = {q->pos[0], q->pos[1] + 0.15f, q->pos[2]};
+                g_surv.use_slot(g_surv.equipped());
+                look_at(mid);
+                pick_up();
+                if (slow) pick_up();
+                wait();
+                const float more = g_structures.fuel_left(fire, g_world.game_time()) - fuel;
+                std::snprintf(buf, sizeof buf, "E on it puts %d wood on, and it is %.2f richer", w0 - in_bag(wood), double(more));
+                check(w0 - in_bag(wood) == 1 && std::fabs(more - 1.0f) < 0.05f, buf);
+            }
+            g_structures.remove(fire);
+        }
+        // Saved, and killed, with things still on their way.
+        {
+            g_surv.inventory().clear();
+            D.clear();
+            g_surv.give(wood, 40);
+            hold(hammer);
+            const int total = all_wood();
+            const float at[3] = {g_feet[0] + 2.2f, g_world.ground_below(g_feet[0] + 2.2f, g_feet[2] + 0.5f, g_feet[1] + 2.0f), g_feet[2] + 0.5f};
+            bool can = build_as("workbench", at);
+            build_place();
+            std::string err;
+            const bool saved = save_world("build/request_test_w", err);
+            check(can && saved && g_link.waiting() == 0 && all_wood() == total, "a save waits for what has been asked: nothing is in two places or in none " + err);
+            const uint32_t bench = g_build_placed;
+            const float by[3] = {g_feet[0] - 1.5f, g_world.ground_below(g_feet[0] - 1.5f, g_feet[2] + 1.5f, g_feet[1] + 2.0f), g_feet[2] + 1.5f};
+            can = build_as("wood_floor_2x2", by);
+            build_place();
+            g_surv.damage(1000.0f);
+            die_and_wake();
+            wait();
+            const int now = all_wood();
+            std::snprintf(buf, sizeof buf, "killed with a floor asked for, there is as much wood as there was (%d of %d, %d of it still carried)", now, total, in_bag(wood));
+            check(can && now == total, buf);
+            g_structures.remove(bench);
+            if (g_structures.find(g_build_placed)) g_structures.remove(g_build_placed);
+            stand(home[0], home[1]);
+        }
+        const sv::Host::Tally& h = g_server.tally;
+        std::fprintf(f, "      the host did %llu, refused %llu, was asked again %llu times and out of turn %llu\n",
+                     static_cast<unsigned long long>(h.done - was.done), static_cast<unsigned long long>(h.refused - was.refused),
+                     static_cast<unsigned long long>(h.again - was.again), static_cast<unsigned long long>(h.early - was.early));
+    }
+    const sv::Link::Tally& T = g_link.tally;
+    std::snprintf(buf, sizeof buf, "messages went (%llu, %llu bytes), %llu were lost, and none could not be read", static_cast<unsigned long long>(T.sent),
+                  static_cast<unsigned long long>(T.bytes), static_cast<unsigned long long>(T.lost));
+    check(T.sent > 30 && T.lost > 0 && T.bad == 0, buf);
+    g_link.rough(0.0f, 0.0f);
+    g_link_live = false;
+    std::fprintf(f, "\n%s: %d failed\n", fails ? "FAILURES" : "ALL PASSED", fails);
     std::fclose(f);
     return fails;
 }
@@ -29172,8 +29625,11 @@ int run_survival_test(HWND hwnd) {
                 refusal = "never refused";
             };
             give_hand(horn);
-            engine::player::ToolStats sure = hand_tool();
-            sure.dig_chance = 1.0f;
+            // Certain in the TABLE, which is what the host goes by.
+            float& chance = const_cast<float&>(g_items[horn].tool.dig_chance);
+            const float chance_was = chance;
+            chance = 1.0f;
+            const engine::player::ToolStats sure = hand_tool();
             float deep_h = 0.0f;
             int yp = 0, ys = 0;
             std::string why_h;
@@ -29184,6 +29640,7 @@ int run_survival_test(HWND hwnd) {
             std::fprintf(f, "      horn pick: %d digs, the deepest %.2f m from the original air, the shaft %.2f m deep; "
                             "refused with \"%s\" (%.2f ms with the search); %d stones past the soil, %d in it\n",
                          int(g_pick_digs - digs_h0), deep_h, sy0 - floor_h, why_h.c_str(), refuse_ms_h, yp, ys);
+            chance = chance_was;
             const float hr = g_items[horn].tool.dig_depth_m, rr = g_items[horn].tool.dig_radius_m;
             // The depth search's grid is exact to 2 m and coarser beyond,
             // leaning to let a dig through: the floor within half a metre
@@ -29852,6 +30309,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             }
             for (const char* f : {"--free-build", "--debuglayer", "--map-reveal"})
                 if (cl.find(f) != std::string::npos) g_session.keep_flags += std::string(g_session.keep_flags.empty() ? "" : " ") + f;
+            // --net-rough <ms> <loss %>: what is asked of the host goes there and
+            // back in bytes, that slowly, that many of them lost (link.h).
+            const size_t nr = cl.find("--net-rough ");
+            if (nr != std::string::npos) {
+                char* rest = nullptr;
+                const double ms = std::strtod(cl.c_str() + nr + 12, &rest), lost = std::strtod(rest, nullptr);
+                g_link.rough(float(ms) * 0.001f, float(lost) * 0.01f);
+                char again[64];
+                std::snprintf(again, sizeof again, "%s--net-rough %g %g", g_session.keep_flags.empty() ? "" : " ", ms, lost);
+                g_session.keep_flags += again;
+            }
         }
         // --char-name <name> / --world-name <name> (ADR-015 decision 10):
         // which character F6/F9 write and read, and which world folder. The
@@ -30021,6 +30489,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool wildlife_mode = hl.find("--wildlife-test") != std::string::npos;
     // --throw-test (docs/adr-027): throwing what is in the hand.
     const bool throw_mode = hl.find("--throw-test") != std::string::npos;
+    // --request-test (docs/adr-036): what a player asks of the host, over a bad line.
+    const bool request_mode = hl.find("--request-test") != std::string::npos;
     const bool commit_mode = hl.find("--commit-test") != std::string::npos;
     const bool dodge_mode = hl.find("--dodge-test") != std::string::npos;
     const bool players_mode = hl.find("--players-test") != std::string::npos;
@@ -30056,7 +30526,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     const bool session_carry = hl.find("--session-carry") != std::string::npos;
     const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
                           pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || satyr_mode ||
-                          combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode || crater_mode || reload_mode ||
+                          combat_mode || wildlife_mode || throw_mode || request_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode || crater_mode || reload_mode ||
                           !shot_path.empty() || flight_seconds > 0.0 ||
                           walk_seconds > 0.0 || swim_seconds > 0.0 ||
                           overhang_seconds > 0.0 ||
@@ -30247,6 +30717,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     fill_prop_shapes();
     g_sim.init_bodies(g_world, g_physics);
     sim_effects();
+    server_setup();
     {
         engine::TreeFelling::Effects e;
         e.burst = [](const char* row, const float pos[3], const float dir[3], float radius, float size, int count) {
@@ -34984,7 +35455,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
     if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode ||
+        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || request_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode ||
         progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
         load_world_for_test();
 
@@ -37379,6 +37850,15 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     }
     if (commit_mode) {
         const int r = run_commit_test();
+        g_renderer.shutdown();
+        g_physics.shutdown();
+        return r;
+    }
+    if (request_mode) {
+        const int r = run_request_test();
+        g_minds.shutdown();
+        g_loco.clear();
+        g_nav.shutdown();
         g_renderer.shutdown();
         g_physics.shutdown();
         return r;
@@ -50794,6 +51274,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const float h = static_cast<float>(cr.bottom - cr.top);
         if (w < 1.0f || h < 1.0f) continue;
 
+        g_link_live = true;
+        link_frame(t, float(dt));
         bool walk_moving = false, walk_sprinting = false;
         if (g_paused || loading_world()) {
             // Still hand physics what streamed in: the events are this
@@ -51031,19 +51513,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         }
         if (g_want_dig) {
             g_want_dig = false;
-            float fwd[3], right[3], up[3];
-            g_camera.basis(fwd, right, up);
-            const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
-            const engine::GameWorld::AimedDig d =
-                g_world.dig_aimed(eye, fwd, kDigReach, kDigRadii[g_dig_size], g_dig_fill);
-            if (d.hit && g_walk) g_ev_dug = true;
-            if (d.hit) sound("dig", d.hit_pos);
-            if (d.dug && g_nav_ok) nav_invalidate_around(d.centre, kDigRadii[g_dig_size] + engine::kEditBand + 0.5f);
-            if (!d.hit) std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s: no ground within %.0f m",
-                                      g_dig_fill ? "fill" : "dig", kDigReach);
-            else std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s r %.2f m at %.1f m, %zu voxels, %.1f ms",
-                               g_dig_fill ? "filled" : "dug",
-                               kDigRadii[g_dig_size], d.dist, d.voxels, d.ms);
+            hammer_dig(g_dig_fill, kDigRadii[g_dig_size]);
         }
         // F11: Zeus' bolt where the crosshair meets the generated ground, up
         // to 1.5 km off (marched against the field's height, since physics

@@ -1452,6 +1452,17 @@ int TreeFelling::chop_wood(const WoodShape& w, float time, float damage, Blow* o
     return kChopNothing;
 }
 
+int TreeFelling::too_hard(const WoodShape& w, int tier) const {
+    int species = -1;
+    if (w.piece) {
+        const auto it = pieces_.find(w.key);
+        if (it != pieces_.end()) species = int(it->second.model / kTreeVariants);
+    } else
+        for (const worldgen::TreeInstance& t : world_->tree_field().standing()) if (t.id == uint32_t(w.key)) { species = t.species; break; }
+    const int hard = species < 0 ? 0 : species_hardness(species);
+    return tier > 0 && hard > tier ? hard : 0;
+}
+
 int TreeFelling::chop_tree(const worldgen::TreeInstance& t, float time, float damage, Blow* out, int tier) {
     Blow blow;
     // Harder wood than the axe: it bounces off and takes nothing.

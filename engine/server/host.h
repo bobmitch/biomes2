@@ -1,0 +1,95 @@
+// ---------------------------------------------------------------------------
+// THE HOST'S END OF THE QUEUE (docs/adr-036-multiplayer.md decisions 4 and 6): what
+// a player asks to do to the world is checked here, done once by the simulation,
+// and answered. The asker's machine has said who and where; this checks that the
+// thing is still there and that they could have reached it, and trusts the rest,
+// as friends are trusted (what their skill and their axe make of the blow, and
+// what is in their bag, which is theirs).
+//
+// WHEN: what has arrived is served between two steps, never in the middle of one
+// (link.h), each player's in the order they asked, whatever order it came in. One
+// that comes twice is done once: its answer is kept, and given again.
+// ---------------------------------------------------------------------------
+#ifndef ENGINE_SERVER_HOST_H
+#define ENGINE_SERVER_HOST_H
+
+#include "engine/props/drops.h"
+#include "engine/server/messages.h"
+
+#include <functional>
+#include <map>
+#include <vector>
+
+namespace engine {
+class GameWorld;
+class Mining;
+namespace build { class Structures; }
+namespace server {
+class Simulation;
+
+// How far behind its player a request may be, metres: they and what they reached
+// for have both moved since they asked.
+const float kBehind = 4.0f;
+const size_t kAhead = 64;                 // requests one player may have waiting for an answer
+
+class Host {
+public:
+    // All of them outlive this.
+    void init(GameWorld& world, Simulation& sim, build::Structures& builds, Mining& mining) {
+        world_ = &world; sim_ = &sim; builds_ = &builds; mining_ = &mining;
+    }
+    // Where the host last had a player. `at` is where they do things from: their
+    // feet, or a flying camera.
+    struct Body { float feet[3] = {0, 0, 0}, at[3] = {0, 0, 0}; float radius = 0.35f; };
+    std::function<bool(int player, Body&)> body;           // false: nobody by that id
+    std::function<float()> frame_time;                     // the clock a struck tree shakes by
+    std::function<void(const Answer&)> answered;           // every answer as it is given (a test's to look at)
+
+    // One has arrived. Answers now ready, this one's and any it was holding up.
+    void receive(const Request& q, std::vector<Answer>& out);
+    // Do it and say what came of it, with no thought for order or for twice.
+    Answer answer(const Request& q);
+    void forget(int player);               // they have left
+
+    // What has been picked up flies to whoever it is for, a bit more of the way;
+    // for one that has reached them, `tell` has their machine asked what fits.
+    void carry(float dt, const std::vector<Drops::Target>& to, const std::function<void(int player, const Event&)>& tell);
+
+    struct Tally { uint64_t done = 0, refused = 0, again = 0, early = 0; } tally;
+
+private:
+    struct Seat {
+        uint32_t next = 1;                 // the request to do next
+        std::map<uint32_t, Request> early; // ... and those that came before it did
+        std::map<uint32_t, Answer> given;  // the last ones, for one asked again
+    };
+    std::map<int, Seat> seats_;
+    GameWorld* world_ = nullptr;
+    Simulation* sim_ = nullptr;
+    build::Structures* builds_ = nullptr;
+    Mining* mining_ = nullptr;
+
+    bool reaches(const Request& q, const float at[3], float reach) const;
+    float longest() const;                 // the longest reach of anything swung
+    Why strike_creature(const Request& q, const Body& b, Answer& r);
+    Why strike_wood(const Request& q, const Body& b, Answer& r);
+    Why strike_sapling(const Request& q, const Body& b, Answer& r);
+    Why strike_ore(const Request& q, const Body& b, Answer& r);
+    Why strike_piece(const Request& q, const Body& b, Answer& r);
+    Why dig(const Request& q, const Body& b, Answer& r);
+    Why place(const Request& q, const Body& b, Answer& r);
+    Why take_down(const Request& q, const Body& b, Answer& r);
+    Why pick_up(const Request& q, const Body& b, Answer& r);
+    Why take(const Request& q, const Body& b, Answer& r);
+    Why pick_plant(const Request& q, const Body& b, Answer& r);
+    Why take_round(const Request& q, const Body& b, Answer& r);
+    Why take_grave(const Request& q, const Body& b, Answer& r);
+    Why set_down(const Request& q, const Body& b, Answer& r);
+    Why fire(const Request& q, const Body& b, Answer& r);
+    Why cook(const Request& q, const Body& b, Answer& r);
+};
+
+}  // namespace server
+}  // namespace engine
+
+#endif

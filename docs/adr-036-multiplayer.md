@@ -3,7 +3,8 @@
 2026-12-27. Phase 0 is measured, and it can be afforded. Phase 1 is begun: the clock and
 the `Player` struct, creatures minding several, and the rest of the world with them. Phase 3 is begun:
 the world is out of the renderer, and a windowless server opens a save and runs its creatures,
-whatever falls in it, and what a hit does to either.
+whatever falls in it, and what a hit does to either, and what a player does to the world is
+a message the host answers.
 Nothing else is built.
 
 ## Goal
@@ -234,11 +235,51 @@ Each phase leaves the game playable and every existing test passing.
      Cost: none found. At 4K on a copy of a save, old build and new by turns, three runs each:
      13.07 to 13.16 ms a frame in the median against 13.07 to 13.15 standing with the camera
      going round, 9.42 to 9.44 against 9.42 to 9.44 flying.
+   - **Built:** the queue, with what a player ASKS FOR (`engine/server/messages.*` the messages,
+     `host.*` the host's end, `link.*` the line between). Seventeen requests: strike a creature, wood,
+     a sapling, ore or a piece; dig; place a piece and take one down; pick up, take what has arrived,
+     pick a plant, take a round of a log, empty a grave, set down; tend a fire, put on and take off a
+     spit. The host checks that the thing is there and in reach, does it once and answers. `server`
+     runs the same end of it.
+
+     **When the host serves a request: between two steps, never inside one**, in the order they
+     arrive, and each player's own in the order they asked: one that has overtaken another waits for
+     it. Alone, the player's frame already lies between two steps, so a request is served on the spot
+     and answered before the asking returns: queued for the next step it would only be late. One that
+     comes twice is done once and given the same answer again.
+
+     **What the player sees while waiting.** At once, because it is only a picture or is theirs: the
+     swing, blood, chips, dust, the sounds, and what it costs them (stamina, wear on the tool,
+     practice). With the answer: a creature's health and its death, the hole, the piece, the tree
+     falling, the words on the screen, the item. What a request will cost (the wood of a wall, a log for
+     the fire) stays in the bag but is SPOKEN FOR: it cannot be counted, crafted with, put in a grave or
+     spent again until the answer spends it or lets it go. E on something already asked for does
+     nothing. So at 150 ms a wall stands 150 ms after the click, and the next one snaps to it from then.
+
+     **The digger does not see their hole at once yet**, as decision 5 wants. That needs ground of their
+     own to be wrong in, and there is one world in the program until world state is sent.
+
+     **An item changes hands in two steps**, since what is in the bag is each player's own. Picked up, it
+     flies to them; when it arrives the host asks, their machine says how much fits, and the host hands
+     over that much and lets the rest fall. Asked and not answered in 10 s, it falls.
+
+     **What the host does not check** is what only their machine knows, and friends are trusted with (3):
+     the strength of a blow, that they had the wood, the gift an ore wants of its miner.
+
+     The debug switch is `--net-rough <ping ms> <loss %>`, or Network in the tuning panel: every message
+     is encoded, takes half the ping each way give or take a fifth, and is lost or sent twice that often.
+     What is lost is asked again until answered.
+
+     **Measured** at 4K on a copy of a played save, old and new by turns, three runs each: standing 11.82 ms
+     old and 11.85 new, flying 10.07 and 10.05. Every test mode gives what it gave, through memory and at
+     150 ms and 2% loss.
    - Still stepped by the frame, in the game alone: the player's body (it stays so, decision
      3) and what they bleed and burn, rafts, a corpse's swelling and bursting, the story.
    - Not in the server yet: those, and players who can join. The bushes a swing breaks and
      the caves' mushrooms are still the renderer's.
-   - To come: the rest of the simulation, and the queue between the halves.
+   - Not asked of the host yet, done straight to the world as before: throwing and loosing an arrow,
+     bushes and cave mushrooms, vessels, offerings, crafting, sleeping, laying a grave.
+   - To come: the world's state sent out to a client, by the same queue.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.

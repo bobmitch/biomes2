@@ -74,10 +74,10 @@ bool PropShapes::build(const worldgen::ArchetypeTable& t, const char* json_path,
             }
         });
     for (std::thread& c : crew) c.join();
-    std::vector<RockKindLook> rl;
-    if (!load_rock_looks(json_path, t.rocks, rl, error)) return false;
+    rock_looks.clear();
+    if (!load_rock_looks(json_path, t.rocks, rock_looks, error)) return false;
     rock_family.clear();
-    for (const RockKindLook& l : rl) rock_family.push_back(l.family);
+    for (const RockKindLook& l : rock_looks) rock_family.push_back(l.family);
     RockMeshes own, &rm = meshes ? *meshes : own;
     build_rock_meshes(rm);
     rocks.clear();

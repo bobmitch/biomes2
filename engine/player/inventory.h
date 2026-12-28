@@ -10,6 +10,9 @@
 
 #include "engine/player/items.h"
 
+#include <utility>
+#include <vector>
+
 namespace engine {
 namespace player {
 
@@ -44,6 +47,13 @@ public:
     int count_of(int item) const;
     // How many more of `item` would fit.
     int room_for(int item) const;
+    // SPOKEN FOR: asked of the host and not yet answered (docs/adr-036 decision 6).
+    // It stays in the bag, where a refusal leaves it, but it is not there to count,
+    // to take or to spend twice.
+    void hold(int item, int count);
+    void release(int item, int count);
+    int spoken_for(int item) const;
+    const std::vector<std::pair<int, int> >& spoken() const { return spoken_; }
 
     // The whole stack at `from` to `to`: onto a stack of the same item as far
     // as it fits (the rest stays), otherwise the two swap. False if nothing
@@ -60,6 +70,7 @@ private:
     int stack_of(int item) const;
     const ItemTable* table_ = nullptr;
     Slot s_[kSlots];
+    std::vector<std::pair<int, int> > spoken_;   // item, how many
 };
 
 }  // namespace player

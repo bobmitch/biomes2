@@ -75,6 +75,9 @@ namespace build {
 // a piece in. The lattice is the skeleton's now, so what is left is the
 // only distinction a player ever meant by the key: join to what is there,
 // or do not.
+// Whether a piece whose foot is at `y` stands on ground at `ground`.
+inline bool stands_on(float y, float ground) { return y - ground < 0.25f && y - ground > -0.6f; }
+
 enum class SnapMode : unsigned char { Snap, Free };
 
 const char* snap_mode_name(SnapMode m);

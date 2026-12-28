@@ -477,7 +477,7 @@ Ghost Placement::solve(const Aim& a) {
     // yes everywhere.
     float gy = g.pos[1];
     if (ground_) gy = ground_(g.pos[0], g.pos[2], g.pos[1] + 2.0f);
-    g.grounded = ground_ && g.pos[1] - gy < 0.25f && g.pos[1] - gy > -0.6f;
+    g.grounded = ground_ && stands_on(g.pos[1], gy);
     std::vector<uint32_t> touch;
     str_->touching(a.type, g.pos, g.rot, touch);
     if (!g.grounded && touch.empty()) {

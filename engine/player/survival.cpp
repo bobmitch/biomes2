@@ -739,6 +739,30 @@ CraftResult Survival::take_for_build(int recipe) {
     return r;
 }
 
+CraftResult Survival::hold_for_build(int recipe, Holding& held) {
+    held.clear();
+    const CraftResult r = can_build(recipe);
+    if (r != CraftResult::Ok || free_materials_) return r;
+    for (const auto& c : (*recipes_)[recipe].cost) hold(table_->find(c.item), c.count, held);
+    return r;
+}
+
+bool Survival::hold(int item, int count, Holding& held) {
+    if (item < 0 || count <= 0 || inv_.count_of(item) < count) return false;
+    inv_.hold(item, count);
+    held.push_back(std::make_pair(item, count));
+    return true;
+}
+
+void Survival::settle(const Holding& held, bool spent) {
+    for (const std::pair<int, int>& h : held) {
+        inv_.release(h.first, h.second);
+        if (spent) inv_.remove(h.first, h.second);
+    }
+    // The equipped tool may have just been spent as an ingredient.
+    if (spent) fix_slots();
+}
+
 void Survival::refund(int recipe) {
     if (!recipes_ || !recipes_->valid(recipe)) return;
     // Nothing was taken, so nothing comes back -- otherwise taking a
@@ -1192,13 +1216,21 @@ namespace player {
 
 std::vector<Carried> Survival::strip_inventory() {
     std::vector<Carried> out;
+    // What is spoken for stays with them: the host may be about to spend it.
+    const std::vector<std::pair<int, int> > spoken = inv_.spoken();
+    std::vector<std::pair<int, int> > keep = spoken;
     for (int i = 0; i < Inventory::kSlots; ++i) {
         const Slot& sl = inv_.at(i);
-        if (!sl.empty()) out.push_back({(*table_)[sl.item].id, sl.count, sl.wear});
+        if (sl.empty()) continue;
+        int n = sl.count;
+        for (std::pair<int, int>& k : keep)
+            if (k.first == sl.item) { const int m = std::min(k.second, n); k.second -= m; n -= m; }
+        if (n > 0) out.push_back({(*table_)[sl.item].id, n, sl.wear});
     }
     for (int p = 0; p < kWearSlots; ++p)
         if (worn(p) >= 0) out.push_back({(*table_)[worn(p)].id, 1, worn_wear_[p]});
     inv_.clear();
+    for (const std::pair<int, int>& k : spoken) { inv_.add(k.first, k.second); inv_.hold(k.first, k.second); }
     equipped_ = -1;
     for (int& w : worn_) w = -1;
     for (float& w : worn_wear_) w = 0.0f;
