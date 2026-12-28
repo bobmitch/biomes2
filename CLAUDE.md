@@ -449,8 +449,8 @@ STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; i
 SLASH, PIERCE AND BLUNT, and FIRE, BLEEDING AND BURNING, all built and played; frost, lightning, chill and poison are its outline.
 - **`engine/conditions.h` is what a body has after a blow**, one rule both ways: a blow `builds`
   a meter (tools, attacks), full at what the body `gives_in` at; numbers in items.json
-  `conditions`. `conditions_frame` runs them. **A creature's death goes through
-  `creature_dies(id, killer)`**, whatever brought it. The torch swings, and wears. `--combat-test` F.
+  `conditions`. A creature's are `Simulation::step_conditions`, a player's
+  `conditions_frame`. **A creature's death goes through `Simulation::die(id, killer)`**, whatever brought it. The torch swings, and wears. `--combat-test` F.
 - **Who minds being alight is the row's `on_fire`** (creatures.json: fight, panic, water; the
   bosses fight): `creatures/on_fire.lua` runs it in place of its own script meanwhile. The
   flames are flame cards rooted on the posed body (`body_flames`), never particles.
@@ -526,6 +526,19 @@ renderer: sizes from `PropShapes`, chips, dust and sound out through `Effects`.
 - A fall is repeatable to the digit only until its first touch: Jolt's contacts do not come
   out the same twice. `--players-test` C2 fells one tree at 37, 60 and 144 fps and compares
   the fall (0.3 cm); `BIOMES_BODIES_BY_FRAME=1` is the old stepping, and fails it (6.3).
+**The fourth: WHAT A HIT DOES IS WORKED OUT THERE** (2026-12-27, not yet played;
+`engine/server/hits.cpp`): a creature's health, poise, bleeding, burning, death and loot, a
+piece taking a blow and its refund, a log's wood, and the fires (fuel, cooking, rain:
+`step_fires`, taken by `fires_frame`). main.cpp's `strike_creature`, `build_take_blow` and the
+rest are its half: who was struck, and what it looks like (`sim_effects`).
+- **Anything new that hurts a creature calls `Simulation::strike` or `die`**, never `kill`; what
+  it shows goes through `Simulation::Effects`, which a server leaves empty.
+- **A PLAYER'S bleeding and burning are their own machine's**, as the blow was theirs to judge.
+- **LOOT IS OWED BY THE SIMULATION, never by a corpse**: a body that bursts says when
+  (`pay`, by `Mob::serial`); no body and it is thrown at once.
+- **A piece refunds by the recipe that builds its type** (`recipe_of`), so one out of a save
+  gives its cost back as one just built does. It gave nothing before.
+- `--players-test` C3 and `server --self-test hits` are the guards (a part's name runs it alone).
 Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least
 0.4 s of windup, and state that is a player's goes beside that player's other state,
@@ -4412,7 +4425,7 @@ Valheim's rules, deliberately (`engine/player/`, data in
     furnace and tanning rack do not ask). It gates E and what is made there,
     NEVER building within its reach: its own roof and walls need it. The prompt
     says what is missing; its cover coming down while in use closes it.
-  - **RAIN PUTS OUT AN UNCOVERED FIRE** (`fires_rain_frame`) in `douse_s` (15) s
+  - **RAIN PUTS OUT AN UNCOVERED FIRE** (`Simulation::step_fires`) in `douse_s` (15) s
     of play at full rain, longer in a drizzle; a dry spell starts it over. Its
     unburnt wood is HELD (`Placed::doused`, `doused_at`; structures.bin
     BUILD005) and E lights it again for nothing, but not in the rain. The

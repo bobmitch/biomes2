@@ -1,8 +1,10 @@
 // ---------------------------------------------------------------------------
 // THE SIMULATION (docs/adr-036-multiplayer.md phase 3, step 2): the creatures
 // and what they need to live -- zones and spawning, senses and scripts, blows,
-// bodies, the navmesh -- and everything that falls, rolls or floats: felled
-// trees, what lies or flies about, the dead. Sixty steps a second. The game and the
+// bodies, the navmesh -- everything that falls, rolls or floats: felled
+// trees, what lies or flies about, the dead -- and what a hit DOES (hits.cpp):
+// health, poise, bleeding and burning, a death and its loot, a wall coming down,
+// and the fires that are built. Sixty steps a second. The game and the
 // windowless server run this same class; it knows nothing of a window, a camera
 // or a renderer, and its library cannot include one.
 //
@@ -13,11 +15,14 @@
 #ifndef ENGINE_SERVER_SIMULATION_H
 #define ENGINE_SERVER_SIMULATION_H
 
+#include "engine/build/cover.h"
+#include "engine/conditions.h"
 #include "engine/mobs/combat.h"
 #include "engine/mobs/creatures.h"
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/player/recipes.h"
 #include "engine/server/fixed_step.h"
 #include "engine/trees/felling.h"
 #include "engine/world/prop_shapes.h"
@@ -31,7 +36,6 @@
 namespace engine {
 class GameWorld;
 class PhysicsWorld;
-namespace build { class Structures; }
 namespace server {
 
 const float kNavRadius = 192.0f;   // the active zones' 128 m and room for a path out of them
@@ -73,8 +77,8 @@ public:
         std::vector<mobs::Minds::Player> players; // as creatures perceive them
         mobs::SpawnEnv env;
     };
-    // `fight` is the blows' part of the step, whose rules for what a blow does
-    // to a player are not here (fight_plain, below, only reports them).
+    // `fight` is the blows' part of the step: blows() and step_conditions(), below,
+    // and round them whatever the caller has to judge or show.
     void step(const Frame& f, const std::function<void(float dt)>& fight);
 
     // ... and of what falls, rolls and floats: the bodies, then felling's and the
@@ -86,18 +90,103 @@ public:
     // moved it since (a test, a load, a script) is believed instead.
     void drawn(const mobs::Mob& m, float between, float pos[3], float& yaw) const;
 
-    // Blows creatures landed on each other: the damage by type, who hears of it
-    // and who dies. What it looks like, wears down or leaves behind is the
-    // caller's. Returns how many landed.
-    struct Struck {
-        std::function<void(mobs::Mob&, const mobs::Combat::CreatureBlow&, float through)> hit;  // health already taken
-        std::function<void(mobs::Mob&, const mobs::Combat::CreatureBlow&)> wear;                 // it lived
-        std::function<void(uint32_t id)> died;
+    // --- what a hit does (hits.cpp) ---------------------------------------------
+    // WHAT IT LOOKS AND SOUNDS LIKE, and what the story makes of it, for whoever
+    // has eyes, ears or a story. A server may leave any of them out: nothing here
+    // waits for an answer but `body`.
+    struct Effects {
+        std::function<void(const mobs::Mob&, const mobs::Combat::CreatureBlow&)> bitten;   // by a creature
+        std::function<void(const mobs::Mob&)> staggered;
+        std::function<void(const mobs::Mob&, int condition, int by)> caught;      // it began to bleed or burn
+        std::function<void(const mobs::Mob&)> sapped;                             // ... and that took health
+        std::function<void(const std::string& name, int by)> succumbed;           // ... or killed it
+        std::function<void(const mobs::Mob&, int killer)> dying;   // still to be found; may take it away itself
+        // It leaves the world. True if it leaves a BODY here whose bursting is to
+        // say when its loot comes out, and where (pay, below).
+        std::function<bool(const mobs::Mob&)> body;
+        std::function<void(const std::string& item, int count)> nowhere;   // loot with no ground to lie on
+        std::function<void(const build::Placed&)> doused;          // rain put this fire out
+        std::function<void(int down, bool felled)> pieces_down;    // built things came down: by a tree, or a creature
+    } effects;
+    // What a creature's blow may meet before anything built (a vessel).
+    mobs::Combat::BuildFn vessels;
+    // Neither set, nothing bleeds, burns or is refunded. Both outlive this.
+    const player::ItemTable*   items = nullptr;
+    const player::RecipeTable* recipes = nullptr;
+
+    // A frame of blows: the windups run on, those that come due land. One on a
+    // player is `on_player`'s to judge (decision 4), and may be answered with a
+    // parry; the rest is done here.
+    void blows(float dt, const std::vector<mobs::Combat::Target>& marks, const mobs::Combat::HitFn& on_player);
+    void parry(uint32_t id, float poise, float dx, float dz) { parried_.push_back({id, poise, dx, dz}); }
+    int creature_blows();                        // on each other: how many landed
+    // Both halves, for a caller with nothing of its own to add.
+    void fight(float dt, const mobs::Combat::HitFn& on_player);
+
+    // A player's blow on a creature: their machine says who it struck and with
+    // what, and what comes of it is worked out here.
+    struct Strike {
+        uint32_t id = 0;
+        int by = 1;                              // player::Player::id
+        float damage = 0.0f;                     // to flesh, before how well it suits
+        DamageMix types;
+        float builds[kConditions] = {0, 0};
+        float poise = 0.0f, sneak_mult = 1.0f;
+        float point[3] = {0, 0, 0}, dir[3] = {0, 0, 0}, from[3] = {0, 0, 0};
     };
-    int creature_blows(const Struck& s);
-    // The blows with nobody to judge them: reported to `on_player`, and between
-    // creatures applied, a dead one simply gone.
-    void fight_plain(float dt, const mobs::Combat::HitFn& on_player);
+    struct Struck {
+        bool landed = false, npc = false, sneak = false, died = false;
+        float through = 1.0f;
+    };
+    // `landed`: told once it has, before anything that might take it away.
+    Struck strike(const Strike& s, const std::function<void(const mobs::Mob&, float through)>& landed = nullptr);
+    // Its poise: true if this one broke it.
+    bool wear(mobs::Mob& m, float poise, float dx, float dz);
+
+    // BLEEDING AND BURNING (conditions.h), on creatures. A PLAYER'S are not here:
+    // what a blow builds on them goes by the armour, guard and dodge their own
+    // machine judged it with, and what stops it by how they move, so they are
+    // theirs, like their health.
+    struct Afflicted { Afflictions a; uint64_t serial = 0; };
+    std::unordered_map<uint32_t, Afflicted> afflicted;     // by creature
+    // `k` times what a blow `builds`; `by` a player, 0 nobody.
+    void afflict(const mobs::Mob& m, const float builds[kConditions], float k, int by);
+    void step_conditions(float dt);
+    bool in_fire(const float feet[3]) const;               // as of the last step_conditions
+    float rain_on(const float feet[3], float h) const;     // on a body so tall: how hard, 0 with anything over it
+
+    // A DEATH, whoever brought it (0 for no player). THE LOOT IS OWED FROM THAT
+    // MOMENT, by this: rolled from the creature, thrown at once where nothing
+    // holds a body for it, and otherwise when that body bursts (`pay`), which is a
+    // picture and each machine's own. One that never says is not waited for past
+    // kBodyWaits, and a save waits for none.
+    bool die(uint32_t id, int killer);
+    void leave(uint32_t id);                     // ... without the story hearing
+    void pay(uint64_t serial, const float* at);  // Mob::serial; null: where it stood
+    void pay_all();
+    bool owes(uint64_t serial) const;
+    std::vector<std::pair<size_t, int> > roll_loot(const mobs::Mob& m, uint64_t* h_out = nullptr) const;
+    int throw_loot(const mobs::Mob& m, const float* from = nullptr);
+
+    // WHAT IS BUILT. A blow on a piece, whoever's: true if it came DOWN, what was
+    // cooking on it and all it cost then lying where it stood.
+    bool take_blow(uint32_t piece, float damage);
+    void spill(uint32_t piece);                  // what a spit has on it, to the ground
+    int recipe_of(int type) const;               // the recipe that builds it, -1 none
+    // What comes back of a recipe's cost item. A fire's fuel is the exception to
+    // "in full": what is still unburnt (`fuel_left`, -1 for no fire).
+    int returned(const player::RecipeDef& r, size_t c, float fuel_left) const;
+    float fuel_left(uint32_t piece) const;
+    // Fires: burning down and cooking by the world's clock, and rain on those with
+    // no cover, `dt` of play.
+    void step_fires(float dt);
+    const build::Cover& cover_of(const build::Placed& q);
+
+    // This session's, for the reports.
+    struct Tally {
+        uint32_t killed = 0;
+        uint64_t by_conditions = 0, by_creatures = 0, staggers = 0, sneaks = 0, loot = 0;
+    } tally;
 
     // --- the world, as a creature finds it ------------------------------------
     // The navmesh round these, made again where a felled log has come to rest or
@@ -117,6 +206,19 @@ public:
 
 private:
     struct Pose { float before[3], after[3], yaw0 = 0.0f, yaw1 = 0.0f; };
+    struct Parry { uint32_t id; float poise, dx, dz; };
+    struct Owed { mobs::Mob dead; float t; };
+    bool built() const { return builds_ && builds_->table(); }
+    void refund(int type, const float where[3], float fuel_left);
+    void trees_on_builds();                      // what felling may land on, and
+    void spend_build_hits();                     // ... what it did
+    void rain_on_fires(float dt);
+
+    std::vector<Parry> parried_;
+    std::vector<Owed> owed_;
+    std::vector<std::array<float, 3> > hearths_;
+    build::CoverCheck cover_;
+    double cooked_to_ = -1.0;                    // the clock, as of the last step_fires
     std::unordered_map<uint64_t, Pose> poses_;   // by Mob::serial
     GameWorld* world_ = nullptr;
     PhysicsWorld* physics_ = nullptr;
@@ -125,6 +227,14 @@ private:
     std::vector<std::array<float, 3> > camp_;
     uint64_t camp_gen_ = ~0ull;
 };
+
+// Less than this is no rain at all.
+const float kRainMin = 0.02f;
+// Not noticing somebody this long is being open to a sneak attack from them, s.
+const double kSneakUnawareS = 3.0;
+// A body has this long to burst before its loot comes out without it, s. The
+// slowest there is lies down, swells and bursts in under 13.
+const float kBodyWaits = 30.0f;
 
 // Past this nobody makes out a creature appearing.
 const float kMakeOut = 250.0f;

@@ -1597,6 +1597,18 @@ int TreeFelling::billet(Piece& p, float time) {
     return wood;
 }
 
+void TreeFelling::moving(std::vector<std::array<float, 4> >& out) const {
+    for (const auto& kv : pieces_) {
+        const Piece& p = kv.second;
+        bool active = false;
+        float pos[3], rot[4];
+        if (!physics_->body_pose(p.body, pos, rot, active) || !active) continue;
+        const TreeShape& m = shapes_->model(p.model);
+        const float top = p.crowned ? (std::max)(p.hi, m.top) : p.hi;
+        out.push_back({{pos[0], pos[1], pos[2], (top + (p.crowned ? m.crown_r : 0.0f)) * p.scale + p.r + 0.5f}});
+    }
+}
+
 bool TreeFelling::aim_wood(const float eye[3], const float dir[3], float reach, Pick& out) const {
     bool found = false;
     float best = reach;

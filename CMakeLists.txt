@@ -170,6 +170,7 @@ if(BIOMES2_SERVER)
   # and ground to stand on. The game and the server both link it, by the same rule.
   add_library(game_server STATIC
     engine/server/simulation.cpp
+    engine/server/hits.cpp
     engine/server/ground_world.cpp
     engine/server/ground_tile.cpp
     engine/trees/felling.cpp
@@ -185,6 +186,8 @@ if(BIOMES2_SERVER)
     engine/build/thatch.cpp
     engine/build/build_bvh.cpp
     engine/build/structures.cpp
+    engine/build/cover.cpp
+    engine/player/recipes.cpp
     engine/character/character_model.cpp
     engine/character/moves.cpp
     engine/character/quadruped.cpp)
@@ -355,12 +358,10 @@ if(BIOMES2_ENGINE)
     engine/build/prefabs.cpp
     engine/build/placement.cpp
     engine/build/raft.cpp
-    engine/build/cover.cpp
     engine/build/bow_spray.cpp
     engine/build/build_renderer.cpp
     engine/build/build_lightmap.cpp
     engine/player/inventory.cpp
-    engine/player/recipes.cpp
     engine/player/journal.cpp
     engine/player/skills.cpp
     engine/player/survival.cpp

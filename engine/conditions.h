@@ -41,20 +41,20 @@ struct ConditionTuning {
 struct Afflictions {
     float meter[kConditions] = {0, 0};
     float left[kConditions] = {0, 0};        // seconds of it, 0 not at all
-    bool  players[kConditions] = {false, false};   // the player's doing: whose kill it is
+    int   by[kConditions] = {0, 0};          // the player whose doing it is, 0 none: whose kill
 
     bool on(int c) const { return left[c] > 0.0f; }
     bool any() const { return on(kBleeding) || on(kBurning) || meter[0] > 0.0f || meter[1] > 0.0f; }
 
     // True if this began it. `at`: what the body gives in at.
-    bool build(int c, float amount, float at, bool by_player, const ConditionTuning& t) {
+    bool build(int c, float amount, float at, int who, const ConditionTuning& t) {
         if (amount <= 0.0f || at <= 0.0f) return false;
         meter[c] += amount;
         if (meter[c] < at - 1e-3f) return false;
         meter[c] = 0.0f;
         const bool fresh = !on(c);
         left[c] = t.row[c].time_s;
-        players[c] = by_player;
+        by[c] = who;
         return fresh;
     }
     // A frame: the health condition c takes, its time run on `faster` times as fast.
