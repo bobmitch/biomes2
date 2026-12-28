@@ -364,11 +364,14 @@ Each phase leaves the game playable and every existing test passing.
 
      | | through memory | 150 ms, 2% loss | 150 ms, 30% loss |
      | --- | --- | --- | --- |
-     | a creature, from where the host had it at that moment | 0.07 m | 0.11 m | 0.30 m |
-     | a falling log | 0.07 m | 0.07 m | 0.29 m |
+     | a creature, from where the host had it at that moment | 0.13 m | 0.12 m | 0.30 m |
+     | a falling log | 0.07 m | 0.07 m | 0.57 m |
      | a thing thrown (it cuts the corner where it bounces) | 0.14 m | 0.30 m | 0.58 m |
      | all of them, in the mean | 0.002 m | 0.001 m | 0.002 m |
      | drawn how long after | 0.21 s | 0.42 s | 0.48 s |
+
+     All of that is corners cut between two places that came: a body that went no faster than v can be
+     v x gap / 2 off the straight way between them, and the test holds every look to it.
 
      Every blow is seen to land to the millisecond, and all that lies still lies exactly where the host has it.
      A fight of four players and five satyrs, with a herd and a tree falling: **4.3 KB/s down to each**, 5.4

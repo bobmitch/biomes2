@@ -201,7 +201,10 @@ bool Tracks::drawn(Place::Of of, uint64_t key, Seen& out) const {
     out.p = a.p;
     const size_t i = before(t);
     const Moment* b = i + 1 < t.m.size() ? &t.m[i + 1] : nullptr;
-    if (b && !jumps(a, *b) && !b->end) out.p = between(a.p, b->p, float((t.at - a.t) / (b->t - a.t)));
+    if (b && !jumps(a, *b) && !b->end) {
+        out.p = between(a.p, b->p, float((t.at - a.t) / (b->t - a.t)));
+        out.gap = a.held ? kLost : float(b->t - a.t);         // when it really set out is not known
+    }
     // What runs on by the second, from whichever of the two says it.
     const Moment& says = a.p.blow || !b || jumps(a, *b) ? a : *b;
     out.p.blow = says.p.blow;

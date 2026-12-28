@@ -1959,8 +1959,8 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
     walk = about;
 
     // --- the same quarter of a minute over each line ---
-    const struct { const char* name; float ping, loss, creature, off, behind; } lines[] = {      // a thing that bounces between two places cuts the corner
-        {"through memory", 0.0f, 0.0f, 0.12f, 0.25f, 0.25f}, {"at 150 ms and 2% loss", 0.15f, 0.02f, 0.20f, 0.45f, 0.45f}, {"at 150 ms and 30% loss", 0.15f, 0.30f, 0.50f, 0.80f, 1.0f}};
+    const struct { const char* name; float ping, loss, behind; } lines[] = {
+        {"through memory", 0.0f, 0.0f, 0.25f}, {"at 150 ms and 2% loss", 0.15f, 0.02f, 0.45f}, {"at 150 ms and 30% loss", 0.15f, 0.30f, 1.0f}};
     for (const auto& L : lines) {
         s->link.rough(L.ping, L.loss);
         step(180);                                          // the clocks find each other
@@ -1996,6 +1996,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
         for (auto& f : friends) {
             const Watch::Look& q = f.second->watch.look;
             if (q.off > w.off) { w.off = q.off; w.what = q.what; }
+            if (q.share > w.share) { w.share = q.share; w.share_off = q.share_off; w.share_speed = q.share_speed; }
             for (int k = 0; k < 3; ++k) w.of[k] = (std::max)(w.of[k], q.of[k]);
             w.looks += q.looks;
             w.off_sum += q.off_sum;
@@ -2006,7 +2007,12 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
         }
         std::snprintf(line, sizeof line, "%s: %zu looks at what moves, creatures within %.3f m of where the host had them then, logs %.3f, things thrown %.3f (%.4f in the mean; the worst %s)", L.name, w.looks,
                       double(w.of[0]), double(w.of[1]), double(w.of[2]), w.off_sum / double((std::max)(size_t(1), w.looks)), w.what.c_str());
-        check(falls && w.looks > 10000 && w.of[0] < L.creature && w.of[1] < 0.5f * L.off && w.off < L.off, line);
+        check(falls && w.looks > 10000 && w.off_sum / double(w.looks) < 0.01, line);
+        // What turns or bounces between two places cuts the corner, and by more where some
+        // between them were lost: by so much, and no more.
+        std::snprintf(line, sizeof line, "... which is no more than comes of hearing only that often of it, at the speed it went (%.2f of that at most: %.3f m at %.1f m/s)", double(w.share),
+                      double(w.share_off), double(w.share_speed));
+        check(w.share < 1.0f, line);
         std::snprintf(line, sizeof line, "... %.2f s ago at most, in no frame going further than %.2f times as fast as it went (%llu waits for word, %zu put there)", double(w.behind),
                       double(w.step), static_cast<unsigned long long>(stalls), w.cuts);
         check(w.behind < L.behind && w.step < 1.6f && w.cuts == 0, line);

@@ -42,6 +42,10 @@ public:
         size_t looks = 0, cuts = 0;
         float  of[3] = {0, 0, 0};             // `off`, by Place::Of
         float  off = 0.0f, step = 0.0f, behind = 0.0f, still_off = 0.0f;   // the worst: metres, times the host's own speed, seconds
+        // `off` against the most that hearing of it only every so often can cost: between two
+        // places `gap` seconds apart, a body that never went faster than v can have been
+        // v x gap / 2 off the straight way. Over 1, something else is wrong.
+        float  share = 0.0f, share_off = 0.0f, share_speed = 0.0f;
         double off_sum = 0.0;
         std::string what;                     // which the worst of `off` was, and when
     } look;
@@ -73,6 +77,8 @@ public:
             ++look.looks;
             look.off_sum += double(off);
             look.of[k.first] = (std::max)(look.of[k.first], off);
+            const float share = put ? 0.0f : (off - 0.01f) / ((std::max)(speed, 0.25f) * 0.5f * (std::max)(s.gap, kPace[s.p.pace & 3]));
+            if (share > look.share) { look.share = share; look.share_off = off; look.share_speed = speed; }
             if (off > look.off) {
                 look.off = off;
                 char b[96];

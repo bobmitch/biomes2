@@ -80,6 +80,7 @@ public:
     struct Seen {
         Place p;                                   // `lands` and `stagger` as of the moment it is drawn at
         double at = 0.0;                           // that moment, on the host's clock
+        float gap = 0.0f;                          // seconds between the two moments it is drawn between, 0 at one
         bool cut = false;                          // it was put here since the last update: draw nothing between
     };
     // Where to draw it now. False: it is not there, or not yet, or no longer.
