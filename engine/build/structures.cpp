@@ -113,11 +113,6 @@ uint32_t Structures::place(int type, const float pos[3], const float rot[4], dou
             q.out = d.fuel_start <= 0;
         }
     }
-    // Its contacts, recorded now and read by nobody: the connection graph
-    // decision 11 reserves. Cheap here, a save migration later.
-    touching(type, pos, rot, q.contacts);
-    float lo[3], hi[3];
-    box_world(q, lo, hi);
     // WHETHER IT STANDS ON THE GROUND. This was hard-coded false with a
     // comment saying the caller would set it, and no caller could: the
     // only setter was the save's loader, so every structure ever written
@@ -127,6 +122,48 @@ uint32_t Structures::place(int type, const float pos[3], const float rot[4], dou
     // constant would have defeated that quietly, since the saves would
     // all have been wrong rather than missing.
     q.grounded = grounded;
+    insert(q);
+    return q.id;
+}
+
+void Structures::put(const Placed& q) {
+    if (!table_ || !table_->valid(int(q.type)) || q.id == 0) return;
+    const Placed* was = find(q.id);
+    if (was && (was->type != q.type || std::memcmp(was->pos, q.pos, sizeof q.pos) != 0 || std::memcmp(was->rot, q.rot, sizeof q.rot) != 0)) {
+        remove(q.id);
+        was = nullptr;
+    }
+    if (!was) {
+        std::unique_lock<std::shared_mutex> wlk(mu_);
+        next_id_ = (std::max)(next_id_, q.id + 1);
+        insert(q);
+        if (q.out) ++fuel_gen_;
+        return;
+    }
+    Placed* p = write(q.id);
+    if (p->out != q.out) ++fuel_gen_;
+    std::vector<uint32_t> graph;
+    graph.swap(p->contacts);
+    *p = q;
+    p->contacts.swap(graph);
+}
+
+Placed* Structures::write(uint32_t id) {
+    const auto it = at_.find(id);
+    if (it == at_.end()) return nullptr;
+    touched_.note(id);
+    return &p_[it->second];
+}
+
+// Into the map, and everybody told. The caller holds the lock.
+void Structures::insert(Placed q) {
+    // Its contacts, recorded now and read by nobody: the connection graph
+    // decision 11 reserves. Cheap here, a save migration later.
+    q.contacts.clear();
+    touching(int(q.type), q.pos, q.rot, q.contacts);
+    float lo[3], hi[3];
+    box_world(q, lo, hi);
+    touched_.note(q.id);
     at_[q.id] = p_.size();
     p_.push_back(q);
     // Every cell the box touches is dirtied, not just the one its origin
@@ -143,7 +180,6 @@ uint32_t Structures::place(int type, const float pos[3], const float rot[4], dou
             }
     note_change(lo, hi);
     ++gen_;
-    return q.id;
 }
 
 const Placed* Structures::find(uint32_t id) const {
@@ -155,6 +191,7 @@ bool Structures::remove(uint32_t id) {
     std::unordered_map<uint32_t, size_t>::iterator it = at_.find(id);
     if (it == at_.end()) return false;
     std::unique_lock<std::shared_mutex> wlk(mu_);
+    touched_.note(id);
     const size_t at = it->second;
     float lo[3], hi[3];
     box_world(p_[at], lo, hi);
@@ -183,12 +220,11 @@ bool Structures::remove(uint32_t id) {
 }
 
 bool Structures::damage(uint32_t id, float hp) {
-    std::unordered_map<uint32_t, size_t>::iterator it = at_.find(id);
-    if (it == at_.end()) return false;
-    Placed& q = p_[it->second];
-    if (q.world) return false;   // the world's: nothing a blow can take down
-    q.health -= hp;
-    if (q.health > 0.0f) return false;
+    if (world_owned(id)) return false;   // the world's: nothing a blow can take down
+    Placed* q = write(id);
+    if (!q) return false;
+    q->health -= hp;
+    if (q->health > 0.0f) return false;
     remove(id);
     return true;
 }
@@ -212,6 +248,7 @@ void Structures::clear() {
     if (physics_)
         for (std::unordered_map<uint64_t, Cell>::iterator it = cells_.begin(); it != cells_.end(); ++it)
             if (it->second.body) physics_->remove_body(it->second.body);
+    touched_.everything();
     p_.clear();
     at_.clear();
     cells_.clear();
@@ -955,7 +992,7 @@ void Structures::boxes_in_reach(const float hand[3], float reach, std::vector<Ai
 bool Structures::set_world_owned(uint32_t id) {
     const auto it = at_.find(id);
     if (it == at_.end()) return false;
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     q.world = true;
     q.doused = false;
     if ((*table_)[q.type].fuelled() && q.out) { q.out = false; ++fuel_gen_; }
@@ -981,7 +1018,7 @@ float Structures::fuel_left(uint32_t id, double now) const {
 int Structures::add_fuel(uint32_t id, double now, int n) {
     const auto it = at_.find(id);
     if (it == at_.end() || n <= 0) return 0;
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     const PieceDef& d = (*table_)[q.type];
     if (!d.fuelled()) return 0;
     // Whole units only, and never past the max: what is left counts against
@@ -998,7 +1035,7 @@ int Structures::add_fuel(uint32_t id, double now, int n) {
 bool Structures::douse(uint32_t id, double now) {
     const auto it = at_.find(id);
     if (it == at_.end()) return false;
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     if (!(*table_)[q.type].fuelled() || q.world || q.doused || now >= q.burns_until) return false;
     q.doused = true;
     q.doused_at = now;
@@ -1010,7 +1047,7 @@ bool Structures::douse(uint32_t id, double now) {
 bool Structures::relight(uint32_t id, double now) {
     const auto it = at_.find(id);
     if (it == at_.end()) return false;
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     if (!q.doused) return false;
     q.burns_until += now - q.doused_at;   // it burns on from where it stopped
     q.doused = false;
@@ -1071,7 +1108,9 @@ void Structures::tick_cooking(float dt) {
         bool any = false;
         for (int k = 0; k < Placed::kCookSlots; ++k) any = any || q.cook_rule[k] >= 0;
         // Only a spit with meat on it asks about fires: the rest pay nothing.
-        q.cook_lit = any && cook_fire(q);
+        const bool lit = any && cook_fire(q);
+        if (lit != q.cook_lit) touched_.note(q.id);      // how far it has got, for whoever counts on from there
+        q.cook_lit = lit;
         if (!q.cook_lit) continue;
         for (int k = 0; k < Placed::kCookSlots; ++k)
             if (q.cook_rule[k] >= 0) q.cook_t[k] += dt;
@@ -1091,7 +1130,7 @@ int Structures::cook_stage(const Placed& q, int slot) const {
 int Structures::cook_put(uint32_t id, const std::string& raw) {
     const auto it = at_.find(id);
     if (it == at_.end()) return -1;
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     const PieceDef& d = (*table_)[q.type];
     const int rule = d.cook_rule(raw);
     if (rule < 0) return -1;
@@ -1107,7 +1146,7 @@ int Structures::cook_put(uint32_t id, const std::string& raw) {
 std::string Structures::cook_take(uint32_t id) {
     const auto it = at_.find(id);
     if (it == at_.end()) return "";
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     const PieceDef& d = (*table_)[q.type];
     for (int k = 0; k < Placed::kCookSlots; ++k) {
         const int st = cook_stage(q, k);
@@ -1124,7 +1163,7 @@ std::vector<std::string> Structures::cook_spill(uint32_t id) {
     std::vector<std::string> out;
     const auto it = at_.find(id);
     if (it == at_.end()) return out;
-    Placed& q = p_[it->second];
+    Placed& q = *write(id);
     const PieceDef& d = (*table_)[q.type];
     for (int k = 0; k < Placed::kCookSlots; ++k) {
         const int st = cook_stage(q, k);

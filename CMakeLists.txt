@@ -174,6 +174,9 @@ if(BIOMES2_SERVER)
     engine/server/messages.cpp
     engine/server/host.cpp
     engine/server/link.cpp
+    engine/server/things.cpp
+    engine/server/feed.cpp
+    engine/server/mirror.cpp
     engine/server/ground_world.cpp
     engine/server/ground_tile.cpp
     engine/trees/felling.cpp

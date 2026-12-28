@@ -29,6 +29,7 @@
 #ifndef ENGINE_FORAGE_H
 #define ENGINE_FORAGE_H
 
+#include "engine/world/touched.h"
 #include "worldgen/world.h"
 
 #include <condition_variable>
@@ -154,7 +155,14 @@ public:
     // The picks: ids and game times, binary, under the world's field id.
     bool save(const char* path, uint64_t field_id, std::string& error) const;
     bool load(const char* path, uint64_t field_id, std::string& error);
-    void forget_picks() { picked_.clear(); struck_.clear(); }
+    void forget_picks() { picked_.clear(); struck_.clear(); touched_.everything(); }
+    // What has been done to one: picked (or stripped) and when, or struck so often.
+    // False for one nobody has touched. And one as the host has it.
+    struct Done { bool picked = false; double when = 0.0; int blows = 0; };
+    bool done(uint32_t id, Done& d) const;
+    void put(uint32_t id, const Done& d);
+    void all_done(std::vector<uint64_t>& ids) const;
+    Touched& touched() { return touched_; }
 
     size_t tiles() const { return tiles_.size(); }
     size_t picked_count() const { return picked_.size(); }
@@ -191,6 +199,7 @@ private:
     std::vector<worldgen::ForageInstance> plants_;
     std::unordered_map<uint32_t, double> picked_;   // id -> game seconds picked (or stripped)
     std::unordered_map<uint32_t, int> struck_;      // id -> blows a sapling has taken, until stripped
+    Touched touched_;
     static const size_t kMaxKnocks = 64;
     std::vector<Knock> knocks_;
     int last_cx_ = 1 << 30, last_cz_ = 1 << 30;

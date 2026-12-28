@@ -10,10 +10,12 @@
 //   server --self-test [part]               a world made, saved, opened and
 //                                           compared; exit code = failures. One
 //                                           part alone: world, creatures, felling,
-//                                           hits or messages (they can run side
-//                                           by side)
+//                                           hits, messages, changes or bandwidth
+//                                           (they can run side by side)
+//   server <world folder> --join            open it, and have somebody join: what
+//                                           they are sent, and that it is that world
 //
-// It NEVER WRITES a save it opened. Nobody can join it yet: one person stands at
+// It NEVER WRITES a save it opened. Nobody can join it yet but in this program: one person stands at
 // the start so there is somewhere for the world to be awake, and a blow that
 // lands on them is only counted (the one it lands on is to judge it, on their
 // own machine). It names the files of the save it does not read. Run it from the repository root, as the engine is.
@@ -25,8 +27,10 @@
 #include "engine/progress/world_clock.h"
 #include "engine/rocks/mining.h"
 #include "engine/save/saves.h"
+#include "engine/server/feed.h"
 #include "engine/server/ground_world.h"
 #include "engine/server/link.h"
+#include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
 #include "engine/world/game_world.h"
 #include "engine/world/prop_shapes.h"
@@ -41,6 +45,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -87,12 +92,15 @@ struct Server {
     engine::Mining mining;
     engine::server::Host host;               // what the people in it ask for (decision 6)
     engine::server::Link link;
+    engine::server::Feed feed;               // ... and what they are told (decision 5)
     double t = 0.0;                      // seconds of play since it started
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
+    uint64_t seed = 0;
 
     bool open(uint64_t seed, std::string& err) {
         if (!items.load("game/data/items.json", err) || !recipes.load("game/data/recipes.json", items, err)) return false;
         if (!world.open(seed, err)) return false;
+        this->seed = seed;
         clock.set_day_length(items.day_length_s);
         world.drops().set_tuning(items.drops);
         for (int i = 0; i < items.size(); ++i)
@@ -142,6 +150,13 @@ struct Server {
         };
         host.frame_time = [this] { return float(t); };
         link.init(host);
+        feed.init(stores(), link);
+        feed.where = [this](int id, float to[2]) {
+            const Person* p = person(id);
+            if (p) { to[0] = p->feet[0]; to[1] = p->feet[2]; }
+            return p != nullptr;
+        };
+        link.on_amiss = [this](int id, engine::server::What w, uint64_t key) { feed.amiss(id, w, key); };
         link.on_event = [this](int id, const engine::server::Event& e) {
             Person* p = person(id);
             if (!p) return;
@@ -153,6 +168,18 @@ struct Server {
         people.assign(1, Person());
         stand(people[0], s.x, s.z);
         return true;
+    }
+
+    // Everything in it that a joiner is told of.
+    engine::server::Stores stores() const {
+        engine::server::Stores q;
+        Server& me = const_cast<Server&>(*this);
+        q.world = &me.world;
+        q.builds = &me.builds;
+        q.mining = &me.mining;
+        q.felling = &me.sim.felling;
+        q.items = &items;
+        return q;
     }
 
     Person* person(int id) {
@@ -338,6 +365,7 @@ struct Server {
             to.push_back(m);
         }
         host.carry(float(dt), to, [this](int id, const engine::server::Event& e) { link.tell(id, e); });
+        feed.update(float(dt), clock.rate());
     }
 
     void describe() {
@@ -364,7 +392,9 @@ struct Server {
 
 // --- opening a save --------------------------------------------------------------
 
-int run(const std::string& dir, double seconds) {
+int join_it(Server& s);
+
+int run(const std::string& dir, double seconds, bool join) {
     std::string err;
     engine::saves::WorldMeta m;
     if (!engine::saves::read_world_meta(dir, m, err)) {
@@ -394,6 +424,7 @@ int run(const std::string& dir, double seconds) {
         if (engine::saves::file_exists(dir + "/" + f)) std::printf(" %s", f);
     std::printf("\n");
     std::fflush(stdout);
+    if (join) return join_it(*s);
 
     // Sixty steps a second by the clock on the wall. One that falls behind
     // drops the time rather than running to catch up for ever.
@@ -1048,6 +1079,723 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     }
 }
 
+// --- the world's changes, sent out (feed.h, mirror.h) ---------------------------------
+
+using engine::server::Event;
+using engine::server::Tell;
+using engine::server::What;
+
+// Every field of the two, whatever `tell` and `what` make of them: the host put
+// nothing in an event that is not sent, or somebody alone would see what nobody
+// else does.
+bool all_of_it(const Event& a, const Event& b) {
+    auto are = [](const auto* x, const auto* y, int n) { for (int k = 0; k < n; ++k) if (!(x[k] == y[k])) return false; return true; };
+    const auto &c = a.clock, &d = b.clock;
+    if (!(a.tell == b.tell && a.drop == b.drop && a.item == b.item && a.count == b.count && a.by == b.by && a.what == b.what && a.key == b.key &&
+          a.last == b.last && a.whole == b.whole && a.marks == b.marks)) return false;
+    if (!(c.game_s == d.game_s && c.play_s == d.play_s && c.rate == d.rate && c.start == d.start && c.storm == d.storm && c.wind == d.wind &&
+          c.heading == d.heading && c.swell == d.swell && c.rain == d.rain)) return false;
+    if (!(are(a.dig.at, b.dig.at, 3) && a.dig.radius == b.dig.radius && a.dig.fill == b.dig.fill && a.dig.material == b.dig.material)) return false;
+    if (!(a.brick.first == b.brick.first && a.brick.last == b.brick.last && a.brick.word == b.brick.word && a.brick.mask == b.brick.mask &&
+          a.brick.density == b.brick.density && a.brick.material == b.brick.material)) return false;
+    const auto &p = a.piece, &q = b.piece;
+    if (!(p.type == q.type && are(p.pos, q.pos, 3) && are(p.turn, q.turn, 2) && p.health == q.health && p.placed_s == q.placed_s &&
+          p.grounded == q.grounded && p.world == q.world && p.out == q.out && p.doused == q.doused && p.burns_until == q.burns_until &&
+          p.doused_at == q.doused_at && p.cooked_at == q.cooked_at && are(p.rule, q.rule, 4) && are(p.cooked, q.cooked, 4))) return false;
+    const auto &t = a.tree, &u = b.tree;
+    if (!(t.damage == u.damage && t.felled == u.felled && t.stump == u.stump && t.model == u.model && t.scale == u.scale &&
+          are(t.base, u.base, 3) && are(t.rot, u.rot, 4))) return false;
+    const auto &l = a.log, &m = b.log;
+    if (!(l.tree == m.tree && l.model == m.model && l.stage == m.stage && l.crowned == m.crowned && l.moving == m.moving && l.scale == m.scale &&
+          l.lo == m.lo && l.hi == m.hi && l.health == m.health && are(l.pos, m.pos, 3) && are(l.rot, m.rot, 4))) return false;
+    if (!(a.ore.taken == b.ore.taken && a.ore.left == b.ore.left && a.plant.picked == b.plant.picked && a.plant.when == b.plant.when &&
+          a.plant.blows == b.plant.blows)) return false;
+    const auto &x = a.lying, &y = b.lying;
+    if (!(x.item == y.item && x.count == y.count && x.shape == y.shape && are(x.pos, y.pos, 3) && are(x.rot, y.rot, 4) && x.spawn_s == y.spawn_s &&
+          x.wear == y.wear && x.flying == y.flying && x.lit == y.lit && x.stuck == y.stuck && x.pulled == y.pulled && x.thrower == y.thrower &&
+          x.puller == y.puller && x.by == y.by && x.owner == y.owner && x.contents.size() == y.contents.size())) return false;
+    for (size_t i = 0; i < x.contents.size(); ++i)
+        if (x.contents[i].item != y.contents[i].item || x.contents[i].count != y.contents[i].count || x.contents[i].wear != y.contents[i].wear) return false;
+    return true;
+}
+
+// One of every kind of event, with something in every field that kind has.
+std::vector<Event> one_of_each() {
+    std::vector<Event> all;
+    auto add = [&](Tell t, What w = What::Brick) -> Event& {
+        Event e;
+        e.tell = t;
+        e.what = w;
+        if (t == Tell::Thing || t == Tell::Gone) e.key = w == What::Brick || w == What::Log || w == What::Ore ? 0x123456789Aull : 0x89ABCDEFull;
+        all.push_back(e);
+        return all.back();
+    };
+    auto pose = [](float p[3], float r[4]) { p[0] = -812.5f; p[1] = 41.25f; p[2] = 77.0f; r[0] = 0.5f; r[1] = -0.5f; r[2] = 0.5f; r[3] = 0.5f; };
+    { Event& e = add(Tell::Arrived); e.drop = 6; e.item = 7; e.count = 8; e.by = 1; }
+    { Event& e = add(Tell::Clock); e.clock = {123456.75, 987.5, 48.0f, -300.25, 0.5f, 6.0f, 1.5f, 2.0f, 0.75f}; }
+    { Event& e = add(Tell::Dig); e.dig.at[0] = 4.5f; e.dig.at[1] = -3.0f; e.dig.at[2] = 99.5f; e.dig.radius = 0.5f; e.dig.fill = true; e.dig.material = 3; }
+    {
+        Event& e = add(Tell::Thing, What::Brick);
+        e.brick.first = e.brick.last = true;
+        e.brick.word = 7;
+        e.brick.mask = {0x80000001u, 0u, 0u, 5u, 0u, 0u, 0u, 0u, 0u, 1u};
+        e.brick.density = {0.25f, -1.5f, 3.0f, -0.001f, 0.125f};
+        e.brick.material = {1, 2, 1, 1, 0};
+    }
+    {
+        Event& e = add(Tell::Thing, What::Piece);
+        float r[4];
+        pose(e.piece.pos, r);
+        e.piece.type = 9; e.piece.turn[0] = 0.6f; e.piece.turn[1] = -0.8f; e.piece.health = 45.5f; e.piece.placed_s = 1000.5;
+        e.piece.grounded = e.piece.world = e.piece.out = e.piece.doused = true;
+        e.piece.burns_until = 90000.0; e.piece.doused_at = 5000.25; e.piece.cooked_at = 5100.5;
+        for (int k = 0; k < 4; ++k) { e.piece.rule[k] = k - 1; e.piece.cooked[k] = 1.5f * float(k); }
+    }
+    { Event& e = add(Tell::Thing, What::Tree); e.tree.damage = 12.5f; e.tree.felled = e.tree.stump = true; e.tree.model = 21; e.tree.scale = 1.25f; pose(e.tree.base, e.tree.rot); }
+    {
+        Event& e = add(Tell::Thing, What::Log);
+        e.log.tree = 77; e.log.model = 3; e.log.stage = 1; e.log.crowned = e.log.moving = true; e.log.scale = 0.75f; e.log.lo = 0.5f; e.log.hi = 6.0f; e.log.health = 80.0f;
+        pose(e.log.pos, e.log.rot);
+    }
+    { Event& e = add(Tell::Thing, What::Ore); e.ore.taken = 22.0f; e.ore.left = 0.375f; }
+    { Event& e = add(Tell::Thing, What::Plant); e.plant.picked = true; e.plant.when = 7777.5; e.plant.blows = 2; }
+    {
+        Event& e = add(Tell::Thing, What::Drop);
+        pose(e.lying.pos, e.lying.rot);
+        e.lying.count = 13; e.lying.shape = int(engine::Drops::Shape::Grave); e.lying.spawn_s = 55.5; e.lying.wear = 0.5f;
+        e.lying.flying = e.lying.lit = e.lying.stuck = e.lying.pulled = true; e.lying.thrower = 2; e.lying.puller = 3; e.lying.by = 2;
+        e.lying.owner = "Odysseus"; e.lying.contents = {{4, 12, 0.0f}, {9, 1, 0.625f}};
+    }
+    for (int k = 0; k < int(What::kCount); ++k) add(Tell::Gone, What(k));
+    { Event& e = add(Tell::Marks, What::Piece); e.key = 5; e.last = 900; e.marks = {{5, 0u}, {6, 0xDEADBEEFu}, {900, 1u}}; }
+    add(Tell::Ready).whole = true;
+    return all;
+}
+
+// Somebody else's machine, as far as it goes: the same seed, and past that what it
+// has been told.
+struct Friend {
+    int id = 0;
+    GameWorld world;
+    engine::build::Structures builds;
+    engine::Mining mining;
+    engine::TreeFelling felling;
+    engine::server::Stores stores;
+    engine::server::Mirror mirror;
+
+    bool open(Server& s, int player, std::string& err) {
+        id = player;
+        if (!world.open(s.seed, err, 1, 1)) return false;
+        builds.init(&s.pieces, nullptr);
+        felling.init(&world, &s.sim.props, nullptr);
+        felling.set_tuning(s.items.logs);
+        stores.world = &world;
+        stores.builds = &builds;
+        stores.mining = &mining;
+        stores.felling = &felling;
+        stores.items = &s.items;
+        mirror.init(stores);
+        mirror.amiss = [&s, this](What w, const std::vector<uint64_t>& keys) { s.link.amiss(id, w, keys); };
+        return true;
+    }
+};
+
+// How two worlds differ, in a line. Drops round `p` alone.
+std::string apart(const Server& s, const Friend& f, const Person& p, size_t& n) {
+    std::vector<std::string> how;
+    const float at[2] = {p.feet[0], p.feet[2]};
+    n = engine::server::differences(s.stores(), f.stores, at, 150.0f, 4, how);
+    std::string out;
+    for (const std::string& h : how) out += (out.empty() ? "" : "; ") + h;
+    return out;
+}
+
+// A SECOND WORLD, built from the seed and fed nothing but messages, ends up the
+// host's: through memory, over a bad line and over a worse, one there from the start
+// and one who joins part way.
+void changes_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    using engine::Drops;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    s->settle();
+    Simulation& S = s->sim;
+    const float home[2] = {s->people[0].feet[0], s->people[0].feet[2]};
+    auto somebody = [&](int id, float dx) {
+        Person p;
+        p.id = id;
+        p.room = 1 << 20;
+        s->stand(p, home[0] + dx, home[1]);
+        s->people.push_back(p);
+    };
+    somebody(2, 6.0f);
+    std::map<int, std::unique_ptr<Friend> > friends;
+    // All that is said to them: whether it is all in its bytes, and what it was.
+    size_t told = 0, short_of = 0;
+    std::vector<Event> heard;                              // by friend 3, while `listen`
+    bool listen = false;
+    const auto arrives = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) {
+        const auto f = friends.find(id);
+        if (e.tell != Tell::Arrived && f != friends.end()) {
+            Message m, back;
+            m.kind = Kind::Events;
+            m.first = 1;
+            m.events.assign(1, e);
+            std::vector<uint8_t> b;
+            ++told;
+            if (!encode(m, b) || !decode(b.data(), b.size(), back) || !all_of_it(e, back.events[0])) ++short_of;
+            if (listen && id == 3) heard.push_back(e);
+            f->second->mirror.hear(e);
+        } else arrives(id, e);
+    };
+    auto step = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            s->step(kStep);
+            for (auto& f : friends) f.second->mirror.update(float(kStep));
+        }
+    };
+    auto join = [&](int id) {
+        std::unique_ptr<Friend> f(new Friend);
+        if (!f->open(*s, id, err)) { check(false, err.c_str()); return false; }
+        friends[id] = std::move(f);
+        s->feed.join(id);
+        return true;
+    };
+    auto part = [&](int id) { s->feed.leave(id); s->link.forget(id); friends.erase(id); };
+    // Until everything has stopped and everybody has been told: how long it took.
+    auto quiet = [&]() {
+        float t = 0.0f;
+        for (; t < 90.0f; t += 0.5f) {
+            step(30);
+            bool busy = s->link.waiting() > 0;
+            for (auto& f : friends) busy = busy || s->feed.owed(f.first) || s->link.backlog(f.first) || !f.second->mirror.whole();
+            for (const Drops::Drop& d : s->world.drops().drops()) busy = busy || (Drops::lasting(d) && (d.flying || d.pulled));
+            std::vector<uint64_t> logs;
+            things(s->stores(), What::Log, logs);
+            // One the sea laps at is never still for long.
+            for (uint64_t k : logs) { if (t > 20.0f) break; Event e; busy = busy || (read(s->stores(), What::Log, k, e) && e.log.moving); }
+            if (!busy) break;
+        }
+        step(40);
+        return t;
+    };
+    // A log that wavers may be on its way here and lying there for as long as the
+    // word takes to come: asked again a few times.
+    auto same = [&](int id, const char* what) {
+        size_t n = 0;
+        std::string how;
+        for (int i = 0; i < 6; ++i) {
+            how = apart(*s, *friends[id], s->people[0], n);
+            if (n == 0) break;
+            step(25);
+        }
+        std::snprintf(line, sizeof line, "%s%s", what, (n ? ": " + std::to_string(n) + " things differ -- " + how : std::string()).c_str());
+        return n == 0;
+    };
+
+    // --- what there is to do to a world, a piece at a time ---
+    const int bench_t = s->pieces.find("workbench"), wall_t = s->pieces.find("wood_wall_2x2"), floor_t = s->pieces.find("wood_floor_2x2"),
+              fire_t = s->pieces.find("campfire"), spit_t = s->pieces.find("cooking_station");
+    const int pick = s->items.find("horn_pick"), axe = s->items.find("stone_axe"), mutton = s->items.find("raw_mutton");
+    check(bench_t >= 0 && wall_t >= 0 && floor_t >= 0 && fire_t >= 0 && spit_t >= 0 && pick >= 0 && axe >= 0 && mutton >= 0, "the tables have what the script uses");
+    auto me = [&]() -> Person& { return s->people[0]; };
+    std::map<std::string, int> done;                       // what was asked for and done, by its name
+    auto ask = [&](const Request& q, const char* what) { s->link.ask(1, q, [&done, what](const Answer& a) { done[what] += a.ok ? 1 : 0; }); };
+    auto aim = [&](Request& q, float x, float y, float z) {
+        q.point[0] = x; q.point[1] = y; q.point[2] = z;
+        const float d[3] = {x - q.from[0], y - q.from[1], z - q.from[2]};
+        const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + 1e-6f;
+        for (int k = 0; k < 3; ++k) q.dir[k] = d[k] / l;
+    };
+    auto ground = [&](float x, float z) { return s->world.ground_below(x, z, s->world.ground().height(x, z) + 6.0f); };
+    auto place = [&](int type, float x, float z) {
+        const float at[3] = {x, ground(x, z), z}, turn[4] = {0.0f, 0.38268343f, 0.0f, 0.92387953f};
+        return s->builds.place(type, at, turn, s->clock.seconds(), true);
+    };
+    auto tree_by = [&](float x, float z, int hard, TreeInstance& out) {
+        float best = 1.0e9f;
+        for (const TreeInstance& k : s->world.tree_field().standing()) {
+            const float d = std::hypot(k.x - x, k.z - z);
+            if (S.props.species[size_t(k.species)].hardness <= hard && S.felling.tree_damage(k.id) <= 0.0f && d < best) { best = d; out = k; }
+        }
+        return best < 1.0e8f;
+    };
+    auto chop = [&](const TreeInstance& t, int blows) {
+        for (int i = 0; i < blows; ++i) {
+            Request q = s->asking(me(), Ask::StrikeWood);
+            q.target = t.id;
+            aim(q, t.x, me().feet[1] + 1.2f, t.z);
+            q.damage = s->items.logs.chop_damage;
+            q.tier = s->items[axe].tool.tier;
+            ask(q, "chopped");
+            step(12);
+        }
+    };
+    // A session: everything there is that changes a world, `at` metres along from home,
+    // at an easy pace. `midway` is called in the thick of it.
+    auto session = [&](float along, const std::function<void()>& midway) {
+        const float x0 = home[0] + along, z0 = home[1];
+        s->stand(me(), x0, z0);
+        step(20);
+        // Holes with the pick, by the asking; a big one, a fill in it, one on a worker.
+        for (int i = 0; i < 14; ++i) {
+            Request q = s->asking(me(), Ask::Dig);
+            const float x = std::round((x0 + 1.0f + 0.5f * float(i % 5)) * 2.0f) * 0.5f, z = std::round((z0 - 1.5f) * 2.0f) * 0.5f;
+            aim(q, x, std::floor(ground(x, z) * 2.0f) * 0.5f, z);
+            for (int k = 0; k < 3; ++k) q.hit[k] = q.point[k];
+            q.radius = 0.5f;
+            q.item = pick;
+            ask(q, "dug");
+            step(9);
+        }
+        done["big digs"] += s->world.dig(x0 + 9.0f, ground(x0 + 9.0f, z0 - 9.0f), z0 - 9.0f, 3.0f, -4.0f, 1) ? 1 : 0;
+        step(3);
+        done["big digs"] += s->world.dig(x0 + 10.0f, ground(x0 + 10.0f, z0 - 9.0f), z0 - 9.0f, 1.5f, 4.0f, 2) ? 1 : 0;
+        done["craters"] += s->world.dig_async(x0 + 24.0f, ground(x0 + 24.0f, z0 - 20.0f), z0 - 20.0f, 7.0f, -4.0f, 1) ? 1 : 0;
+        // A house, and what goes wrong with one.
+        std::vector<uint32_t> wall;
+        for (int i = 0; i < 8; ++i) { wall.push_back(place(i % 3 ? wall_t : floor_t, x0 - 6.0f + 2.0f * float(i), z0 + 7.0f)); step(7); }
+        for (int i = 0; i < 6; ++i) { S.take_blow(wall[size_t(i) % 3], 9.0f + float(i)); step(2); }
+        done["knocked down"] += S.take_blow(wall[3], 1.0e6f) ? 1 : 0;
+        done["taken down"] += s->builds.remove(wall[4]) ? 1 : 0;
+        done["the world's"] += s->builds.set_world_owned(wall[5]) ? 1 : 0;
+        // A fire fed, rained on, lit again; meat over another.
+        const uint32_t fire = place(fire_t, x0 + 1.5f, z0 + 2.0f), hearth = place(fire_t, x0 - 2.0f, z0 + 2.0f), spit = place(spit_t, x0 - 2.0f, z0 + 2.0f);
+        Request q = s->asking(me(), Ask::Fire);
+        q.target = fire;
+        q.count = 1;
+        ask(q, "fed");
+        q = s->asking(me(), Ask::CookPut);
+        q.target = spit;
+        q.item = mutton;
+        ask(q, "put on");
+        step(60);
+        done["doused"] += s->builds.douse(fire, s->clock.seconds()) ? 1 : 0;
+        step(20);
+        if (along > 0.0f) done["lit again"] += s->builds.relight(fire, s->clock.seconds()) ? 1 : 0;
+        done["fed"] += s->builds.add_fuel(hearth, s->clock.seconds(), 1);
+        if (midway) midway();
+        // Trees: one struck and left, one felled and cut up, one torn out.
+        TreeInstance a, b;
+        if (tree_by(x0 + 14.0f, z0 + 14.0f, 2, a)) { s->stand(me(), a.x + 1.4f, a.z); step(10); chop(a, 1); }
+        if (tree_by(x0 - 14.0f, z0 + 14.0f, 2, b)) {
+            s->stand(me(), b.x + 1.4f, b.z);
+            step(10);
+            for (int i = 0; i < 30 && !s->world.tree_field().is_felled(b.id); ++i) chop(b, 1);
+            done["felled"] += s->world.tree_field().is_felled(b.id) ? 1 : 0;
+            step(60 * 7);
+            // Its log through, and one of the halves into rounds.
+            for (int i = 0; i < 40; ++i) {
+                std::vector<engine::TreeFelling::Shape> logs;
+                S.felling.shapes(logs);
+                const engine::TreeFelling::Shape* near_it = nullptr;
+                int of_it = 0;
+                for (const auto& l : logs) if (l.capsule && l.tree == b.id) { ++of_it; if (!near_it) near_it = &l; }
+                if (!near_it || done["cut up"] > of_it * 100) break;
+                engine::TreeFelling::WoodShape w;
+                w.piece = true;
+                w.key = near_it->id;
+                const int r = S.felling.chop_wood(w, float(s->t), 40.0f, nullptr, 0);
+                step(10);
+                if (r == engine::TreeFelling::kChopSplit) ++done["split"];
+                if (r == engine::TreeFelling::kChopBilleted) { ++done["cut up"]; break; }
+            }
+        }
+        const float bang[3] = {x0 + 30.0f, ground(x0 + 30.0f, z0 + 40.0f), z0 + 40.0f};
+        const engine::TreeFelling::BlastResult torn = S.felling.blast(bang, 9.0f, 12.0f, 9.0f);
+        done["torn out"] += torn.uprooted;
+        // Plants and saplings, and ore wherever the nearest is.
+        engine::Forage& F = s->world.forage();
+        int plants = 0, saplings = 0;
+        const std::vector<worldgen::ForageInstance> grow = F.plants();
+        for (const worldgen::ForageInstance& f : grow) {
+            if (!F.ripe(f.id, s->clock.seconds()) || std::hypot(f.x - x0, f.z - z0) > 90.0f) continue;
+            if (F.struck_kind(f.species) && saplings < 3) { ++saplings; F.strike(f.id, s->clock.seconds(), 1.0f, 0.0f); if (saplings == 1) for (int i = 0; i < 6; ++i) F.strike(f.id, s->clock.seconds(), 1.0f, 0.0f); }
+            else if (!F.struck_kind(f.species) && plants < 4) { ++plants; done["picked"] += F.pick(f.id, s->clock.seconds()) > 0 ? 1 : 0; }
+        }
+        done["saplings"] += saplings;
+        const std::vector<worldgen::RockInstance> rocks = s->world.rock_field().rocks();
+        for (size_t i = 0; i < rocks.size() && i < 4; ++i) {
+            const float health = 60.0f;
+            const engine::Mining::Strike st = s->mining.strike(rocks[i].id, health, 2, i == 0 ? 100.0f : 14.0f * float(i));
+            s->world.rock_field().set_mined(rocks[i].id, st.left);
+            ++done["mined"];
+        }
+        // What lies about: a pile, one thrown out, worn things, a grave and some of it taken.
+        s->stand(me(), x0, z0);
+        step(10);
+        const float by[3] = {x0 + 1.0f, me().feet[1] + 1.0f, z0 + 0.5f}, up[3] = {1.5f, 3.0f, 0.5f}, spin[3] = {2.0f, 1.0f, 0.0f};
+        Drops& D = s->world.drops();
+        const uint32_t pile = D.add("stone", 7, by, s->clock.seconds());
+        D.add("stone", 2, by, s->clock.seconds());
+        D.throw_out("raw_mutton", 3, by, up, spin, s->clock.seconds());
+        D.set_wear(D.throw_out("stone_axe", 1, by, up, spin, s->clock.seconds()), 0.4f);
+        const float grave_at[3] = {x0 - 4.0f, by[1], z0 - 4.0f};
+        const uint32_t grave = D.add_grave("Somebody Else", {{"wood", 12, 0.0f}, {"stone_axe", 1, 0.5f}}, grave_at, s->clock.seconds());
+        step(40);
+        q = s->asking(me(), Ask::TakeGrave);
+        q.target = grave;
+        q.stacks = {{s->items.find("wood"), 5, 0.0f}};
+        ask(q, "from the grave");
+        me().room = 3;
+        q = s->asking(me(), Ask::PickUp);
+        q.target = pile;
+        for (int k = 0; k < 3; ++k) q.point[k] = me().feet[k];
+        ask(q, "picked up");
+        step(90);
+        me().room = 1 << 20;
+        // Killed, and what it leaves.
+        const float beast[3] = {x0 + 3.0f, ground(x0 + 3.0f, z0 + 1.0f), z0 + 1.0f};
+        const uint32_t sheep = S.creatures.spawn_at(S.table.find("amalthea"), beast, 0.0f, s->clock.seconds());
+        done["killed"] += S.die(sheep, 1) ? 1 : 0;
+        step(60);
+        // The night goes by at once.
+        s->clock.advance(3.0 * 3600.0);
+        s->world.set_game_time(s->clock.seconds());
+        step(60);
+    };
+
+    const struct { float ping, loss; const char* how; } lines[] = {
+        {0.0f, 0.0f, "through memory"}, {0.15f, 0.02f, "at 150 ms and 2% loss"}, {0.15f, 0.3f, "at 150 ms and 30% loss"}};
+    float along = 0.0f;
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        done.clear();
+        const Feed::Tally was = s->feed.tally;
+        const uint64_t again = s->link.tally.again;
+        told = short_of = 0;
+        if (!join(2)) return;
+        session(along, [&] {
+            somebody(3, along + 3.0f);
+            join(3);
+            // Dug where they stand, before they can have been told of the ground there.
+            for (int i = 0; i < 6; ++i) { s->world.dig(home[0] + along + 1.5f + 0.5f * float(i), ground(home[0] + along + 1.5f, home[1] - 1.5f), home[1] - 1.5f, 1.0f, -4.0f, 1); step(1); }
+        });
+        along += 60.0f;
+        std::string missed;
+        for (const char* k : {"dug", "big digs", "craters", "chopped", "felled", "split", "cut up", "torn out", "knocked down", "taken down", "the world's", "fed",
+                              "put on", "doused", "picked", "saplings", "mined", "from the grave", "picked up", "killed"})
+            if (done[k] <= 0) missed += std::string(missed.empty() ? "" : ", ") + k;
+        std::snprintf(line, sizeof line, "%s: a session of everything that changes a world%s%s", L.how, missed.empty() ? "" : " -- it never: ", missed.c_str());
+        check(missed.empty(), line);
+        const float took = quiet();
+        const bool one = same(2, "");
+        const std::string a = line;
+        const bool two = same(3, "");
+        const std::string b = line;
+        std::snprintf(line, sizeof line, "%s: one there all along has the host's world (%.1f s after the last of it)%s", L.how, double(took), a.c_str());
+        check(one, line);
+        std::snprintf(line, sizeof line, "%s: and so has one who joined in the thick of it%s", L.how, b.c_str());
+        check(two, line);
+        const Friend &f = *friends[2], &g = *friends[3];
+        std::snprintf(line, sizeof line, "... by %llu digs, %llu bricks, %llu things and %llu gone, %llu digs as bricks where the ground was still to come; "
+                      "sent again %llu; marks found nothing amiss (%llu looked at)",
+                      static_cast<unsigned long long>(f.mirror.tally.digs + g.mirror.tally.digs), static_cast<unsigned long long>(f.mirror.tally.bricks + g.mirror.tally.bricks),
+                      static_cast<unsigned long long>(f.mirror.tally.things + g.mirror.tally.things), static_cast<unsigned long long>(f.mirror.tally.gone + g.mirror.tally.gone),
+                      static_cast<unsigned long long>(s->feed.tally.dig_as_bricks - was.dig_as_bricks), static_cast<unsigned long long>(s->link.tally.again - again),
+                      static_cast<unsigned long long>(f.mirror.tally.marks + g.mirror.tally.marks));
+        check(f.mirror.tally.amiss + g.mirror.tally.amiss == 0 && f.mirror.tally.refused + g.mirror.tally.refused == 0 && s->link.tally.bad == 0 &&
+              f.mirror.tally.marks > 7 && s->feed.tally.dig_as_bricks > was.dig_as_bricks && (L.loss == 0.0f || s->link.tally.again > again), line);
+        std::snprintf(line, sizeof line, "... all %zu events they were told of come out of their bytes with nothing left behind", told);
+        check(told > 200 && short_of == 0, line);
+        // The clock and the weather, and the trees over the holes.
+        const engine::WeatherState &wa = s->world.weather_state(), &wb = g.world.weather_state();
+        const double late = (s->clock.seconds() - g.mirror.game_time()) / double(s->clock.rate());
+        GameWorld& theirs = friends[2]->world;
+        theirs.keep_round(s->flat_round());
+        theirs.stream_trees(0.0f, 0.0f, 0.0f, true);
+        theirs.stream_rocks(0.0f, 0.0f, 0.0f, true);
+        theirs.settle_on_ground(0.0f, true);
+        theirs.stream_trees(0.0f, 0.0f, 0.0f, true);
+        s->stream(true);
+        std::map<uint32_t, float> host_trees;
+        for (const TreeInstance& t : s->world.tree_field().standing()) host_trees[t.id] = t.y;
+        size_t off = 0, sunk = 0, both = 0;
+        for (const TreeInstance& t : theirs.tree_field().standing()) {
+            const auto it = host_trees.find(t.id);
+            if (it == host_trees.end()) { ++off; continue; }
+            ++both;
+            off += std::fabs(it->second - t.y) < 0.01f ? 0 : 1;
+            sunk += std::fabs(t.y - theirs.ground().height(t.x, t.z)) > 1.0f ? 1 : 0;
+        }
+        std::snprintf(line, sizeof line, "... with its clock %.2f s behind, the same weather, and the same %zu trees standing (%zu of them moved by digging)", late, both, sunk);
+        check(std::fabs(late) < 0.5 && std::fabs(wa.storm - wb.storm) < 0.01f && wa.wind_speed > 0.0f && std::fabs(wa.wind_speed - wb.wind_speed) < 0.05f && off == 0 && both > 100, line);
+        part(2);
+        part(3);
+        s->people.resize(2);
+    }
+
+    // --- joining a world that will not keep still, on a thin line ---
+    {
+        s->link.rough(0.15f, 0.02f);
+        s->feed.rate = 12.0f * 1024.0f;
+        const uint64_t was = s->feed.tally.dig_as_bricks;
+        somebody(3, 0.0f);
+        listen = true;
+        join(3);
+        int n = 0;
+        while (!friends[3]->mirror.whole() && n < 60 * 120) {
+            if (n % 20 == 0) s->world.dig(home[0] + 1.5f + 0.25f * float(n / 20 % 40), ground(home[0] + 1.5f, home[1] - 9.0f), home[1] - 9.0f, 1.0f, -4.0f, 1);
+            if (n % 45 == 0) for (const engine::build::Placed& q : s->builds.pieces()) if (!q.world && q.health > 40.0f) { S.take_blow(q.id, 1.0f); break; }
+            step(1);
+            ++n;
+        }
+        listen = false;
+        s->feed.rate = 128.0f * 1024.0f;
+        const bool ready = friends[3]->mirror.ready();
+        quiet();
+        const bool ok = same(3, "");
+        const std::string how = line;
+        std::snprintf(line, sizeof line, "joining takes %.1f s at 12 KB/s while the ground is dug under it (%llu digs went as bricks), and nothing is missed or done twice%s", double(n) * kStep,
+                      static_cast<unsigned long long>(s->feed.tally.dig_as_bricks - was), how.c_str());
+        check(ok && ready && n > 60 && n < 60 * 120 && s->feed.tally.dig_as_bricks > was, line);
+        // Nearest first: the first time each thing was told of.
+        std::set<std::pair<int, uint64_t> > seen;
+        std::vector<float> far_off;
+        size_t before_ready = 0;
+        bool past = false;
+        for (const Event& e : heard) {
+            if (e.tell == Tell::Ready) past = true;
+            if (e.tell != Tell::Thing || e.what == What::Drop || !seen.insert(std::make_pair(int(e.what), e.key)).second) continue;
+            float at[2];
+            if (!place_of(s->stores(), e.what, e.key, at)) continue;
+            far_off.push_back(std::hypot(at[0] - home[0], at[1] - home[1]));
+            before_ready += past ? 0 : 1;
+        }
+        size_t back = 0;
+        for (size_t i = 1; i < far_off.size(); ++i) back += far_off[i] + 20.0f < far_off[i - 1] ? 1 : 0;
+        std::snprintf(line, sizeof line, "the nearest first: %zu things from %.0f to %.0f m, %zu out of turn; ready to begin after %zu of them", far_off.size(),
+                      double(far_off.empty() ? 0.0f : far_off.front()), double(far_off.empty() ? 0.0f : far_off.back()), back, before_ready);
+        check(far_off.size() > 40 && far_off.back() > 100.0f && back <= far_off.size() / 20 && before_ready > 0 && before_ready < far_off.size(), line);
+        heard.clear();
+    }
+
+    // --- by how far off ---
+    s->link.rough(0.0f, 0.0f);
+    {
+        Friend& f = *friends[3];
+        // The same wall struck sixty times in three seconds, near and far.
+        const uint32_t by = place(wall_t, home[0] + 20.0f, home[1] + 30.0f), off = place(wall_t, home[0] + 600.0f, home[1]);
+        quiet();
+        auto hammer = [&](uint32_t id) {
+            heard.clear();
+            listen = true;
+            for (int i = 0; i < 60; ++i) { S.take_blow(id, 1.0f); step(3); }
+            step(90);
+            listen = false;
+            return std::count_if(heard.begin(), heard.end(), [&](const Event& e) { return e.tell == Tell::Thing && e.what == What::Piece && e.key == id; });
+        };
+        const std::ptrdiff_t near_by = hammer(by), far_off = hammer(off);
+        std::snprintf(line, sizeof line, "a wall struck 60 times in 3 s is told of %d times twenty metres off and %d times six hundred", int(near_by), int(far_off));
+        check(near_by > 40 && far_off >= 2 && far_off <= 5 && f.builds.find(off) && f.builds.find(off)->health == s->builds.find(off)->health, line);
+        // A drop is told of within sight, and forgotten past it.
+        const float at[3] = {home[0] + 300.0f, ground(home[0] + 300.0f, home[1]) + 0.5f, home[1]};
+        const uint32_t drop = s->world.drops().add("stone", 3, at, s->clock.seconds());
+        step(30);
+        const bool unseen = !f.world.drops().find(drop);
+        Person& p = *s->person(3);
+        s->stand(p, home[0] + 180.0f, home[1]);
+        step(30);
+        const bool seen = f.world.drops().find(drop) != nullptr;
+        s->stand(p, home[0], home[1]);
+        step(90);
+        const bool gone = !f.world.drops().find(drop) && s->world.drops().find(drop);
+        check(unseen && seen && gone, "a drop three hundred metres off is not told of, coming near it is, and going away it is forgotten");
+        s->world.drops().remove(drop);
+    }
+
+    // --- what is wrong is found and put right ---
+    {
+        Friend& f = *friends[3];
+        s->feed.marks_every = 0.05f;
+        quiet();
+        const uint64_t was = s->feed.tally.amiss;
+        // On their side: a voxel of a brick, a brick lost, one that never was; a piece
+        // hurt, one gone, one too many; a tree, a log, ore, a plant, a drop.
+        const engine::BrickKey k0 = f.world.edits().all().begin()->first;
+        engine::Brick b = *f.world.edits().find(k0);
+        for (int i = 0; i < engine::kBrickVoxels; ++i) if (b.edited[i >> 5] & (1u << (i & 31))) { b.density[i] += 0.0001f; break; }
+        const engine::BrickKey k1 = std::next(f.world.edits().all().begin())->first, k2 = {400, 3, 400};
+        f.world.put_brick(k0, &b);
+        f.world.put_brick(k1, nullptr);
+        f.world.put_brick(k2, &b);
+        f.builds.damage(f.builds.pieces()[0].id, 0.5f);
+        f.builds.remove(f.builds.pieces()[1].id);
+        engine::build::Placed extra = f.builds.pieces()[2];
+        extra.id = 60000;
+        extra.pos[0] += 50.0f;
+        f.builds.put(extra);
+        std::vector<uint64_t> ids;
+        int wrong = 6;
+        for (What w : {What::Tree, What::Log, What::Ore, What::Plant, What::Drop}) {
+            things(f.stores, w, ids);
+            if (ids.empty()) continue;
+            take(f.stores, w, *std::min_element(ids.begin(), ids.end()));
+            ++wrong;
+        }
+        size_t n = 0;
+        apart(*s, f, s->people[0], n);
+        step(60 * 12);
+        const uint64_t found = s->feed.tally.amiss - was;
+        const bool ok = same(3, "");
+        const size_t were = n;
+        std::snprintf(line, sizeof line, "%d things put wrong behind its back (%zu differ) are found by the marks (%llu) and put right%s", wrong, were, static_cast<unsigned long long>(found),
+                      ok ? "" : (" -- not all: " + apart(*s, f, s->people[0], n)).c_str());
+        check(ok && wrong == 11 && were == size_t(wrong) && found == uint64_t(wrong), line);
+        // On the host's: a change made where nothing notices it, as by code that forgot.
+        engine::build::Placed& q = const_cast<engine::build::Placed&>(s->builds.pieces()[4]);
+        q.health -= 3.0f;
+        apart(*s, f, s->people[0], n);
+        step(60 * 12);
+        const uint64_t more = s->feed.tally.amiss - was - found;
+        check(n == 1 && more == 1 && same(3, ""), "... and so is a change of the host's that nobody was told of");
+        s->feed.marks_every = 1.0f;
+    }
+
+    // --- another world under them ---
+    {
+        const std::string dir = "build/server_test/changes";
+        const uint32_t fid = s->world.ground().field_id();
+        engine::saves::make_dirs(dir);
+        // A little world, saved; a lot done; the little one opened again.
+        const bool saved = s->world.save_edits((dir + "/edits.bin").c_str(), err) && s->builds.save((dir + "/structures.bin").c_str(), fid, err) &&
+                           s->world.forage().save((dir + "/forage.bin").c_str(), fid, err) && s->world.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
+                           s->mining.save((dir + "/mined.bin").c_str(), fid, err) && S.felling.save((dir + "/trees.bin").c_str(), fid, err);
+        s->link.rough(0.15f, 0.02f);
+        session(-60.0f, nullptr);
+        s->link.clear();
+        S.felling.clear();
+        const bool opened = s->load(dir, err);
+        s->feed.restart();
+        quiet();
+        const bool ok = same(3, "");
+        const std::string how = line;
+        std::snprintf(line, sizeof line, "the host opens an older save with somebody in the world: they have that one%s%s", how.c_str(), saved && opened ? "" : err.c_str());
+        check(saved && opened && ok, line);
+
+        // A character loaded throws out what is on its way, and no store is loaded
+        // after it to say everything again. No marks to make it good.
+        s->feed.marks_every = 1.0e9f;
+        int hit = 0;
+        for (const engine::build::Placed& p : std::vector<engine::build::Placed>(s->builds.pieces())) {
+            if (hit < 5) { s->builds.damage(p.id, 1.0f); ++hit; }
+        }
+        for (int i = 0; i < 30 && (i == 0 || s->feed.owed(3)); ++i) step(1);
+        const size_t lost = s->link.backlog(3);
+        s->link.clear();
+        s->feed.restart();
+        quiet();
+        const bool again = same(3, "");
+        const std::string how2 = line;
+        std::snprintf(line, sizeof line, "what was on its way thrown out (%zu bytes): it is all told again%s", lost, how2.c_str());
+        check(hit > 0 && lost > 0 && again, line);
+        s->feed.marks_every = 1.0f;
+    }
+    part(3);
+    s->people.resize(1);
+    s->link.rough(0.0f, 0.0f);
+    s->link.on_event = arrives;
+}
+
+// WHAT IT COSTS: a minute of ordinary play, two people at work within sight of each
+// other, and what the line to one of them carries. Then joining what they made.
+void bandwidth_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    char line[400];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->settle();
+    Person p = s->people[0];
+    p.id = 2;
+    s->people.push_back(p);
+    std::map<int, std::unique_ptr<Friend> > friends;
+    const auto arrives = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) { if (e.tell == Tell::Arrived || !friends.count(id)) arrives(id, e); else friends[id]->mirror.hear(e); };
+    auto join = [&](int id) {
+        friends[id].reset(new Friend);
+        const bool ok = friends[id]->open(*s, id, err);
+        s->feed.join(id);
+        return ok;
+    };
+    s->link.rough(0.15f, 0.02f);
+    if (!join(2)) { check(false, err.c_str()); return; }
+    for (int i = 0; i < 120; ++i) s->step(kStep);
+    const float x0 = s->people[0].feet[0], z0 = s->people[0].feet[2];
+    auto ground = [&](float x, float z) { return s->world.ground_below(x, z, s->world.ground().height(x, z) + 6.0f); };
+    // One digs, a swing in 0.6 s; one builds, a piece in two; a tree is chopped at and
+    // falls; what lies about is picked up; the creatures of the place are awake.
+    const int wall = s->pieces.find("wood_wall_2x2"), pick = s->items.find("horn_pick");
+    const uint64_t before = s->link.tally.down;
+    std::vector<uint64_t> each;
+    uint64_t last = before;
+    const TreeInstance* t = nullptr;
+    float best = 1.0e9f;
+    for (const TreeInstance& k : s->world.tree_field().standing())
+        if (std::hypot(k.x - x0, k.z - z0) < best) { best = std::hypot(k.x - x0, k.z - z0); t = &k; }
+    const TreeInstance tree = *t;
+    const int seconds = 60;
+    for (int i = 0; i < 60 * seconds; ++i) {
+        if (i % 36 == 0) {
+            Request q = s->asking(s->people[0], Ask::Dig);
+            const float x = std::round((x0 + 0.5f * float(i / 36 % 6)) * 2.0f) * 0.5f, z = std::round((z0 - 1.5f - 0.5f * float(i / 216 % 3)) * 2.0f) * 0.5f;
+            q.point[0] = q.hit[0] = x;
+            q.point[1] = q.hit[1] = std::floor(ground(x, z) * 2.0f) * 0.5f;
+            q.point[2] = q.hit[2] = z;
+            q.radius = 0.5f;
+            q.item = pick;
+            s->link.ask(1, q, nullptr);
+        }
+        if (i % 120 == 60) {
+            const float at[3] = {x0 + 2.0f * float(i / 120 % 10), 0.0f, z0 + 8.0f + 2.0f * float(i / 1200)}, turn[4] = {0, 0, 0, 1};
+            const float on[3] = {at[0], ground(at[0], at[2]), at[2]};
+            s->builds.place(wall, on, turn, s->clock.seconds(), true);
+        }
+        if (i % 60 == 30) { engine::TreeFelling::WoodShape w; w.key = tree.id; s->sim.felling.chop_wood(w, float(s->t), 15.0f, nullptr, 0); }
+        if (i % 180 == 90) { const float at[3] = {x0 + 1.0f, s->people[0].feet[1] + 1.0f, z0}; s->world.drops().add("wood", 2, at, s->clock.seconds()); }
+        if (i % 180 == 170)
+            for (const engine::Drops::Drop& d : s->world.drops().drops()) {
+                if (!engine::Drops::reachable(d) || std::hypot(d.pos[0] - x0, d.pos[2] - z0) > 5.0f) continue;
+                Request q = s->asking(s->people[0], Ask::PickUp);
+                q.target = d.id;
+                for (int k = 0; k < 3; ++k) q.point[k] = s->people[0].feet[k];
+                s->link.ask(1, q, nullptr);
+                break;
+            }
+        s->step(kStep);
+        friends[2]->mirror.update(float(kStep));
+        if (i % 60 == 59) { each.push_back(s->link.tally.down - last); last = s->link.tally.down; }
+    }
+    // Answers and arrivals of the first player's are on the same line here: they count too.
+    const double mean = double(s->link.tally.down - before) / double(seconds);
+    const uint64_t worst = *std::max_element(each.begin(), each.end());
+    std::snprintf(line, sizeof line, "a minute of two people at work: %.2f KB/s down to one of them, %.2f in the worst second (the target is 32, the creatures and bodies to come)",
+                  mean / 1024.0, double(worst) / 1024.0);
+    check(mean > 0.0 && mean < 8.0 * 1024.0 && worst < 32 * 1024, line);
+    // Then everything there is, to somebody new.
+    const uint64_t had = s->link.tally.down;
+    s->people.push_back(p);
+    s->people.back().id = 3;
+    s->feed.leave(2);
+    friends.erase(2);
+    if (!join(3)) { check(false, err.c_str()); return; }
+    int n = 0;
+    for (; n < 60 * 60 && !friends[3]->mirror.whole(); ++n) s->step(kStep);
+    size_t amiss = 0;
+    const std::string how = apart(*s, *friends[3], s->people[0], amiss);
+    std::snprintf(line, sizeof line, "joining it: %.1f KB in %.1f s%s", double(s->link.tally.down - had) / 1024.0, double(n) * kStep, how.c_str());
+    check(friends[3]->mirror.whole() && amiss == 0, line);
+}
+
 // WHAT A PLAYER ASKS FOR (link.h, host.h): the bytes, somebody who does each thing
 // there is to ask -- through memory, and over a bad line -- and everything that is
 // to be refused.
@@ -1120,12 +1868,20 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
     }
     {
         Message e;
-        e.kind = Kind::Event;
-        e.event.seq = 5; e.event.drop = 6; e.event.item = 7; e.event.count = 8; e.event.by = 1;
+        e.kind = Kind::Events;
+        e.first = 5;
+        for (const Event& k : one_of_each()) { e.events.assign(1, k); samples.push_back(e); }
+        e.events = one_of_each();
         samples.push_back(e);
         Message a;
         a.kind = Kind::Ack;
         a.ack = 5;
+        a.ahead = {9, 40};
+        samples.push_back(a);
+        a = Message();
+        a.kind = Kind::Amiss;
+        a.what = What::Ore;
+        a.keys = {3, 0x123456789Aull};
         samples.push_back(a);
     }
     size_t round = 0, cut = 0, cuts = 0, longest = 0, extra = 0, other = 0;
@@ -1136,8 +1892,9 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         const bool ok = encode(m, b) && decode(b.data(), b.size(), back) && encode(back, c) && b == c && back.kind == m.kind &&
                         same_request(m.request, m.kind == Kind::Request ? back.request : m.request) &&
                         same_answer(m.answer, m.kind == Kind::Answer ? back.answer : m.answer) &&
-                        (m.kind != Kind::Event || (back.event.seq == 5 && back.event.drop == 6 && back.event.item == 7 && back.event.count == 8 && back.event.by == 1)) &&
-                        (m.kind != Kind::Ack || back.ack == 5);
+                        back.first == m.first && back.events.size() == m.events.size() &&
+                        std::equal(m.events.begin(), m.events.end(), back.events.begin(), [](const Event& x, const Event& y) { return all_of_it(x, y); }) &&
+                        back.ack == m.ack && back.ahead == m.ahead && back.what == m.what && back.keys == m.keys;
         round += ok ? 1 : 0;
         longest = (std::max)(longest, b.size());
         for (size_t n = 0; n < b.size(); ++n) { ++cuts; cut += decode(b.data(), n, back) ? 0 : 1; }
@@ -1167,6 +1924,7 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
             if (!decode(b.data(), b.size(), m)) continue;
             ++in;
             if (m.kind == Kind::Request && !valid(m.request)) ++wrong;
+            for (const Event& e : m.events) wrong += event_bytes(e) > 0 ? 0 : 1;
             for (const std::vector<Stack>* s : {&m.request.stacks, &m.answer.gives})
                 for (const Stack& k : *s) wrong += s->size() <= kMaxStacks && k.item >= 0 && k.count > 0 && k.wear >= 0.0f && k.wear <= 1.0f ? 0 : 1;
         }
@@ -1814,6 +2572,44 @@ void world_test(const std::function<void(bool, const char*)>& check) {
     else check(false, err.c_str());
 }
 
+// Somebody joins the world that is open.
+int join_it(Server& s) {
+    std::string err;
+    Person p = s.people[0];
+    p.id = 2;
+    s.people.push_back(p);
+    Friend f;
+    if (!f.open(s, 2, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    s.link.on_event = [&](int, const Event& e) { f.mirror.hear(e); };
+    s.link.rough(0.15f, 0.02f);
+    s.feed.join(2);
+    double begin = -1.0;
+    const double t0 = s.t;
+    while (!f.mirror.whole() && s.t - t0 < 600.0) {
+        s.step(kStep);
+        f.mirror.update(float(kStep));
+        if (begin < 0.0 && f.mirror.ready()) begin = s.t - t0;
+    }
+    const double took = s.t - t0, kb = double(s.link.tally.down) / 1024.0;
+    size_t n = 0;
+    s.feed.marks_every = 0.05f;
+    for (int i = 0; i < 60 * 20; ++i) { s.step(kStep); f.mirror.update(float(kStep)); }
+    const std::string how = apart(s, f, s.people[0], n);
+    s.feed.marks_every = 1.0f;
+    // What telling them costs each time it is done, twenty a second.
+    std::vector<double> ms;
+    for (int i = 0; i < 600; ++i) {
+        const Clock::time_point a = Clock::now();
+        s.feed.update(engine::server::Feed::kEvery, s.clock.rate(), true);
+        ms.push_back(ms_since(a));
+    }
+    std::sort(ms.begin(), ms.end());
+    std::printf("telling them takes %.3f ms in the median, %.3f at worst, twenty times a second\n", ms[ms.size() / 2], ms.back());
+    std::printf("somebody joined at 150 ms and 2%% loss: ready in %.2f s, everything in %.2f s, %.1f KB (%llu bricks, %llu things); it differs in %zu things%s%s\n",
+                begin, took, kb, static_cast<unsigned long long>(f.mirror.tally.bricks), static_cast<unsigned long long>(f.mirror.tally.things), n, n ? ": " : "", how.c_str());
+    return n ? 1 : 0;
+}
+
 int self_test(const std::string& only) {
     int fails = 0;
     const std::function<void(bool, const char*)> check = [&](bool ok, const char* what) {
@@ -1824,7 +2620,8 @@ int self_test(const std::string& only) {
     std::printf("server --self-test: seed 0, generator %d\n", worldgen::kGeneratorVersion);
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
-        {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test}};
+        {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
+        {"changes", changes_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;
@@ -1841,16 +2638,18 @@ int self_test(const std::string& only) {
 int main(int argc, char** argv) {
     std::string dir;
     double seconds = 0.0;
+    bool join = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--self-test") return self_test(i + 1 < argc ? argv[i + 1] : "");
         if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
+        else if (a == "--join") join = true;
         else if (a[0] != '-' && dir.empty()) dir = a;
         else { std::fprintf(stderr, "what is %s?\n", a.c_str()); return 2; }
     }
     if (dir.empty()) {
-        std::fprintf(stderr, "server <world folder> [--seconds <n>]\nserver --self-test [part]\n");
+        std::fprintf(stderr, "server <world folder> [--seconds <n>] [--join]\nserver --self-test [part]\n");
         return 2;
     }
-    return run(dir, seconds);
+    return run(dir, seconds, join);
 }

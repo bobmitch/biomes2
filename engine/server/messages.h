@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // WHAT A PLAYER'S MACHINE AND THE HOST SAY TO EACH OTHER (docs/adr-036-multiplayer.md
-// decisions 2, 6 and 7; phase 3): a REQUEST is something a player does to the
+// decisions 2, 5, 6 and 7; phase 3): a REQUEST is something a player does to the
 // world, its ANSWER what came of it, and an EVENT something the host has to tell
-// one player unasked.
+// one player unasked: that something has reached them, or what has become of the
+// world (feed.h).
 //
 // Alone, these move through memory as they are (link.h). Between machines they are
 // bytes, and bytes are HOSTILE: `decode` refuses anything cut short, too long, with
@@ -22,12 +23,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 1;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 2;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -119,33 +122,132 @@ struct Answer {
 };
 enum FireDid { kFireFed = 0, kFireCaught = 1, kFireRelit = 2 };   // fed, fed and burning again, lit again on its own wood
 
-enum class Tell : uint8_t { Arrived, kCount };
-// Arrived: a drop they had picked up is at their body. Theirs to say how much of
-// it goes into the bag (Ask::Take).
+// --- the world, as a player is told of it (feed.h sends, mirror.h acts on it) ------
+//
+// THE KINDS OF THING IT IS MADE OF, past the seed. Each goes by a number of its own
+// (things.h), and is sent whole, as it is now: told of twice, it is the same thing.
+enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, kCount };
+const char* what_name(What w);
+
+struct ClockState {
+    double game_s = 0.0, play_s = 0.0;   // the world's clock, and the seconds of play the weather runs on
+    float  rate = 0.0f;                  // game seconds a second: 0 paused
+    double start = 0.0;                  // Weather::Dial
+    float  storm = -1.0f, wind = -1.0f, heading = -1.0f, swell = -1.0f;
+    float  rain = -1.0f;                 // GameWorld::rain_override
+};
+struct DigState { float at[3] = {0, 0, 0}, radius = 0.0f; bool fill = false; uint8_t material = 0; };
+// A brick is up to 16 KB, so it goes in parts, one behind the other: whole words of
+// its voxels, of which it holds those `mask` says. The last one puts it in place.
+struct BrickPart {
+    bool first = false, last = false;
+    int  word = 0;                       // mask[0] is this one of its kBrickMaskWords
+    std::vector<uint32_t> mask;
+    std::vector<float>    density;       // of each voxel held, in order
+    std::vector<uint8_t>  material;      // ... or one, if they are all alike
+};
+struct PieceState {
+    int    type = -1;
+    float  pos[3] = {0, 0, 0}, turn[2] = {0.0f, 1.0f};
+    float  health = 0.0f;
+    double placed_s = 0.0;
+    bool   grounded = false, world = false, out = false, doused = false;
+    double burns_until = 0.0, doused_at = 0.0;
+    int    rule[4] = {-1, -1, -1, -1};   // what a spit has on it, and for how long it has cooked
+    float  cooked[4] = {0, 0, 0, 0};
+    double cooked_at = 0.0;              // ... as of this moment of the world's clock
+};
+struct TreeState {
+    float damage = 0.0f;
+    bool  felled = false, stump = false;
+    int   model = 0;
+    float scale = 1.0f, base[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+};
+struct LogState {
+    uint32_t tree = 0;
+    int   model = 0, stage = 0;
+    bool  crowned = false, moving = false;
+    float scale = 1.0f, lo = 0.0f, hi = 0.0f, health = 0.0f;
+    float pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+};
+struct OreState { float taken = 0.0f, left = 1.0f; };
+struct PlantState { bool picked = false; double when = 0.0; int blows = 0; };
+struct DropState {
+    int    item = -1, count = 0;         // no item: a grave
+    int    shape = 0;                    // Drops::Shape
+    float  pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+    double spawn_s = 0.0;
+    float  wear = 0.0f;
+    bool   flying = false, lit = false, stuck = false, pulled = false;
+    int    thrower = 0, puller = 0;      // players
+    uint8_t by = 0;                      // Drops::PullBy
+    std::string owner;                   // a grave's: at most kMaxName, and nothing unprintable
+    std::vector<Stack> contents;
+};
+const size_t kMaxName = 64;
+const size_t kMaxMarks = 80;
+
+enum class Tell : uint8_t {
+    Arrived,    // a drop they had picked up is at their body. Theirs to say how much of
+                // it goes into the bag (Ask::Take).
+    Clock,
+    Dig,        // done by everybody, in the order the host did it
+    Thing,      // what, key, and how it is now
+    Gone,       // what, key
+    Marks,      // what, from key to last: the things there are, and a mark of each to tell
+                // them by, 0 for one that is on its way to them
+    Ready,      // everything near them has been sent; `whole`, everything there is
+    kCount
+};
 struct Event {
     Tell tell = Tell::Arrived;
-    uint32_t seq = 0;                    // this player's, from 1
+    uint32_t seq = 0;                    // this player's, from 1: put on as it is delivered
+    // Arrived
     uint32_t drop = 0;
     int item = -1, count = 0;
     uint8_t by = 0;
+    // The world
+    What what = What::Brick;
+    uint64_t key = 0, last = 0;
+    bool whole = false;
+    ClockState clock;
+    DigState dig;
+    BrickPart brick;
+    PieceState piece;
+    TreeState tree;
+    LogState log;
+    OreState ore;
+    PlantState plant;
+    DropState lying;
+    std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
 
 // Every number in it is one it may hold.
 bool valid(const Request& q);
 
-// What travels, one to a message.
-enum class Kind : uint8_t { Request, Answer, Event, Ack, kCount };
+// What travels. A request or an answer is a message; events go as many to one as fit.
+enum class Kind : uint8_t { Request, Answer, Events, Ack, Amiss, kCount };
+const size_t kMaxEvents = 200;           // in one message
+const size_t kMaxAhead = 32;             // messages of events an Ack may name
 struct Message {
     Kind kind = Kind::Request;
     Request request;
     Answer answer;
-    Event event;
-    uint32_t ack = 0;                    // events seen, up to and with this one
+    uint32_t first = 0;                  // Events: the number of the first, the rest following
+    std::vector<Event> events;
+    uint32_t ack = 0;                    // Ack: every event seen up to and with this one,
+    std::vector<uint32_t> ahead;         // ... and the messages that came before their turn, by their first
+    What what = What::Brick;             // Amiss: of these the host's mark is not theirs
+    std::vector<uint64_t> keys;
 };
 // False, and nothing written, for one that could not be read back.
 bool encode(const Message& m, std::vector<uint8_t>& out);
 // False for anything not wholly a message, and `m` is not to be used.
 bool decode(const uint8_t* bytes, size_t n, Message& m);
+// What one event takes up in a message, and what a message of them takes besides;
+// 0 for one that could not be read back, whose bytes `out`, if given, then lacks.
+size_t event_bytes(const Event& e, std::vector<uint8_t>* out = nullptr);
+const size_t kEventsHead = 7;
 
 }  // namespace server
 }  // namespace engine

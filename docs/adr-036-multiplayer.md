@@ -4,7 +4,8 @@
 the `Player` struct, creatures minding several, and the rest of the world with them. Phase 3 is begun:
 the world is out of the renderer, and a windowless server opens a save and runs its creatures,
 whatever falls in it, and what a hit does to either, and what a player does to the world is
-a message the host answers.
+a message the host answers, and what becomes of the world is told to whoever has joined it, so
+that a second world built from the seed is the same one.
 Nothing else is built.
 
 ## Goal
@@ -257,7 +258,7 @@ Each phase leaves the game playable and every existing test passing.
      nothing. So at 150 ms a wall stands 150 ms after the click, and the next one snaps to it from then.
 
      **The digger does not see their hole at once yet**, as decision 5 wants. That needs ground of their
-     own to be wrong in, and there is one world in the program until world state is sent.
+     own to be wrong in, and the game still draws the host's world.
 
      **An item changes hands in two steps**, since what is in the bag is each player's own. Picked up, it
      flies to them; when it arrives the host asks, their machine says how much fits, and the host hands
@@ -279,7 +280,49 @@ Each phase leaves the game playable and every existing test passing.
      the caves' mushrooms are still the renderer's.
    - Not asked of the host yet, done straight to the world as before: throwing and loosing an arrow,
      bushes and cave mushrooms, vessels, offerings, crafting, sleeping, laying a grave.
-   - To come: the world's state sent out to a client, by the same queue.
+   - **Built:** the world's changes, sent out by the same queue (`engine/server/feed.*` the host's end,
+     `mirror.*` a player's own copy of the world, `things.*` what a world is made of past its seed): dug
+     ground, what is built and burning and cooking, trees struck and felled, logs, ore, plants, what lies
+     about, the clock and the weather. A second `GameWorld` made from the seed and fed nothing else ends up
+     the host's. Not in it: anything's place while it moves, creatures, other people's bodies.
+
+     **Every player is OWED things.** A thing that changes is owed to them, and sent whole, as it is when
+     its turn comes. A wall struck ten times while the line was busy goes once. A dig alone is sent as an
+     act, a sphere of 19 bytes, done by everybody in the host's order.
+
+     **Joining is being owed everything**, so it is no case of its own. It all goes down one line, in the
+     order it was sent: what changes before its turn is sent as it has become, what changes after is owed
+     again, and nothing can be missed or done twice. The one thing that could go wrong is a dig, which is
+     only good on ground that was the same to start with: a player still owed any brick it reaches is owed
+     the bricks it wrote instead. Nearest first; "you can begin" is said once all within 96 m is with them.
+
+     **A change is noticed in one place a store**, not where it is made: every write of the ground ends in
+     `GameWorld::dig_done`, a piece can only be written through `Structures::write`, a tree is hurt by one
+     function, and so on (feed.h lists them). Drops and logs are moved by physics and by dozens of rules,
+     so those are looked at each time against how they were last told. What somebody forgets all the same
+     is found by the MARKS: 32 bits for each thing a player has been told of, a stretch of them a second,
+     round and round; theirs differs, they say so, and it is sent again. So a brick that has come out
+     different is made good, and so is one missing or one too many of anything.
+
+     **By distance:** within 192 m at once, nearest first. Further off a change waits a second, to be sent
+     once for however often it comes, and goes after what is near. What lies on the ground is told of
+     within 192 m and forgotten past 224. Everything lasting is told of wherever it is: it is what the
+     place looks like from the next hill, and most of it is under fifty bytes.
+
+     Events are bundled, up to 1200 bytes a message, and one that overtakes another waits for it. They
+     used to be thrown away and sent again.
+
+     **Measured.** Two people digging, building, felling and picking up within sight of each other for a
+     minute: 0.5 KB/s to one of them, 0.8 in the worst second, against a target of 32 for all of it, with
+     creatures and bodies to come. Joining a copy of a played world (11 bricks, 22 pieces, 14 trees felled):
+     30 KB, all there in 0.3 s at 150 ms and 2% loss. Joining one with a 90 m crater in it: 4 MB, 29 s.
+     Working out what to say takes the host 0.005 ms, twenty times a second. The 4K frame of a
+     played world alone is unchanged: 12.93 ms against 12.94 turning, 11.35 against 11.36 flying.
+
+     `--mirror` puts that second world into any run of the game and compares the two at its end
+     (`build/mirror.txt`).
+   - To come: what moves, sent as places (creatures, rolling logs, other players); the game drawing a copy
+     of its own, and the digger's hole at once.
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.

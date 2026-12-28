@@ -19,12 +19,19 @@ float Link::roll() {
 }
 
 void Link::send(int player, bool up, const Message& m) {
+    std::vector<uint8_t> b;
+    if (!encode(m, b)) { ++tally.bad; return; }
+    carry(player, up, b);
+}
+
+void Link::carry(int player, bool up, const std::vector<uint8_t>& bytes) {
     Parcel p;
     p.player = player;
     p.up = up;
-    if (!encode(m, p.bytes)) { ++tally.bad; return; }
+    p.bytes = bytes;
     ++tally.sent;
     tally.bytes += p.bytes.size();
+    if (!up) tally.down += p.bytes.size() + kWrap;
     const bool twice = roll() < loss_;
     if (roll() < loss_) ++tally.lost;
     else {
@@ -69,21 +76,90 @@ bool Link::ask(int player, Request q, Then then) {
     return true;
 }
 
-void Link::tell(int player, Event ev) {
+void Link::post(int player, const Event& ev) {
     End& e = ends_[player];
-    ev.seq = ++e.told;
+    ++tally.events;
+    if (!direct()) { e.post.push_back(ev); return; }
+    Event now = ev;
+    now.seq = e.heard = ++e.told;
+    if (on_event) on_event(player, now);
+}
+
+void Link::flush(int player) {
+    const auto it = ends_.find(player);
+    if (it == ends_.end() || it->second.post.empty()) return;
+    End& e = it->second;
+    std::vector<Event> all;
+    all.swap(e.post);
+    Message m;
+    m.kind = Kind::Events;
+    size_t full = kEventsHead;
+    auto away = [&] {
+        if (m.events.empty()) return;
+        m.first = e.told + 1;
+        e.told += uint32_t(m.events.size());
+        Untold& u = e.untold[m.first];
+        u.last = e.told;
+        if (encode(m, u.bytes)) carry(player, false, u.bytes);
+        else ++tally.bad;                  // each was weighed below: this cannot be
+        m.events.clear();
+        full = kEventsHead;
+    };
+    for (Event& ev : all) {
+        const size_t n = event_bytes(ev);
+        if (n == 0) { ++tally.bad; continue; }
+        if (full + n > kMaxMessage || m.events.size() >= kMaxEvents) away();
+        full += n;
+        m.events.push_back(std::move(ev));
+    }
+    away();
+}
+
+size_t Link::backlog(int player) const {
+    const auto it = ends_.find(player);
+    size_t n = 0;
+    if (it != ends_.end()) for (const auto& u : it->second.untold) n += u.second.bytes.size();
+    return n;
+}
+
+void Link::amiss(int player, What what, const std::vector<uint64_t>& keys) {
     if (direct()) {
-        e.heard = ev.seq;
-        if (on_event) on_event(player, ev);
+        if (on_amiss) for (uint64_t k : keys) on_amiss(player, what, k);
         return;
     }
-    Untold u;
-    u.e = ev;
-    e.untold.push_back(u);
     Message m;
-    m.kind = Kind::Event;
-    m.event = ev;
-    send(player, false, m);
+    m.kind = Kind::Amiss;
+    m.what = what;
+    for (size_t i = 0; i < keys.size(); i += kMaxMarks) {
+        m.keys.assign(keys.begin() + std::ptrdiff_t(i), keys.begin() + std::ptrdiff_t((std::min)(keys.size(), i + kMaxMarks)));
+        send(player, true, m);
+    }
+}
+
+// Events have come. Those whose turn it is are acted on, and any that were waiting
+// for them; those before their turn wait.
+void Link::hear(int player, Message& m) {
+    End* e = &ends_[player];
+    e->acks = true;
+    if (m.first > e->heard + 1) {
+        if (e->ahead.size() < 4 * kMaxAhead) e->ahead[m.first] = std::move(m.events);
+        return;
+    }
+    if (m.first <= e->heard) return;       // had already
+    std::vector<Event> now = std::move(m.events);
+    for (;;) {
+        for (Event& ev : now) {
+            ev.seq = ++e->heard;
+            if (on_event) on_event(player, ev);
+            const auto it = ends_.find(player);
+            if (it == ends_.end()) return; // it sent them away
+            e = &it->second;
+        }
+        const auto next = e->ahead.find(e->heard + 1);
+        if (next == e->ahead.end()) return;
+        now = std::move(next->second);
+        e->ahead.erase(next);
+    }
 }
 
 void Link::answered(int player, const Answer& a) {
@@ -111,21 +187,14 @@ void Link::arrived(const Parcel& p) {
             send(p.player, false, r);
         }
     } else if (p.up && m.kind == Kind::Ack) {
-        e.untold.erase(std::remove_if(e.untold.begin(), e.untold.end(), [&](const Untold& u) { return u.e.seq <= m.ack; }),
-                       e.untold.end());
+        for (auto it = e.untold.begin(); it != e.untold.end() && it->second.last <= m.ack;) it = e.untold.erase(it);
+        for (uint32_t f : m.ahead) e.untold.erase(f);
+    } else if (p.up && m.kind == Kind::Amiss) {
+        if (on_amiss) for (uint64_t k : m.keys) on_amiss(p.player, m.what, k);
     } else if (!p.up && m.kind == Kind::Answer) {
         answered(p.player, m.answer);
-    } else if (!p.up && m.kind == Kind::Event) {
-        // In order: one that has overtaken another is sent again.
-        const bool next = m.event.seq == e.heard + 1;
-        if (next) e.heard = m.event.seq;
-        if (e.heard > 0) {
-            Message r;
-            r.kind = Kind::Ack;
-            r.ack = e.heard;
-            send(p.player, true, r);
-        }
-        if (next && on_event) on_event(p.player, m.event);
+    } else if (!p.up && m.kind == Kind::Events) {
+        hear(p.player, m);
     } else ++tally.bad;                    // the wrong way round
 }
 
@@ -141,9 +210,24 @@ void Link::update(float dt) {
     }
     std::stable_sort(due.begin(), due.end(), [](const Parcel& a, const Parcel& b) { return a.at < b.at; });
     for (const Parcel& p : due) arrived(p);
+    std::vector<int> all;
+    for (auto& kv : ends_) all.push_back(kv.first);
+    for (int id : all) {
+        flush(id);
+        End& e = ends_[id];
+        if (!e.acks) continue;
+        // One word for all that came.
+        e.acks = false;
+        Message r;
+        r.kind = Kind::Ack;
+        r.ack = e.heard;
+        for (const auto& a : e.ahead) if (r.ahead.size() < kMaxAhead) r.ahead.push_back(a.first);
+        send(id, true, r);
+    }
     // Not heard of in half as long again as it should take: once more.
     const float again = 0.05f + 1.5f * ping_;
-    std::vector<std::pair<int, Message> > up, down;
+    std::vector<std::pair<int, Message> > up;
+    std::vector<std::pair<int, std::vector<uint8_t> > > down;
     for (auto& kv : ends_) {
         for (auto& w : kv.second.waits) {
             if ((w.second.since += dt) < again) continue;
@@ -153,22 +237,20 @@ void Link::update(float dt) {
             m.request = w.second.q;
             up.push_back(std::make_pair(kv.first, m));
         }
-        for (Untold& u : kv.second.untold) {
-            if ((u.since += dt) < again) continue;
-            u.since = 0.0f;
-            Message m;
-            m.kind = Kind::Event;
-            m.event = u.e;
-            down.push_back(std::make_pair(kv.first, m));
+        for (auto& u : kv.second.untold) {
+            if ((u.second.since += dt) < again) continue;
+            u.second.since = 0.0f;
+            down.push_back(std::make_pair(kv.first, u.second.bytes));
         }
     }
     for (const auto& s : up) send(s.first, true, s.second);
-    for (const auto& s : down) send(s.first, false, s.second);
+    tally.again += down.size();
+    for (const auto& s : down) carry(s.first, false, s.second);
 }
 
 bool Link::settle() {
     auto busy = [this] {
-        for (const auto& kv : ends_) if (!kv.second.waits.empty() || !kv.second.untold.empty()) return true;
+        for (const auto& kv : ends_) if (!kv.second.waits.empty() || !kv.second.untold.empty() || !kv.second.post.empty()) return true;
         return false;
     };
     for (int i = 0; i < 6000 && busy(); ++i) update(0.01f);

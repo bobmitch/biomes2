@@ -101,6 +101,8 @@ bool GameWorld::load_edits(const char* path, std::string& error, bool& field_mis
         std::unique_lock<std::shared_mutex> lock(edits_mutex_);
         if (!edits_.load(path, ground_.field_id(), error, field_mismatch)) return false;
     }
+    digs_.clear();
+    digs_lost_ = true;
     if (on_edits_loaded_) on_edits_loaded_();
     return true;
 }
@@ -148,7 +150,33 @@ std::function<float(float, float, float, float)> GameWorld::edit_air_above() con
     return [this](float x0, float z0, float x1, float z1) { return ground_.air_above(x0, z0, x1, z1); };
 }
 
-void GameWorld::dig_done(const float lo[3], const float hi[3]) {
+void GameWorld::dig_done(const DigOp& d, const float lo[3], const float hi[3]) {
+    if (digs_.size() >= Touched::kMost) { digs_.clear(); digs_lost_ = true; }
+    if (!digs_lost_) digs_.push_back(d);
+    told(lo, hi);
+}
+
+bool GameWorld::take_digs(std::vector<DigOp>& out) {
+    out.clear();
+    out.swap(digs_);
+    const bool lost = digs_lost_;
+    digs_lost_ = false;
+    return lost;
+}
+
+void GameWorld::put_brick(const BrickKey& k, const Brick* b) {
+    finish_async_dig(true);
+    {
+        std::unique_lock<std::shared_mutex> lock(edits_mutex_);
+        edits_.put(k, b);
+    }
+    const float side = float(kBrickSide) * kEditVoxel;
+    const float lo[3] = {float(k.x) * side - kEditVoxel, float(k.y) * side - kEditVoxel, float(k.z) * side - kEditVoxel};
+    const float hi[3] = {lo[0] + side + kEditVoxel, lo[1] + side + kEditVoxel, lo[2] + side + kEditVoxel};
+    told(lo, hi);
+}
+
+void GameWorld::told(const float lo[3], const float hi[3]) {
     for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
     ++dig_serial_;
     if (on_edit_) on_edit_(lo, hi);
@@ -165,7 +193,7 @@ bool GameWorld::dig(float x, float y, float z, float radius, float strength,
         if (!edits_.edit_sphere(x, y, z, radius, strength, material, edit_base(), lo, hi, edit_air_above()))
             return false;
     }
-    dig_done(lo, hi);
+    dig_done(DigOp{{x, y, z}, radius, strength, material}, lo, hi);
     return true;
 }
 
@@ -174,6 +202,7 @@ bool GameWorld::dig_async(float x, float y, float z, float radius, float strengt
     async_ready_ = false;
     async_ok_ = false;
     async_ms_ = 0.0;
+    async_op_ = DigOp{{x, y, z}, radius, strength, material};
     async_dig_ = std::thread([this, x, y, z, radius, strength, material]() {
         const auto t0 = std::chrono::steady_clock::now();
         // Reads only: the main thread writes nothing while this runs (dig()
@@ -219,7 +248,7 @@ bool GameWorld::finish_async_dig(bool wait) {
         edits_.apply(async_plan_);
     }
     async_apply_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    dig_done(async_plan_.lo, async_plan_.hi);
+    dig_done(async_op_, async_plan_.lo, async_plan_.hi);
     async_plan_ = BrickStore::SpherePlan();
     return true;
 }

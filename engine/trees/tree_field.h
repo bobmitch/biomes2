@@ -122,6 +122,7 @@ public:
     // logs and stumps from then on.
     void set_felled(uint32_t id, bool felled);
     bool is_felled(uint32_t id) const { return felled_.count(id) != 0; }
+    const std::unordered_set<uint32_t>& all_felled() const { return felled_; }
 
     // A standing tree's base moved off the generated ground: the player dug
     // it out from under it, and it drops to the new ground (Renderer's

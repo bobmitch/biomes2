@@ -1044,6 +1044,31 @@ int Drops::take(uint32_t id, int want) {
     return 0;
 }
 
+void Drops::remove(uint32_t id) {
+    for (size_t i = 0; i < d_.size(); ++i) {
+        if (d_[i].id != id) continue;
+        if (d_[i].body && physics_) physics_->remove_body(d_[i].body);
+        d_[i] = d_.back();
+        d_.pop_back();
+        return;
+    }
+}
+
+void Drops::put(const Drop& from) {
+    remove(from.id);
+    Drop d = from;
+    d.body = 0;
+    for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
+    if (d.shape == Shape::Grave) {
+        d.own_tint = true;
+        d.tint[0] = d.tint[1] = srgb_to_linear(0.46f);
+        d.tint[2] = srgb_to_linear(0.44f);
+    }
+    if (!d.flying && !d.pulled) add_body(d);
+    next_id_ = (std::max)(next_id_, d.id + 1);
+    d_.push_back(d);
+}
+
 bool Drops::save(const char* path, uint64_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "wb");
     if (!f) { error = std::string("cannot write ") + path; return false; }

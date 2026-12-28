@@ -1,0 +1,577 @@
+#include "engine/server/things.h"
+
+#include "engine/build/structures.h"
+#include "engine/player/items.h"
+#include "engine/rocks/mining.h"
+#include "engine/trees/felling.h"
+#include "engine/world/game_world.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+
+namespace engine {
+namespace server {
+
+namespace {
+
+const int kHalf = 1 << 20;               // a brick's place is 21 bits each way
+
+template <class A, class B> void copy(const A* from, B* to, int n) { for (int k = 0; k < n; ++k) to[k] = from[k]; }
+
+uint32_t mix(const void* p, size_t n, uint64_t h = 0xCBF29CE484222325ull) {
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    for (; n >= 8; n -= 8, b += 8) {
+        uint64_t v;
+        std::memcpy(&v, b, 8);
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    for (; n; --n, ++b) h = (h ^ *b) * 0x100000001B3ull;
+    h ^= h >> 32;
+    return uint32_t(h) ? uint32_t(h) : 1u;
+}
+
+bool built(const Stores& s) { return s.builds && s.builds->table(); }
+
+// The name on a grave, as it can be sent.
+std::string sendable(const std::string& name) {
+    std::string out;
+    for (char c : name) if (uint8_t(c) >= 0x20 && uint8_t(c) != 0x7F && out.size() < kMaxName) out += c;
+    return out;
+}
+
+bool read_piece(const Stores& s, uint64_t key, PieceState& p) {
+    const build::Placed* q = built(s) ? s.builds->find(uint32_t(key)) : nullptr;
+    if (!q) return false;
+    p.type = int(q->type);
+    copy(q->pos, p.pos, 3);
+    p.turn[0] = q->rot[1];
+    p.turn[1] = q->rot[3];
+    p.health = q->health;
+    p.placed_s = q->placed_s;
+    p.grounded = q->grounded;
+    p.world = q->world;
+    p.out = q->out;
+    p.doused = q->doused;
+    p.burns_until = q->burns_until;
+    p.doused_at = q->doused_at;
+    for (int k = 0; k < build::Placed::kCookSlots; ++k) {
+        p.rule[k] = q->cook_rule[k];
+        p.cooked[k] = q->cook_rule[k] >= 0 ? q->cook_t[k] : 0.0f;
+        if (q->cook_rule[k] >= 0) p.cooked_at = s.world->game_time();
+    }
+    return true;
+}
+
+bool read_drop(const Stores& s, const Drops::Drop& d, DropState& o) {
+    if (!Drops::lasting(d) || !s.items) return false;
+    const bool grave = d.shape == Drops::Shape::Grave;
+    o.item = grave ? -1 : s.items->find(d.item);
+    if (!grave && o.item < 0) return false;      // of no table: nobody can carry it
+    o.count = d.count;
+    o.shape = int(d.shape);
+    copy(d.pos, o.pos, 3);
+    copy(d.rot, o.rot, 4);
+    o.spawn_s = d.spawn_s;
+    o.wear = d.wear;
+    o.flying = d.flying;
+    o.lit = d.lit;
+    o.stuck = d.stuck;
+    o.thrower = d.thrower;
+    o.pulled = d.pulled;
+    if (d.pulled) { o.puller = d.puller; o.by = uint8_t(d.by); }
+    if (!grave) return true;
+    o.owner = sendable(d.owner);
+    for (const player::Carried& c : d.contents) {
+        const int item = s.items->find(c.item);
+        if (item >= 0 && c.count > 0 && o.contents.size() < kMaxStacks) o.contents.push_back({item, c.count, c.wear});
+    }
+    return true;
+}
+
+}  // namespace
+
+uint64_t brick_number(const BrickKey& k) {
+    return (uint64_t(uint32_t(k.x + kHalf)) << 42) | (uint64_t(uint32_t(k.y + kHalf)) << 21) | uint64_t(uint32_t(k.z + kHalf));
+}
+BrickKey brick_at(uint64_t n) {
+    const uint64_t m = (1ull << 21) - 1;
+    return BrickKey{int((n >> 42) & m) - kHalf, int((n >> 21) & m) - kHalf, int(n & m) - kHalf};
+}
+
+void things(const Stores& s, What w, std::vector<uint64_t>& out) {
+    out.clear();
+    switch (w) {
+    case What::Brick: for (const auto& b : s.world->edits().all()) out.push_back(brick_number(b.first)); break;
+    case What::Piece: if (built(s)) for (const build::Placed& q : s.builds->pieces()) out.push_back(q.id); break;
+    case What::Tree: s.felling->touched_trees(out); break;
+    case What::Log: s.felling->logs(out); break;
+    case What::Ore: for (const auto& n : s.mining->all()) out.push_back(n.first); break;
+    case What::Plant: s.world->forage().all_done(out); break;
+    case What::Drop: for (const Drops::Drop& d : s.world->drops().drops()) if (Drops::lasting(d)) out.push_back(d.id); break;
+    case What::kCount: break;
+    }
+}
+
+bool read(const Stores& s, What w, uint64_t key, Event& e) {
+    e = Event();
+    e.tell = Tell::Thing;
+    e.what = w;
+    e.key = key;
+    switch (w) {
+    case What::Piece: return read_piece(s, key, e.piece);
+    case What::Tree: {
+        TreeFelling::TreeState t;
+        if (!s.felling->tree_state(uint32_t(key), t)) return false;
+        e.tree.damage = t.damage;
+        e.tree.felled = t.felled;
+        e.tree.stump = t.stump;
+        if (!t.stump) return true;
+        e.tree.model = int(t.model);
+        e.tree.scale = t.scale;
+        copy(t.base, e.tree.base, 3);
+        copy(t.rot, e.tree.rot, 4);
+        return true;
+    }
+    case What::Log: {
+        TreeFelling::LogState l;
+        if (!s.felling->log_state(key, l)) return false;
+        e.log.tree = l.tree;
+        e.log.model = int(l.model);
+        e.log.scale = l.scale;
+        e.log.stage = l.stage;
+        e.log.crowned = l.crowned;
+        e.log.moving = l.moving;
+        e.log.lo = l.lo;
+        e.log.hi = l.hi;
+        e.log.health = l.health;
+        copy(l.pos, e.log.pos, 3);
+        copy(l.rot, e.log.rot, 4);
+        return true;
+    }
+    case What::Ore: {
+        const auto it = s.mining->all().find(key);
+        if (it == s.mining->all().end()) return false;
+        e.ore.taken = it->second.taken;
+        e.ore.left = it->second.left;
+        return true;
+    }
+    case What::Plant: {
+        Forage::Done d;
+        if (!s.world->forage().done(uint32_t(key), d)) return false;
+        e.plant.picked = d.picked;
+        e.plant.when = d.when;
+        e.plant.blows = d.blows;
+        return true;
+    }
+    case What::Drop: {
+        const Drops::Drop* d = s.world->drops().find(uint32_t(key));
+        return d && read(s, *d, e);
+    }
+    case What::Brick: case What::kCount: break;
+    }
+    return false;
+}
+
+bool read(const Stores& s, const Drops::Drop& d, Event& e) {
+    e = Event();
+    e.tell = Tell::Thing;
+    e.what = What::Drop;
+    e.key = d.id;
+    return read_drop(s, d, e.lying);
+}
+
+void brick_parts(uint64_t key, const Brick& b, std::vector<Event>& out) {
+    out.clear();
+    bool alike = true;
+    int first = -1;
+    for (int i = 0; i < kBrickVoxels && alike; ++i) {
+        if (!(b.edited[i >> 5] & (1u << (i & 31)))) continue;
+        if (first < 0) first = i;
+        alike = b.material[i] == b.material[first];
+    }
+    Event e;
+    e.tell = Tell::Thing;
+    e.what = What::Brick;
+    e.key = key;
+    e.brick.first = true;
+    const size_t each = alike ? 4 : 5;   // bytes a voxel
+    size_t full = 0;
+    for (int w = 0; w < kBrickMaskWords; ++w) {
+        size_t n = 0;
+        for (uint32_t m = b.edited[w]; m; m &= m - 1) ++n;
+        const size_t more = (n ? 4 : 0) + n * each;
+        if (full + more > kMaxMessage - 64) {                // what a part has besides is under that
+            out.push_back(e);
+            e.brick = BrickPart();
+            full = 0;
+        }
+        full += more;
+        if (e.brick.mask.empty()) e.brick.word = w;
+        e.brick.mask.push_back(b.edited[w]);
+        for (int i = w * 32; i < w * 32 + 32; ++i) {
+            if (!(b.edited[w] & (1u << (i & 31)))) continue;
+            e.brick.density.push_back(b.density[i]);
+            if (!alike || e.brick.material.empty()) e.brick.material.push_back(b.material[i]);
+        }
+    }
+    e.brick.last = true;
+    out.push_back(e);
+}
+
+bool put(const Stores& s, const Event& e) {
+    switch (e.what) {
+    case What::Piece: {
+        const PieceState& p = e.piece;
+        if (!built(s) || !s.builds->table()->valid(p.type) || e.key == 0) return false;
+        build::Placed q;
+        q.id = uint32_t(e.key);
+        q.type = uint16_t(p.type);
+        copy(p.pos, q.pos, 3);
+        q.rot[0] = q.rot[2] = 0.0f;
+        q.rot[1] = p.turn[0];
+        q.rot[3] = p.turn[1];
+        q.health = p.health;
+        q.placed_s = p.placed_s;
+        q.grounded = p.grounded;
+        q.world = p.world;
+        q.out = p.out;
+        q.doused = p.doused;
+        q.burns_until = p.burns_until;
+        q.doused_at = p.doused_at;
+        const size_t rules = (*s.builds->table())[p.type].cook.size();
+        for (int k = 0; k < build::Placed::kCookSlots; ++k) {
+            if (p.rule[k] >= int(rules)) return false;
+            q.cook_rule[k] = int8_t(p.rule[k]);
+            q.cook_t[k] = p.cooked[k];
+        }
+        // It has cooked on while this was on its way.
+        const double since = s.world->game_time() - p.cooked_at;
+        if (p.cooked_at > 0.0 && since > 0.0 && s.items && s.builds->cook_fire(q))
+            for (int k = 0; k < build::Placed::kCookSlots; ++k)
+                if (q.cook_rule[k] >= 0) q.cook_t[k] += float(since * double(s.items->day_length_s) / 86400.0);
+        s.builds->put(q);
+        return true;
+    }
+    case What::Tree: {
+        TreeFelling::TreeState t;
+        t.id = uint32_t(e.key);
+        t.damage = e.tree.damage;
+        t.felled = e.tree.felled;
+        t.stump = e.tree.stump;
+        t.model = uint32_t(e.tree.model);
+        t.scale = e.tree.scale;
+        copy(e.tree.base, t.base, 3);
+        copy(e.tree.rot, t.rot, 4);
+        s.felling->put_tree(t);
+        return true;
+    }
+    case What::Log: {
+        TreeFelling::LogState l;
+        l.key = e.key;
+        l.tree = e.log.tree;
+        l.model = uint32_t(e.log.model);
+        l.scale = e.log.scale;
+        l.stage = e.log.stage;
+        l.crowned = e.log.crowned;
+        l.moving = e.log.moving;
+        l.lo = e.log.lo;
+        l.hi = e.log.hi;
+        l.health = e.log.health;
+        copy(e.log.pos, l.pos, 3);
+        copy(e.log.rot, l.rot, 4);
+        s.felling->put_log(l);
+        return true;
+    }
+    case What::Ore: {
+        Mining::Node n;
+        n.taken = e.ore.taken;
+        n.left = e.ore.left;
+        s.mining->put(e.key, &n);
+        s.world->rock_field().set_mined(e.key, n.left);
+        s.world->rock_field().commit_drops();
+        return true;
+    }
+    case What::Plant: {
+        Forage::Done d;
+        d.picked = e.plant.picked;
+        d.when = e.plant.when;
+        d.blows = e.plant.blows;
+        s.world->forage().put(uint32_t(e.key), d);
+        return true;
+    }
+    case What::Drop: {
+        const DropState& o = e.lying;
+        const bool grave = o.shape == int(Drops::Shape::Grave);
+        if (e.key == 0 || !s.items || grave != (o.item < 0) || (!grave && !s.items->valid(o.item))) return false;
+        Drops::Drop d;
+        d.id = uint32_t(e.key);
+        d.count = o.count;
+        d.shape = Drops::Shape(o.shape);
+        if (!grave) d.item = (*s.items)[o.item].id;
+        copy(o.pos, d.pos, 3);
+        copy(o.rot, d.rot, 4);
+        d.spawn_s = o.spawn_s;
+        d.wear = o.wear;
+        d.flying = o.flying;
+        d.lit = o.lit;
+        d.stuck = o.stuck;
+        d.thrower = o.thrower;
+        d.pulled = o.pulled;
+        d.puller = o.puller;
+        d.by = Drops::PullBy(o.by);
+        d.owner = o.owner;
+        for (const Stack& k : o.contents) {
+            if (!s.items->valid(k.item)) return false;
+            d.contents.push_back({(*s.items)[k.item].id, k.count, k.wear});
+        }
+        s.world->drops().put(d);
+        return true;
+    }
+    case What::Brick: case What::kCount: break;
+    }
+    return false;
+}
+
+void take(const Stores& s, What w, uint64_t key) {
+    switch (w) {
+    case What::Brick: if (s.world->edits().find(brick_at(key))) s.world->put_brick(brick_at(key), nullptr); break;
+    case What::Piece: if (built(s)) s.builds->remove(uint32_t(key)); break;
+    case What::Tree: { TreeFelling::TreeState t; t.id = uint32_t(key); s.felling->put_tree(t); break; }   // as nobody touched it
+    case What::Log: s.felling->take_log(key); break;
+    case What::Ore:
+        s.mining->put(key, nullptr);
+        s.world->rock_field().clear_mined(key);
+        s.world->rock_field().commit_drops();
+        break;
+    case What::Plant: s.world->forage().put(uint32_t(key), Forage::Done()); break;
+    case What::Drop: s.world->drops().remove(uint32_t(key)); break;
+    case What::kCount: break;
+    }
+}
+
+uint32_t mark(const Stores& s, What w, uint64_t key) {
+    if (w == What::Brick) {
+        const Brick* b = s.world->edits().find(brick_at(key));
+        if (!b) return 0;
+        // Only what the brick holds: the rest was never written.
+        uint64_t h = mix(b->edited, sizeof b->edited);
+        for (int g = 0; g < kBrickMaskWords; ++g) {
+            if (!b->edited[g]) continue;
+            float d[32];
+            uint8_t m[32];
+            int n = 0;
+            for (int i = g * 32; i < g * 32 + 32; ++i)
+                if (b->edited[g] & (1u << (i & 31))) { d[n] = b->density[i]; m[n++] = b->material[i]; }
+            h = mix(d, size_t(n) * 4, h);
+            h = mix(m, size_t(n), h);
+        }
+        return uint32_t(h) ? uint32_t(h) : 1u;
+    }
+    Event e;
+    return read(s, w, key, e) ? mark(std::move(e)) : 0;
+}
+
+uint32_t mark(Event e) {
+    e.piece.out = false;                                  // each works it out from the clock
+    for (float& c : e.piece.cooked) c = 0.0f;
+    e.piece.cooked_at = 0.0;
+    if (e.log.moving) { std::memset(e.log.pos, 0, sizeof e.log.pos); std::memset(e.log.rot, 0, sizeof e.log.rot); e.log.rot[3] = 1.0f; }
+    if (e.lying.flying || e.lying.pulled) {
+        std::memset(e.lying.pos, 0, sizeof e.lying.pos);
+        std::memset(e.lying.rot, 0, sizeof e.lying.rot);
+        e.lying.rot[3] = 1.0f;
+    }
+    static thread_local std::vector<uint8_t> b;
+    b.clear();
+    return event_bytes(e, &b) ? mix(b.data(), b.size()) : 0;
+}
+
+bool place_of(const Stores& s, What w, uint64_t key, float at[2]) {
+    const worldgen::ArchetypeTable& t = s.world->ground().table();
+    auto cell = [&](int i, int j, float size) { at[0] = (float(i) + 0.5f) * size; at[1] = (float(j) + 0.5f) * size; return true; };
+    switch (w) {
+    case What::Brick: { const BrickKey k = brick_at(key); return cell(k.x, k.z, float(kBrickSide) * kEditVoxel); }
+    case What::Tree: { int i = 0, j = 0; worldgen::tree_cell(uint32_t(key), i, j); return cell(i, j, t.trees.cell); }
+    case What::Ore: {
+        const size_t kind = size_t(key >> 48);
+        return kind < t.rocks.kinds.size() && cell(int((key >> 24) & 0xFFFFFF) - 8388608, int(key & 0xFFFFFF) - 8388608, t.rocks.kinds[kind].cell);
+    }
+    case What::Plant: {
+        const size_t kind = size_t((key >> 28) & 15);
+        return kind < t.forage.species.size() && cell(int((key >> 13) & 0x1FFF) - 4096, int(key & 0x1FFF) - 4096, t.forage.species[kind].cell);
+    }
+    case What::Piece: {
+        const build::Placed* q = built(s) ? s.builds->find(uint32_t(key)) : nullptr;
+        if (q) { at[0] = q->pos[0]; at[1] = q->pos[2]; }
+        return q != nullptr;
+    }
+    case What::Log: {
+        TreeFelling::LogState l;
+        if (!s.felling->log_state(key, l)) return false;
+        at[0] = l.pos[0];
+        at[1] = l.pos[2];
+        return true;
+    }
+    case What::Drop: {
+        const Drops::Drop* d = s.world->drops().find(uint32_t(key));
+        if (d) { at[0] = d->pos[0]; at[1] = d->pos[2]; }
+        return d != nullptr;
+    }
+    case What::kCount: break;
+    }
+    return false;
+}
+
+// --- two worlds ------------------------------------------------------------------
+
+namespace {
+
+// One that is asked about on both sides, and the names of the fields that differ.
+struct Look {
+    std::string bad;
+    template <class T> void is(const char* name, const T& a, const T& b) { if (!(a == b)) bad += std::string(bad.empty() ? "" : ", ") + name; }
+    template <class T> void are(const char* name, const T* a, const T* b, int n) {
+        for (int k = 0; k < n; ++k) if (!(a[k] == b[k])) { is(name, 0, 1); return; }
+    }
+};
+
+}  // namespace
+
+size_t differences(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out) {
+    out.clear();
+    size_t n = 0;
+    auto differs = [&](What w, uint64_t key, const std::string& how) {
+        ++n;
+        char s[320];
+        std::snprintf(s, sizeof s, "%s %llu: %s", what_name(w), static_cast<unsigned long long>(key), how.c_str());
+        if (out.size() < most) out.push_back(s);
+    };
+    auto asked = [&](const Drops::Drop& d) {
+        return Drops::lasting(d) && !d.flying && !d.pulled && std::hypot(d.pos[0] - near_to[0], d.pos[2] - near_to[1]) <= reach;
+    };
+    // The one's things against the other's: `both` looks at one that is in each.
+    auto each = [&](What w, const std::function<void(uint64_t, Look&)>& both) {
+        std::vector<uint64_t> of_a, of_b;
+        things(a, w, of_a);
+        things(b, w, of_b);
+        if (w == What::Drop) {
+            auto other = [&](const Stores& s) {
+                return [&asked, &s](uint64_t k) { const Drops::Drop* d = s.world->drops().find(uint32_t(k)); return !d || !asked(*d); };
+            };
+            of_a.erase(std::remove_if(of_a.begin(), of_a.end(), other(a)), of_a.end());
+            of_b.erase(std::remove_if(of_b.begin(), of_b.end(), other(b)), of_b.end());
+        }
+        std::sort(of_a.begin(), of_a.end());
+        std::sort(of_b.begin(), of_b.end());
+        size_t i = 0, j = 0;
+        while (i < of_a.size() || j < of_b.size()) {
+            if (j == of_b.size() || (i < of_a.size() && of_a[i] < of_b[j])) { differs(w, of_a[i++], "only in the first"); continue; }
+            if (i == of_a.size() || of_b[j] < of_a[i]) { differs(w, of_b[j++], "only in the second"); continue; }
+            Look l;
+            both(of_a[i], l);
+            if (!l.bad.empty()) differs(w, of_a[i], l.bad);
+            ++i;
+            ++j;
+        }
+    };
+    each(What::Brick, [&](uint64_t key, Look& l) {
+        const Brick &p = *a.world->edits().find(brick_at(key)), &q = *b.world->edits().find(brick_at(key));
+        l.are("which voxels", p.edited, q.edited, kBrickMaskWords);
+        if (!l.bad.empty()) return;
+        int d = 0, m = 0;
+        for (int i = 0; i < kBrickVoxels; ++i) {
+            if (!(p.edited[i >> 5] & (1u << (i & 31)))) continue;
+            d += p.density[i] == q.density[i] ? 0 : 1;
+            m += p.material[i] == q.material[i] ? 0 : 1;
+        }
+        l.is("density", d, 0);
+        l.is("material", m, 0);
+    });
+    if (built(a) != built(b)) differs(What::Piece, 0, "only one of them can have any");
+    if (built(a) && built(b)) each(What::Piece, [&](uint64_t key, Look& l) {
+        const build::Placed &p = *a.builds->find(uint32_t(key)), &q = *b.builds->find(uint32_t(key));
+        l.is("type", p.type, q.type);
+        l.are("place", p.pos, q.pos, 3);
+        l.are("turn", p.rot, q.rot, 4);
+        l.is("health", p.health, q.health);
+        l.is("when", p.placed_s, q.placed_s);
+        l.is("grounded", p.grounded, q.grounded);
+        l.is("the world's", p.world, q.world);
+        l.is("fuel", p.burns_until, q.burns_until);
+        l.is("out", p.out, q.out);
+        l.is("doused", p.doused, q.doused);
+        l.is("doused when", p.doused_at, q.doused_at);
+        for (int k = 0; k < build::Placed::kCookSlots; ++k) {
+            l.is("meat", p.cook_rule[k], q.cook_rule[k]);
+            l.is("how done", p.cook_rule[k] < 0 || std::fabs(p.cook_t[k] - q.cook_t[k]) < 1.0f, true);
+        }
+    });
+    each(What::Tree, [&](uint64_t key, Look& l) {
+        TreeFelling::TreeState p, q;
+        a.felling->tree_state(uint32_t(key), p);
+        b.felling->tree_state(uint32_t(key), q);
+        l.is("damage", p.damage, q.damage);
+        l.is("felled", p.felled, q.felled);
+        l.is("stump", p.stump, q.stump);
+        l.is("model", p.model, q.model);
+        l.is("scale", p.scale, q.scale);
+        l.are("place", p.base, q.base, 3);
+        l.are("turn", p.rot, q.rot, 4);
+    });
+    each(What::Log, [&](uint64_t key, Look& l) {
+        TreeFelling::LogState p, q;
+        a.felling->log_state(key, p);
+        b.felling->log_state(key, q);
+        l.is("tree", p.tree, q.tree);
+        l.is("model", p.model, q.model);
+        l.is("scale", p.scale, q.scale);
+        l.is("stage", p.stage, q.stage);
+        l.is("crown", p.crowned, q.crowned);
+        l.is("moving", p.moving, q.moving);
+        l.is("from", p.lo, q.lo);
+        l.is("to", p.hi, q.hi);
+        l.is("health", p.health, q.health);
+        if (p.moving) return;
+        l.are("place", p.pos, q.pos, 3);
+        l.are("turn", p.rot, q.rot, 4);
+    });
+    each(What::Ore, [&](uint64_t key, Look& l) {
+        const Mining::Node p = a.mining->all().at(key), q = b.mining->all().at(key);
+        l.is("taken", p.taken, q.taken);
+        l.is("left", p.left, q.left);
+    });
+    each(What::Plant, [&](uint64_t key, Look& l) {
+        Forage::Done p, q;
+        a.world->forage().done(uint32_t(key), p);
+        b.world->forage().done(uint32_t(key), q);
+        l.is("picked", p.picked, q.picked);
+        l.is("when", p.when, q.when);
+        l.is("blows", p.blows, q.blows);
+    });
+    each(What::Drop, [&](uint64_t key, Look& l) {
+        const Drops::Drop &p = *a.world->drops().find(uint32_t(key)), &q = *b.world->drops().find(uint32_t(key));
+        l.is("item", p.item, q.item);
+        l.is("count", p.count, q.count);
+        l.is("shape", p.shape, q.shape);
+        l.are("place", p.pos, q.pos, 3);
+        l.are("turn", p.rot, q.rot, 4);
+        l.is("when", p.spawn_s, q.spawn_s);
+        l.is("wear", p.wear, q.wear);
+        l.is("lit", p.lit, q.lit);
+        l.is("stuck", p.stuck, q.stuck);
+        l.is("thrower", p.thrower, q.thrower);
+        l.is("owner", p.owner, q.owner);
+        bool same = p.contents.size() == q.contents.size();
+        for (size_t i = 0; same && i < p.contents.size(); ++i)
+            same = p.contents[i].item == q.contents[i].item && p.contents[i].count == q.contents[i].count && p.contents[i].wear == q.contents[i].wear;
+        l.is("contents", same, true);
+    });
+    return n;
+}
+
+}  // namespace server
+}  // namespace engine

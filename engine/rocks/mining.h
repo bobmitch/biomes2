@@ -20,6 +20,7 @@
 #define ENGINE_ROCKS_MINING_H
 
 #include "engine/rocks/rock_look.h"
+#include "engine/world/touched.h"
 
 #include <cstdint>
 #include <string>
@@ -58,7 +59,10 @@ public:
         return it == taken_.end() ? 1.0f : it->second.left;
     }
     const std::unordered_map<uint64_t, Node>& all() const { return taken_; }
-    void clear() { taken_.clear(); }
+    void clear() { taken_.clear(); touched_.everything(); }
+    // One as the host has it (null: whole again), and what has changed here.
+    void put(uint64_t id, const Node* n) { if (n) taken_[id] = *n; else taken_.erase(id); touched_.note(id); }
+    Touched& touched() { return touched_; }
 
     // `mined.bin` in a world's folder, under its field id. A missing file is
     // a world where nothing has been mined (cleared, true); another world's
@@ -68,6 +72,7 @@ public:
 
 private:
     std::unordered_map<uint64_t, Node> taken_;
+    Touched touched_;
 };
 
 }  // namespace engine

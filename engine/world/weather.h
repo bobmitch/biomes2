@@ -144,6 +144,14 @@ public:
     void set_heading(float radians_or_negative_for_auto) { heading_fixed_ = radians_or_negative_for_auto; heading_set_ = radians_or_negative_for_auto >= 0.0f; }
     void set_swell(float hs) { swell_fixed_ = hs; }
     void set_auto() { storm_fixed_ = -1.0f; wind_fixed_ = -1.0f; heading_set_ = false; swell_fixed_ = -1.0f; }
+    // All that sets this weather apart from another of the same seed.
+    struct Dial { double start = 0.0; float storm = -1.0f, wind = -1.0f, heading = -1.0f, swell = -1.0f; };
+    Dial dial() const { return Dial{start_, storm_fixed_, wind_fixed_, heading_set_ ? heading_fixed_ : -1.0f, swell_fixed_}; }
+    void set_dial(const Dial& d) {
+        if (d.start != start_) { drift_t_ = 0.0; drift_[0] = drift_[1] = 0.0; }
+        start_ = d.start; storm_fixed_ = d.storm; wind_fixed_ = d.wind; swell_fixed_ = d.swell;
+        heading_fixed_ = d.heading; heading_set_ = d.heading >= 0.0f;
+    }
     bool automatic() const { return storm_fixed_ < 0.0f && wind_fixed_ < 0.0f; }
 
     // The weather at time t, drift included. Advancing the drift integral is

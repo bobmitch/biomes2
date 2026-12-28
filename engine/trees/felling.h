@@ -52,6 +52,7 @@
 #define ENGINE_FELLING_H
 
 #include "engine/player/items.h"
+#include "engine/world/touched.h"
 
 #include <array>
 #include <cstdint>
@@ -261,6 +262,40 @@ public:
     // Take it: the wood it was worth, 0 if it has gone.
     int take_wood(uint64_t key);
 
+    // --- as another machine is told of it (ADR-036 phase 3, server/things.h) ---
+    // A TREE somebody has touched: the health off it while it stands, and once it
+    // does not, its stump, which one torn out by the roots has not got.
+    struct TreeState {
+        uint32_t id = 0;
+        float    damage = 0.0f;
+        bool     felled = false, stump = false;
+        uint32_t model = 0;
+        float    scale = 1.0f, base[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+    };
+    bool tree_state(uint32_t id, TreeState& out) const;      // false: untouched
+    void put_tree(const TreeState& s);
+    void touched_trees(std::vector<uint64_t>& ids) const;    // every one
+    Touched& touched() { return touched_; }
+    // A LOG, or a piece of one: `moving` from when it has left where it lay by more
+    // than kStirred until physics has it still, and then its pose is only where it is
+    // by now. Lying, it is where it came to lie: on a slope, or where the sea laps at
+    // it, one wakes and settles again all day by a hand's breadth, which is nobody's
+    // business. A round fading into wood is a picture and not among them.
+    static constexpr float kStirred = 0.1f;      // metres, at its further end
+    struct LogState {
+        uint64_t key = 0;
+        uint32_t tree = 0, model = 0;
+        float    scale = 1.0f;
+        int      stage = 0;
+        bool     crowned = false, moving = false;
+        float    lo = 0.0f, hi = 0.0f, health = 0.0f;
+        float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+    };
+    bool log_state(uint64_t key, LogState& out) const;
+    void put_log(const LogState& s);
+    void take_log(uint64_t key);
+    void logs(std::vector<uint64_t>& keys) const;
+
     // Persistence, next to the dig edits and with the same field id.
     bool save(const char* path, uint32_t field_id, std::string& error) const;
     bool load(const char* path, uint32_t field_id, std::string& error, bool& mismatch);
@@ -398,6 +433,9 @@ private:
         float    scale = 1.0f;
         int      stage = 0;
         bool     crowned = false;       // still carrying the crown, mid-fall
+        // As it is told of (LogState): on its way somewhere, or lying where it lay.
+        bool     moving = false;
+        float    lay_pos[3] = {0, 0, 0}, lay_rot[4] = {0, 0, 0, 1};
         float    lo = 0.0f, hi = 0.0f;  // model-local y
         float    ax_lo[2] = {0, 0}, ax_hi[2] = {0, 0};   // the trunk's axis there
         float    cap_lo = 0.0f, cap_hi = 0.0f;           // the end discs' scale
@@ -501,6 +539,8 @@ private:
     Piece* make_piece(const Piece& from, float lo, float hi, int stage, const float pos[3],
                       const float rot[4], const float vel[3], const float spin[3], bool asleep);
     void   piece_geometry(Piece& p) const;
+    void   stump_body(Stump& s) const;
+    void   lie(Piece& p, bool active) const;
     int    hits_needed(float trunk_r) const;
     float  tree_health(float trunk_r) const { return float(hits_needed(trunk_r)) * tune_.chop_damage; }
 
@@ -511,7 +551,9 @@ private:
     player::LogTuning tune_;
     std::unordered_map<uint32_t, uint32_t> colliders_;   // tree id -> body
     std::unordered_map<uint32_t, float>    collider_y_;  // the base each was built at
-    std::unordered_map<uint32_t, float>    damage_;      // health off a standing tree
+    std::unordered_map<uint32_t, float>    damage_;      // health off a standing tree: hurt_tree writes it
+    float  hurt_tree(uint32_t id, float d) { touched_.note(id); return damage_[id] += d; }
+    Touched touched_;                                    // trees, not logs
     std::unordered_map<uint64_t, Piece>    pieces_;
     std::unordered_map<uint32_t, Stump>    stumps_;
     std::vector<Debris>                    debris_;

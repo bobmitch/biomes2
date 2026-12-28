@@ -112,8 +112,7 @@ void Forage::set_world(const worldgen::SeedWorld* w, const worldgen::WorldParams
     table_ = table;
     tiles_.clear();
     plants_.clear();
-    picked_.clear();
-    struck_.clear();
+    forget_picks();
     queue_.clear();
     done_.clear();
     in_flight_.clear();
@@ -297,6 +296,7 @@ int Forage::pick(uint32_t id, double now) {
         const Species& s = species_[f.species];
         if (s.strikes > 0) return 0;
         picked_[id] = now;
+        touched_.note(id);
         const int span = s.yield_max - s.yield_min + 1;
         return s.yield_min + int(mix64(uint64_t(id) * 0x9E37ull) % uint64_t(span));
     }
@@ -379,6 +379,7 @@ Forage::Strike Forage::strike(uint32_t id, double now, float push_x, float push_
         if (s.strikes <= 0) return r;
         int& n = struck_[id];
         ++n;
+        touched_.note(id);
         r.blows = n;
         r.strikes = s.strikes;
         const int span = s.yield_max - s.yield_min + 1;
@@ -393,6 +394,23 @@ Forage::Strike Forage::strike(uint32_t id, double now, float push_x, float push_
         return r;
     }
     return r;
+}
+
+bool Forage::done(uint32_t id, Done& d) const {
+    d = Done();
+    const auto p = picked_.find(id);
+    if (p != picked_.end()) { d.picked = true; d.when = p->second; }
+    d.blows = blows_taken(id);
+    return d.picked || d.blows > 0;
+}
+void Forage::put(uint32_t id, const Done& d) {
+    if (d.picked) picked_[id] = d.when; else picked_.erase(id);
+    if (d.blows > 0) struck_[id] = d.blows; else struck_.erase(id);
+    touched_.note(id);
+}
+void Forage::all_done(std::vector<uint64_t>& ids) const {
+    for (const auto& p : picked_) ids.push_back(p.first);
+    for (const auto& s : struck_) if (!picked_.count(s.first)) ids.push_back(s.first);
 }
 
 int Forage::blows_taken(uint32_t id) const {
@@ -472,6 +490,7 @@ bool Forage::load(const char* path, uint64_t field_id, std::string& error) {
         ok = false;
     }
     if (ok) {
+        touched_.everything();
         picked_.clear();
         for (uint32_t i = 0; i < n; ++i) {
             uint32_t id = 0;

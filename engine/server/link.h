@@ -8,8 +8,11 @@
 // `rough` is the DEBUG SWITCH (the game's --net-rough <ms> <loss %>): every message
 // is encoded, takes half the ping each way give or take a fifth (so some overtake
 // others), and that share of them is lost, and as many again arrive twice. What is
-// lost is made good here: a request is sent again until it is answered, an event
-// until it is acknowledged. A socket replaces the two pipes and nothing else.
+// lost is made good here: a request is sent again until it is answered, events
+// until they are acknowledged. A socket replaces the two pipes and nothing else.
+//
+// EVENTS ARE ACTED ON IN THE ORDER THEY WERE TOLD, each once: what has overtaken
+// another waits for it. They travel as many to a message as fit.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_SERVER_LINK_H
 #define ENGINE_SERVER_LINK_H
@@ -38,9 +41,18 @@ public:
     // otherwise. False, and `then` told it was refused, if too many wait already
     // or it is no proper request.
     bool ask(int player, Request q, Then then);
-    // The host has something to tell a player.
-    void tell(int player, Event e);
+    // The host has something to tell a player: at once, or with whatever else there
+    // is by the next flush.
+    void tell(int player, const Event& e) { post(player, e); flush(player); }
+    void post(int player, const Event& e);
+    void flush(int player);
     std::function<void(int player, const Event&)> on_event;
+    // Bytes of events a player has been sent and not said they have had.
+    size_t backlog(int player) const;
+    // What a player has of these is not what the host's marks say (mirror.h). Not
+    // made good if it is lost: the next round of marks finds it again.
+    void amiss(int player, What what, const std::vector<uint64_t>& keys);
+    std::function<void(int player, What, uint64_t key)> on_amiss;
 
     // Seconds pass: what has arrived is served, then answered.
     void update(float dt);
@@ -57,20 +69,27 @@ public:
     bool waiting(int player, Ask a, uint64_t target) const;
     size_t waiting() const;
 
-    struct Tally { uint64_t sent = 0, lost = 0, twice = 0, bad = 0, asked = 0, bytes = 0; } tally;
+    // `down`: what the host sent, kWrap a message included.
+    struct Tally { uint64_t sent = 0, lost = 0, twice = 0, bad = 0, asked = 0, bytes = 0, down = 0, events = 0, again = 0; } tally;
+    static const size_t kWrap = 28 + 20;     // IP and UDP, and about what a sockets library adds
 
 private:
     struct Wait { Request q; Then then; float since = 0.0f; };   // since it was last sent
-    struct Untold { Event e; float since = 0.0f; };
+    struct Untold { std::vector<uint8_t> bytes; uint32_t last = 0; float since = 0.0f; };
     struct End {                           // one player's
         uint32_t next = 1;                 // their next request
         std::map<uint32_t, Wait> waits;
         uint32_t heard = 0;                // the last event they have acted on
+        std::map<uint32_t, std::vector<Event> > ahead;   // come before their turn, by their first
+        bool acks = false;                 // something came: say so
         uint32_t told = 0;                 // the last the host has sent
-        std::vector<Untold> untold;        // ... and not had acknowledged
+        std::vector<Event> post;           // ... and what it has yet to
+        std::map<uint32_t, Untold> untold; // messages not acknowledged, by their first
     };
     struct Parcel { float at = 0.0f; int player = 0; bool up = false; std::vector<uint8_t> bytes; };
     void send(int player, bool up, const Message& m);
+    void carry(int player, bool up, const std::vector<uint8_t>& bytes);
+    void hear(int player, Message& m);
     void arrived(const Parcel& p);
     void answered(int player, const Answer& a);
     float roll();

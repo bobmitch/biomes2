@@ -86,7 +86,9 @@
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/server/feed.h"
 #include "engine/server/link.h"
+#include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
 #include "engine/progress/dialogue.h"
 #include "engine/progress/progression.h"
@@ -157,6 +159,8 @@ extern engine::TreeFelling& g_felling;
 namespace sv = engine::server;
 extern sv::Host g_server;
 extern sv::Link g_link;
+extern sv::Feed g_feed;                       // what the others are told of the world
+void mirror_frame(float dt);
 // What the player has broken out of the ore nodes (engine/rocks/mining.h),
 // saved with the world as mined.bin.
 engine::Mining       g_mining;
@@ -1396,6 +1400,7 @@ void bodies_frame(float dt) {
     }
     g_physics.set_sea_time(now);
     g_physics.set_between(by_frame ? 1.0f : g_body_steps.between());
+    mirror_frame(dt);
 }
 
 // What felling draws, as the bodies' last two steps have it.
@@ -4502,6 +4507,7 @@ void stealth_frame(float dt) {
 engine::server::Simulation  g_sim;
 sv::Host g_server;
 sv::Link g_link;
+sv::Feed g_feed;
 engine::server::FixedStep   g_steps;         // how far it is stepped, against the frame
 engine::TreeFelling&         g_felling = g_sim.felling;
 engine::mobs::CreatureTable& g_creature_table = g_sim.table;
@@ -7992,6 +7998,75 @@ void sim_effects() {
     };
 }
 
+// --mirror (docs/adr-036 phase 3): A SECOND WORLD in this program, as a friend's
+// machine would have it: the seed, and past that what it is told. When the program
+// ends the two are compared, build/mirror.txt: whatever the game did to its own that
+// nobody was told of is in it. Any mode takes it; no player ever needs it.
+const int kMirrorId = 250;
+struct MirrorWorld {
+    engine::GameWorld world;
+    engine::build::Structures builds;
+    engine::Mining mining;
+    engine::TreeFelling felling;
+    sv::Mirror mirror;
+    sv::Stores stores;
+};
+MirrorWorld* g_mirror = nullptr;             // never deleted: it is compared as the program ends
+bool g_mirror_fed = false;                   // the queue has run since the bodies last did
+sv::Stores world_stores() {
+    sv::Stores s;
+    s.world = &g_world;
+    s.builds = &g_structures;
+    s.mining = &g_mining;
+    s.felling = &g_felling;
+    s.items = &g_items;
+    return s;
+}
+void mirror_report() {
+    if (!g_mirror) return;
+    // The last of it goes out, and a round or two of marks after it.
+    g_feed.marks_every = 0.05f;
+    g_feed.rate = 1.0e9f;
+    g_feed.window = size_t(1) << 30;
+    for (int i = 0; i < 400; ++i) { g_link.update(0.05f); g_feed.update(0.05f, 0.0f, true); }
+    std::vector<std::string> how;
+    float at[2] = {g_feet[0], g_feet[2]};
+    const size_t n = sv::differences(world_stores(), g_mirror->stores, at, 150.0f, 40, how);
+    const sv::Mirror::Tally& t = g_mirror->mirror.tally;
+    if (FILE* f = std::fopen("build/mirror.txt", "w")) {
+        std::fprintf(f, "%zu differences, %llu found by the marks, %llu refused, %llu unsendable; told of %llu digs, %llu bricks, %llu things, %llu gone\n", n,
+                     static_cast<unsigned long long>(t.amiss), static_cast<unsigned long long>(t.refused), static_cast<unsigned long long>(g_link.tally.bad),
+                     static_cast<unsigned long long>(t.digs), static_cast<unsigned long long>(t.bricks), static_cast<unsigned long long>(t.things),
+                     static_cast<unsigned long long>(t.gone));
+        for (const std::string& h : how) std::fprintf(f, "  %s\n", h.c_str());
+        std::fclose(f);
+    }
+    g_mirror = nullptr;
+}
+void mirror_open() {
+    if (std::string(GetCommandLineA()).find("--mirror") == std::string::npos) return;
+    std::remove("build/mirror.txt");
+    MirrorWorld* m = new MirrorWorld;
+    std::string err;
+    if (!m->world.open(engine::SeedGround::world_seed, err, 1, 1)) {
+        if (FILE* f = std::fopen("build/mirror.txt", "w")) { std::fprintf(f, "it did not open: %s\n", err.c_str()); std::fclose(f); }
+        return;
+    }
+    m->builds.init(&g_pieces, nullptr);          // read by now or not, it is the one
+    m->felling.init(&m->world, &g_sim.props, nullptr);
+    m->felling.set_tuning(g_items.logs);
+    m->stores.world = &m->world;
+    m->stores.builds = &m->builds;
+    m->stores.mining = &m->mining;
+    m->stores.felling = &m->felling;
+    m->stores.items = &g_items;
+    m->mirror.init(m->stores);
+    m->mirror.amiss = [](sv::What w, const std::vector<uint64_t>& keys) { g_link.amiss(kMirrorId, w, keys); };
+    g_mirror = m;
+    g_feed.join(kMirrorId);
+    std::atexit(mirror_report);
+}
+
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
 void server_setup() {
     g_server.init(g_world, g_sim, g_structures, g_mining);
@@ -8007,12 +8082,36 @@ void server_setup() {
     };
     g_server.frame_time = [] { return g_frame_t; };
     g_link.init(g_server);
-    g_link.on_event = drop_arrived;
+    g_link.on_event = [](int id, const sv::Event& e) {
+        if (g_mirror && id == kMirrorId) g_mirror->mirror.hear(e);
+        else if (e.tell == sv::Tell::Arrived) drop_arrived(id, e);
+    };
+    g_feed.init(world_stores(), g_link);
+    g_feed.where = [](int id, float at[2]) {
+        const engine::player::Player* p = id == kMirrorId ? &g_me : player_of(id);
+        if (p) { at[0] = p->feet[0]; at[1] = p->feet[2]; }
+        return p != nullptr;
+    };
+    g_link.on_amiss = [](int id, sv::What w, uint64_t key) { g_feed.amiss(id, w, key); };
+    mirror_open();
 }
 // A frame of it, before the frame's steps: what has arrived is served now.
 void link_frame(float t, float dt) {
     g_frame_t = t;
     g_link.update(dt);
+    g_feed.update(dt, g_paused ? 0.0f : g_clock.rate());
+    if (g_mirror) g_mirror->mirror.update(dt);
+    g_mirror_fed = true;
+}
+// Most test modes step the world and never the queue: with --mirror the second world
+// is told as they go all the same, not only of what is left at the end.
+void mirror_frame(float dt) {
+    if (g_mirror && !g_mirror_fed) {
+        g_link.update(dt);
+        g_feed.update(dt, 0.0f);
+        g_mirror->mirror.update(dt);
+    }
+    g_mirror_fed = false;
 }
 
 bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
@@ -9747,6 +9846,7 @@ WorldLoad load_world(const std::string& dir) {
             engine::saves::file_exists(dir + "/world_state.txt");
     (void)ok7;
     thrown_lights();     // a torch left burning is burning now, a still included
+    g_feed.restart();    // it is another world, and what was on its way of the last is gone
     if (r.err.empty()) r.err = err;
     return r;
 }
@@ -9772,6 +9872,7 @@ bool save_character(const std::string& path, std::string& err) {
 bool load_character(const std::string& path, std::string& err, double* legacy_clock = nullptr) {
     if (!g_surv_ok) { err = "no item table, so no character"; return false; }
     g_link.clear();
+    g_feed.restart();
     if (!g_surv.load(path.c_str(), err, legacy_clock)) return false;
     explored_load(path);
     g_surv.reset_fall();
@@ -12831,6 +12932,7 @@ void join_world(engine::player::Player& p) {
 }
 void leave_world(engine::player::Player& p) {
     g_link.settle();
+    g_feed.leave(p.id);
     g_link.forget(p.id);
     if (g_world.drops().ready()) g_world.drops().let_all_fall(p.id);
     clear_player_afflictions(p);
