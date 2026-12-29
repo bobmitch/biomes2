@@ -9,7 +9,10 @@
 // is encoded, takes half the ping each way give or take a fifth (so some overtake
 // others), and that share of them is lost, and as many again arrive twice. What is
 // lost is made good here: a request is sent again until it is answered, events
-// until they are acknowledged. A socket replaces the two pipes and nothing else.
+// until they are acknowledged. A SOCKET REPLACES THE TWO PIPES and nothing else
+// (`wire`, docs/adr-036 phase 4): the same bytes go by it, as messages that may be
+// lost, and what has to arrive is made good here as it always was. One link has both
+// kinds at once: the host's own player goes through memory, his friends by wire.
 //
 // EVENTS ARE ACTED ON IN THE ORDER THEY WERE TOLD, each once: what has overtaken
 // another waits for it. They travel as many to a message as fit.
@@ -38,6 +41,13 @@ public:
     // `ping_s` there and back; `loss` 0..1. Both 0: through memory.
     void rough(float ping_s, float loss);
     bool direct() const { return ping_ <= 0.0f && loss_ <= 0.0f; }
+    // THIS PLAYER IS AT THE OTHER END OF A WIRE. `up`: this is their own machine, and
+    // what goes out are their requests; else the host's, and it is what they are told.
+    // `send` takes one message; `ping` says how long one is there and back, seconds.
+    void wire(int player, bool up, std::function<void(const std::vector<uint8_t>&)> send, std::function<float()> ping);
+    bool wired(int player) const;
+    // ... and one has come off it. False: it was no message, or none for this end.
+    bool came(int player, const uint8_t* bytes, size_t n);
     float ping() const { return ping_; }
     float loss() const { return loss_; }
 
@@ -66,8 +76,11 @@ public:
     // Seconds pass: what has arrived is served, then answered.
     void update(float dt);
     // ... as many as it takes for everything asked to be answered. False if a
-    // minute was not enough.
+    // minute was not enough. What is on a wire goes by nobody's clock and is not
+    // waited for (`idle`, if set, is called to take what comes off it, for a second
+    // and a half at most).
     bool settle();
+    std::function<void()> idle;
     // Drop everything on its way, for a world that is being replaced: each `then`
     // is told it was refused.
     void clear();
@@ -96,13 +109,17 @@ private:
         std::vector<Event> post;           // ... and what it has yet to
         std::map<uint32_t, Untold> untold; // messages not acknowledged, by their first
         uint32_t cast[2] = {0, 0}, caught[2] = {0, 0};   // the last places sent and heard, down and up
+        std::function<void(const std::vector<uint8_t>&)> wire;   // set: they are at the other end of it
+        std::function<float()> wire_ping;
+        bool up = false;                                 // ... or this is their end
     };
     struct Parcel { float at = 0.0f; int player = 0; bool up = false; std::vector<uint8_t> bytes; };
     void send(int player, bool up, const Message& m);
     void carry(int player, bool up, const std::vector<uint8_t>& bytes);
     void hear(int player, Message& m);
     void catch_places(int player, bool up, const Places& p);
-    void arrived(const Parcel& p);
+    bool arrived(const Parcel& p);
+    bool direct(int player) const { return direct() && !wired(player); }
     void answered(int player, const Answer& a);
     float roll();
 

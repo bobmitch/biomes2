@@ -84,6 +84,8 @@ public:
     // are drawn there with nothing between, and the place they next give is believed.
     // Whoever moves a player has to say so (a short way is not seen to be a jump).
     void let_jump(int player) { jumped_.insert(player); bodies.let_jump(player); ++tally.jumps; }
+    // Somebody ELSEWHERE has been put there by their own machine, which said so.
+    void let_jump(int player, const float at[3]) { bodies.let_jump(player, at); ++tally.jumps; }
     bool joined(int player) const { return seats_.count(player) != 0; }
     size_t joined() const { return seats_.size(); }
     // Where they are, x and z: false for nobody by that number.

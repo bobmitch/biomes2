@@ -582,17 +582,30 @@ bool place_told(const Event& e, Place& p, bool& moving) {
 namespace {
 
 // One that is asked about on both sides, and the names of the fields that differ.
+std::string in_words(const std::string& v) { return v; }
+std::string in_words(double v) { char s[32]; std::snprintf(s, sizeof s, "%.17g", v); return s; }
+std::string in_words(float v) { char s[32]; std::snprintf(s, sizeof s, "%.9g", double(v)); return s; }
+template <class T> std::string in_words(const T& v) { return std::to_string(static_cast<long long>(v)); }
 struct Look {
     std::string bad;
-    template <class T> void is(const char* name, const T& a, const T& b) { if (!(a == b)) bad += std::string(bad.empty() ? "" : ", ") + name; }
+    std::string* say = nullptr;          // facts: what the first has, by the way
+    template <class T> void is(const char* name, const T& a, const T& b) {
+        if (say) *say += std::string("; ") + name + "=" + in_words(a);
+        if (!(a == b)) bad += std::string(bad.empty() ? "" : ", ") + name;
+    }
+    // Within `by`, and in the facts too.
+    void about(const char* name, float a, float b, float by) {
+        if (say) *say += std::string("; ") + name + "~" + in_words(by) + "=" + in_words(a);
+        if (!(std::fabs(a - b) < by)) bad += std::string(bad.empty() ? "" : ", ") + name;
+    }
     template <class T> void are(const char* name, const T* a, const T* b, int n) {
-        for (int k = 0; k < n; ++k) if (!(a[k] == b[k])) { is(name, 0, 1); return; }
+        if (say) for (int k = 0; k < n; ++k) *say += (k ? " " : std::string("; ") + name + "=") + in_words(a[k]);
+        for (int k = 0; k < n; ++k) if (!(a[k] == b[k])) { bad += std::string(bad.empty() ? "" : ", ") + name; return; }
     }
 };
 
-}  // namespace
-
-size_t differences(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out) {
+size_t compare(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out,
+               std::vector<std::string>* say) {
     out.clear();
     size_t n = 0;
     auto differs = [&](What w, uint64_t key, const std::string& how) {
@@ -633,7 +646,10 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
             if (j == of_b.size() || (i < of_a.size() && of_a[i] < of_b[j])) { differs(w, of_a[i++], "only in the first"); continue; }
             if (i == of_a.size() || of_b[j] < of_a[i]) { differs(w, of_b[j++], "only in the second"); continue; }
             Look l;
+            std::string said = std::string(what_name(w)) + " " + std::to_string(static_cast<unsigned long long>(of_a[i]));
+            if (say) l.say = &said;
             both(of_a[i], l);
+            if (say) say->push_back(said);
             if (!l.bad.empty()) differs(w, of_a[i], l.bad);
             ++i;
             ++j;
@@ -644,11 +660,17 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         l.are("which voxels", p.edited, q.edited, kBrickMaskWords);
         if (!l.bad.empty()) return;
         int d = 0, m = 0;
+        uint32_t all = 2166136261u;
         for (int i = 0; i < kBrickVoxels; ++i) {
             if (!(p.edited[i >> 5] & (1u << (i & 31)))) continue;
+            uint32_t bits = 0;
+            const float v = float(p.density[i]);
+            std::memcpy(&bits, &v, sizeof bits);
+            all = ((all ^ bits) * 16777619u ^ uint32_t(p.material[i])) * 16777619u;
             d += p.density[i] == q.density[i] ? 0 : 1;
             m += p.material[i] == q.material[i] ? 0 : 1;
         }
+        l.is("all of it", all, all);
         l.is("density", d, 0);
         l.is("material", m, 0);
     });
@@ -668,7 +690,7 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         l.is("doused when", p.doused_at, q.doused_at);
         for (int k = 0; k < build::Placed::kCookSlots; ++k) {
             l.is("meat", p.cook_rule[k], q.cook_rule[k]);
-            l.is("how done", p.cook_rule[k] < 0 || std::fabs(p.cook_t[k] - q.cook_t[k]) < 1.0f, true);
+            if (p.cook_rule[k] >= 0 && q.cook_rule[k] >= 0) l.about("how done", p.cook_t[k], q.cook_t[k], 1.0f);
         }
     });
     each(What::Tree, [&](uint64_t key, Look& l) {
@@ -748,7 +770,7 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         l.is("burning", has(a, p, kBurning), has(b, q, kBurning));
         if (p.moving) return;
         l.are("place", p.lay_pos, q.lay_pos, 3);
-        l.is("facing", std::fabs(std::remainder(p.lay_yaw - q.lay_yaw, 6.2831853f)) < 1.0e-4f, true);
+        l.about("facing", p.lay_yaw - q.lay_yaw > 3.0f || p.lay_yaw - q.lay_yaw < -3.0f ? q.lay_yaw + std::remainder(p.lay_yaw - q.lay_yaw, 6.2831853f) : p.lay_yaw, q.lay_yaw, 1.0e-4f);
     });
     each(What::Person, [&](uint64_t key, Look& l) {
         const PersonState &p = a.looks->all.at(int(key)).is, &q = b.looks->all.at(int(key)).is;
@@ -761,6 +783,53 @@ size_t differences(const Stores& a, const Stores& b, const float near_to[2], flo
         l.is("bleeding", p.bleeding, q.bleeding);
         l.is("burning", p.burning, q.burning);
     });
+    return n;
+}
+
+}  // namespace
+
+size_t differences(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out) {
+    return compare(a, b, near_to, reach, most, out, nullptr);
+}
+void facts(const Stores& s, const float near_to[2], float reach, std::vector<std::string>& out) {
+    std::vector<std::string> none;
+    out.clear();
+    compare(s, s, near_to, reach, 0, none, &out);
+}
+size_t differences(const std::vector<std::string>& a, const std::vector<std::string>& b, size_t most, std::vector<std::string>& out) {
+    out.clear();
+    size_t n = 0;
+    auto differs = [&](const std::string& s) { ++n; if (out.size() < most) out.push_back(s); };
+    auto fields = [](const std::string& s) {
+        std::vector<std::string> v;
+        for (size_t i = 0; i <= s.size();) {
+            const size_t e = (std::min)(s.find("; ", i), s.size());
+            v.push_back(s.substr(i, e - i));
+            i = e + 2;
+        }
+        return v;
+    };
+    std::map<std::string, std::vector<std::string> > in_a, in_b;
+    for (const std::string& s : a) { std::vector<std::string> f = fields(s); in_a[f[0]] = f; }
+    for (const std::string& s : b) { std::vector<std::string> f = fields(s); in_b[f[0]] = f; }
+    for (const auto& q : in_b) if (!in_a.count(q.first)) differs(q.first + ": only in the second");
+    for (const auto& p : in_a) {
+        const auto q = in_b.find(p.first);
+        if (q == in_b.end()) { differs(p.first + ": only in the first"); continue; }
+        std::string bad;
+        for (size_t i = 1; i < (std::max)(p.second.size(), q->second.size()); ++i) {
+            const std::string x = i < p.second.size() ? p.second[i] : "nothing", y = i < q->second.size() ? q->second[i] : "nothing";
+            if (x == y) continue;
+            // name~within=value
+            const size_t t = x.find('~'), e = x.find('=');
+            if (t != std::string::npos && e != std::string::npos && t < e && y.compare(0, e + 1, x, 0, e + 1) == 0) {
+                const double by = std::atof(x.c_str() + t + 1), off = std::fabs(std::remainder(std::atof(x.c_str() + e + 1) - std::atof(y.c_str() + e + 1), 6.2831853));
+                if (off < by || std::fabs(std::atof(x.c_str() + e + 1) - std::atof(y.c_str() + e + 1)) < by) continue;
+            }
+            bad += (bad.empty() ? "" : ", ") + x + " against " + y;
+        }
+        if (!bad.empty()) differs(p.first + ": " + bad);
+    }
     return n;
 }
 

@@ -845,6 +845,7 @@ void Drops::update(float dt, double game_s) {
         const std::vector<PhysicsWorld::Touch>& touch = physics_->touches();
         for (size_t i = 0; i < d_.size();) {
             Drop& d = d_[i];
+            if (told_ && lasting(d)) { ++i; continue; }
             d.swept = false;
             if (d.stuck) d.still_t += dt;      // how long it has been in there
             if (d.flying && d.point) {
@@ -958,6 +959,7 @@ void Drops::update(float dt, double game_s) {
     // static collider. All this does is notice the ones whose time is up.
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
+        if (told_ && lasting(d)) { ++i; continue; }
         if (!d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at) d.going = true;
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
@@ -977,7 +979,7 @@ void Drops::clear() {
         for (Drop& d : d_)
             if (d.body) physics_->remove_body(d.body);
     d_.clear();
-    next_id_ = 1;
+    next_id_ = told_ ? kOwn : 1;
 }
 
 bool Drops::aim(const float eye[3], const float dir[3], const float hand[3], float reach,

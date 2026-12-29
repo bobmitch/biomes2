@@ -32,6 +32,7 @@
 #include "engine/server/ground_world.h"
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
+#include "engine/server/party.h"
 #include "engine/server/picture.h"
 #include "engine/server/simulation.h"
 #include "engine/server/watch.h"
@@ -1100,6 +1101,13 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::SetDown: return at && stacks();
     case Ask::CookPut: return to && a.item == b.item;
     case Ask::Look: return a.person == b.person && a.when == b.when;
+    case Ask::Wake: return to && at;
+    case Ask::Grave: return at && stacks();
+    case Ask::Throw: {
+        bool turn = true;
+        for (int k = 0; k < 4; ++k) turn = turn && a.rot[k] == b.rot[k];
+        return at && turn && a.item == b.item && a.count == b.count && a.wear == b.wear && v3(a.vel, b.vel) && v3(a.spin, b.spin);
+    }
     default: return to;
     }
 }
@@ -1117,11 +1125,11 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::StrikeOre: return a.gone == b.gone && a.broken == b.broken && health;
     case Ask::StrikePiece: return a.gone == b.gone && health;
     case Ask::Dig: return a.voxels == b.voxels && a.broken == b.broken;
-    case Ask::Place: case Ask::PickUp: return a.target == b.target;
+    case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: return a.target == b.target;
     case Ask::Take: return a.held == b.held && a.by == b.by && gives;
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
-    case Ask::SetDown: case Ask::Look: return true;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: return true;
     default: return gives;
     }
 }
@@ -3305,6 +3313,10 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         q.stacks = {{4, 50, 0.0f}, {7, 1, 0.625f}};
         q.person = one_look();
         q.when = 99.125;
+        q.wear = 0.375f;
+        for (int i = 0; i < 3; ++i) { q.vel[i] = 11.5f * float(i - 1); q.spin[i] = 2.25f * float(i); }
+        q.rot[1] = 0.6f;
+        q.rot[3] = 0.8f;
         samples.push_back(m);
         Message r;
         r.kind = Kind::Answer;
@@ -3959,6 +3971,64 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         for (int& w : q.person.wears) w = -1;
         check(act(q).ok && s->looks.all[1].is == q.person, "what somebody looks like is as they say");
     }
+    {
+        // Dying, waking and throwing, as somebody at another machine says them.
+        s->world.drops().clear();
+        float woke[3] = {0, 0, 0};
+        int times = 0;
+        const auto was = s->host.woke;
+        s->host.woke = [&](int, const float at[3]) { ++times; for (int k = 0; k < 3; ++k) woke[k] = at[k]; };
+        for (int k = 0; k < 3; ++k) s->host.start[k] = me().feet[k];
+        Request q = asking(Ask::Wake);
+        for (int k = 0; k < 3; ++k) q.point[k] = me().feet[k] + (k == 0 ? 2.0f : 0.0f);
+        const Answer start = act(q);
+        q.point[0] += 40.0f;
+        const Answer anywhere = act(q);
+        const int bed_t = s->pieces.find("wood_bed") >= 0 ? s->pieces.find("wood_bed") : [&] { for (int i = 0; i < s->pieces.size(); ++i) if (s->pieces[i].bed) return i; return -1; }();
+        const float flat[4] = {0, 0, 0, 1}, there[3] = {me().feet[0] + 60.0f, me().feet[1], me().feet[2]};
+        const uint32_t bed = s->builds.place(bed_t, there, flat, 0.0, true), wall = s->builds.place(floor_t, there, flat, 0.0, true);
+        for (int k = 0; k < 3; ++k) q.point[k] = there[k] + (k == 0 ? 1.1f : 0.0f);
+        q.target = bed;
+        const Answer in_bed = act(q);
+        q.target = wall;
+        const Answer on_wall = act(q);
+        q.target = 999999;
+        const Answer nowhere = act(q);
+        check(start.ok && !anywhere.ok && in_bed.ok && !on_wall.ok && !nowhere.ok && times == 2 && std::fabs(woke[0] - q.point[0]) < 1e-3f,
+              "somebody wakes where the world starts, or by a bed that stands, and nowhere else");
+        s->host.woke = was;
+        s->builds.remove(bed);
+        s->builds.remove(wall);
+        Request g = asking(Ask::Grave);
+        for (int k = 0; k < 3; ++k) g.point[k] = me().feet[k];
+        g.stacks = {{stone, 7, 0.0f}, {axe, 1, 0.25f}};
+        const Answer grave = act(g);
+        const std::vector<engine::player::Carried> in = s->world.drops().grave_contents(uint32_t(grave.target));
+        g.stacks = {{60000, 1, 0.0f}};
+        const Answer nothing = act(g);
+        check(grave.ok && in.size() == 2 && in[0].count == 7 && in[1].wear == 0.25f && !nothing.ok, "what they had on them is in a grave where they fell, and nothing of no table");
+        const int spear = s->items.find("spear");
+        s->world.drops().set_held_stays("spear", 0.0f);       // it can be held
+        Request t = asking(Ask::Throw);
+        t.item = spear;
+        t.wear = 0.5f;
+        for (int k = 0; k < 3; ++k) t.point[k] = t.from[k];
+        t.vel[1] = 8.0f;
+        t.vel[2] = 12.0f;
+        const Answer thrown = act(t);
+        const Drops::Drop* fly = s->world.drops().find(uint32_t(thrown.target));
+        const bool flies = fly && fly->flying && fly->wear == 0.5f && fly->thrower == 1;
+        t.vel[2] = 190.0f;
+        const Answer shot = act(t);
+        t.vel[2] = 12.0f;
+        t.item = stone;
+        const Answer no_throw = act(t);
+        t.item = spear;
+        t.point[0] += 30.0f;
+        const Answer from_far = act(t);
+        check(thrown.ok && flies && !shot.ok && (!no_throw.ok || s->items[stone].thrown.has) && !from_far.ok, "a spear thrown flies, worn as it was; not faster than an arm can, nor from elsewhere");
+        s->world.drops().clear();
+    }
     s->host.answered = nullptr;
     int all = 0;
     std::string lost;
@@ -3967,6 +4037,277 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
     std::snprintf(line, sizeof line, "all %d answers of %zu kinds come out of their bytes with nothing left behind%s%s", all, given.size(),
                   lost.empty() ? "" : ": not kind", lost.c_str());
     check(short_of.empty() && given.size() == size_t(Ask::kCount), line);
+}
+
+// TWO ENDS OF A REAL LINE (transport.h, party.h), both in this program, over this machine's
+// own address: who is let in and who is not and why, a world told of over it, and leaving.
+void sockets_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    char line[600];
+    std::string err;
+    const std::string where = "127.0.0.1:" + std::to_string(kPort + 11);
+
+    // --- the words said before the game ---
+    const Terms ours = terms_here(uint32_t(worldgen::kGeneratorVersion), "");
+    {
+        std::vector<Word> all(4);
+        all[0].hello.terms = ours;
+        all[0].hello.name = "Ariadne";
+        all[1].is = Word::Is::Welcome;
+        all[1].welcome.player = 3;
+        all[1].welcome.seed = 0x1122334455667788ull;
+        all[1].welcome.field = 77;
+        all[1].welcome.world = "crete";
+        all[1].welcome.host = "Minos";
+        all[2].is = Word::Is::No;
+        all[2].no = "the world is full";
+        all[3].is = Word::Is::Begin;
+        all[3].begin.at[2] = -412.5f;
+        size_t same = 0, cut = 0, cuts = 0, in = 0, wrong = 0;
+        std::vector<std::vector<uint8_t> > wire;
+        for (const Word& w : all) {
+            std::vector<uint8_t> b, c;
+            Word back;
+            write(w, b);
+            const bool ok = read(b.data(), b.size(), back);
+            write(back, c);
+            same += ok && b == c ? 1 : 0;
+            for (size_t n = 0; n < b.size(); ++n, ++cuts) cut += read(b.data(), n, back) ? 0 : 1;
+            b.push_back(0);
+            cut += read(b.data(), b.size(), back) ? 0 : 1;
+            ++cuts;
+            b.pop_back();
+            wire.push_back(b);
+        }
+        uint64_t x = 88172645463325252ull;
+        auto next = [&] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+        for (int i = 0; i < 300000; ++i) {
+            std::vector<uint8_t> b = wire[size_t(next() % wire.size())];
+            if (i & 1) for (int k = int(next() % 5) + 1; k > 0; --k) b[size_t(next() % b.size())] = uint8_t(next());
+            else { const size_t head = 6; b.resize(head + size_t(next() % 200)); for (size_t k = head; k < b.size(); ++k) b[k] = uint8_t(next()); }
+            Word w;
+            if (!read(b.data(), b.size(), w)) continue;
+            ++in;
+            for (float v : w.begin.at) wrong += std::fabs(v) <= kFarthest ? 0 : 1;
+            wrong += w.hello.name.size() <= kMaxName && w.hello.terms.tables.size() <= 64 && w.no.size() <= 300 ? 0 : 1;
+        }
+        std::snprintf(line, sizeof line, "what is said before the game reads back (%zu of 4), cut short is refused (%zu of %zu), and of 300000 of rubbish %zu are words and none out of range", same, cut, cuts, in);
+        check(same == 4 && cut == cuts && in > 0 && wrong == 0, line);
+        Terms other = ours;
+        ++other.protocol;
+        const std::string a = unlike(ours, other);
+        other = ours;
+        ++other.generator;
+        const std::string g = unlike(ours, other);
+        size_t named = 0;
+        for (size_t i = 0; i < ours.tables.size(); ++i) {
+            other = ours;
+            ++other.tables[i].second;
+            named += unlike(ours, other).find(ours.tables[i].first) != std::string::npos ? 1 : 0;
+        }
+        check(unlike(ours, ours).empty() && a.find("protocol") != std::string::npos && g.find("generator") != std::string::npos && named == ours.tables.size() && ours.tables[0].second != 0,
+              "another protocol, another generator, or any one table that differs is said by its name");
+    }
+
+    // --- a host, and those who call ---
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->sim.table.spawns.clear();
+    s->settle();
+    Party party;
+    Welcome world;
+    world.seed = 0;
+    world.world = "crete";
+    world.host = "Minos";
+    int gone = 0, lost = 0, away = 0;
+    party.came = [&](int id, const std::string& name, const float at[3]) {
+        Person p;
+        p.id = id;
+        p.elsewhere = true;
+        p.look.name = name;
+        for (int k = 0; k < 3; ++k) p.feet[k] = at[k];
+        s->people.push_back(p);
+        s->feed.join(id);
+        s->feed.let_jump(id, at);
+    };
+    party.went = [&](int id, const std::string&, bool was_lost) {
+        ++gone;
+        lost += was_lost ? 1 : 0;
+        s->feed.leave(id);
+        s->link.forget(id);
+        s->people.erase(std::remove_if(s->people.begin(), s->people.end(), [&](const Person& p) { return p.id == id; }), s->people.end());
+    };
+    party.turned_away = [&](const std::string&, const std::string&) { ++away; };
+    if (!party.open(where, s->link, ours, world, err)) { check(false, err.c_str()); return; }
+    {
+        Party second;
+        std::string why;
+        const bool refused = !second.open(where, s->link, ours, world, why);
+        check(refused && !why.empty(), ("a port that is taken is said to be: " + why).c_str());
+        Transport t;
+        check(!t.call("nonsense", why) && !t.call("", why) && !t.call("1.2.3.4:99999", why), "what is no address is not called");
+    }
+    // One at another machine: a link of its own, and nobody's host.
+    struct Joiner {
+        Link link;
+        engine::server::Guest guest;
+        std::unique_ptr<Friend> f;
+    };
+    auto pump = [&](std::vector<Joiner*> all, float seconds, const std::function<bool()>& until) {
+        const Clock::time_point t0 = Clock::now();
+        while (ms_since(t0) < 1000.0 * double(seconds)) {
+            party.update(float(kStep));
+            s->step(kStep);
+            for (Joiner* j : all) {
+                j->guest.update(float(kStep));
+                j->link.update(float(kStep));
+                if (j->f) j->f->mirror.update(float(kStep));
+            }
+            if (until && until()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        return !until;
+    };
+    auto calls = [&](Joiner& j, const Terms& t, const char* name) {
+        std::string e;
+        if (!j.guest.call(where, t, name, e)) return e;
+        pump({&j}, 12.0f, [&] { return j.guest.is() == engine::server::Guest::Is::Welcome || j.guest.is() == engine::server::Guest::Is::Over; });
+        return j.guest.is() == engine::server::Guest::Is::Over ? j.guest.why() : std::string();
+    };
+    // In, with a world of their own that is fed by the line alone.
+    auto comes_in = [&](Joiner& j) {
+        const int id = j.guest.welcome().player;
+        j.f.reset(new Friend);
+        std::string e;
+        if (!j.f->open(*s, id, e)) return false;
+        Friend* f = j.f.get();
+        Link* l = &j.link;
+        f->mirror.voice.say = [l, id](const Places& p) { l->cast(id, true, p); };
+        f->mirror.voice.tell = [l, id](const PersonState& p, double when) {
+            Request q;
+            q.ask = Ask::Look;
+            q.person = p;
+            q.when = when;
+            return l->ask(id, q, nullptr);
+        };
+        f->mirror.amiss = [l, id](What w, const std::vector<uint64_t>& keys) { l->amiss(id, w, keys); };
+        l->on_event = [f](int, const Event& ev) { f->mirror.hear(ev); };
+        l->on_places = [f](int, bool up, const Places& p) { if (!up) f->mirror.hear(p); };
+        j.guest.begin(j.link, s->people[0].feet);
+        return true;
+    };
+    {
+        Joiner a, b, c;
+        Terms t = ours;
+        ++t.protocol;
+        const std::string proto = calls(a, t, "one");
+        t = ours;
+        ++t.generator;
+        const std::string gen = calls(b, t, "two");
+        t = ours;
+        t.tables[1].second ^= 1;
+        const std::string table = calls(c, t, "three");
+        check(proto.find("protocol") != std::string::npos && gen.find("generator") != std::string::npos && table.find("pieces.json") != std::string::npos && away == 3 && party.here() == 0,
+              ("turned away over the line, each told why: \"" + proto + "\"; \"" + gen + "\"; \"" + table + "\"").c_str());
+    }
+    {
+        // A stranger who sends rubbish, one who says nothing, and nobody at home.
+        Transport t;
+        std::string why;
+        bool closed = false, open = false;
+        t.opened = [&](uint32_t p) { open = true; const uint8_t junk[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9}; t.send(p, junk, 9, true); const uint8_t more[5] = {0, 9, 9, 9, 9}; t.send(p, more, 5, true); };
+        t.closed = [&](uint32_t, const std::string& w, bool) { closed = true; why = w; };
+        std::string e;
+        t.call(where, e);
+        pump({}, 10.0f, [&] { t.poll(); return closed; });
+        check(open && closed && party.coming() == 0, ("rubbish is hung up on: " + why).c_str());
+        Joiner j;
+        j.guest.call("127.0.0.1:" + std::to_string(kPort + 12), ours, "x", e);
+        pump({&j}, 12.0f, [&] { return j.guest.is() == engine::server::Guest::Is::Over; });
+        check(j.guest.is() == engine::server::Guest::Is::Over, ("where nobody listens it is said: " + j.guest.why()).c_str());
+    }
+    const float home[3] = {s->people[0].feet[0], s->people[0].feet[1], s->people[0].feet[2]};
+    for (const float ping : {0.0f, 0.15f}) {
+        Transport::rough(0.5f * ping, ping > 0.0f ? 0.01f : 0.0f);      // both ends are this program
+        Joiner j;
+        const std::string no = calls(j, ours, "Ariadne");
+        const bool named = j.guest.welcome().world == "crete" && j.guest.welcome().host == "Minos" && j.guest.welcome().player == 2;
+        if (!no.empty() || !comes_in(j)) { check(false, ("Ariadne is let in: " + no).c_str()); break; }
+        const Clock::time_point t0 = Clock::now();
+        const bool ready = pump({&j}, 15.0f, [&] { return j.f->mirror.whole(); });
+        const double took = ms_since(t0) * 0.001;
+        // They dig, build and walk, and the host does the same beside them.
+        const int id = j.guest.welcome().player, floor_t = s->pieces.find("workbench");      // which needs no other
+        int done = 0, asked = 0;
+        const uint64_t sent = s->link.tally.down;
+        float x = 0.0f;
+        const Clock::time_point t1 = Clock::now();
+        for (int i = 0; i < 8; ++i) {
+            Place at;
+            at.of = Place::Of::Person;
+            at.key = uint64_t(id);
+            x += 1.5f;
+            at.pos[0] = home[0] + x * 0.4f;
+            at.pos[2] = home[2] + 2.0f;
+            at.pos[1] = s->world.ground_below(at.pos[0], at.pos[2], home[1] + 6.0f);
+            at.speed = 2.0f;
+            j.f->mirror.me(at);
+            PersonState look;
+            look.name = "Ariadne";
+            look.there = true;
+            look.lit = (i & 1) != 0;
+            j.f->mirror.voice.look(look);
+            Person here;
+            for (int k = 0; k < 3; ++k) here.feet[k] = at.pos[k];
+            Request q = s->asking(here, i & 1 ? Ask::Dig : Ask::Place);
+            q.player = id;
+            q.point[0] = at.pos[0] + 1.0f;
+            q.point[2] = at.pos[2] + 1.5f;
+            q.point[1] = s->world.ground_below(q.point[0], q.point[2], home[1] + 6.0f);
+            for (int k = 0; k < 3; ++k) q.hit[k] = q.point[k];
+            q.dir[1] = -1.0f; q.dir[2] = 0.0f;
+            q.radius = 0.5f;
+            q.item = s->items.find("copper_pick");
+            q.type = floor_t;
+            ++asked;
+            j.link.ask(id, q, [&](const Answer& a) { done += a.ok ? 1 : 0; });
+            pump({&j}, 0.4f, nullptr);
+        }
+        pump({&j}, 8.0f, [&] { return j.link.waiting() == 0; });
+        const double kbs = double(s->link.tally.down - sent) / 1024.0 / (ms_since(t1) * 0.001);
+        s->feed.marks_every = 0.05f;
+        size_t n = 1;
+        std::string how;
+        pump({&j}, 8.0f, [&] { how = apart(*s, *j.f, s->people[0], n); return n == 0 && s->feed.owed(id) == 0; });
+        s->feed.marks_every = 1.0f;
+        Place last;
+        double when = 0.0;
+        const bool walked = s->feed.bodies.at(id, last, when) && std::fabs(last.pos[0] - (home[0] + x * 0.4f)) < 0.05f && s->looks.all.count(id) && s->looks.all[id].is.lit;
+        std::snprintf(line, sizeof line, "at %.0f ms%s somebody comes in over the line and has the whole world in %.1f s; %d of %d things asked are done, %.1f KB/s, a ping measured of %.0f ms; %zu differences%s%s",
+                      double(ping) * 1000.0, ping > 0.0f ? " and 2% loss" : "", took, done, asked, kbs, double(party.quality(id).ping_s) * 1000.0, n, n ? ": " : "", how.c_str());
+        check(named && ready && done == asked && n == 0 && walked && kbs < 32.0, line);
+        const int before = gone;
+        j.guest.leave();
+        pump({&j}, 5.0f, [&] { return gone > before; });
+        check(gone == before + 1 && lost == 0 && party.here() == 0 && s->people.size() == 1 && !s->looks.all.count(id), "they leave, and nothing of them is left");
+    }
+    {
+        // Four of them where there is room for three; and the host closes.
+        Transport::rough(0.0f, 0.0f);
+        Joiner j[4];
+        std::string said[4];
+        for (int i = 0; i < 4; ++i) said[i] = calls(j[i], ours, "x");
+        check(said[0].empty() && said[1].empty() && said[2].empty() && said[3].find("full") != std::string::npos && j[2].guest.welcome().player == 4, "a fourth is told that the world is full");
+        comes_in(j[0]);
+        pump({&j[0]}, 5.0f, [&] { return party.here() == 1; });
+        j[1].guest.leave();
+        party.close();
+        pump({&j[0], &j[2]}, 5.0f, [&] { return j[0].guest.is() == engine::server::Guest::Is::Over && j[2].guest.is() == engine::server::Guest::Is::Over; });
+        check(j[0].guest.is() == engine::server::Guest::Is::Over && j[0].guest.why().find("host") != std::string::npos && s->people.size() == 1,
+              ("the host closes the world, and they are told: " + j[0].guest.why()).c_str());
+    }
 }
 
 void world_test(const std::function<void(bool, const char*)>& check) {
@@ -4103,7 +4444,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"bandwidth", bandwidth_test}};
+        {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

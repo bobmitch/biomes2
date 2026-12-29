@@ -13,7 +13,7 @@ const char* ask_name(Ask a) {
     static const char* k[size_t(Ask::kCount)] = {"strike a creature", "strike wood", "strike a sapling", "strike ore",
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
-        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise"};
+        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
@@ -257,6 +257,18 @@ template <class A> void fields(A& a, Request& q) {
     case Ask::Look:
         fields(a, q.person); real64(a, q.when, 0.0, kLongest);
         break;
+    case Ask::Wake:
+        u64(a, q.target); point(a, q.point);
+        break;
+    case Ask::Grave:
+        stacks(a, q.stacks, 0); point(a, q.point);
+        break;
+    case Ask::Throw:
+        num(a, q.item, 0, 65535); num(a, q.count, 0, 1); real(a, q.wear, 0.0f, 1.0f); point(a, q.point);
+        for (float& v : q.vel) real(a, v, -200.0f, 200.0f);
+        for (float& s : q.spin) real(a, s, -200.0f, 200.0f);
+        turned(a, q.rot);
+        break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -286,12 +298,12 @@ template <class A> void fields(A& a, Answer& r) {
         flag(a, r.gone); real(a, r.left, -most, most); real(a, r.whole, 0.0f, most);
         break;
     case Ask::Dig: num(a, r.voxels, 0, 1 << 30); num(a, r.broken, 0, 255); break;
-    case Ask::Place: case Ask::PickUp: u64(a, r.target); break;
+    case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: u64(a, r.target); break;
     case Ask::Take: flag(a, r.held); byte(a, r.by, 3); stacks(a, r.gives, 0); break;
     case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: stacks(a, r.gives, 0); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
-    case Ask::SetDown: case Ask::Look: break;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: break;
     case Ask::kCount: a.ok = false; break;
     }
 }

@@ -79,10 +79,13 @@ add_custom_target(golden_gate ALL DEPENDS ${GOLDEN_STAMP})
 set(BIOMES2_SERVER OFF)
 if(EXISTS ${PROJECT_SOURCE_DIR}/third_party/JoltPhysics/Build/CMakeLists.txt AND
    EXISTS ${PROJECT_SOURCE_DIR}/third_party/lua/lua.h AND
-   EXISTS ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/CMakeLists.txt)
+   EXISTS ${PROJECT_SOURCE_DIR}/third_party/recastnavigation/CMakeLists.txt AND
+   EXISTS ${PROJECT_SOURCE_DIR}/third_party/GameNetworkingSockets/CMakeLists.txt AND
+   EXISTS ${PROJECT_SOURCE_DIR}/third_party/protobuf/CMakeLists.txt)
   set(BIOMES2_SERVER ON)
 else()
-  message(STATUS "server: SKIPPED -- third_party/JoltPhysics, lua or recastnavigation not checked out.")
+  message(STATUS "server: SKIPPED -- third_party/JoltPhysics, lua, recastnavigation, GameNetworkingSockets or protobuf not checked out. "
+    "Run  git submodule update --init  to build it.")
 endif()
 
 if(BIOMES2_SERVER)
@@ -140,6 +143,70 @@ if(BIOMES2_SERVER)
     target_compile_options(biomes2_recast PRIVATE /W0)
   endif()
 
+  # Two machines (ADR-036 phase 4): Valve's GameNetworkingSockets (BSD), its
+  # sources straight in as Recast's are, because its own CMake wants a protobuf
+  # that is installed. Its messages are protobuf's (BSD): 21.12, the last that
+  # needs no Abseil, whose protoc writes them here as we build. What encrypts is
+  # the system's: bcrypt on Windows, OpenSSL's libcrypto on Linux. No peer to peer
+  # (ICE) yet: that is the Steam phase's.
+  set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
+  set(protobuf_WITH_ZLIB OFF CACHE BOOL "" FORCE)
+  set(protobuf_MSVC_STATIC_RUNTIME OFF CACHE BOOL "" FORCE)
+  set(protobuf_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/protobuf EXCLUDE_FROM_ALL)
+  set_target_properties(protoc PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/tools)
+
+  enable_language(C)
+  set(_gns ${PROJECT_SOURCE_DIR}/third_party/GameNetworkingSockets)
+  set(_gns_pb ${CMAKE_CURRENT_BINARY_DIR}/gns_messages)
+  file(MAKE_DIRECTORY ${_gns_pb})
+  set(_gns_messages "")
+  foreach(_m steamnetworkingsockets_messages_certs steamnetworkingsockets_messages steamnetworkingsockets_messages_udp)
+    add_custom_command(
+      OUTPUT ${_gns_pb}/${_m}.pb.cc ${_gns_pb}/${_m}.pb.h
+      COMMAND protoc --cpp_out=${_gns_pb} -I${_gns}/src/common ${_gns}/src/common/${_m}.proto
+      DEPENDS protoc ${_gns}/src/common/${_m}.proto
+      VERBATIM)
+    list(APPEND _gns_messages ${_gns_pb}/${_m}.pb.cc ${_gns_pb}/${_m}.pb.h)
+  endforeach()
+  file(GLOB _gns_src ${_gns}/src/steamnetworkingsockets/*.cpp ${_gns}/src/steamnetworkingsockets/clientlib/*.cpp)
+  list(APPEND _gns_src
+    ${_gns}/src/common/steamid.cpp ${_gns}/src/common/crypto.cpp ${_gns}/src/common/crypto_textencode.cpp
+    ${_gns}/src/common/keypair.cpp ${_gns}/src/tier0/dbg.cpp ${_gns}/src/tier0/platformtime.cpp
+    ${_gns}/src/tier0/valve_tracelogging.cpp ${_gns}/src/tier1/netadr.cpp ${_gns}/src/tier1/utlbuffer.cpp
+    ${_gns}/src/tier1/utlmemory.cpp ${_gns}/src/tier1/ipv6text.c ${_gns}/src/vstdlib/strtools.cpp)
+  if(WIN32)
+    list(APPEND _gns_src ${_gns}/src/common/crypto_bcrypt.cpp ${_gns}/src/common/crypto_25519_donna.cpp
+      ${_gns}/src/external/curve25519-donna/curve25519.c ${_gns}/src/external/curve25519-donna/curve25519_VALVE_sse2.c
+      ${_gns}/src/external/ed25519-donna/ed25519_VALVE.c ${_gns}/src/external/ed25519-donna/ed25519_VALVE_sse2.c)
+  else()
+    list(APPEND _gns_src ${_gns}/src/common/crypto_openssl.cpp ${_gns}/src/common/crypto_25519_openssl.cpp
+      ${_gns}/src/common/crypto_digest_opensslevp.cpp ${_gns}/src/common/crypto_symmetric_opensslevp.cpp
+      ${_gns}/src/common/opensslwrapper.cpp)
+  endif()
+  add_library(biomes2_sockets STATIC ${_gns_src} ${_gns_messages})
+  set_target_properties(biomes2_sockets PROPERTIES CXX_EXTENSIONS ON)
+  target_include_directories(biomes2_sockets SYSTEM PUBLIC ${_gns}/include)
+  target_include_directories(biomes2_sockets PRIVATE ${_gns}/src ${_gns}/src/common ${_gns}/src/public ${_gns_pb})
+  target_compile_definitions(biomes2_sockets PUBLIC STEAMNETWORKINGSOCKETS_STATIC_LINK
+    PRIVATE GOOGLE_PROTOBUF_NO_RTTI VALVE_CRYPTO_ENABLE_25519 ENABLE_OPENSSLCONNECTION)
+  target_link_libraries(biomes2_sockets PRIVATE libprotobuf Threads::Threads)
+  if(WIN32)
+    target_compile_definitions(biomes2_sockets PRIVATE _WINDOWS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS
+      VALVE_CRYPTO_BCRYPT VALVE_CRYPTO_25519_DONNA ED25519_HASH_BCRYPT)
+    target_link_libraries(biomes2_sockets PRIVATE ws2_32 crypt32 winmm iphlpapi bcrypt)
+  else()
+    find_package(OpenSSL REQUIRED)
+    target_compile_definitions(biomes2_sockets PRIVATE LINUX VALVE_CRYPTO_OPENSSL VALVE_CRYPTO_25519_OPENSSLEVP)
+    target_link_libraries(biomes2_sockets PRIVATE OpenSSL::Crypto)
+  endif()
+  if(MSVC)
+    target_compile_options(biomes2_sockets PRIVATE /W0)
+  else()
+    target_compile_options(biomes2_sockets PRIVATE -w -msse2 -fno-strict-aliasing)
+  endif()
+
   add_library(game_world STATIC
     engine/world/seed_ground.cpp
     engine/world/game_world.cpp
@@ -174,6 +241,8 @@ if(BIOMES2_SERVER)
     engine/server/messages.cpp
     engine/server/host.cpp
     engine/server/link.cpp
+    engine/server/transport.cpp
+    engine/server/party.cpp
     engine/server/things.cpp
     engine/server/feed.cpp
     engine/server/mirror.cpp
@@ -199,7 +268,7 @@ if(BIOMES2_SERVER)
     engine/character/character_model.cpp
     engine/character/moves.cpp
     engine/character/quadruped.cpp)
-  target_link_libraries(game_server PUBLIC game_world biomes2_recast biomes2_lua)
+  target_link_libraries(game_server PUBLIC game_world biomes2_recast biomes2_lua PRIVATE biomes2_sockets)
   if(MSVC)
     target_compile_options(game_server PRIVATE /W3 /bigobj /D_CRT_SECURE_NO_WARNINGS)
   else()

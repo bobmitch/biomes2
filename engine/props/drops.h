@@ -316,6 +316,10 @@ public:
     void set_thrower(uint32_t id, int player);
     // --- as another machine is told of it (ADR-036 phase 3, server/things.h) ---
     // A thing, not a picture: no gib, nothing fading out, no arrow standing where it hit.
+    // ALL THAT LASTS HERE IS TOLD OF by somebody else: nothing of it moves or ends by
+    // itself. This machine's own gibs and arrows go on as ever, by numbers of their own.
+    void set_told(bool told) { told_ = told; next_id_ = told ? kOwn : 1; }
+    static const uint32_t kOwn = 0x80000000u;
     static bool lasting(const Drop& d) { return !d.gib && !d.going && d.stays_s <= 0.0f; }
     const Drop* find(uint32_t id) const { for (const Drop& d : d_) if (d.id == id) return &d; return nullptr; }
     // One as the host has it, id and all; and one that is gone. It has no body
@@ -384,6 +388,7 @@ private:
     int max_gibs_ = 160;
     PebbleEnds pebble_ends_;
     uint32_t next_id_ = 1;
+    bool told_ = false;
 };
 
 }  // namespace engine

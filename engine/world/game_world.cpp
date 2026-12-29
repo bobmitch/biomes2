@@ -177,7 +177,13 @@ void GameWorld::put_brick(const BrickKey& k, const Brick* b) {
 }
 
 void GameWorld::told(const float lo[3], const float hi[3]) {
-    for (int k = 0; k < 3; ++k) { last_dig_lo_[k] = lo[k]; last_dig_hi_[k] = hi[k]; }
+    for (int k = 0; k < 3; ++k) {
+        last_dig_lo_[k] = lo[k];
+        last_dig_hi_[k] = hi[k];
+        dug_lo_[k] = dug_any_ ? (std::min)(dug_lo_[k], lo[k]) : lo[k];
+        dug_hi_[k] = dug_any_ ? (std::max)(dug_hi_[k], hi[k]) : hi[k];
+    }
+    dug_any_ = true;
     ++dig_serial_;
     if (on_edit_) on_edit_(lo, hi);
 }

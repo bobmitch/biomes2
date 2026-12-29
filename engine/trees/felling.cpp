@@ -1741,7 +1741,7 @@ void TreeFelling::shapes(std::vector<Shape>& out) const {
         if (p.fading) continue;
         float pos[3], rot[4];
         bool active = false;
-        if (!physics_) {                                 // told of by somebody else
+        if (!physics_ || told_) {                        // told of by somebody else
             for (int k = 0; k < 3; ++k) pos[k] = p.pos[k];
             for (int k = 0; k < 4; ++k) rot[k] = p.rot[k];
             active = p.moving;
@@ -1959,6 +1959,12 @@ void TreeFelling::put_log(const LogState& s) {
     for (int k = 0; k < 4; ++k) p.rot[k] = p.lay_rot[k] = s.rot[k];
     piece_geometry(p);
     p.health = s.health;
+    if (told_ && physics_ && !p.moving) {
+        float a[3], b[3];
+        model_point(p.pos, p.rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], a);
+        model_point(p.pos, p.rot, p.scale, p.ax_hi[0], p.hi, p.ax_hi[1], b);
+        p.body = physics_->add_static_capsule(a, b, p.r);
+    }
     next_piece_ = (std::max)(next_piece_, s.key);
     pieces_[s.key] = p;
 }

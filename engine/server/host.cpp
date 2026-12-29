@@ -22,6 +22,7 @@ const float kThrownFar = 250.0f;          // the longest flight there is
 const float kUseReach = 3.0f;             // E, from the hand (main.cpp's kPickReach and what a big thing adds)
 const float kBuildReach = 5.0f;           // the hammer's
 const float kPieceSpan = 4.0f;            // ... to the middle of a big piece whose near side is in it
+const float kWakesWithin = 6.0f;          // of the bed, or of the start
 const float kDigFar = 80.0f;              // the jackhammer's, a testing tool
 const float kGather = 7.0f;               // pick-up reach at its longest, and a drop's own size
 
@@ -68,7 +69,7 @@ void Host::receive(const Request& q, std::vector<Answer>& out) {
     }
 }
 
-void Host::forget(int player) { seats_.erase(player); }
+void Host::forget(int player) { seats_.erase(player); names_.erase(player); }
 
 Answer Host::answer(const Request& q) {
     Answer r;
@@ -78,6 +79,7 @@ Answer Host::answer(const Request& q) {
     if (!valid(q)) r.why = Why::Malformed;
     else if (!body || !body(q.player, b)) r.why = Why::NoPlayer;
     else if (q.ask == Ask::Look) r.why = looks(q);          // from wherever they are
+    else if (q.ask == Ask::Wake) r.why = wake(q);
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
     else switch (q.ask) {
@@ -97,7 +99,9 @@ Answer Host::answer(const Request& q) {
         case Ask::SetDown:        r.why = set_down(q, b, r); break;
         case Ask::Fire:           r.why = fire(q, b, r); break;
         case Ask::CookTake: case Ask::CookPut: r.why = cook(q, b, r); break;
-        case Ask::Look: case Ask::kCount: r.why = Why::Malformed; break;
+        case Ask::Grave:          r.why = grave(q, b, r); break;
+        case Ask::Throw:          r.why = throws(q, b, r); break;
+        case Ask::Look: case Ask::Wake: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
@@ -506,7 +510,59 @@ Why Host::cook(const Request& q, const Body&, Answer& r) {
 Why Host::looks(const Request& q) {
     if (!look || !sim_->items) return Why::NotReady;
     if (!wearable(q.person, *sim_->items)) return Why::Refused;
+    names_[q.player] = q.person.name;
     look(q.player, q.person, q.when);
+    return Why::None;
+}
+
+// THEY WOKE THERE, their own machine says. It may say so of a bed that stands, or of the
+// start of the world, and of nowhere else.
+Why Host::wake(const Request& q) {
+    if (!woke) return Why::NotReady;
+    if (q.target == 0) {
+        if (off(q.point, start) > kWakesWithin) return Why::OutOfReach;
+    } else {
+        const build::Placed* p = q.target <= 0xFFFFFFFFull ? builds_->find(uint32_t(q.target)) : nullptr;
+        if (!p || !(*builds_->table())[int(p->type)].bed) return Why::NotThere;
+        if (off(q.point, p->pos) > kWakesWithin) return Why::OutOfReach;
+    }
+    woke(q.player, q.point);
+    return Why::None;
+}
+
+// THEY DIED, and what they had on them is their machine's to say. It is asked before the
+// waking, so the host still has them where they fell.
+Why Host::grave(const Request& q, const Body& b, Answer& r) {
+    Drops& D = world_->drops();
+    if (!D.ready() || !sim_->items) return Why::NotReady;
+    if (off(q.point, b.at) > 4.0f * kBehind) return Why::OutOfReach;
+    std::vector<player::Carried> stuff;
+    for (const Stack& s : q.stacks) {
+        if (!sim_->items->valid(s.item)) return Why::Refused;
+        stuff.push_back({(*sim_->items)[s.item].id, s.count, s.wear});
+    }
+    D.let_all_fall(q.player);                  // what was on its way to them lies where they died
+    if (!stuff.empty()) r.target = D.add_grave(names_[q.player], stuff, q.point, world_->game_time());
+    return Why::None;
+}
+
+// It has left their hand: thrown as hard as it can be and no harder.
+Why Host::throws(const Request& q, const Body& b, Answer& r) {
+    Drops& D = world_->drops();
+    if (!D.ready() || !sim_->items) return Why::NotReady;
+    if (!sim_->items->valid(q.item)) return Why::Refused;
+    const player::ItemDef& d = (*sim_->items)[q.item];
+    if (!d.thrown.has) return Why::Refused;
+    if (off(q.point, b.at) > kUseReach + kBehind) return Why::OutOfReach;
+    const float none[3] = {0, 0, 0};
+    if (off(q.vel, none) > 1.2f * d.thrown.speed_max + 5.0f) return Why::Refused;
+    const double now = world_->game_time();
+    const uint32_t id = d.thrown.point ? D.throw_point(d.id, q.from, q.point, q.vel, now)
+                                       : D.throw_held(d.id, q.point, q.rot, q.vel, q.spin, q.count > 0, now);
+    if (!id) return Why::Refused;
+    D.set_wear(id, q.wear);
+    D.set_thrower(id, q.player);
+    r.target = id;
     return Why::None;
 }
 

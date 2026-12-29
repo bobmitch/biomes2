@@ -90,14 +90,19 @@ jobs:
 
   # The windowless server (ADR-036 phase 3), on Linux: no windows.h and no
   # D3D12 here, so this is what keeps the world's code out of the renderer's.
-  # It needs one submodule and no GPU, so unlike the engine it also RUNS.
+  # It needs a few submodules and no GPU, so unlike the engine it also RUNS.
   server:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Fetch Jolt, Lua and Recast
-        run: git submodule update --init --depth 1 third_party/JoltPhysics third_party/lua third_party/recastnavigation
+      # Not recursively: GameNetworkingSockets brings WebRTC and Abseil for what is not built here.
+      - name: Fetch Jolt, Lua, Recast, GameNetworkingSockets and Protobuf
+        run: git submodule update --init --depth 1 third_party/JoltPhysics third_party/lua third_party/recastnavigation third_party/GameNetworkingSockets third_party/protobuf
+
+      # The sockets' encryption. Windows has its own.
+      - name: OpenSSL's headers
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
 
       - name: Configure
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
@@ -116,8 +121,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      # What the sockets library would bring of its own is not built here (see `server`).
+      - name: Fetch the submodules
+        run: |
+          git submodule update --init --recursive third_party/JoltPhysics third_party/RmlUi third_party/freetype third_party/lua third_party/miniaudio third_party/recastnavigation
+          git submodule update --init --depth 1 third_party/GameNetworkingSockets third_party/protobuf
 
       - name: Configure
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release

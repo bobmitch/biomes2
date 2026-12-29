@@ -278,6 +278,12 @@ bool Tracks::newest(Place::Of of, uint64_t key, Place& p, double& when) const {
 
 // --- what the host keeps of people ---------------------------------------------------
 
+void Bodies::let_jump(int player, const float at[3]) {
+    Seat& s = seats_[player];
+    s.jump = s.to_known = true;
+    for (int k = 0; k < 3; ++k) s.to[k] = at[k];
+}
+
 void Bodies::take(int player, const Places& p, double here) {
     for (const Place& q : p.all) {
         if (q.of != Place::Of::Person || q.key != uint64_t(player)) { ++tally.absurd; continue; }   // of themselves alone
@@ -287,11 +293,12 @@ void Bodies::take(int player, const Places& p, double here) {
         if (s.any && said <= s.said) continue;
         // As long as they say it took, but no longer than it has.
         const double took = s.any ? (std::min)(said - s.said, here - s.came + 0.5) : 0.0;
-        const bool jumps = !s.any || s.jump;
+        const bool there = !s.to_known || (std::hypot(q.pos[0] - s.to[0], q.pos[2] - s.to[2]) < 12.0f && std::fabs(q.pos[1] - s.to[1]) < 12.0f);
+        const bool jumps = !s.any || (s.jump && there);
         if (!jumps && (flat(q, s.last) > kSlack + kFastest * float(took) ||
                        std::fabs(q.pos[1] - s.last.pos[1]) > kSlack + kFalling * float(took))) { ++tally.absurd; continue; }
-        if (s.any && s.jump) s.cuts = (s.cuts + 1) % kCuts;
-        s.jump = false;
+        if (s.any && jumps) s.cuts = (s.cuts + 1) % kCuts;
+        if (there) s.jump = s.to_known = false;
         s.last = q;
         s.last.ago = 0.0f;
         s.last.cuts = s.cuts;

@@ -84,6 +84,9 @@ public:
     // ... and of what falls, rolls and floats: the bodies, then felling's and the
     // drops' own rules on where that left them. The players' bodies are not in it.
     // `left`: until the frame's moment, this step included (update_bodies).
+    // The same on the machine of one who has joined (docs/adr-036 phase 4), where the wood
+    // and what lies about are told of: bodies this machine has made for its own eyes.
+    void step_own_bodies(float dt, float left = 0.0f);
     void step_bodies(float dt, float left);
 
     // Seconds stepped so far, the creatures' and the bodies': what moves is where it is

@@ -1,6 +1,8 @@
 #include "engine/server/link.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 
 namespace engine {
 namespace server {
@@ -24,7 +26,37 @@ void Link::send(int player, bool up, const Message& m) {
     carry(player, up, b);
 }
 
+void Link::wire(int player, bool up, std::function<void(const std::vector<uint8_t>&)> send, std::function<float()> ping) {
+    End& e = ends_[player];
+    e.wire = std::move(send);
+    e.wire_ping = std::move(ping);
+    e.up = up;
+}
+
+bool Link::wired(int player) const {
+    const auto it = ends_.find(player);
+    return it != ends_.end() && it->second.wire;
+}
+
+bool Link::came(int player, const uint8_t* bytes, size_t n) {
+    const auto it = ends_.find(player);
+    if (it == ends_.end() || !it->second.wire || n > kMaxMessage) { ++tally.bad; return false; }
+    Parcel p;
+    p.player = player;
+    p.up = !it->second.up;
+    p.bytes.assign(bytes, bytes + n);
+    return arrived(p);
+}
+
 void Link::carry(int player, bool up, const std::vector<uint8_t>& bytes) {
+    const auto it = ends_.find(player);
+    if (it != ends_.end() && it->second.wire) {
+        ++tally.sent;
+        tally.bytes += bytes.size();
+        if (!up) tally.down += bytes.size() + kWrap;
+        it->second.wire(bytes);
+        return;
+    }
     Parcel p;
     p.player = player;
     p.up = up;
@@ -58,7 +90,7 @@ bool Link::ask(int player, Request q, Then then) {
         return false;
     }
     ++e.next;
-    if (direct()) {
+    if (direct(player)) {
         std::vector<Answer> out;
         host_->receive(q, out);
         for (const Answer& a : out)
@@ -79,7 +111,7 @@ bool Link::ask(int player, Request q, Then then) {
 void Link::post(int player, const Event& ev) {
     End& e = ends_[player];
     ++tally.events;
-    if (!direct()) { e.post.push_back(ev); return; }
+    if (!direct(player)) { e.post.push_back(ev); return; }
     Event now = ev;
     now.seq = e.heard = ++e.told;
     if (on_event) on_event(player, now);
@@ -121,7 +153,7 @@ void Link::cast(int player, bool up, const Places& p) {
     m.kind = Kind::Places;
     m.places.when = p.when;
     m.places.tick = ++ends_[player].cast[up];
-    if (direct()) {
+    if (direct(player)) {
         m.places.all = p.all;
         catch_places(player, up, m.places);
         return;
@@ -162,7 +194,7 @@ size_t Link::backlog(int player) const {
 }
 
 void Link::amiss(int player, What what, const std::vector<uint64_t>& keys) {
-    if (direct()) {
+    if (direct(player)) {
         if (on_amiss) for (uint64_t k : keys) on_amiss(player, what, k);
         return;
     }
@@ -210,13 +242,13 @@ void Link::answered(int player, const Answer& a) {
     if (then) then(a);
 }
 
-void Link::arrived(const Parcel& p) {
+bool Link::arrived(const Parcel& p) {
     Message m;
-    if (!decode(p.bytes.data(), p.bytes.size(), m)) { ++tally.bad; return; }
+    if (!decode(p.bytes.data(), p.bytes.size(), m)) { ++tally.bad; return false; }
     End& e = ends_[p.player];
     if (p.up && m.kind == Kind::Request) {
         // A connection speaks for one player.
-        if (m.request.player != p.player) { ++tally.bad; return; }
+        if (!host_ || m.request.player != p.player) { ++tally.bad; return false; }
         std::vector<Answer> out;
         host_->receive(m.request, out);
         for (const Answer& a : out) {
@@ -236,11 +268,14 @@ void Link::arrived(const Parcel& p) {
         hear(p.player, m);
     } else if (m.kind == Kind::Places) {
         catch_places(p.player, p.up, m.places);
-    } else ++tally.bad;                    // the wrong way round
+    } else { ++tally.bad; return false; }  // the wrong way round
+    return true;
 }
 
 void Link::update(float dt) {
-    if (direct()) return;
+    bool any = !direct();
+    for (const auto& kv : ends_) any = any || kv.second.wire;
+    if (!any) return;
     now_ += dt;
     // Those due, in the order they arrive; what serving them sends is for later.
     std::vector<Parcel> due;
@@ -266,10 +301,10 @@ void Link::update(float dt) {
         send(id, true, r);
     }
     // Not heard of in half as long again as it should take: once more.
-    const float again = 0.05f + 1.5f * ping_;
     std::vector<std::pair<int, Message> > up;
     std::vector<std::pair<int, std::vector<uint8_t> > > down;
     for (auto& kv : ends_) {
+        const float again = 0.05f + 1.5f * (kv.second.wire ? (std::min)(2.0f, kv.second.wire_ping ? kv.second.wire_ping() : 0.2f) : ping_);
         for (auto& w : kv.second.waits) {
             if ((w.second.since += dt) < again) continue;
             w.second.since = 0.0f;
@@ -291,9 +326,17 @@ void Link::update(float dt) {
 
 bool Link::settle() {
     auto busy = [this] {
-        for (const auto& kv : ends_) if (!kv.second.waits.empty() || !kv.second.untold.empty() || !kv.second.post.empty()) return true;
+        for (const auto& kv : ends_) if (!kv.second.wire && (!kv.second.waits.empty() || !kv.second.untold.empty() || !kv.second.post.empty())) return true;
         return false;
     };
+    if (idle) {
+        auto asked = [this] { for (const auto& kv : ends_) if (kv.second.wire && !kv.second.waits.empty()) return true; return false; };
+        for (int i = 0; i < 150 && asked(); ++i) {
+            idle();
+            update(0.01f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
     for (int i = 0; i < 6000 && busy(); ++i) update(0.01f);
     return !busy();
 }
@@ -304,7 +347,7 @@ void Link::clear() {
     was.swap(ends_);
     for (auto& kv : was) {
         // Both ends begin again from 1.
-        host_->forget(kv.first);
+        if (host_) host_->forget(kv.first);
         for (auto& w : kv.second.waits) {
             Answer no;
             no.ask = w.second.q.ask;
@@ -318,7 +361,7 @@ void Link::clear() {
 void Link::forget(int player) {
     road_.erase(std::remove_if(road_.begin(), road_.end(), [&](const Parcel& p) { return p.player == player; }), road_.end());
     ends_.erase(player);
-    host_->forget(player);
+    if (host_) host_->forget(player);
 }
 
 void Link::waiting(int player, const std::function<void(const Request&)>& f) const {
