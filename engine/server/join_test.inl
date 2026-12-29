@@ -334,6 +334,155 @@ void script_fights_host(std::vector<ScriptStep>& s) {
     s.push_back({0.1f, [] { script_check(g_felled_on[1] > 0.0f, "... which by its own reckoning does them " + std::to_string(int(g_felled_on[1] + 0.5f))); }, nullptr, nullptr});
 }
 
+// --- the rules of play with others (decision 9) -------------------------------------------
+// The host strikes at the guest with all he has, for nothing; each sees the other on his map,
+// and what the other points out; then the guest goes to bed, and the night goes by for both.
+void script_still_ui(const std::string& name);
+int script_bed_at(const float at[3]) {
+    const float q[4] = {0, 0, 0, 1};
+    const uint32_t bed = g_structures.place(g_pieces.find("bed"), at, q, g_clock.seconds());
+    test_shelter(at, 4, true);
+    const float fp[3] = {at[0] + 2.5f + 1.0f, at[1], at[2]};
+    g_structures.place(g_pieces.find("campfire"), fp, q, g_clock.seconds());
+    build_world_changed();
+    return int(bed);
+}
+struct ScriptNight { float health = 0.0f, worn = 0.0f, stood[3] = {0, 0, 0}, ping[2] = {0, 0}; double was = 0.0, skipped = 0.0; bool lay = false, dark = false; int pings = 0; } g_night;
+void script_pings() {
+    g_night.pings = g_pings_seen;
+    g_night.ping[0] = g_ping_last.x;
+    g_night.ping[1] = g_ping_last.z;
+}
+bool script_on_map(const char* name) {
+    const std::vector<engine::ui::FriendView> all = g_host.friends();
+    return all.size() == 1 && all[0].name == name;
+}
+void script_company(std::vector<ScriptStep>& s) {
+    s.push_back({0.5f, [] {
+        script_hold("hammer");
+        g_surv.rest();
+        g_poise = engine::Poise();
+        clear_player_afflictions();
+        g_night = ScriptNight();
+        g_night.health = g_surv.health();
+        script_check(script_on_map("Host"), "the host is on its map");
+        script_place("hit_me", g_feet);
+    }, nullptr, nullptr});
+    static bool hurt = false;
+    s.push_back({60.0f, [] { hurt = false; }, [] { hurt = hurt || g_surv.health() < g_night.health || g_poise.worn > 0.0f || g_player_afflicted.a.any(); script_pings(); }, [] { return script_there("hit_done"); }});
+    s.push_back({0.5f, nullptr, [] { script_pings(); }, nullptr});
+    s.push_back({0.1f, [] {
+        script_check(!hurt && g_surv.health() == g_night.health, "the host's axe, spear and arrow, from two metres off, do it nothing");
+        char b[160];
+        std::snprintf(b, sizeof b, "what the host points out it sees, once: %d, at %.1f and %.1f", g_night.pings, double(g_night.ping[0]), double(g_night.ping[1]));
+        script_check(g_night.pings == 1 && std::fabs(g_night.ping[0] - (g_spawn.x + 31.5f)) < 0.01f && std::fabs(g_night.ping[1] - (g_spawn.z - 12.25f)) < 0.01f, b);
+        g_ui.run("map.open() ping.set(" + std::to_string(g_spawn.x - 20.0f) + ", " + std::to_string(g_spawn.z + 8.0f) + ")");
+    }, nullptr, nullptr});
+    s.push_back({0.8f, nullptr, nullptr, nullptr});
+    s.push_back({0.2f, [] { script_still_ui("guest_map.bmp"); g_ui.run("map.close()"); g_ui.run("engine.set('on_map', 0)"); }, nullptr, nullptr});
+    s.push_back({30.0f, [] { script_mark("pointed"); }, nullptr, [] { return script_there("bed_up"); }});
+    // To bed, by E on it.
+    s.push_back({1.5f, [] {
+        g_ui.run("engine.set('on_map', 1)");
+        float at[3] = {0, 0, 0};
+        script_placed("bed_at", at);
+        for (int k = 0; k < 3; ++k) g_snap_feet[k] = at[k] + (k == 0 ? 1.1f : k == 1 ? 0.05f : 0.0f);
+        g_physics.place_character(g_snap_feet[0], g_snap_feet[1], g_snap_feet[2]);
+        g_feed.let_jump(g_me.id);
+    }, nullptr, nullptr});
+    s.push_back({0.2f, [] {
+        float at[3] = {0, 0, 0};
+        script_placed("bed_at", at);
+        script_look_at(at[0], at[1] + 0.2f, at[2]);
+        uint32_t bed = 0;
+        const bool aimed = aim_bed(bed);
+        script_check(aimed && !bed_is_mine(bed), "it stands at a bed the host has made");
+        g_want_pick = true;
+    }, nullptr, nullptr});
+    s.push_back({0.5f, [] {
+        uint32_t bed = 0;
+        script_check(aim_bed(bed) && bed_is_mine(bed), "E makes it its own");
+        for (int k = 0; k < 3; ++k) g_night.stood[k] = g_feet[k];
+        g_surv.damage(6.0f);
+        g_night.health = g_surv.health();
+        g_night.was = g_clock.seconds();
+        const std::string why = sleep_refusal(bed);
+        script_check(why.empty(), "... at " + std::to_string(g_clock.hour()) + " h it can be slept in " + why);
+        g_want_pick = true;
+    }, nullptr, nullptr});
+    s.push_back({12.0f, nullptr, [] { g_night.lay = g_night.lay || abed(); g_night.dark = g_night.dark || g_sleep.dark > 0.99f; }, [] { return g_night.dark && !sleeping() && !abed(); }});
+    s.push_back({0.5f, [] {
+        char b[220];
+        std::snprintf(b, sizeof b, "E again and it lies down; the night goes, %.1f h to %.1f, and it is up where it stood, health %.1f to %.1f", std::fmod(g_night.was / 3600.0, 24.0), double(g_clock.hour()),
+                      double(g_night.health), double(g_surv.health()));
+        script_check(g_night.lay && g_night.dark && g_clock.hour() > 5.9f && g_clock.hour() < 9.0f && g_clock.seconds() > g_night.was && g_surv.health() == g_surv.max_health() && !g_paused &&
+                         std::hypot(g_feet[0] - g_night.stood[0], g_feet[2] - g_night.stood[2]) < 0.3f, b);
+        script_mark("slept");
+    }, nullptr, nullptr});
+}
+void script_company_host(std::vector<ScriptStep>& s) {
+    static float hit[3], home[3];
+    s.push_back({240.0f, nullptr, nullptr, [] { return script_there("hit_me"); }});
+    // Two metres from them, looking at them.
+    s.push_back({0.8f, [] {
+        script_placed("hit_me", hit);
+        for (int k = 0; k < 3; ++k) home[k] = g_feet[k];
+        float at[3] = {hit[0] + 1.7f, 0.0f, hit[2]};
+        at[1] = g_world.ground_below(at[0], at[2], hit[1] + 2.0f) + 0.05f;
+        g_physics.place_character(at[0], at[1], at[2]);
+        g_feed.let_jump(g_me.id);
+    }, nullptr, nullptr});
+    auto aim = [] { script_look_at(hit[0], hit[1] + 1.1f, hit[2]); };
+    s.push_back({0.3f, [aim] { script_check(script_on_map("Friend"), "the guest is on its map"); script_hold("stone_axe"); g_surv.rest(); aim(); }, nullptr, nullptr});
+    for (int i = 0; i < 2; ++i) s.push_back({1.3f, [aim] {
+        aim();
+        const float d = g_joined.empty() ? 99.0f : std::hypot(g_joined[0]->feet[0] - g_feet[0], g_joined[0]->feet[2] - g_feet[2]);
+        script_check(d < g_items[g_items.find("stone_axe")].tool.reach_m, "strikes at them with an axe, " + std::to_string(d) + " m off");
+        g_want_chop = true;
+    }, nullptr, nullptr});
+    s.push_back({0.5f, [aim] { script_hold("spear"); g_surv.rest(); aim(); }, nullptr, nullptr});
+    s.push_back({1.5f, [aim] { aim(); g_want_quick = true; }, nullptr, nullptr});
+    s.push_back({1.5f, [] {
+        // An arrow by the same road, through where they stand.
+        const float from[3] = {hit[0] + 1.6f, hit[1] + 1.2f, hit[2]}, v[3] = {-30.0f, 0.0f, 0.0f};
+        const uint32_t id = g_world.drops().throw_point("arrow", from, from, v, g_clock.seconds());
+        g_world.drops().set_thrower(id, g_me.id);
+        script_check(id != 0, "and with a spear and an arrow");
+    }, nullptr, nullptr});
+    s.push_back({0.2f, [] { point_out(g_spawn.x + 31.5f, g_spawn.z - 12.25f); script_mark("hit_done"); }, nullptr, nullptr});
+    s.push_back({30.0f, nullptr, [] { script_pings(); }, [] { return script_there("pointed"); }});
+    s.push_back({0.4f, nullptr, nullptr, nullptr});
+    s.push_back({0.1f, [] {
+        script_check(g_night.pings == 1 && std::fabs(g_night.ping[0] - (g_spawn.x - 20.0f)) < 0.01f, "sees what the guest points out");
+        script_check(g_host.friends().empty(), "who has turned himself off its map since");
+        // A bed under a roof, by a fire, and it is late.
+        float at[3] = {hit[0], 0.0f, hit[2] + 6.0f};
+        at[1] = g_world.ground_below(at[0], at[2], hit[1] + 4.0f);
+        script_bed_at(at);
+        g_clock.set((std::floor(g_clock.seconds() / 86400.0) + 1.0) * 86400.0 - 2.0 * 3600.0);
+        g_renderer.set_time_of_day(g_clock.hour());
+        g_night.was = g_clock.seconds();
+        g_night.stood[0] = g_feet[0];
+        g_night.stood[1] = g_feet[2];
+        script_place("bed_at", at);
+    }, nullptr, nullptr});
+    s.push_back({1.5f, nullptr, nullptr, nullptr});
+    // Up, and walking about, all through it.
+    s.push_back({40.0f, [] { script_mark("bed_up"); g_camera.yaw = 1.5707963f; g_script_ahead = 0.3f; }, [] {
+        if (g_people.all().empty()) return;
+        const sv::Person& p = g_people.all()[0];
+        if (p.act == sv::Act::Abed && !g_night.lay) { g_night.lay = true; script_look_at(p.at[0], p.at[1], p.at[2]); script_still("host_sees_abed.bmp"); g_camera.yaw = 1.5707963f; }
+        g_night.dark = g_night.dark || sleeping() || feet_held();
+    }, [] { return script_there("slept"); }});
+    s.push_back({0.1f, [] {
+        g_script_ahead = 0.0f;
+        char b[200];
+        std::snprintf(b, sizeof b, "sees them lie in it, and the night go by, %.1f h to %.1f, up and walking all the while: %.1f m", std::fmod(g_night.was / 3600.0, 24.0), double(g_clock.hour()),
+                      double(std::hypot(g_feet[0] - g_night.stood[0], g_feet[2] - g_night.stood[1])));
+        script_check(g_night.lay && !g_night.dark && g_clock.hour() > 5.9f && g_clock.hour() < 9.0f && std::hypot(g_feet[0] - g_night.stood[0], g_feet[2] - g_night.stood[1]) > 1.0f, b);
+    }, nullptr, nullptr});
+}
+
 // --- what grows -----------------------------------------------------------------------
 // The guest at a stone, a fallen branch and a sapling, put down beside each in turn: E on the
 // first two, as the window has it, prompt and all, and the axe at the third. `far` is where the
@@ -610,6 +759,7 @@ void script_make() {
         }, nullptr, nullptr});
         script_plays(s, 3.1415926f);
         script_fights_host(s);
+        script_company_host(s);
         script_lets_jump(s, "guest_done");
         script_saves_host(s, "saved1");
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved1"); }});
@@ -722,6 +872,7 @@ void script_make() {
                 g_script_ahead = 1.0f;
             }, nullptr, nullptr});
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
+            script_company(s);
             script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
             script_saves(s, "saved1");

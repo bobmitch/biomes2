@@ -60,7 +60,7 @@ int Simulation::creature_blows() {
         if (K.npc) continue;                     // a person: untouched (ADR-022)
         ++n;
         const float through = damage_through(b.types, K.takes);
-        const float dealt = b.damage * through;
+        const float dealt = b.damage * through * softness(v->pos);
         v->health -= dealt;
         if (b.kind >= 0) afflict(*v, table.kinds[size_t(b.kind)].attack.builds, through, 0);
         if (effects.bitten) effects.bitten(*v, b);
@@ -90,6 +90,14 @@ void Simulation::fight(float dt, const mobs::Combat::HitFn& on_player) {
     combat.take_flinched();
 }
 
+float Simulation::softness(const float at[3]) const {
+    if (!targets || table.tougher <= 0.0f) return 1.0f;
+    int near_it = 0;
+    for (const mobs::Combat::Target& t : targets())
+        near_it += t.present && std::hypot(t.feet[0] - at[0], t.feet[2] - at[2]) <= table.company_m ? 1 : 0;
+    return near_it > 1 ? 1.0f / (1.0f + table.tougher * float(near_it - 1)) : 1.0f;
+}
+
 bool Simulation::wear(mobs::Mob& m, float poise, float dx, float dz) {
     if (!combat.wear(m, poise, dx, dz)) return false;
     ++tally.staggers;
@@ -114,7 +122,7 @@ Simulation::Struck Simulation::strike(const Strike& s, const std::function<void(
         ++tally.sneaks;
     }
     r.through = damage_through(s.types, K.takes);
-    damage *= r.through;
+    damage *= r.through * softness(m->pos);
     // A stab in the back opens as much more as it hurts.
     afflict(*m, s.builds, r.through * (r.sneak ? s.sneak_mult : 1.0f), s.by);
     r.landed = combat.hit(creatures.live(), s.id, damage, r.died);
@@ -188,9 +196,10 @@ void Simulation::step_conditions(float dt) {
         if (minds_ok) minds.set_alight(m, burned);
         const float rain = burned ? rain_on(m.pos, h) : 0.0f;
         const float max = mobs::mob_max_health(table, m);
-        const float hurt = (m.gait == 2 ? T.bleed_run : 1.0f) * a.run(kBleeding, dt, max, 1.0f, T) +
+        float hurt = (m.gait == 2 ? T.bleed_run : 1.0f) * a.run(kBleeding, dt, max, 1.0f, T) +
                            K.takes.by[kFire] * a.run(kBurning, dt, max, 1.0f + (T.burn_rain - 1.0f) * rain, T);
         if (hurt <= 0.0f) continue;
+        hurt *= softness(m.pos);
         if (effects.sapped) effects.sapped(m);
         m.health = (std::max)(0.0f, m.health - hurt);
         if (m.health <= 0.0f)

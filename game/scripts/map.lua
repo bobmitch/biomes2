@@ -94,7 +94,7 @@ local function sync_marks(d, box, have, list, prefix, inner)
 			local e = box:AppendChild(d:CreateElement("div"))
 			e:SetAttribute("id", prefix .. m.id)
 			e:SetClass(prefix, true)
-			if m.id == "ping" then e:SetClass("ping", true) end
+			if m.kind == "ping" then e:SetClass("ping", true) end
 			e.inner_rml = inner(m)
 			have[m.id] = {}
 		end
@@ -108,12 +108,36 @@ local function sync_marks(d, box, have, list, prefix, inner)
 	end
 end
 
--- What is drawn: the character's marks, and the ping over them.
+-- What is drawn: the character's marks, the friends there are, and over them what any of
+-- them, or this player, has pointed out.
 local function shown_marks()
 	local list = engine.map_marks()
-	local p = ping.at()
-	if p then list[#list + 1] = {id = "ping", x = p.x, z = p.z, label = "", kind = "ping"} end
+	for _, f in ipairs(engine.friends()) do
+		list[#list + 1] = {id = "friend" .. f.id, x = f.x, z = f.z, label = f.name, kind = "friend", turn = f.turn}
+	end
+	for _, p in ipairs(ping.all()) do
+		list[#list + 1] = {id = p.player == 0 and "ping" or "ping" .. p.player, x = p.x, z = p.z, label = p.name, kind = "ping"}
+	end
 	return list
+end
+
+-- The way it faces, for one that faces a way.
+local function turned(img, h, m)
+	local t = m.turn and string.format("rotate(%ddeg)", math.floor(m.turn + 0.5)) or "none"
+	if h.turn ~= t then h.turn = t; img.style.transform = t end
+end
+
+-- "Friends see you", over the map while there are any: theirs to say, and kept.
+function map.seen()
+	engine.set("on_map", engine.get("on_map") > 0.5 and 0 or 1)
+	local settings = require("settings")
+	settings.save(settings.capture(require("widgets")))
+end
+local function update_seen()
+	local e = doc:GetElementById("seen")
+	local some = #engine.company().people > 1 or #engine.friends() > 0
+	e.style.display = some and "inline-block" or "none"
+	set("seen", engine.get("on_map") > 0.5 and "Friends see you" or "Friends do not see you")
 end
 
 -- Centred on the point by the style's own negative margins, so an element is
@@ -146,6 +170,7 @@ local function update_full_marks(list)
 	for _, m in ipairs(list) do
 		local x, y = engine.map_to_screen(m.x, m.z)
 		place(doc:GetElementById("mk" .. m.id), x, y)
+		turned(doc:GetElementById("mki" .. m.id), full_have[m.id], m)
 	end
 end
 
@@ -171,15 +196,15 @@ local function update_mini_marks(list, e)
 			local inside = lx >= pad and lx <= w - pad and ly >= pad and ly <= h - pad
 			if inside then
 				if img:GetAttribute("src") ~= "icon:map." .. m.kind then img:SetAttribute("src", "icon:map." .. m.kind) end
-				img.style.transform = "none"
+				turned(img, mini_have[m.id], m)
 				place(el, lx, ly)
 			else
 				-- Clamp along the ray from the middle to the mark.
 				local dx, dy = lx - cx, ly - cy
 				local s = math.min((cx - pad) / math.max(math.abs(dx), 1e-3), (cy - pad) / math.max(math.abs(dy), 1e-3))
-				local pip = m.id == "ping" and "icon:map.ping_pip" or "icon:map.pip"
+				local pip = m.kind == "ping" and "icon:map.ping_pip" or m.kind == "friend" and "icon:map.friend_pip" or "icon:map.pip"
 				if img:GetAttribute("src") ~= pip then img:SetAttribute("src", pip) end
-				img.style.transform = string.format("rotate(%ddeg)", math.floor(math.deg(math.atan(dy, dx)) + 0.5))
+				turned(img, mini_have[m.id], {turn = math.deg(math.atan(dy, dx))})
 				place(el, cx + dx * s, cy + dy * s)
 			end
 		end
@@ -591,6 +616,7 @@ function map.update(show_mini)
 	if follow then cx, cz = m.x, m.z end
 	show(m)
 	update_full_marks(shown_marks())
+	update_seen()
 	place_editor(m)
 	local here = "You: " .. esc(from_spawn(m, m.x, m.z))
 	if mouse_x then

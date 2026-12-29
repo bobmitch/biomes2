@@ -99,6 +99,10 @@
 //   The icon for a mark kind is the image "icon:map.<kind>" (map.json).
 //   engine.map_to_world(px, py) -> x, z
 //
+//   engine.friends() -> { {id, name, x, z, turn}, ... }  everybody else, for the map: turn is
+//       degrees clockwise on it from pointing right
+//   engine.ping(x, z)       points a place out to them
+//   engine.pings() -> { {player, name, x, z}, ... }  what they have pointed out since last asked
 //   engine.view_point(x, z) -> sx, sy, on, dist   where the ground there
 //                    stands in the PLAY view: a fraction of the view (y
 //                    down), whether that is on screen, metres from the
@@ -386,6 +390,10 @@ struct PersonView {
     float dist = 0.0f, sx = 0.0f, sy = 0.0f;
 };
 
+// ... and wherever they are, for the map; and a place one of them has pointed out.
+struct FriendView { int id = 0; std::string name; float x = 0.0f, z = 0.0f, yaw = 0.0f; };
+struct PingView { int player = 0; std::string name; float x = 0.0f, z = 0.0f; };
+
 struct ProfileRow {
     std::string name;
     double ms = 0.0, max_ms = 0.0;
@@ -506,6 +514,9 @@ struct Host {
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
     std::function<std::vector<PersonView>()> people;
+    std::function<std::vector<FriendView>()> friends;
+    std::function<void(float x, float z)> ping;         // point it out to them
+    std::function<std::vector<PingView>()> pings;       // drained
     std::function<DialogueView()> dialogue;
     std::function<RaftView()> raft;     // unset or not aboard: engine.raft() is nil
     std::function<void()> dialogue_next;

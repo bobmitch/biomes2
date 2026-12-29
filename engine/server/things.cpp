@@ -782,6 +782,7 @@ size_t compare(const Stores& a, const Stores& b, const float near_to[2], float r
         l.is("shield on the arm", p.on_arm, q.on_arm);
         l.is("bleeding", p.bleeding, q.bleeding);
         l.is("burning", p.burning, q.burning);
+        l.is("off the map", p.hidden, q.hidden);
     });
     return n;
 }

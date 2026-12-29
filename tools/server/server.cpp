@@ -1106,7 +1106,8 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::SetDown: return at && stacks();
     case Ask::CookPut: return to && a.item == b.item;
     case Ask::Look: return a.person == b.person && a.when == b.when;
-    case Ask::Wake: return to && at;
+    case Ask::Wake: case Ask::Sleep: return to && at;
+    case Ask::Ping: return at;
     case Ask::Judge: return to && a.serial == b.serial && a.by == b.by && a.item == b.item;
     case Ask::Grave: return at && stacks();
     case Ask::Throw: {
@@ -1135,7 +1136,7 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::Take: return a.held == b.held && a.by == b.by && gives;
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: return true;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: return true;
     default: return gives;
     }
 }
@@ -1153,7 +1154,8 @@ bool all_of_it(const Event& a, const Event& b) {
     auto are = [](const auto* x, const auto* y, int n) { for (int k = 0; k < n; ++k) if (!(x[k] == y[k])) return false; return true; };
     const auto &c = a.clock, &d = b.clock;
     if (!(a.tell == b.tell && a.drop == b.drop && a.item == b.item && a.count == b.count && a.by == b.by && a.what == b.what && a.key == b.key &&
-          a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died && a.text == b.text)) return false;
+          a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died && a.text == b.text && a.upto == b.upto &&
+          a.abed == b.abed && a.wanted == b.wanted && a.passing == b.passing && a.player == b.player && are(a.at, b.at, 3))) return false;
     const auto &g = a.creature, &h = b.creature;
     if (!(g.id == h.id && g.kind == h.kind && g.stars == h.stars && g.health == h.health && g.anim == h.anim && g.bleeding == h.bleeding &&
           g.burning == h.burning && g.moving == h.moving && are(g.pos, h.pos, 3) && g.yaw == h.yaw)) return false;
@@ -1229,7 +1231,7 @@ std::vector<engine::server::Place> one_of_each_place(bool* kept = nullptr) {
 engine::server::PersonState one_look() {
     engine::server::PersonState s;
     s.name = "Ariadne of Knossos";
-    s.there = s.lit = s.on_arm = s.bleeding = s.burning = true;
+    s.there = s.lit = s.on_arm = s.bleeding = s.burning = s.hidden = true;
     for (int k = 0; k < engine::server::kWorn; ++k) s.wears[k] = 300 + k;
     s.hand = 41;
     return s;
@@ -1298,6 +1300,8 @@ std::vector<Event> one_of_each() {
     { Event& e = add(Tell::Burst); e.key = 4567; e.when = 123.625; }
     add(Tell::Said).text = "The rain puts out the campfire";
     add(Tell::Save).upto = 4711;
+    { Event& e = add(Tell::Night); e.abed = 2; e.wanted = 3; e.passing = true; }
+    { Event& e = add(Tell::Ping); e.player = 4; e.at[0] = -812.5f; e.at[1] = 3.0f; e.at[2] = 77.0f; }
     return all;
 }
 
@@ -3291,6 +3295,161 @@ bool all_of_it(const engine::server::Answer& a, const engine::server::Answer& b)
 // A BLOW AT SOMEBODY AT ANOTHER MACHINE is theirs to judge (decision 4): the host's
 // creature strikes and waits, they see it land and say what it met, and the host does
 // what follows from that. The same of a tree that comes down on them, which nobody is asked.
+// THE RULES OF PLAY WITH OTHERS (decision 9): the night, what friends point out, and how much
+// tougher a creature is for each of them.
+void company_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->sim.table.spawns.clear();
+    s->settle();
+    Simulation& S = s->sim;
+    const float home[2] = {s->people[0].feet[0], s->people[0].feet[2]};
+    auto step = [&](int n) { for (int i = 0; i < n; ++i) s->step(kStep); };
+
+    // How many it takes.
+    bool half = true;
+    for (int n = 1; n <= 8; ++n) half = half && 2 * Night::wanted(n) >= n && 2 * (Night::wanted(n) - 1) < n;
+    check(half && Night::wanted(2) == 1 && Night::wanted(3) == 2, "the night passes with half of them in bed: 1 of 2, 2 of 3, 2 of 4");
+
+    const float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    uint32_t beds[2];
+    for (int i = 0; i < 2; ++i) {
+        const float x = home[0] + 2.0f + 2.0f * float(i), at[3] = {x, s->world.ground_below(x, home[1], s->people[0].feet[1] + 4.0f), home[1]};
+        beds[i] = s->builds.place(s->pieces.find("bed"), at, rot, s->clock.seconds(), true);
+    }
+    for (int id = 2; id <= 4; ++id) {
+        Person p;
+        p.id = id;
+        s->stand(p, home[0] + float(id), home[1] + 1.5f);
+        s->people.push_back(p);
+    }
+    bool dark = true;
+    int woke = 0;
+    s->host.can_sleep = [&](uint32_t) { return dark; };
+    s->host.woke = [&](int, const float*) { ++woke; };
+    std::map<int, std::vector<Event> > told;
+    std::vector<std::pair<int, float> > pinged;
+    s->host.pinged = [&](int id, const float at[3]) { pinged.push_back(std::make_pair(id, at[0])); };
+    auto wants = [&](int id, uint32_t bed, const float* at = nullptr) {
+        const Person& p = *s->person(id);
+        Request q = s->asking(p, Ask::Sleep);
+        q.target = bed;
+        const engine::build::Placed* b = s->builds.find(bed);
+        for (int k = 0; k < 3; ++k) q.point[k] = at ? at[k] : b ? b->pos[k] : p.feet[k];
+        return q;
+    };
+    for (const auto& L : {std::pair<float, float>(0.0f, 0.0f), std::pair<float, float>(0.15f, 0.2f)}) {
+        s->link.rough(L.first, L.second);
+        Night& N = s->host.night;
+        N.clear();
+        Why why = Why::None;
+        int back = 0;
+        auto ask = [&](int id, uint32_t bed, const float* at = nullptr) {
+            back = 0;
+            s->link.ask(id, wants(id, bed, at), [&](const Answer& a) { why = a.why; ++back; });
+            for (int i = 0; i < 600 && !back; ++i) step(1);
+            return back == 1 ? why : Why::kCount;
+        };
+        const float far_off[3] = {home[0] + 40.0f, s->people[0].feet[1], home[1]};
+        const uint32_t bench = s->builds.place(s->pieces.find("workbench"), s->people[0].feet, rot, s->clock.seconds(), true);
+        dark = false;
+        const Why by_day = ask(2, beds[0]);
+        dark = true;
+        const Why nothing = ask(2, 999999), no_bed = ask(2, bench), away = ask(2, beds[0], far_off);
+        s->builds.remove(bench);
+        const bool none = N.abed() == 0;
+        const Why first = ask(2, beds[0]), same = ask(3, beds[0]);
+        std::snprintf(line, sizeof line, "%s: a bed by day is %s, no bed %s, a bench %s, one lain in far off %s, somebody else's %s", L.second > 0.0f ? "at 150 ms and 20% loss" : "through memory",
+                      why_text(by_day), why_text(nothing), why_text(no_bed), why_text(away), why_text(same));
+        check(by_day == Why::Refused && nothing == Why::NotThere && no_bed == Why::NotThere && away == Why::OutOfReach && none && first == Why::None && same == Why::Taken && N.lies(2), line);
+        // One of four is not half; two are.
+        bool goes = false;
+        for (int i = 0; i < 120; ++i) goes = N.update(float(kStep), 4, false) || goes;
+        const bool one = !goes && !N.passing();
+        ask(3, beds[1]);
+        N.update(float(kStep), 4, false);
+        const bool begun = N.passing();
+        const Why late = ask(4, beds[0]);
+        ask(3, 0);                                    // up again, too late
+        int frames = 0, times = 0;
+        for (; frames < 300; ++frames) { step(1); if (N.update(float(kStep), 4, false)) { ++times; if (times == 1) goes = true; } }
+        std::snprintf(line, sizeof line, "... one of four in bed waits, two are enough; it goes once (%d), whoever gets up as it does, and all are up", times);
+        check(one && begun && late == Why::NotReady && goes && times == 1 && N.abed() == 0 && !N.passing(), line);
+        // Getting up, dying, leaving and the dawn all end it.
+        ask(2, beds[0]);
+        const bool in = N.lies(2);
+        ask(2, 0);
+        const bool out = !N.lies(2);
+        ask(2, beds[0]);
+        s->link.settle();
+        s->host.forget(2);
+        const bool gone = !N.lies(2);
+        s->link.forget(2);
+        ask(3, beds[1]);
+        N.update(float(kStep), 4, true);
+        check(in && out && gone && N.abed() == 0, "... getting up, leaving and the dawn each empty a bed");
+        s->link.forget(3);
+        s->link.forget(4);
+    }
+    // One of two leaves while the other lies there: he is all there is, and half of that.
+    {
+        Night N;
+        N.lie(1, 5);
+        const bool waits = !N.update(0.1f, 3, false) && !N.passing();
+        N.update(0.1f, 2, false);
+        check(waits && N.passing(), "with one of three in bed, and one of the others gone, it passes");
+    }
+    // Pointing something out, with a point that is no place refused before it is a message.
+    {
+        s->link.rough(0.0f, 0.0f);
+        pinged.clear();
+        Request q = s->asking(*s->person(4), Ask::Ping);
+        q.point[0] = 123.0f;
+        s->link.ask(4, q, nullptr);
+        q.point[0] = 1.0e9f;
+        bool refused = false;
+        s->link.ask(4, q, [&](const Answer& a) { refused = !a.ok; });
+        check(pinged.size() == 1 && pinged[0].first == 4 && pinged[0].second == 123.0f && refused, "what one points out is told once, and nowhere is refused");
+    }
+    // TOUGHER for each of them near: the same blow, by how many stand by.
+    {
+        const engine::mobs::CreatureTable& T = S.table;
+        const int satyr = T.find("satyr");
+        const float spot[2] = {home[0] + 6.0f, home[1]};
+        float of[5] = {0, 0, 0, 0, 0}, burn[5] = {0, 0, 0, 0, 0};
+        for (int n = 1; n <= 4; ++n) {
+            for (Person& p : s->people) s->stand(p, p.id <= n ? home[0] + float(p.id) : home[0] + 6.0f + T.company_m + 5.0f, home[1]);
+            const float at[3] = {spot[0], s->world.ground_below(spot[0], spot[1], s->people[0].feet[1] + 6.0f), spot[1]};
+            auto fresh = [&] { const uint32_t id = S.creatures.spawn_at(satyr, at, 0.0f, s->clock.seconds()); S.creatures.find_live(id)->health = 1000.0f; return id; };
+            uint32_t id = fresh();
+            Simulation::Strike q;
+            q.id = id;
+            q.damage = 50.0f;
+            S.strike(q);
+            of[n] = 1000.0f - S.creatures.find_live(id)->health;
+            S.creatures.remove(id);
+            id = fresh();
+            float builds[engine::kConditions] = {0, 0};
+            builds[engine::kBleeding] = 1000.0f;
+            S.afflict(*S.creatures.find_live(id), builds, 1.0f, 0);
+            for (int i = 0; i < 60; ++i) S.step_conditions(float(kStep));
+            burn[n] = 1000.0f - S.creatures.find_live(id)->health;
+            S.creatures.remove(id);
+        }
+        bool right = of[1] > 0.0f && burn[1] > 0.0f;
+        for (int n = 2; n <= 4; ++n)
+            right = right && std::fabs(of[n] * (1.0f + T.tougher * float(n - 1)) - of[1]) < 0.01f && std::fabs(burn[n] * (1.0f + T.tougher * float(n - 1)) - burn[1]) < 0.01f;
+        std::snprintf(line, sizeof line, "a blow of 50 does a satyr %.1f with one player near, %.1f with two, %.1f with three, %.1f with four; bleeding %.2f, %.2f, %.2f, %.2f; those over %.0f m off count for nothing",
+                      double(of[1]), double(of[2]), double(of[3]), double(of[4]), double(burn[1]), double(burn[2]), double(burn[3]), double(burn[4]), double(T.company_m));
+        check(right, line);
+    }
+}
+
 void judged_test(const std::function<void(bool, const char*)>& check) {
     using namespace engine::server;
     using engine::TreeFelling;
@@ -4331,6 +4490,14 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         check(start.ok && !anywhere.ok && in_bed.ok && !on_wall.ok && !nowhere.ok && times == 2 && std::fabs(woke[0] - q.point[0]) < 1e-3f,
               "somebody wakes where the world starts, or by a bed that stands, and nowhere else");
         s->host.woke = was;
+        s->host.can_sleep = [](uint32_t) { return true; };
+        s->host.pinged = [](int, const float*) {};
+        q.ask = Ask::Sleep;
+        q.target = 0;
+        for (int k = 0; k < 3; ++k) q.point[k] = me().feet[k];
+        const Answer up = act(q);
+        const Answer look_here = act(asking(Ask::Ping));
+        check(up.ok && look_here.ok, "getting up and pointing are always done");
         s->builds.remove(bed);
         s->builds.remove(wall);
         Request g = asking(Ask::Grave);
@@ -4880,7 +5047,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"bandwidth", bandwidth_test}};
+        {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

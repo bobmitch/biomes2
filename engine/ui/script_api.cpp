@@ -782,6 +782,44 @@ int l_map_marks(lua_State* L) {
     return 1;
 }
 
+int l_friends(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->friends) return 1;
+    const std::vector<FriendView> v = h->friends();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_createtable(L, 0, 5);
+        lua_pushinteger(L, v[i].id); lua_setfield(L, -2, "id");
+        set_str(L, "name", v[i].name);
+        set_num(L, "x", v[i].x);
+        set_num(L, "z", v[i].z);
+        set_num(L, "turn", std::atan2(std::cos(v[i].yaw), std::sin(v[i].yaw)) * 57.29578);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+int l_ping(lua_State* L) {
+    Host* h = host_of(L);
+    const float x = float(luaL_checknumber(L, 1)), z = float(luaL_checknumber(L, 2));
+    if (h && h->ping) h->ping(x, z);
+    return 0;
+}
+int l_pings(lua_State* L) {
+    Host* h = host_of(L);
+    lua_newtable(L);
+    if (!h || !h->pings) return 1;
+    const std::vector<PingView> v = h->pings();
+    for (size_t i = 0; i < v.size(); ++i) {
+        lua_createtable(L, 0, 4);
+        lua_pushinteger(L, v[i].player); lua_setfield(L, -2, "player");
+        set_str(L, "name", v[i].name);
+        set_num(L, "x", v[i].x);
+        set_num(L, "z", v[i].z);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
 int l_raft(lua_State* L) {
     Host* h = host_of(L);
     if (!h || !h->raft) { lua_pushnil(L); return 1; }
@@ -1069,6 +1107,9 @@ void open_engine_module(lua_State* L, Host* host) {
         {"map_marks", l_map_marks},
         {"creatures", l_creatures},
         {"people", l_people},
+        {"friends", l_friends},
+        {"ping", l_ping},
+        {"pings", l_pings},
         {"raft", l_raft},
         {"set_profile", l_set_profile},
         {"profile", l_profile},

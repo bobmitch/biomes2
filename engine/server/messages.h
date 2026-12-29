@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 8;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 9;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -54,6 +54,7 @@ struct PersonState {
     bool lit = false;                    // a torch burns in it
     bool on_arm = false;                 // the shield: else on the back
     bool bleeding = false, burning = false;
+    bool hidden = false;                 // not to be shown on anybody's map: they would rather not
 };
 bool operator==(const PersonState& a, const PersonState& b);
 
@@ -81,6 +82,8 @@ enum class Ask : uint8_t {
     Throw,            // item, count 1 if it burns, wear, point, vel, spin, rot: it has left their hand
     Judge,            // target, serial, by: what that creature's blow at them met (mobs::Combat::Met), as
                       // they saw it land; item what they held up in its way, -1 nothing
+    Sleep,            // target the bed they lie down in, 0 they get up; point where that puts them
+    Ping,             // point: look here
     kCount
 };
 const char* ask_name(Ask a);
@@ -122,7 +125,7 @@ struct Request {
 // Why not.
 enum class Why : uint8_t {
     None, Malformed, NoPlayer, NotThere, OutOfReach, NotYours, Full, Rain, NoFuel, NoSupport, NoStation, TooDeep,
-    NotReady, Refused, TooMany, kCount
+    NotReady, Refused, TooMany, Taken, kCount
 };
 const char* why_text(Why w);
 
@@ -241,6 +244,8 @@ enum class Tell : uint8_t {
     Said,       // text: a line for them to read
     Save,       // the host has saved the world: they keep their character as it is with every
                 // request up to `upto` answered, and none after it (decision 8)
+    Night,      // `abed` of them are in bed, and it takes `wanted`; `passing`: the night goes now
+    Ping,       // player: look at `at`
     kCount
 };
 struct Event {
@@ -270,6 +275,10 @@ struct Event {
     PersonState person;                  // by their number (player::Player::id)
     std::string text;                    // at most kMaxSaid, and nothing unprintable
     uint32_t upto = 0;                   // Save: the last of their requests done by then, 0 none
+    int  abed = 0, wanted = 0;           // Night
+    bool passing = false;
+    int  player = 0;                     // Ping: whose
+    float at[3] = {0, 0, 0};
     std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
 
@@ -287,6 +296,7 @@ enum class Act : uint8_t {
     Draw,             // with the bow: 0..1
     Loosed,
     Flinch,           // a blow their poise held
+    Abed,             // lying in a bed
     kCount
 };
 inline bool runs(Act a) {

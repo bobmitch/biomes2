@@ -35,7 +35,7 @@ int g_guest_saves = 0;                       // this session's, by the host's wo
 
 bool hosting_wanted() { return g_host_want; }
 void want_hosting(bool on) { g_host_want = on && !g_guest; g_host_why.clear(); }
-bool in_company() { return g_guest || g_party.here() > 0; }
+bool in_company() { return g_guest || g_party.here() > 0 || !g_joined.empty(); }
 bool world_stopped() { return g_paused && !in_company(); }
 
 sv::Terms our_terms() {
@@ -85,10 +85,30 @@ void company_drain() {
     }
 }
 
+// What the host lets them ask that only this half of it can answer.
+void host_rules() {
+    for (int k = 0; k < 3; ++k) g_server.start[k] = k == 0 ? g_spawn.x : k == 1 ? g_spawn.ground : g_spawn.z;
+    g_server.woke = [](int id, const float at[3]) { if (id != g_me.id) g_feed.let_jump(id, at); };
+    g_server.can_sleep = [](uint32_t bed) { return sleep_refusal(bed).empty(); };
+    g_server.pinged = [](int id, const float at[3]) {
+        // One of each at a time, however fast they come.
+        static std::map<int, double> last;
+        if (last.count(id) && wall_s() - last[id] < 0.2) return;
+        last[id] = wall_s();
+        for (const auto& p : g_joined) {
+            if (p->id == id) continue;
+            sv::Event e;
+            e.tell = sv::Tell::Ping;
+            e.player = id;
+            for (int k = 0; k < 3; ++k) e.at[k] = at[k];
+            g_link.post(p->id, e);
+        }
+        if (id != g_me.id) ping_seen(id, at);
+    };
+}
 void host_open() {
     std::remove("build/host.txt");
-    for (int k = 0; k < 3; ++k) g_server.start[k] = k == 0 ? g_spawn.x : k == 1 ? g_spawn.ground : g_spawn.z;
-    g_server.woke = [](int id, const float at[3]) { g_feed.let_jump(id, at); };
+    host_rules();
     g_party.came = [](int id, const std::string& name, const float at[3]) {
         g_joined.emplace_back(new engine::player::Player);
         engine::player::Player& p = *g_joined.back();
@@ -150,6 +170,36 @@ void said_frame() {
 }
 // Those come from another machine: what they ask is theirs to ask, not the host's for them.
 bool asks_for_himself(const engine::player::Player& p) { return &p != &g_me && g_link.wired(p.id); }
+
+// THE NIGHT (server/night.h): who is in bed, told to everybody, and gone with half of them.
+void night_frame(float dt) {
+    sv::Night& N = g_server.night;
+    static int was[3] = {0, 0, 0};
+    static std::set<int> lay;
+    int people = g_walk && !g_surv.dead() ? 1 : 0;
+    for (const auto& p : g_joined) people += p->on_foot ? 1 : 0;
+    const bool goes = N.update(dt, people, morning_already());
+    if (goes) night_goes();
+    // Whoever has just lain down, by name, to those who are up.
+    for (engine::player::Player* p : g_players) {
+        if (!N.lies(p->id)) { lay.erase(p->id); continue; }
+        if (!lay.insert(p->id).second) continue;
+        const std::string who = p == &g_me ? g_char_name : p->name;
+        for (engine::player::Player* o : g_players) if (o != p && !N.lies(o->id)) tell(*o, who + " is in bed");
+    }
+    const int now[3] = {N.abed(), sv::Night::wanted(people), N.passing() ? 1 : 0};
+    if (now[0] == was[0] && now[1] == was[1] && now[2] == was[2]) return;
+    for (int k = 0; k < 3; ++k) was[k] = now[k];
+    for (const auto& p : g_joined) {
+        sv::Event e;
+        e.tell = sv::Tell::Night;
+        e.abed = now[0];
+        e.wanted = now[1];
+        e.passing = now[2] != 0;
+        g_link.post(p->id, e);
+    }
+    night_told(now[0], now[1], now[2] != 0);
+}
 
 void far_ground_frame() {
     sv::GroundWorld::Points at;
@@ -332,7 +382,7 @@ void guest_struck() {
         const bool there = g_walk && !g_surv.dead() &&
                            engine::mobs::Combat::finds(K, m.pos, m.yaw, b.from, b.yaw0, g_feet, engine::mobs::Combat::Target().chest, d);
         if (there && dodge_safe(g_me)) ++g_judged_dodged;
-        else if (there) {
+        else if (there && !sleeping()) {
             // Something built and nearer takes it, which the host does to it.
             const float from[3] = {m.pos[0], m.pos[1] + engine::mobs::strike_height(K.size), m.pos[2]}, dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
             uint32_t piece = 0;
@@ -501,6 +551,7 @@ void company_frame(float wall) {
         g_party.close();
         hud_say("Friends can no longer join");
     }
+    night_frame(wall);
     if (!g_party.is_open()) return;
     g_party.update(wall);
     said_frame();
