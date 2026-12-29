@@ -912,6 +912,9 @@ int l_saves(lua_State* L) {
     set_num(L, "generator", v.generator);
     set_bool(L, "front_end", v.front_end);
     set_bool(L, "active", v.active);
+    set_bool(L, "friends", v.friends);
+    set_str(L, "join_address", v.join_address);
+    set_str(L, "join_character", v.join_character);
     return 1;
 }
 
@@ -932,6 +935,9 @@ int l_play(lua_State* L) {
     r.seed = field_string(L, 1, "seed");
     lua_getfield(L, 1, "create");
     r.create = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "friends");
+    r.friends = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
     lua_pushstring(L, h && h->play ? h->play(r).c_str() : "no session host");
     return 1;
@@ -955,6 +961,60 @@ int l_save_and_quit(lua_State* L) {
     Host* h = host_of(L);
     const bool to_menu = lua_toboolean(L, 1) != 0;
     lua_pushstring(L, h && h->save_and_quit ? h->save_and_quit(to_menu).c_str() : "no session host");
+    return 1;
+}
+
+int l_join(lua_State* L) {
+    Host* h = host_of(L);
+    const std::string address = luaL_checkstring(L, 1), character = luaL_checkstring(L, 2);
+    lua_pushstring(L, h && h->join ? h->join(address, character).c_str() : "no session host");
+    return 1;
+}
+int l_joining(lua_State* L) {
+    Host* h = host_of(L);
+    lua_pushstring(L, h && h->joining ? h->joining().c_str() : "");
+    return 1;
+}
+int l_join_stop(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->join_stop) h->join_stop();
+    return 0;
+}
+int l_join_enter(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->join_enter) h->join_enter();
+    return 0;
+}
+int l_let_friends(lua_State* L) {
+    Host* h = host_of(L);
+    if (h && h->let_friends) h->let_friends(lua_toboolean(L, 1) != 0);
+    return 0;
+}
+int l_company(lua_State* L) {
+    Host* h = host_of(L);
+    const CompanyView v = h && h->company ? h->company() : CompanyView();
+    lua_newtable(L);
+    lua_newtable(L);
+    for (size_t i = 0; i < v.people.size(); ++i) {
+        lua_newtable(L);
+        set_str(L, "name", v.people[i].name);
+        set_bool(L, "you", v.people[i].you);
+        set_bool(L, "host", v.people[i].host);
+        set_num(L, "ping", v.people[i].ping_ms);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "people");
+    lua_newtable(L);
+    for (size_t i = 0; i < v.addresses.size(); ++i) {
+        lua_pushstring(L, v.addresses[i].c_str());
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "addresses");
+    set_bool(L, "guest", v.guest);
+    set_str(L, "host", v.host);
+    set_bool(L, "wanted", v.wanted);
+    set_bool(L, "open", v.open);
+    set_str(L, "why", v.why);
     return 1;
 }
 
@@ -1022,6 +1082,12 @@ void open_engine_module(lua_State* L, Host* host) {
         {"delete_save", l_delete_save},
         {"regenerate", l_regenerate},
         {"save_and_quit", l_save_and_quit},
+        {"join", l_join},
+        {"joining", l_joining},
+        {"join_stop", l_join_stop},
+        {"join_enter", l_join_enter},
+        {"let_friends", l_let_friends},
+        {"company", l_company},
         {nullptr, nullptr},
     };
     luaL_newlib(L, fns);

@@ -5,13 +5,12 @@
 //                                      code the failures. Both are the ordinary window loop,
 //                                      so what is tested is what is played. `ping` runs the
 //                                      line of that many ms alone (0 or 150).
-//   --script host|guest|again --script-dir <dir>
+//   --script menu|host|guest|again|last|back --script-dir <dir>
 //
 // They have no word for one another but the game's own line: what the test itself wants
 // said is a file in the folder they share. At the end the host's world is held still, each
 // writes down all it has (things.h `facts`), and the two lists are compared.
 
-std::string read_text(const std::string& path);
 std::string g_script, g_script_dir;
 float g_script_ahead = 0.0f;
 bool  g_script_sprint = false;
@@ -446,6 +445,72 @@ void script_forages(std::vector<ScriptStep>& s, bool far_off) {
     script_jumps(s, std::to_string(n));
 }
 
+// --- the menus, and saving together ---------------------------------------------------------
+std::string script_text(const std::string& path) {
+    std::string s;
+    if (FILE* f = std::fopen(path.c_str(), "r")) { char b[512]; if (std::fgets(b, sizeof b, f)) s = b; std::fclose(f); }
+    return s;
+}
+// One element, wherever it is: `what` is Lua, with it as `e`.
+bool script_ui(const std::string& id, const std::string& what) {
+    return g_ui.run("local n = 0 for _, d in ipairs(rmlui.contexts['main'].documents) do local e = d:GetElementById('" + id + "') if e then n = n + 1 " + what +
+                    " end end assert(n == 1, 'no " + id + "')");
+}
+bool script_click(const std::string& id) { return script_ui(id, "e:Click()"); }
+bool script_says(const std::string& id, const std::string& words) { return script_ui(id, "assert(e.inner_rml:find([[" + words + "]], 1, true), e.inner_rml)"); }
+bool script_types(const std::string& id, const std::string& text) { return script_ui(id, "Element.As.ElementFormControlInput(e).value = '" + text + "'"); }
+void script_still_ui(const std::string& name) {
+    g_renderer.set_capture_overlay(true);
+    script_still(name);
+    g_renderer.set_capture_overlay(false);
+}
+// Where this program would have started the next: the test does.
+void script_relaunch(const std::string& flags) {
+    if (FILE* f = std::fopen((g_script_dir + "/next_" + g_script).c_str(), "w")) { std::fprintf(f, "%s\n", flags.c_str()); std::fclose(f); }
+    if (g_run.out) { std::fprintf(g_run.out, "done\n"); std::fflush(g_run.out); }
+}
+std::string script_bag(const engine::player::Survival& s) {
+    std::map<std::string, int> all;
+    for (int i = 0; i < engine::player::Inventory::kSlots; ++i) if (!s.inventory().at(i).empty()) all[g_items[s.inventory().at(i).item].id] += s.inventory().at(i).count;
+    std::string out;
+    for (const auto& a : all) out += (out.empty() ? "" : ", ") + std::to_string(a.second) + " " + a.first;
+    return out;
+}
+std::string script_kept_bag() {
+    engine::player::Survival s = g_surv;
+    s.set_on_given(nullptr);
+    std::string err;
+    return s.load(engine::saves::character_path(g_char_name).c_str(), err) ? script_bag(s) : "nothing: " + err;
+}
+// Esc, and what it says of who is here.
+void script_menu(std::vector<ScriptStep>& s) {
+    s.push_back({0.8f, [] { g_ui.run("menu.open()"); }, nullptr, nullptr});
+    s.push_back({0.5f, [] {
+        const engine::ui::CompanyView v = company_view();
+        const bool two = v.people.size() == 2 && v.people[0].you && script_says("company", "Host") && script_says("company", "Friend");
+        script_check(two && v.guest == g_guest, "its menu says who is in the world");
+        if (g_guest) script_check(v.host == "Host" && script_says("btn-to-menu", "Leave"), "... whose it is, and offers to leave it");
+        else script_check(v.open && v.addresses.size() == 1 && v.addresses[0] == g_host_at && script_says("company", g_host_at), "... and what a friend types to come: " + (v.addresses.empty() ? std::string("nothing") : v.addresses[0]));
+        script_still_ui(g_script + "_menu.bmp");
+        g_ui.run("menu.resume()");
+        script_check(!g_paused, "and is put away again");
+    }, nullptr, nullptr});
+}
+// The host saves, and the guest has to have.
+void script_saves_host(std::vector<ScriptStep>& s, const std::string& mark) {
+    s.push_back({0.5f, [mark] { std::string err; script_check(save_session(err), "saves " + err); script_mark(mark.c_str()); }, nullptr, nullptr});
+}
+void script_saves(std::vector<ScriptStep>& s, const std::string& mark) {
+    static int had = 0;
+    s.push_back({60.0f, [] { had = g_guest_saves; }, nullptr, [mark] { return script_there(mark.c_str()) && g_guest_saves > 0; }});
+    s.push_back({1.0f, [] {
+        const std::string bag = script_bag(g_surv), kept = script_kept_bag();
+        script_check(g_guest_saves > 0 && bag == kept, "the host saves, and so does it: " + kept);
+        g_surv.give(g_items.find("stone"), 5);
+    }, nullptr, nullptr});
+    s.push_back({0.1f, [] { script_check(script_kept_bag() != script_bag(g_surv), "... and not by itself"); }, nullptr, nullptr});
+}
+
 // What either does with their hands: walks, dresses, swings, digs and builds.
 void script_plays(std::vector<ScriptStep>& s, float yaw) {
     static size_t bricks = 0, pieces = 0;
@@ -528,6 +593,7 @@ void script_make() {
             }
         }, nullptr, nullptr});
         s.push_back({90.0f, [] { script_mark("up"); }, nullptr, [] { return script_there("guest_in"); }});
+        script_menu(s);
         // A tree comes down between them and the sheep, the way it leans.
         s.push_back({0.5f, [] {
             const worldgen::TreeInstance* t = nullptr;
@@ -545,6 +611,8 @@ void script_make() {
         script_plays(s, 3.1415926f);
         script_fights_host(s);
         script_lets_jump(s, "guest_done");
+        script_saves_host(s, "saved1");
+        s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved1"); }});
         s.push_back({2.0f, nothing, nullptr, nullptr});
         // THE COMPARISON, and again when they have come back.
         for (const char* n : {"1", "2"}) {
@@ -588,7 +656,44 @@ void script_make() {
         // The second time their program is ended with no word: the line is lost.
         s.push_back({40.0f, nothing, nullptr, [] { return g_joined.empty(); }});
         s.push_back({0.2f, [] { script_check(g_joined.empty(), "a guest whose program ends is noticed, and gone"); }, nullptr, nullptr});
-        s.push_back({0.1f, leave, nullptr, nullptr});
+        // And the third time it is the host who goes: without a word, or as he should.
+        s.push_back({120.0f, [] { script_mark("come_last"); }, nullptr, [] { return script_there("last_in"); }});
+        script_saves_host(s, "saved2");
+        s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved2"); }});
+        s.push_back({30.0f, [leave] {
+            if (script_there("crash")) { if (g_run.out) { std::fprintf(g_run.out, "done\n"); std::fflush(g_run.out); } script_mark("end_host"); return; }
+            // As one who came by the menu: he saves on the way out.
+            g_session.active = true;
+            g_session.autosave_s = 0.0;
+            leave();
+        }, nullptr, nullptr});
+    } else if (g_script == "menu") {
+        // Joins as anybody would, by the main menu.
+        s.push_back({1.0f, [] { script_check(g_session.front_end && script_click("btn-join-screen"), "Join a friend is on the main menu"); }, nullptr, nullptr});
+        s.push_back({0.5f, [] { script_check(script_types("join-new-char", "Friend") && script_click("btn-join-new"), "a new character is made there"); }, nullptr, nullptr});
+        s.push_back({0.5f, [] {
+            std::string at = script_text(g_script_dir + "/address");
+            script_check(script_types("address", at), "the address is typed: " + at);
+        }, nullptr, nullptr});
+        s.push_back({30.0f, [] { script_still_ui("menu_join.bmp"); script_check(script_click("btn-join"), "and Join pressed"); }, nullptr, nullptr});
+    } else if (g_script == "back") {
+        s.push_back({1.5f, nothing, nullptr, nullptr});
+        s.push_back({0.1f, [leave] {
+            script_check(g_session.front_end && !g_guest, "it is at the main menu");
+            std::string says;
+            for (const char* id : {"message-main", "message-join"}) {
+                script_ui(id, "engine.log('menu says: ' .. e.inner_rml)");
+                const std::string want = script_text(g_script_dir + "/want");
+                if (!want.empty() && script_says(id, want)) says = std::string(id) + ": ..." + want + "...";
+            }
+            script_check(!says.empty(), "which says why, at " + says);
+            script_still_ui("menu_back.bmp");
+            leave();
+        }, nullptr, nullptr});
+    } else if (g_script == "last") {
+        s.push_back({0.5f, [] { script_say_who(); script_mark("last_in"); }, nullptr, nullptr});
+        script_saves(s, "saved2");
+        s.push_back({60.0f, [] { script_mark("has_saved2"); }, nullptr, nullptr});
     } else {
         const bool again = g_script == "again";
         s.push_back({0.5f, [again] {
@@ -601,6 +706,7 @@ void script_make() {
             script_mark(again ? "again_in" : "guest_in");
         }, nullptr, nullptr});
         if (!again) {
+            script_menu(s);
             // Not on top of the host: off to one side of where both began.
             script_plays(s, 0.0f);
             script_fights(s);
@@ -618,6 +724,8 @@ void script_make() {
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
             script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
+            script_saves(s, "saved1");
+            s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
         }
         else {
             s.push_back({0.1f, [] {
@@ -673,9 +781,10 @@ void company_script(float wall) {
         R.first_ms = engine::startup_now_ms();
     }
     if (!R.ready) {
-        if (!g_walk || loading_blocks()) return;
+        const bool menu = g_script == "menu" || g_script == "back";
+        if (menu ? !g_session.front_end : !g_walk || loading_blocks()) return;
         R.ready = true;
-        g_captured = true;                   // the keys' own frames ask; the mouse itself is left alone
+        g_captured = !menu;                   // the keys' own frames ask; the mouse itself is left alone
     }
     script_watch();
     R.t += wall;
@@ -791,9 +900,27 @@ int run_join_test() {
             check(a.size() > 5 && d == 0, "the two worlds have " + std::to_string(d) + " differences (" + of + ")");
             for (const std::string& s : how) std::fprintf(f, "      %s\n", s.c_str());
         };
+        // Refused as anybody would be, with nobody's script to end it: at the main menu, told why.
+        auto write = [&](const char* n, const std::string& s) { if (FILE* q = std::fopen((dir + "/" + n).c_str(), "w")) { std::fputs(s.c_str(), q); std::fclose(q); } };
+        if (!ping) {
+            write("want", "game files differ");
+            Copy no;
+            no.start(join + " --script back --join-as pieces.json");
+            check(no.over(90000) && told("back") && no.code() == 0, "refused, the game stands at its main menu");
+        }
+        // In by the menu, whose next program is started here.
+        write("address", at);
+        const std::string rest = " --no-audio --res 1280 720 --sea-state 0.2 --script-dir " + dir;
+        {
+            Copy menu;
+            menu.start("--menu" + rest + " --saves-root " + dir + "/saves_guest --script menu");
+            check(menu.over(90000) && told("menu"), "the host lets it in from the menu");
+        }
+        const std::vector<std::string> next = lines(dir + "/next_menu");
+        check(next.size() == 1 && next[0].find("--join " + at + " --char-name Friend") == 0, "and the game starts again to join: " + (next.empty() ? std::string("not") : next[0]));
         {
             Copy guest;
-            guest.start(join + rough + " --script guest");
+            guest.start((next.empty() ? join : next[0]) + rest + rough + " --script guest");
             check(wait_for("told1", guest, 480.0f), "the guest played it through");
             const bool over = guest.over(60000);
             check(told("guest") && over && guest.code() == 0, "and left of its own accord");
@@ -807,8 +934,35 @@ int run_join_test() {
             compare("2");
             again.end();
         } else check(false, "the host waits for it to come back");
+        // The host goes: his program ended with no word, or as he quits.
+        const bool crash = ping == 0;
+        if (crash) write("crash", "1");
+        auto stones = [&](const std::string& path) {
+            int n = 0, slot = 0, k = 0;
+            char id[96];
+            for (const std::string& s : lines(path)) if (std::sscanf(s.c_str(), "slot %d %95s %d", &slot, id, &k) == 3 && std::string(id) == "stone") n += k;
+            return n;
+        };
+        if (wait_for("come_last", host, 60.0f)) {
+            Copy last;
+            last.start(join + rough + " --script last");
+            check(wait_for("has_saved2", last, 120.0f), "it comes a last time");
+            if (crash) { wait_for("end_host", host, 30.0f); host.end(); }
+            const bool out = last.over(60000);
+            check(told("last") && out, "the host gone, it goes too");
+            const std::string kept = dir + "/saves_guest/characters/Friend.txt";
+            const int in = stones(kept), beside = stones(kept + ".aside");
+            check(crash ? beside == in + 5 : in >= 5 && beside == in, crash ? "its character is as the world was last saved, " + std::to_string(in) + " stones, and the " + std::to_string(beside) + " it had are kept beside it"
+                                                                           : "the host saved as he quit, and so did it, with all " + std::to_string(in) + " stones");
+            const std::vector<std::string> to = lines(dir + "/next_last");
+            check(to.size() == 1 && to[0].find("--menu ") == 0, "on to the main menu: " + (to.empty() ? std::string("not") : to[0]));
+            write("want", crash ? "The connection to the host was lost" : "The host has closed the world");
+            Copy back;
+            back.start((to.empty() ? std::string("--menu") : to[0]) + rest + " --script back");
+            check(back.over(90000) && told("back") && back.code() == 0, "which says why it is there");
+        } else check(false, "the host waits for it a last time");
         const bool over = host.over(90000);
-        check(told("host") && over && host.code() == 0, "the host went on throughout");
+        check(told("host") && over && host.code() == (crash ? 77 : 0), "the host went on throughout");
         for (const std::string& s : lines("build/host.txt")) std::fprintf(f, "      host.txt: %s\n", s.c_str());
     }
     std::fprintf(f, "\n%d failures\n", fails);

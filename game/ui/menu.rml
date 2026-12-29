@@ -39,20 +39,26 @@
 		}
 		.keys td.what { color: #d6c8aa; }
 		.buttons { margin-top: 16dp; }
+		#company { display: block; margin-top: 14dp; }
+		#company .one { display: block; font-size: 19dp; color: #f6ecd8; padding: 2dp 0; }
+		#company .side { color: #b5a486; font-size: 16dp; }
+		#company .address { display: block; font-size: 23dp; color: #dca94f; padding: 2dp 0; }
+		#company .why { display: block; font-size: 17dp; color: #ffc690; }
 	</style>
 </head>
 <body>
 	<div id="panel" class="frame">
 		<div id="screen-main">
-			<h1>Paused</h1>
+			<h1 id="title">Paused</h1>
 			<div class="rule"></div>
 			<button id="btn-resume" class="primary" onclick="menu.resume()">Resume</button>
 			<button onclick="menu.show_screen('options')">Options</button>
 			<button onclick="menu.show_screen('controls')">Controls</button>
 			<button onclick="menu.toggle_tuning()">Tuning panel</button>
-			<button onclick="menu.save_quit(true)">Save and quit to main menu</button>
-			<button onclick="menu.save_quit(false)">Save and quit</button>
+			<button id="btn-to-menu" onclick="menu.save_quit(true)">Save and quit to main menu</button>
+			<button id="btn-quit" onclick="menu.save_quit(false)">Save and quit</button>
 			<div id="quit-msg" class="hint"></div>
+			<div id="company"></div>
 		</div>
 
 		<div id="screen-options" class="hidden">

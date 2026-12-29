@@ -4,6 +4,10 @@
 -- generator version is listed but cannot be played; Regenerate keeps it
 -- under a versioned name and makes a fresh world from the same seed.
 --
+-- Joining somebody else's world, the host is called from here (engine.join), so
+-- that what he says to it is read here; once welcome, the engine starts again
+-- in it.
+--
 -- The engine decides whether entering happens in place (the world behind the
 -- menu is that seed) or by starting the engine again; engine.play says which.
 --
@@ -22,6 +26,8 @@ local saves = {worlds = {}, characters = {}}
 local sel_char, sel_world      -- names; a pending new one is in new_char / new_world
 local new_char                 -- a name not yet on disk
 local new_world                -- {name =, seed =}
+local said_why = false         -- the engine's message has been shown
+local calling = false          -- a host is being called
 local confirm                  -- "world:<name>" / "character:<name>": the second click deletes
 -- Rebuilt on the next update, never inside the click that asked for it: a
 -- handler that replaces the list holding the element being clicked tears it
@@ -47,7 +53,7 @@ local function have_char(name)
 end
 
 local function say(text)
-	local id = screen == "play" and "message" or "message-main"
+	local id = screen == "play" and "message" or screen == "join" and "message-join" or "message-main"
 	doc:GetElementById(id).inner_rml = esc(text or "")
 end
 
@@ -89,7 +95,8 @@ local function build_main()
 	doc:GetElementById("btn-continue"):SetClass("hidden", not can)
 	if can then
 		doc:GetElementById("continue-what").inner_rml =
-			esc(string.format("%s in %s · day %d, %s", saves.last_character, saves.last_world, w.day, hour_text(w.hour)))
+			esc(string.format("%s in %s · day %d, %s%s", saves.last_character, saves.last_world, w.day, hour_text(w.hour),
+				saves.friends and " · friends can join" or ""))
 	end
 	doc:GetElementById("subtitle").inner_rml = esc(string.format("world generator v%d", saves.generator))
 	say(saves.message)
@@ -102,7 +109,8 @@ local function del_button(kind, name)
 		kind, name, label)
 end
 
-local function build_play()
+-- Both the play and the join screen's.
+local function build_characters(id)
 	local rows = {}
 	if new_char then
 		rows[#rows + 1] = string.format(
@@ -117,9 +125,12 @@ local function build_play()
 			sel_char == c.name and " selected" or "", c.name, esc(c.name), esc(c.modified), del_button("character", c.name))
 	end
 	if #rows == 0 then rows[1] = '<div class="pick"><span class="meta">No characters yet: make one below.</span></div>' end
-	doc:GetElementById("characters").inner_rml = table.concat(rows)
+	doc:GetElementById(id).inner_rml = table.concat(rows)
+end
 
-	rows = {}
+local function build_play()
+	build_characters("characters")
+	local rows = {}
 	if new_world then
 		rows[#rows + 1] = string.format(
 			'<div class="pick%s"><div class="hit" onclick="mainmenu.pick_world(\'%s\')"><span class="name">%s</span>' ..
@@ -149,9 +160,20 @@ local function build_play()
 	doc:GetElementById("btn-play"):SetClass("hidden", not ready)
 end
 
+local function field(id) return Element.As.ElementFormControlInput(doc:GetElementById(id)) end
+
+local function build_join()
+	build_characters("join-characters")
+	doc:GetElementById("btn-join"):SetClass("hidden", calling or not sel_char)
+	doc:GetElementById("btn-join-stop"):SetClass("hidden", not calling)
+	local c = doc:GetElementById("calling")
+	c:SetClass("hidden", not calling)
+	c.inner_rml = calling and esc("Calling " .. field("address").value) or ""
+end
+
 local function rebuild()
 	refresh()
-	if screen == "main" then build_main() elseif screen == "play" then build_play() end
+	if screen == "main" then build_main() elseif screen == "play" then build_play() else build_join() end
 end
 
 function mainmenu.init(ctx)
@@ -166,13 +188,21 @@ end
 function mainmenu.is_open() return open end
 
 function mainmenu.show(name)
-	for _, s in ipairs{"main", "play"} do
+	for _, s in ipairs{"main", "play", "join"} do
 		doc:GetElementById("screen-" .. s):SetClass("hidden", s ~= name)
 	end
-	doc:GetElementById("panel"):SetClass("wide", name == "play")
+	doc:GetElementById("panel"):SetClass("wide", name ~= "main")
 	screen = name
 	confirm = nil
+	if name == "join" then
+		saves = engine.saves()
+		if field("address").value == "" then field("address").value = saves.join_address end
+		if have_char(saves.join_character) then sel_char = saves.join_character end
+	end
 	rebuild()
+	-- Why they are back here is said once.
+	if name == "join" and saves.message ~= "" and not said_why then say(saves.message) end
+	said_why = true
 end
 
 function mainmenu.open()
@@ -181,7 +211,10 @@ function mainmenu.open()
 	engine.set_paused(true)
 	engine.capture_mouse(false)
 	doc:Show()
+	local f = doc:GetElementById("friends")
+	if engine.saves().friends then f:SetAttribute("checked", "") else f:RemoveAttribute("checked") end
 	mainmenu.show("main")
+	said_why = false
 end
 
 local function close()
@@ -197,7 +230,8 @@ function mainmenu.back()
 	-- Options, opened from here, is the pause menu's screen: its Back brings
 	-- this one back.
 	if menu.is_open() then menu.back() return end
-	if screen == "play" then mainmenu.show("main") end
+	if calling then mainmenu.join_stop() return end
+	if screen ~= "main" then mainmenu.show("main") end
 end
 
 function mainmenu.options()
@@ -209,6 +243,7 @@ function mainmenu.pick_char(name) sel_char = name confirm = nil dirty = true end
 function mainmenu.pick_world(name) sel_world = name confirm = nil dirty = true end
 
 local enter_pending
+local answered
 
 -- Every frame (game.on_update): what a click asked for.
 function mainmenu.update()
@@ -217,14 +252,15 @@ function mainmenu.update()
 		if pending.frames <= 0 then enter_pending() end
 		return
 	end
+	if open and calling then answered(engine.joining()) end
 	if open and dirty then
 		dirty = false
 		rebuild()
 	end
 end
 
-function mainmenu.new_character()
-	local el = doc:GetElementById("new-char")
+function mainmenu.new_character(id)
+	local el = doc:GetElementById(id or "new-char")
 	local name = clean(el:GetAttribute("value"))
 	if name == "" then say("Give the character a name") return end
 	if have_char(name) then say("There is already a character called " .. name) return end
@@ -270,11 +306,11 @@ function mainmenu.regenerate(name)
 	dirty = true
 end
 
-local function play(world, character, create, seed)
+local function play(world, character, create, seed, friends)
 	if pending then return end
 	say("")
 	pending = {frames = kLoadingFrames,
-		ask = {world = world, character = character, create = create, seed = seed or ""}}
+		ask = {world = world, character = character, create = create, seed = seed or "", friends = friends}}
 	loading.hold(true)
 end
 
@@ -283,6 +319,7 @@ end
 function enter_pending()
 	local ask = pending.ask
 	pending = nil
+	if not ask then engine.join_enter() return end     -- the loading screen stays up: as below
 	local r = engine.play(ask)
 	if r == "" then
 		new_char, new_world = nil, nil
@@ -296,11 +333,42 @@ end
 function mainmenu.play()
 	if not (sel_char and sel_world) then return end
 	local creating = new_world ~= nil and sel_world == new_world.name
-	play(sel_world, sel_char, creating, creating and new_world.seed or "")
+	play(sel_world, sel_char, creating, creating and new_world.seed or "",
+		doc:GetElementById("friends"):HasAttribute("checked"))
 end
 
 function mainmenu.continue()
-	play(saves.last_world, saves.last_character, false, "")
+	play(saves.last_world, saves.last_character, false, "", saves.friends)
+end
+
+-- JOINING: called from here, and gone into once they are welcome.
+function mainmenu.join()
+	if calling or pending or not sel_char then return end
+	local err = engine.join(field("address").value, sel_char)
+	say(err)
+	calling = err == ""
+	dirty = true
+end
+
+function mainmenu.join_stop()
+	engine.join_stop()
+	calling = false
+	say("")
+	dirty = true
+end
+
+function mainmenu.address_typed(event)
+	if event.parameters["linebreak"] then mainmenu.join() end     -- Enter
+end
+
+-- What has come of it: "calling" still, "welcome", or why not.
+function answered(word)
+	if word == "calling" then return end
+	calling = false
+	dirty = true
+	if word ~= "welcome" then say(word) return end
+	pending = {frames = kLoadingFrames}
+	loading.hold(true)
 end
 
 return mainmenu

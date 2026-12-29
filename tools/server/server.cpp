@@ -1297,6 +1297,7 @@ std::vector<Event> one_of_each() {
     add(Tell::Ready).whole = true;
     { Event& e = add(Tell::Burst); e.key = 4567; e.when = 123.625; }
     add(Tell::Said).text = "The rain puts out the campfire";
+    add(Tell::Save).upto = 4711;
     return all;
 }
 
@@ -3489,6 +3490,72 @@ void judged_test(const std::function<void(bool, const char*)>& check) {
         s->link.tell(2, e);
         step(120);
         check(said.size() == 1 && said[0] == e.text && said[0].size() == kMaxSaid && said[0].compare(0, 30, "The rain puts out the campfire") == 0, "a line to read reaches them, as long as one may be and with nothing in it that cannot be shown");
+    }
+
+    // --- the host saves, and so do they, as of the same moment (decision 8) ---
+    // Wood goes from their bag to the ground and out of floors into the bag, as fast as it can be
+    // asked for, and the host saves in the midst of it: what is in his world then and what they
+    // keep is all there ever was, whatever the line does.
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        const int wood = s->items.find("wood"), floor = s->pieces.find("wood_floor_2x2"), recipe = S.recipe_of(floor);
+        int each = 0;
+        for (const auto& c : (*S.recipes)[recipe].cost) if (s->items.find(c.item) == wood) each += c.count;
+        std::vector<uint32_t> floors;
+        const float turn[4] = {0, 0, 0, 1};
+        for (int i = 0; i < 60; ++i) {
+            const float at[3] = {two.feet[0] + float(i % 3) - 1.0f, two.feet[1] + 0.2f * float(i / 3) * 0.1f, two.feet[2] + 1.0f};
+            floors.push_back(s->builds.place(floor, at, turn, 0.0, false));
+        }
+        auto lies = [&] {
+            int n = 0;
+            for (const engine::Drops::Drop& d : s->world.drops().drops()) if (d.item == "wood" && !d.gib) n += d.count;
+            for (uint32_t id : floors) n += s->builds.find(id) ? each : 0;
+            return n;
+        };
+        int bag = 100, off = 0, kept = 0, waiting = 0;
+        const int all = lies() + bag;
+        std::vector<int> worlds;
+        const auto told = s->link.on_event;
+        s->link.on_event = [&](int id, const Event& e) {
+            if (e.tell != Tell::Save) { told(id, e); return; }
+            int mine = bag;
+            s->link.waiting(2, [&](const Request& q) { ++waiting; if (q.ask == Ask::SetDown) mine += q.stacks[0].count; });
+            off += std::abs(worlds[size_t(kept)] + mine - all);
+            ++kept;
+        };
+        size_t next = 0;
+        for (int i = 0; i < 60 * 14; ++i) {
+            if (i % 9 == 0 && next < floors.size()) {
+                Request q = s->asking(two, Ask::TakeDown);
+                q.target = floors[next++];
+                s->link.ask(2, q, [&](const Answer& a) { for (const Stack& k : a.gives) if (k.item == wood) bag += k.count; });
+            }
+            if (i % 7 == 3 && bag > 0 && i < 60 * 9) {
+                Request q = s->asking(two, Ask::SetDown);
+                q.stacks.push_back({wood, 1, 0.0f});
+                for (int k = 0; k < 3; ++k) q.point[k] = two.feet[k];
+                --bag;
+                s->link.ask(2, q, [&](const Answer& a) { bag += a.ok ? 0 : 1; });
+            }
+            // Further apart than the worst of the lines takes to make good.
+            if (i % 120 == 60 && i < 60 * 9) {
+                Event e;
+                e.tell = Tell::Save;
+                e.upto = s->host.done(2);
+                worlds.push_back(lies());
+                s->link.tell(2, e);
+            }
+            step(1);
+        }
+        s->link.on_event = told;
+        std::snprintf(line, sizeof line, "%s: the host saves %d times while they carry wood about, and they %d; %d of %d pieces of wood are in both or in neither (%d asks were on their way)", L.name,
+                      int(worlds.size()), kept, off, all, waiting);
+        check(kept == int(worlds.size()) && kept > 3 && off == 0 && bag + lies() == all && (L.ping <= 0.0f || waiting > 0), line);
+        s->link.rough(0.0f, 0.0f);
+        for (uint32_t id : floors) if (s->builds.find(id)) s->builds.remove(id);
+        s->world.drops().clear();
+        step(30);
     }
 
     // --- a tree comes down on them ---

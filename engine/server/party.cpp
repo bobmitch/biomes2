@@ -79,16 +79,16 @@ Terms terms_here(uint32_t generator, const std::string& world_spec) {
 
 std::string unlike(const Terms& ours, const Terms& theirs) {
     auto two = [](const char* what, uint32_t a, uint32_t b) {
-        return std::string(what) + ": the host's is " + std::to_string(a) + ", yours is " + std::to_string(b);
+        return std::string(what) + " " + std::to_string(a) + ", yours " + std::to_string(b) + ")";
     };
-    if (ours.protocol != theirs.protocol) return two("another version of the game (network protocol)", ours.protocol, theirs.protocol);
-    if (ours.generator != theirs.generator) return two("another version of the world generator", ours.generator, theirs.generator);
+    if (ours.protocol != theirs.protocol) return two("the host has another version of the game (protocol", ours.protocol, theirs.protocol);
+    if (ours.generator != theirs.generator) return two("the host has another version of the game (world generator", ours.generator, theirs.generator);
     for (const auto& o : ours.tables) {
         const auto t = std::find_if(theirs.tables.begin(), theirs.tables.end(), [&](const std::pair<std::string, uint64_t>& a) { return a.first == o.first; });
-        if (t == theirs.tables.end()) return "your game has no " + o.first;
-        if (t->second != o.second) return "your " + o.first + " is not the same as the host's";
+        if (t == theirs.tables.end()) return "your game files differ from the host's: you have no " + o.first;
+        if (t->second != o.second) return "your game files differ from the host's: " + o.first;
     }
-    if (theirs.tables.size() != ours.tables.size()) return "your game has tables the host's has not";
+    if (theirs.tables.size() != ours.tables.size()) return "your game files differ from the host's";
     return std::string();
 }
 
@@ -112,6 +112,7 @@ void write(const Word& w, std::vector<uint8_t>& out) {
     case Word::Is::Welcome:
         o.num(uint64_t(w.welcome.player), 1);
         o.num(w.welcome.seed, 8);
+        o.num(w.welcome.run, 8);
         o.num(w.welcome.field, 4);
         o.text(w.welcome.world, kMaxName, 1);
         o.text(w.welcome.host, kMaxName, 1);
@@ -149,6 +150,7 @@ bool read(const uint8_t* bytes, size_t n, Word& w) {
     case Word::Is::Welcome:
         w.welcome.player = int(in.num(1));
         w.welcome.seed = in.num(8);
+        w.welcome.run = in.num(8);
         w.welcome.field = uint32_t(in.num(4));
         w.welcome.world = in.text(kMaxName, 1);
         w.welcome.host = in.text(kMaxName, 1);
@@ -326,7 +328,9 @@ bool Guest::call(const std::string& at, const Terms& ours, const std::string& na
     };
     line_->closed = [this](uint32_t, const std::string& why, bool said) {
         // Said by a stranger: only what can be shown of it.
-        if (is_ != Is::Over) over(said ? sendable(why) : why);
+        if (is_ == Is::Over) return;
+        lost_ = !said;
+        over(said ? sendable(why) : why);
     };
     if (!line_->call(at, err)) { line_.reset(); return false; }
     is_ = Is::Calling;

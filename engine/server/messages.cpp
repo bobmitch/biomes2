@@ -279,6 +279,7 @@ template <class A> void fields(A& a, Request& q) {
 template <class A> void fields(A& a, Answer& r) {
     pick(a, r.ask);
     u32(a, r.id, 1);
+    u32(a, r.after);
     flag(a, r.ok);
     pick(a, r.why);
     if (!a.ok) return;
@@ -522,6 +523,7 @@ template <class A> void fields(A& a, Event& e) {
     case Tell::Ready: flag(a, e.whole); break;
     case Tell::Burst: key(a, What::Creature, e.key); real64(a, e.when, 0.0, kLongest); break;
     case Tell::Said: named(a, e.text, kMaxSaid); break;
+    case Tell::Save: u32(a, e.upto); break;
     case Tell::Marks:
         key(a, e.what, e.last);
         if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;

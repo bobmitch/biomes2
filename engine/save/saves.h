@@ -98,6 +98,11 @@ struct LastSession { std::string world, character; };
 LastSession read_last_session();
 void write_last_session(const LastSession& s);
 
+// Whose world was last joined, as it was typed, and with whom.
+struct LastJoin { std::string address, character; };
+LastJoin read_last_join();
+void write_last_join(const LastJoin& s);
+
 // Writing a save without ever leaving a half-written one behind: the world is
 // written into `<dir>.saving/` and swapped in, the previous folder kept as
 // `<dir>.old/` (one generation). The character the same way, a file at a time.

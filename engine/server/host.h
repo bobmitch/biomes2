@@ -60,6 +60,9 @@ public:
     // for one that has reached them, `tell` has their machine asked what fits.
     void carry(float dt, const std::vector<Drops::Target>& to, const std::function<void(int player, const Event&)>& tell);
 
+    // The last request of theirs that has been done, 0 none: they are done in their order.
+    uint32_t done(int player) const { const auto s = seats_.find(player); return s == seats_.end() ? 0 : s->second.next - 1; }
+
     struct Tally { uint64_t done = 0, refused = 0, again = 0, early = 0; } tally;
 
 private:
