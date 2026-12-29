@@ -113,6 +113,7 @@ private:
         std::deque<Moment> m;                      // in order; the first is at or before `at`
         double at = -1.0e30;
         bool set = false, cut = false, dry = false;
+        double ended = -1.0;                // when its end was first drawn, here
     };
     void add(const Key& k, const Moment& m, bool sure);
     // The two it is drawn between: `a` the last at or before its clock.

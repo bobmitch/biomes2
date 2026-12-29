@@ -1959,7 +1959,9 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
                     float off = 1.0e9f, speed = 1.0f;
                     size_t at = 0;
                     const auto& been = o.second.been;
-                    const size_t from = been.size() > 90 ? been.size() - 90 : 0;
+                    // Three seconds back: one who stopped, every word of which was lost, stands where
+                    // they were last heard of till it is said again, a second after.
+                    const size_t from = been.size() > 180 ? been.size() - 180 : 0;
                     for (size_t k = from; k < been.size(); ++k) {
                         const float d = far(been[k].data(), q.p.pos);
                         if (d < off + 1.0e-4f) { off = (std::min)(off, d); at = k; }
@@ -1997,6 +1999,46 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
     };
     if (!join(2) || !join(3)) return;
     walk = about;
+    // Nothing heard of somebody for three seconds: they stand where they were, put nowhere,
+    // and are put where they are once when there is word again.
+    {
+        Tracks t;
+        Place p;
+        p.of = Place::Of::Person;
+        p.key = 9;
+        size_t waiting = 0, after = 0, gone = 0;
+        double when = 0.0;
+        for (int i = 0; i < 60 * 8; ++i) {
+            when += kStep;
+            const bool silent = when > 2.0 && when < 5.0;
+            p.pos[0] = float(4.0 * when);
+            if (i % 3 == 0 && !silent) {
+                Places all;
+                all.when = when;
+                all.all.push_back(p);
+                t.hear(all);
+            }
+            t.update(float(kStep));
+            Tracks::Seen q;
+            if (!t.drawn(Place::Of::Person, 9, q)) { gone += when > 1.0 ? 1 : 0; continue; }
+            if (when > 1.0) (when < 5.0 ? waiting : after) += q.cut ? 1 : 0;
+        }
+        std::snprintf(line, sizeof line, "somebody not heard of for three seconds is put nowhere while they wait (%zu), and once when they are heard of (%zu)", waiting, after);
+        check(waiting == 0 && after == 1 && gone == 0, line);
+        // They die, and word of it comes a second and a half later: they are seen to have.
+        const double died_at = when;
+        for (int i = 0; i < 90; ++i) t.update(float(kStep));
+        t.gone(Place::Of::Person, 9, died_at, true);
+        size_t dead = 0, still_there = 0;
+        for (int i = 0; i < 120; ++i) {
+            t.update(float(kStep));
+            Tracks::Seen q;
+            dead += t.died(Place::Of::Person, 9) ? 1 : 0;
+            still_there += t.drawn(Place::Of::Person, 9, q) ? 1 : 0;
+        }
+        std::snprintf(line, sizeof line, "a death heard of a second and a half late is seen to be one (%zu frames of it, %zu still there), and then forgotten", dead, still_there);
+        check(dead > 30 && dead < 90 && still_there == 0 && t.all().empty(), line);
+    }
 
     // --- the same quarter of a minute over each line ---
     const struct { const char* name; float ping, loss, behind; } lines[] = {
@@ -2058,7 +2100,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
         check(w.behind < L.behind && w.step < 1.6f && w.cuts == 0, line);
         std::snprintf(line, sizeof line, "... people: never off the way they went by over %.3f m, %.2f s ago at most, %.2f times as fast at most, not there in %zu looks of %zu", double(seen.off),
                       double(seen.behind), double(seen.step), seen.missing, seen.looks);
-        check(seen.looks > 3000 && seen.off < 0.10f && seen.step < 1.6f && seen.missing == 0 && seen.behind < 2.2f * L.behind, line);
+        check(seen.looks > 3000 && seen.off < 0.10f + 0.9f * L.loss && seen.step < 1.6f && seen.missing == 0 && seen.behind < 2.2f * L.behind, line);
         std::snprintf(line, sizeof line, "... %zu blows seen coming, each to land when it did, to %.3f s", seen.blows, double(seen.blow));
         check(seen.blows >= 6 && seen.blow < 0.03f, line);
 
@@ -2070,6 +2112,9 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
             b.id = satyr;
             b.damage = 1.0e6f;
             const float end[3] = {m->pos[0], m->pos[1], m->pos[2]};
+            // Running, it is last heard of as many twentieths of a second short of there as were
+            // lost in a row: three, or eight of them at 30%.
+            const float run_on = L.loss <= 0.0f ? 0.0f : S.table.kinds[size_t(m->kind)].run_speed * kPace[0] * (L.loss > 0.1f ? 8.0f : 3.0f);
             S.strike(b);
             const double when = s->feed.time();
             bool last_there = true, ok = true, knew = false, kind = true;
@@ -2086,7 +2131,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
                 knew = knew || t.died(Place::Of::Creature, serial);
             }
             std::snprintf(line, sizeof line, "... one dies, and is drawn until %.2f s after, to %.2f m from where: told that it died%s", double(gone_after), double(off), kind ? "" : " (but not what it was)");
-            check(ok && knew && kind && gone_after > 0.05f && gone_after < 0.3f + 2.0f * L.behind && off < 0.35f + 2.0f * L.loss && !friends[2]->mirror.creature(serial), line);
+            check(ok && knew && kind && gone_after > 0.05f && gone_after < 0.3f + 2.0f * L.behind && off < 0.35f + run_on && !friends[2]->mirror.creature(serial), line);
         }
         // One catches fire: they see it burn, and its health go, and that it is over.
         {
@@ -2280,8 +2325,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
         as_sent(q);
         p.all.push_back(q);
         const uint64_t was_absurd = s->feed.bodies.tally.absurd;
-        s->link.cast(2, true, p);
-        step(30);
+        for (int i = 0; i < 6; ++i) { p.when += 0.1; s->link.cast(2, true, p); step(6); }      // one alone may be lost
         engine::server::Place b;
         double when = 0.0;
         check(s->feed.bodies.tally.absurd > was_absurd && !s->feed.bodies.at(1, b, when), "nobody can say where somebody else is");
