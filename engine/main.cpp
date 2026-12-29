@@ -423,7 +423,8 @@ const engine::player::ToolStats* guard_tool(const engine::player::Player& p);
 int shield_on_arm(const engine::player::Player& p);
 // What somebody would hold up, if anything: the shield, else the weapon.
 bool guard_with(const engine::player::Player& p, engine::player::GuardStats& g);
-enum class Met { Body, Guard, Parry };   // what a blow found
+using Met = engine::mobs::Combat::Met;   // what a blow found
+void guard_shows(const engine::player::Player& p, Met met);
 Met meet_guard(engine::player::Player& p, engine::mobs::Combat::Blow& b);
 uint64_t g_blocks = 0, g_parries = 0;    // this session, for the tests
 // THE DODGE (docs/adr-032): crouch at a jog or a sprint rolls the way the
@@ -8311,6 +8312,12 @@ void sim_effects() {
         g_last_blow[b.victim] = LastBlow{{at[0], at[1], at[2]}, {v.pos[0] - b.from[0], 0.0f, v.pos[2] - b.from[2]}, wall_s()};
         g_renderer.emit_particles("blood", at, up);
     };
+    e.judged = [](int id, Met met) {
+        const engine::player::Player* p = player_of(id);
+        if (!p || met == Met::Missed) return;
+        if (met != Met::Body) guard_shows(*p, met);
+        else sound("player_hurt", p->feet);
+    };
     e.staggered = [](const engine::mobs::Mob& m) {
         const float at[3] = {m.pos[0], m.pos[1] + 1.0f, m.pos[2]};
         sound("creature_stagger", at);
@@ -8742,8 +8749,9 @@ void server_setup() {
     g_server.frame_time = [] { return g_frame_t; };
     g_link.init(g_server);
     g_link.on_event = [](int id, const sv::Event& e) {
-        if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived) g_mirror->mirror.hear(e);
+        if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said) g_mirror->mirror.hear(e);
         else if (e.tell == sv::Tell::Arrived) drop_arrived(id, e);
+        else if (e.tell == sv::Tell::Said && g_guest) hud_say(e.text);
     };
     g_feed.init(world_stores(), g_link);
     g_feed.where = [](int id, float at[2]) {
@@ -8827,6 +8835,64 @@ void mirror_frame(float dt) {
 }
 
 bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
+// What is seen and heard of a blow that met something held up in its way.
+void guard_shows(const engine::player::Player& p, Met met) {
+    const float at[3] = {p.feet[0] + 0.5f * std::sin(p.yaw), p.feet[1] + 1.3f, p.feet[2] + 0.5f * std::cos(p.yaw)};
+    const float out[3] = {std::sin(p.yaw), 0.6f, std::cos(p.yaw)};
+    g_renderer.emit_particles(met == Met::Parry ? "spark" : "wood_chip", at, out);
+    sound(met == Met::Parry ? "parry" : "block", at);
+}
+// A CREATURE'S BLOW HAS FOUND SOMEBODY, and this is what it does to them: the machine that
+// moves them runs it, the host's or their own (docs/adr-036 decision 4). `parry` is what
+// theirs is worth, off the attacker's poise, for whoever keeps that.
+Met take_blow(engine::player::Player& p, const engine::mobs::Combat::Blow& struck, float& parry) {
+    engine::mobs::Combat::Blow b = struck;
+    const auto& G = p.surv.tuning().guard;
+    const Met met = meet_guard(p, b);
+    engine::player::GuardStats with;
+    guard_with(p, with);
+    const bool shield = shield_on_arm(p) >= 0;
+    const float builds = met == Met::Guard ? with.damage : 1.0f;
+    if (met != Met::Body) {
+        p.guard.knock = 0.0f;
+        guard_shows(p, met);
+        if (met == Met::Parry) {
+            ++g_parries;
+            parry = with.parry;
+            return met;
+        }
+        ++g_blocks;
+        // A shield takes what it stops, as a garment does.
+        if (shield) p.surv.wear_garment(engine::player::kWearShield, struck.damage);
+        else p.surv.wear_hand(G.wear);
+    }
+    // Through what they are wearing (Survival::hit). A falling tree is
+    // NOT: its blow arrives a frame's growth at a time (felling.h), and
+    // armour's curve taken off each slice would cancel a crushing weight.
+    p.surv.hit(b.damage, b.types);
+    const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
+    afflict_player(p, K.attack.builds, builds * engine::damage_through(b.types, p.surv.takes()));
+    // Poise holds, or it does not; only then is their wind knocked out too.
+    const bool down = !p.surv.dead() && wear_player(p, b.poise, p.feet[0] - b.from[0], p.feet[2] - b.from[2],
+                                                    met == Met::Guard ? G.poise : 0.0f);
+    if (down) p.surv.drain(b.stamina);
+    const bool held = met == Met::Guard && !down;      // its own sound has been made
+    const char* cue = down ? "player_stagger" : "player_hurt";
+    if (&p != &g_me) { if (!held) sound(cue, p.feet); return met; }
+    g_hurt = (std::max)(g_hurt, held ? 0.35f : 1.0f);
+    if (held) return met;
+    sound(cue, nullptr);
+    hud_say(K.name + (!down ? " hits you" : met == Met::Guard ? " breaks your guard" : " staggers you"));
+    return met;
+}
+// A leap comes down, on somebody or not.
+void slam_shows(const float pos[3], float yaw) {
+    const float at[3] = {pos[0] + 0.55f * std::sin(yaw), pos[1] + 0.05f, pos[2] + 0.55f * std::cos(yaw)};
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    g_renderer.emit_particles("dirt", at, up);
+    g_renderer.emit_particles("dig_dust", at, up);
+    sound("stomp", at);
+}
 // Everyone as a creature's blow finds them.
 std::vector<engine::mobs::Combat::Target> blow_targets() {
     std::vector<engine::mobs::Combat::Target> out;
@@ -8834,6 +8900,7 @@ std::vector<engine::mobs::Combat::Target> blow_targets() {
         engine::mobs::Combat::Target t;
         t.player = p->id;
         t.present = p->on_foot && !(g_surv_run && p->surv.dead());
+        t.judges = t.present && asks_for_himself(*p);
         for (int k = 0; k < 3; ++k) t.feet[k] = p->feet[k];
         out.push_back(t);
     }
@@ -8844,59 +8911,16 @@ void combat_frame(float dt) {
     std::vector<engine::mobs::Combat::Target> marks = blow_targets();
     for (engine::mobs::Combat::Target& t : marks) t.present = t.present && g_surv_run && !dodge_safe(*player_of(t.player));
     g_sim.blows(dt, marks, [](const engine::mobs::Combat::Blow& struck) {
+        // Somebody at another machine is not asked of here: their own has seen it land, or
+        // not, and says so (Ask::Judge).
         engine::player::Player* p = player_of(struck.player);
-        // Theirs to judge, on their own machine (decision 4): not built yet, and until then
-        // nothing hurts a guest but himself.
-        if (!g_surv_run || !p || asks_for_himself(*p)) return;
-        engine::mobs::Combat::Blow b = struck;
-        const auto& G = p->surv.tuning().guard;
-        const Met met = meet_guard(*p, b);
-        engine::player::GuardStats with;
-        guard_with(*p, with);
-        const bool shield = shield_on_arm(*p) >= 0;
-        const float builds = met == Met::Guard ? with.damage : 1.0f;
-        if (met != Met::Body) {
-            p->guard.knock = 0.0f;
-            const float at[3] = {p->feet[0] + 0.5f * std::sin(p->yaw), p->feet[1] + 1.3f, p->feet[2] + 0.5f * std::cos(p->yaw)};
-            const float out[3] = {std::sin(p->yaw), 0.6f, std::cos(p->yaw)};
-            g_renderer.emit_particles(met == Met::Parry ? "spark" : "wood_chip", at, out);
-            sound(met == Met::Parry ? "parry" : "block", at);
-            if (met == Met::Parry) {
-                ++g_parries;
-                g_sim.parry(b.id, with.parry, b.from[0] - p->feet[0], b.from[2] - p->feet[2]);
-                return;
-            }
-            ++g_blocks;
-            // A shield takes what it stops, as a garment does.
-            if (shield) p->surv.wear_garment(engine::player::kWearShield, struck.damage);
-            else p->surv.wear_hand(G.wear);
-        }
-        // Through what they are wearing (Survival::hit). A falling tree is
-        // NOT: its blow arrives a frame's growth at a time (felling.h), and
-        // armour's curve taken off each slice would cancel a crushing weight.
-        p->surv.hit(b.damage, b.types);
-        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(b.kind)];
-        afflict_player(*p, K.attack.builds, builds * engine::damage_through(b.types, p->surv.takes()));
-        // Poise holds, or it does not; only then is their wind knocked out too.
-        const bool down = !p->surv.dead() && wear_player(*p, b.poise, p->feet[0] - b.from[0], p->feet[2] - b.from[2],
-                                                          met == Met::Guard ? G.poise : 0.0f);
-        if (down) p->surv.drain(b.stamina);
-        const bool held = met == Met::Guard && !down;      // its own sound has been made
-        const char* cue = down ? "player_stagger" : "player_hurt";
-        if (p != &g_me) { if (!held) sound(cue, p->feet); return; }
-        g_hurt = (std::max)(g_hurt, held ? 0.35f : 1.0f);
-        if (held) return;
-        sound(cue, nullptr);
-        hud_say(K.name + (!down ? " hits you" : met == Met::Guard ? " breaks your guard" : " staggers you"));
+        if (!g_surv_run || !p) return;
+        float parry = 0.0f;
+        const Met met = take_blow(*p, struck, parry);
+        g_combat.met(met);
+        if (met == Met::Parry) g_sim.parry(struck.id, parry, struck.from[0] - p->feet[0], struck.from[2] - p->feet[2]);
     });
-    // A leap comes down, on somebody or not.
-    for (const engine::mobs::Combat::Slam& s : g_combat.take_slams()) {
-        const float at[3] = {s.pos[0] + 0.55f * std::sin(s.yaw), s.pos[1] + 0.05f, s.pos[2] + 0.55f * std::cos(s.yaw)};
-        const float up[3] = {0.0f, 1.0f, 0.0f};
-        g_renderer.emit_particles("dirt", at, up);
-        g_renderer.emit_particles("dig_dust", at, up);
-        sound("stomp", at);
-    }
+    for (const engine::mobs::Combat::Slam& s : g_combat.take_slams()) slam_shows(s.pos, s.yaw);
     conditions_frame(dt);
     if (g_hurt > 0.0f) g_hurt = (std::max)(0.0f, g_hurt - dt / kHurtFade);
 }
@@ -8957,6 +8981,7 @@ void build_lights_frame() {
     g_piece_light.swap(keep);
 }
 
+float g_felled_on[2] = {0.0f, 0.0f};      // damage off falling wood, for the tests: here, and as the host sees it on those elsewhere
 void felling_hits_frame(float dt) {
     const std::vector<engine::TreeFelling::PlayerHit> hits = g_felling.player_hits();
     g_felling.clear_player_hits();
@@ -8966,7 +8991,8 @@ void felling_hits_frame(float dt) {
         for (const engine::TreeFelling::PlayerHit& h : hits)
             if (h.player == p->id) { dmg += h.damage; stage = h.stage; }
         if (dmg <= 0.0f) { p->tree_quiet += dt; continue; }
-        if (p->surv.dead() || asks_for_himself(*p)) continue;
+        g_felled_on[asks_for_himself(*p) ? 1 : 0] += dmg;
+        if (p->surv.dead() || asks_for_himself(*p)) continue;      // his own machine sees it fall (guest_struck)
         p->surv.damage(dmg);
         if (p == &g_me) g_hurt = 1.0f;
         // Blood at the chest. The HUD line is said once for a dozen frames of

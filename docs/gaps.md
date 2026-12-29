@@ -4064,16 +4064,27 @@ seconds, so nobody has seen it.
 - **In `server` nobody hears of a death**: the story (`Effects::dying`) is not there yet, so a
   boss that died there would leave no Gift.
 
-## Multiplayer: two copies joined (ADR-036 phase 4, first half, 2026-12-28)
+## Multiplayer: two copies joined (ADR-036 phase 4, 2026-12-28 and 29)
 
-- **Nothing hurts a guest but himself**: creatures' blows and falling trees pass him by, and blows met by his guard
-  with them, until his own machine judges them (decision 4, the second half).
+- **A guest cannot pick up stones, fallen branches or berries, nor strike a sapling, once he is away from the host**
+  (played, 2026-12-29). The host has plants within 150 m of its own camera alone (`Forage::update` goes round one
+  point), so past that it does not find the one asked for and refuses, and the guest is told nothing: E does
+  nothing. The cause is from the code, not measured. Plants have to go round everybody, as trees and rocks do
+  (`GameWorld::keep_round`).
+- **A tree a friend felled hurts you**, guest or host, where the rules of play (decision 9) say only your own does.
+  A log does not know who felled it. Nor does anything say whose blow killed a guest.
+- **A parry is seen at once and the stagger it causes is not**: that is the host's to say, and comes the ping and
+  about a sixth of a second later (0.4 s at 150 ms). Played at 150 ms, it was playable.
+- **A blow judged more than a second after it landed on the host's side counts there as a miss**, though it has hurt
+  the guest. Only a very bad line does it: at 150 ms and 20% loss an answer took at most 0.45 s there and back.
+- **A blow met by one guest's guard is heard and seen by them and the host**, not by a third player.
+- **A log that rolls on after its guest has judged it stays judged by its peak**, as the host's does, but its speed is
+  worked out from how it was drawn: 49 against 50 damage with no delay, 59 against 68 at 150 ms.
 - **Only the host can**: launch a vessel, sleep a night away, talk to the hermit, use a shrine or a tablet, dig with
   Zeus' bolt, move the clock. A guest is told so. A Gift for a guest goes into the host's idea of his bag, and is lost.
 - **A guest cannot kick a log**: his physics has it standing still where the host last had it.
 - **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
   machine has its own, so both can take the same one), vessels, and leaves shaken from a tree.
-- **Messages the host has for a guest are not sent** ("the rain puts out the campfire").
 - **What a guest carries is his word.** The host checks reach, speed and what an item can do, not that he has it.
 - **The host's F9 and F12 are refused while a friend is there**: a joined copy cannot be told of another world yet.
 - **A guest's character is saved every minute and as he leaves, not when the host saves** (decision 8), so a

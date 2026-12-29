@@ -13,7 +13,7 @@ const char* ask_name(Ask a) {
     static const char* k[size_t(Ask::kCount)] = {"strike a creature", "strike wood", "strike a sapling", "strike ore",
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
-        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw"};
+        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
@@ -174,8 +174,8 @@ const float kMostDamage = 100000.0f;
 const double kLongest = 1.0e12;           // of any clock, seconds: thirty thousand years
 
 // Somebody's name: nothing in it that cannot be printed.
-template <class A> void named(A& a, std::string& s) {
-    if (!many(a, s, 0, kMaxName)) return;
+template <class A> void named(A& a, std::string& s, size_t most = kMaxName) {
+    if (!many(a, s, 0, most)) return;
     for (char& c : s) {
         uint8_t u = uint8_t(c);
         byte(a, u, 255);
@@ -269,6 +269,9 @@ template <class A> void fields(A& a, Request& q) {
         for (float& s : q.spin) real(a, s, -200.0f, 200.0f);
         turned(a, q.rot);
         break;
+    case Ask::Judge:
+        u64(a, q.target, 1); u64(a, q.serial, 1); byte(a, q.by, 3); num(a, q.item, -1, 65534);
+        break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -303,7 +306,7 @@ template <class A> void fields(A& a, Answer& r) {
     case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: stacks(a, r.gives, 0); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: break;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -518,6 +521,7 @@ template <class A> void fields(A& a, Event& e) {
     case Tell::Gone: if (e.what == What::Creature) flag(a, e.died); break;
     case Tell::Ready: flag(a, e.whole); break;
     case Tell::Burst: key(a, What::Creature, e.key); real64(a, e.when, 0.0, kLongest); break;
+    case Tell::Said: named(a, e.text, kMaxSaid); break;
     case Tell::Marks:
         key(a, e.what, e.last);
         if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;

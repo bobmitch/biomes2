@@ -94,6 +94,7 @@ private:
     Why cook(const Request& q, const Body& b, Answer& r);
     Why looks(const Request& q);
     Why wake(const Request& q);
+    Why judge(const Request& q, const Body& b);
     Why grave(const Request& q, const Body& b, Answer& r);
     Why throws(const Request& q, const Body& b, Answer& r);
     std::map<int, std::string> names_;     // as they last said how they look

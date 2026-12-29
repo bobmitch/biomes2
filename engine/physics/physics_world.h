@@ -14,6 +14,7 @@
 #ifndef ENGINE_PHYSICS_WORLD_H
 #define ENGINE_PHYSICS_WORLD_H
 
+#include "engine/physics/heft.h"
 #include "engine/streaming/chunk_key.h"
 #include "engine/render/water_wave.h"
 
@@ -231,6 +232,10 @@ public:
     // why pushing a log end-on meets the whole log. This is what "the
     // momentum it had at the point it hit" means for a body that is turning
     // as well as moving.
+    // `Heft` is the same of a trunk that has NO body here, being moved by somebody else:
+    // what add_log and add_piece would have made of it weighs.
+    static Heft log_heft(float trunk_r, float y0, float y1, float top, float crown_mass);
+    static Heft piece_heft(float radius, const float a[3], const float b[3]);
     bool     body_impact_mass(uint32_t handle, const float point[3], const float dir[3],
                               float& mass) const;
     // Drag, changed after the fact. A tree going over on its stump has

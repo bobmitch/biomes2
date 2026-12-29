@@ -80,6 +80,7 @@ Answer Host::answer(const Request& q) {
     else if (!body || !body(q.player, b)) r.why = Why::NoPlayer;
     else if (q.ask == Ask::Look) r.why = looks(q);          // from wherever they are
     else if (q.ask == Ask::Wake) r.why = wake(q);
+    else if (q.ask == Ask::Judge) r.why = judge(q, b);
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
     else switch (q.ask) {
@@ -101,7 +102,7 @@ Answer Host::answer(const Request& q) {
         case Ask::CookTake: case Ask::CookPut: r.why = cook(q, b, r); break;
         case Ask::Grave:          r.why = grave(q, b, r); break;
         case Ask::Throw:          r.why = throws(q, b, r); break;
-        case Ask::Look: case Ask::Wake: case Ask::kCount: r.why = Why::Malformed; break;
+        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
@@ -528,6 +529,23 @@ Why Host::wake(const Request& q) {
     }
     woke(q.player, q.point);
     return Why::None;
+}
+
+// A CREATURE'S BLOW CAME DUE AT THEM, and this is what it met on their own screen
+// (decision 4). Only one that is waiting to hear is answered, once; a parry is worth what
+// the thing they say they held up is, and somebody with nothing cannot have parried.
+Why Host::judge(const Request& q, const Body& b) {
+    const mobs::Combat::Met how = mobs::Combat::Met(q.by);
+    if (q.target > 0xFFFFFFFFull) return Why::NotThere;
+    float parry = 0.0f;
+    if (how == mobs::Combat::Met::Parry) {
+        if (!sim_->items || !sim_->items->valid(q.item)) return Why::Refused;
+        const player::ItemDef& d = (*sim_->items)[q.item];
+        const bool shield = d.kind == player::ItemKind::Wear && d.wear.slot == player::kWearShield;
+        if (!shield && (d.kind != player::ItemKind::Tool || !player::swings(d.use) || d.thrown.has)) return Why::Refused;
+        parry = shield ? d.wear.shield.guard.parry : d.tool.guard.parry;
+    }
+    return sim_->judged(uint32_t(q.target), q.serial, q.player, how, parry, b.feet) ? Why::None : Why::NotThere;
 }
 
 // THEY DIED, and what they had on them is their machine's to say. It is asked before the

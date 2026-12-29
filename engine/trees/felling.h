@@ -51,6 +51,7 @@
 #ifndef ENGINE_FELLING_H
 #define ENGINE_FELLING_H
 
+#include "engine/physics/heft.h"
 #include "engine/player/items.h"
 #include "engine/world/touched.h"
 
@@ -172,6 +173,12 @@ public:
     const std::vector<PlayerHit>& player_hits() const { return player_hits_; }
     void clear_player_hits() { player_hits_.clear(); }
 
+    // ON A MACHINE THAT IS TOLD OF THE WOOD (docs/adr-036 decision 4), what comes down on
+    // its player is worked out from how it was seen to move: `pos` and `rot` as it was
+    // drawn `dt` seconds before `now`. By the same arithmetic, into player_hits().
+    struct Falling;
+    void fall_on(const std::vector<Falling>& all);
+
     // WHAT THE PLAYER HAS BUILT, as target segments (ADR-009 decision 12:
     // "Buildings are a FOURTH target in that same loop"). Felling knows
     // nothing about `engine/build` and must not: the caller hands it a
@@ -210,6 +217,8 @@ public:
         float    lo = 0.0f, hi = 0.0f, health = 0.0f;
         float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
     };
+
+    struct Falling { LogState now; float pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1}, dt = 0.0f; };
 
     // Everything of a felled tree that is moving: a point and how far from it it
     // could touch something, crown and all. None and there is nothing to hand it.
@@ -571,6 +580,14 @@ private:
     float  hurt_tree(uint32_t id, float d) { touched_.note(id); return damage_[id] += d; }
     Touched touched_;                                    // trees, not logs
     std::unordered_map<uint64_t, Piece>    pieces_;
+    struct Swung;
+    struct Hit;
+    // The line of it as it swings. False: it only leans.
+    bool swung(const Piece& p, const float pos[3], const float rot[4], Swung& f) const;
+    void hit_bodies(Piece& p, const std::function<bool(const float c[3], const float d[3], float r, Hit&)>& meets);
+    struct SeenFall { Piece p; Heft heft; bool seen = false; float gone = 0.0f; };   // frames since it was
+    std::unordered_map<uint64_t, SeenFall> seen_;
+
     std::unordered_map<uint32_t, Stump>    stumps_;
     std::vector<Debris>                    debris_;
     DebrisStats                            debris_stats_;

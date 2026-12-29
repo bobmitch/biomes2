@@ -57,6 +57,8 @@ int creature_hit_shapes(const CreatureKind& K, const Mob& m, float scale, const 
 
 class Combat {
 public:
+    // What a blow at a player found.
+    enum class Met : uint8_t { Missed, Body, Guard, Parry, kCount };
     // What a landed blow does to the player. `from` is the creature's feet.
     struct Blow {
         uint32_t id = 0;
@@ -69,6 +71,8 @@ public:
         float from[3] = {0, 0, 0};
     };
     using HitFn = std::function<void(const Blow&)>;
+    // Said from within a HitFn: what it met, if not the body.
+    void met(Met how) { met_ = how; }
 
     // A player, as a blow finds them.
     struct Target {
@@ -76,7 +80,19 @@ public:
         bool present = false;
         float feet[3] = {0, 0, 0};
         float chest = 1.2f;        // over the feet: what a blow and a ray aim at
+        // Their own machine says what a blow at them met (docs/adr-036 decision 4): it
+        // comes due here all the same, and waits for that (judged, below).
+        bool judges = false;
     };
+
+    // WHETHER A BLOW THAT COMES DUE FINDS SOMEBODY standing at `feet`: in reach, chest
+    // to chest, in the arc of its facing, and not got round since it began (from
+    // `pos0`, facing `yaw0`). `d`, how far they are. The one rule, for whichever
+    // machine asks it.
+    static bool finds(const CreatureKind& K, const float pos[3], float yaw, const float pos0[3], float yaw0,
+                      const float feet[3], float chest, float& d);
+    // ... and what it is worth: its kind's and its stars'. Not whose it is.
+    static Blow blow_of(const CreatureTable& t, const Mob& m);
 
     void set_table(const CreatureTable* t) { table_ = t; }
 
@@ -121,6 +137,16 @@ public:
     // under 0 for kTold after it has, and the player it is for (0: a creature).
     bool blow(uint32_t id, float& lands, int& player) const;
     static constexpr float kTold = 1.0f;
+
+    // BLOWS WAITING TO BE JUDGED by whoever they are for. No word in kWaits is a miss.
+    // One that missed is offered to what is built, as any that finds nobody is.
+    static constexpr float kWaits = 1.0f;
+    // False: no such blow is waiting.
+    bool judged(uint32_t id, uint64_t serial, int player, Met how);
+    size_t waiting() const { return asked_.size(); }
+    // How each blow at a player went, those since the last call: its script is told.
+    struct Settled { uint32_t id = 0; uint64_t serial = 0; int player = 0; Met how = Met::Missed; bool late = false; };
+    std::vector<Settled> take_settled() { std::vector<Settled> s; s.swap(settled_); return s; }
     // Seconds until the blow lands, or 0.
     float windup_left(uint32_t id) const;
 
@@ -197,6 +223,12 @@ private:
         float at[3] = {0, 0, 0}, vel[2] = {0, 0};
         bool  seen = false;
     };
+    struct Asked { Settled is; float from[3], dir[3], reach = 0.0f, damage = 0.0f, t = 0.0f; };
+    void settle(const Asked& a, Met how, bool late);
+    void note(const Settled& s) { if (settled_.size() >= 64) settled_.erase(settled_.begin()); settled_.push_back(s); }
+    std::vector<Asked> asked_;
+    std::vector<Settled> settled_;
+    Met met_ = Met::Body;
     std::vector<CreatureBlow> creature_blows_;
     const Swing* find(uint32_t id) const;
 

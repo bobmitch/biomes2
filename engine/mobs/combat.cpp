@@ -91,6 +91,64 @@ const Combat::Target& of(const std::vector<Combat::Target>& players, int id) {
 }
 }  // namespace
 
+namespace {
+// Got round it as it began: out of the width it may turn within.
+bool got_round(const CreatureKind& K, const float pos0[3], float yaw0, const float at[3]) {
+    if (K.attack.track_deg >= 360.0f) return false;
+    const float x = at[0] - pos0[0], z = at[2] - pos0[2], h = std::sqrt(x * x + z * z);
+    return h > 1e-4f && (x * std::sin(yaw0) + z * std::cos(yaw0)) / h < std::cos(K.attack.track_deg * 0.5f * 0.017453293f);
+}
+}  // namespace
+
+bool Combat::finds(const CreatureKind& K, const float pos[3], float yaw, const float pos0[3], float yaw0,
+                   const float feet[3], float chest, float& d) {
+    // Chest to chest (strike_height).
+    const float to[3] = {feet[0] - pos[0], (feet[1] + chest) - (pos[1] + strike_height(K.size)), feet[2] - pos[2]};
+    d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
+    bool lands = d <= K.attack.reach_m && !got_round(K, pos0, yaw0, feet);
+    if (lands && h > 1e-4f) {
+        const float fwd[3] = {std::sin(yaw), 0.0f, std::cos(yaw)};
+        const float dot = (fwd[0] * to[0] + fwd[2] * to[2]) / h;
+        lands = dot >= std::cos(K.attack.arc_deg * 0.5f * 0.017453293f);
+    }
+    return lands;
+}
+
+Combat::Blow Combat::blow_of(const CreatureTable& t, const Mob& m) {
+    const CreatureKind& K = t.kinds[size_t(m.kind)];
+    Blow b;
+    b.id = m.id;
+    b.kind = m.kind;
+    // A starred creature hits harder (ADR-017 decision 1).
+    b.damage = K.attack.damage * t.level(m.stars).damage;
+    b.types = K.attack.types;
+    b.stamina = K.attack.stamina;
+    b.poise = K.attack.poise * t.level(m.stars).poise;
+    for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
+    return b;
+}
+
+void Combat::settle(const Asked& a, Met how, bool late) {
+    const bool piece = how == Met::Missed && build_ && build_(a.from, a.dir, a.reach, a.damage, -1.0f, a.is.player);
+    ++(how == Met::Missed && !piece ? missed_ : landed_);
+    Settled s = a.is;
+    s.how = how;
+    s.late = late;
+    note(s);
+}
+
+bool Combat::judged(uint32_t id, uint64_t serial, int player, Met how) {
+    for (size_t i = 0; i < asked_.size(); ++i) {
+        if (asked_[i].is.id != id || asked_[i].is.serial != serial || asked_[i].is.player != player) continue;
+        const Asked a = asked_[i];
+        asked_.erase(asked_.begin() + std::ptrdiff_t(i));
+        settle(a, how, false);
+        return true;
+    }
+    return false;
+}
+
 bool Combat::begin(const Mob& m, uint32_t target, int player) {
     if (!table_ || m.kind < 0 || size_t(m.kind) >= table_->kinds.size()) return false;
     const CreatureKind::Attack& a = table_->kinds[size_t(m.kind)].attack;
@@ -198,6 +256,12 @@ bool Combat::wear(const Mob& m, float amount, float dx, float dz) {
 
 void Combat::update(float dt, const std::vector<Mob>& live, const std::vector<Target>& players, const HitFn& hit) {
     if (!table_) return;
+    for (size_t i = 0; i < asked_.size();) {
+        if ((asked_[i].t += dt) < kWaits) { ++i; continue; }
+        const Asked a = asked_[i];
+        asked_.erase(asked_.begin() + std::ptrdiff_t(i));
+        settle(a, Met::Missed, true);
+    }
     for (auto& h : poise_) h.second.p.update(dt, table_->poise_back_s);
     for (const Mob& m : live) {
         const auto it = swings_.find(m.id);
@@ -229,12 +293,6 @@ void Combat::update(float dt, const std::vector<Mob>& live, const std::vector<Ta
             s.recover = K.attack.recover_s;
             s.follow = K.attack.follow_s;
             if (K.attack.leap_m > 0.0f) slams_.push_back({m.id, {m.pos[0], m.pos[1], m.pos[2]}, m.yaw});
-            // Got round it as it began: out of the width it may turn within.
-            auto outside = [&](const float at[3]) {
-                if (K.attack.track_deg >= 360.0f) return false;
-                const float x = at[0] - s.pos0[0], z = at[2] - s.pos0[2], h = std::sqrt(x * x + z * z);
-                return h > 1e-4f && (x * std::sin(s.yaw0) + z * std::cos(s.yaw0)) / h < std::cos(K.attack.track_deg * 0.5f * 0.017453293f);
-            };
             bool lands = false;
             float player_d = -1.0f;
             // A blow aimed at a CREATURE (ADR-017 decision 4): the same
@@ -258,7 +316,7 @@ void Combat::update(float dt, const std::vector<Mob>& live, const std::vector<Ta
                         const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
                         hit = (fwd[0] * to[0] + fwd[2] * to[2]) / h >= std::cos(K.attack.arc_deg * 0.5f * 0.017453293f);
                     }
-                    if (hit && !outside(v->pos)) vd = d;
+                    if (hit && !got_round(K, s.pos0, s.yaw0, v->pos)) vd = d;
                 }
                 if (build_) {
                     const float from[3] = {m.pos[0], m.pos[1] + strike_height(K.size), m.pos[2]};
@@ -284,21 +342,22 @@ void Combat::update(float dt, const std::vector<Mob>& live, const std::vector<Ta
                 }
                 continue;
             }
-            if (p.present) {
-                // Chest to chest (strike_height).
-                const float to[3] = {p.feet[0] - m.pos[0],
-                                     (p.feet[1] + p.chest) - (m.pos[1] + strike_height(K.size)),
-                                     p.feet[2] - m.pos[2]};
-                const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
-                const float h = std::sqrt(to[0] * to[0] + to[2] * to[2]);
-                player_d = d;
-                lands = d <= K.attack.reach_m && !outside(p.feet);
-                if (lands && h > 1e-4f) {
-                    const float fwd[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
-                    const float dot = (fwd[0] * to[0] + fwd[2] * to[2]) / h;
-                    lands = dot >= std::cos(K.attack.arc_deg * 0.5f * 0.017453293f);
-                }
+            Asked now;
+            now.is.id = m.id;
+            now.is.serial = m.serial;
+            now.is.player = s.player;
+            if (p.judges) {
+                // Theirs to say, by where they are when they see it land.
+                now.reach = K.attack.reach_m;
+                now.damage = dmg;
+                for (int k = 0; k < 3; ++k) now.from[k] = m.pos[k] + (k == 1 ? strike_height(K.size) : 0.0f);
+                now.dir[0] = std::sin(m.yaw);
+                now.dir[1] = 0.0f;
+                now.dir[2] = std::cos(m.yaw);
+                asked_.push_back(now);
+                continue;
             }
+            if (p.present) lands = finds(K, m.pos, m.yaw, s.pos0, s.yaw0, p.feet, p.chest, player_d);
             // WHAT IS IN THE WAY. Asked before the player is hurt, so a
             // piece nearer than they are takes the blow instead -- one
             // swing, one target, which is the axe's rule turned round.
@@ -308,24 +367,21 @@ void Combat::update(float dt, const std::vector<Mob>& live, const std::vector<Ta
                 if (build_(from, dir, K.attack.reach_m, dmg,
                            lands ? player_d : -1.0f, s.player)) {
                     ++landed_;
+                    note(now.is);
                     continue;
                 }
             }
             if (lands) {
                 ++landed_;
-                Blow b;
-                b.id = m.id;
+                Blow b = blow_of(*table_, m);
                 b.player = s.player;
-                b.kind = m.kind;
-                b.damage = dmg;
-                b.types = K.attack.types;
-                b.stamina = K.attack.stamina;
-                b.poise = knock;
-                for (int k = 0; k < 3; ++k) b.from[k] = m.pos[k];
+                met_ = Met::Body;
                 if (hit) hit(b);
+                now.is.how = met_;
             } else {
                 ++missed_;
             }
+            note(now.is);
         } else if (s.recover > 0.0f) {
             s.recover -= dt;
             if (s.recover < 0.0f) s.recover = 0.0f;
@@ -419,6 +475,8 @@ void Combat::clear() {
     swings_.clear();
     started_.clear();
     creature_blows_.clear();
+    asked_.clear();
+    settled_.clear();
     landed_ = missed_ = 0;
 }
 

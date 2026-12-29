@@ -13,6 +13,9 @@ namespace server {
 namespace {
 const float kFall = 9.81f;
 
+// Seen this long after it landed, on whatever account, a blow is nobody's to judge.
+const double kSeenLanding = 0.3;
+
 // Whether `p` is where a body that was at `was` could have gone, as fast as anything does.
 void velocity(const float was[3], const float p[3], float dt, bool cut, float v[3]) {
     for (int k = 0; k < 3; ++k) v[k] = cut || dt <= 1.0e-5f ? 0.0f : (p[k] - was[k]) / dt;
@@ -110,11 +113,28 @@ void Picture::creatures(float dt) {
         // One long landed is over, whatever was last said of it.
         b.blow = at.p.blow && b.stagger < 0.0f && at.p.lands > -mobs::Combat::kTold;
         b.lands = at.p.lands;
+        b.at = at.p.at;
         if (b.blow && b.lands > 0.0f) {
             const double when = at.at + double(b.lands);
             b.began = std::fabs(when - was.lands_at) > 0.1;
             was.lands_at = when;
+            if (b.began) {
+                was.due = true;
+                was.yaw0 = m.yaw;
+                for (int i = 0; i < 3; ++i) was.from[i] = m.pos[i];
+            }
+        } else if (was.due && at.at >= was.lands_at) {
+            was.due = false;
+            b.landed = b.blow && at.at - was.lands_at < kSeenLanding;
+            // Between the last word of it winding up and the next it may have been thrown
+            // off balance, and never have landed: that is in the next.
+            Place q;
+            double then = 0.0;
+            if (b.landed && T.next(Place::Of::Creature, k.second, q, then) && !q.blow && then - was.lands_at < 0.9 * double(mobs::Combat::kTold))
+                b.landed = q.stagger > 0.0f && then - double(K.stagger_s - q.stagger) > was.lands_at - 0.02;
         }
+        b.yaw0 = was.yaw0;
+        for (int i = 0; i < 3; ++i) b.from[i] = was.from[i];
         const bool hurts = c.bleeding || c.burning;
         b.flinched = !fresh && !hurts && c.health < was.health - 1.0e-3f && b.stagger < 0.0f && !b.blow;
         was.health = c.health;
@@ -230,6 +250,7 @@ void People::see(int id, const Place& at, double when, bool cut, const PersonSta
 
 void Picture::felled(float dt, float t) {
     wood_.clear();
+    falling_.clear();
     if (!s_.felling) return;
     const TreeFelling& F = *s_.felling;
     const player::LogTuning& tune = F.tuning();
@@ -270,6 +291,16 @@ void Picture::felled(float dt, float t) {
         Wood& was = logs_[k.second];
         const bool cut = there && at.cut && !fresh;
         if (dt > 0.0f) velocity(was.s.pos, s.pos, dt, fresh || cut, was.vel);
+        // By the time it was seen to take, which is not always the frame's.
+        if (there && !fresh && !cut && !at.p.still && at.at - was.at > 1.0e-4 && at.at - was.at < 0.25) {
+            TreeFelling::Falling go;
+            go.now = s;
+            for (int i = 0; i < 3; ++i) go.pos[i] = was.s.pos[i];
+            for (int i = 0; i < 4; ++i) go.rot[i] = was.s.rot[i];
+            go.dt = float(at.at - was.at);
+            falling_.push_back(go);
+        }
+        if (there) was.at = at.at;
         if (!fresh && s.health < was.health - 1.0e-3f) was.hit = t;
         if (was.crowned && !s.crowned) {
             // Its crown comes off where it is now, going on as that part of it was.

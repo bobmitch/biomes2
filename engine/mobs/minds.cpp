@@ -529,6 +529,19 @@ void Minds::hurt(Mob& m, float damage, const float from[3], uint32_t attacker, i
     call(m.kind, "on_hurt", m, 6, ev, kHurt, "attacker", (long long)attacker);
 }
 
+void Minds::blow_met(Mob& m, int player, Combat::Met how) {
+    static const char* const kNames[] = {"landed", "dist"};
+    static const char* const kHow[] = {"missed", "body", "guard", "parry"};
+    if (how >= Combat::Met::kCount) return;
+    const auto it = minds_.find(m.id);
+    if (it == minds_.end() || it->second.serial != m.serial || !it->second.awake || it->second.alight) return;
+    ++it->second.blows_met[int(how)];
+    float ev[2] = {how == Combat::Met::Missed ? 0.0f : 1.0f, 0.0f};
+    for (const Player& p : players_)
+        if (p.id == player) ev[1] = std::hypot(std::hypot(p.feet[0] - m.pos[0], p.feet[1] - m.pos[1]), p.feet[2] - m.pos[2]);
+    call(m.kind, "on_blow", m, 2, ev, kNames, nullptr, 0, "how", kHow[int(how)]);
+}
+
 void Minds::update(float dt, const std::vector<Player>& players, const ClearFn& clear) {
     players_ = players;
     if (!creatures_ || !table_) return;

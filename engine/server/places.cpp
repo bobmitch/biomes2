@@ -250,6 +250,16 @@ void Tracks::at_what(const Moment& a, const Moment* b, double at, Place& p) {
     else if (a.p.act == Act::Throw && q.act == Act::Thrown && began > a.t) p.act_t = a.p.act_t * float(1.0 - (at - a.t) / (began - a.t));
 }
 
+bool Tracks::next(Place::Of of, uint64_t key, Place& p, double& when) const {
+    const auto it = tracks_.find(Key(int(of), key));
+    if (it == tracks_.end() || !it->second.set || it->second.m.empty()) return false;
+    const size_t i = before(it->second) + 1;
+    if (i >= it->second.m.size() || it->second.m[i].end) return false;
+    p = it->second.m[i].p;
+    when = it->second.m[i].t;
+    return true;
+}
+
 bool Tracks::coming(Place::Of of, uint64_t key) const {
     const auto it = tracks_.find(Key(int(of), key));
     return it != tracks_.end() && !it->second.m.empty() && (!it->second.set || it->second.at < it->second.m.front().t);

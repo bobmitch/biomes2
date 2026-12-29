@@ -109,9 +109,9 @@ bool read_creature(const Stores& s, const mobs::Mob& m, CreatureState& c) {
 
 static_assert(kWorn == player::kWearSlots, "what a person wears, as it is sent");
 
-std::string sendable(const std::string& name) {
+std::string sendable(const std::string& name, size_t most) {
     std::string out;
-    for (char c : name) if (uint8_t(c) >= 0x20 && uint8_t(c) != 0x7F && out.size() < kMaxName) out += c;
+    for (char c : name) if (uint8_t(c) >= 0x20 && uint8_t(c) != 0x7F && out.size() < most) out += c;
     // Not half a letter.
     size_t i = out.size();
     while (i > 0 && (uint8_t(out[i - 1]) & 0xC0) == 0x80) --i;

@@ -104,6 +104,7 @@ public:
     struct Effects {
         std::function<void(const mobs::Mob&, const mobs::Combat::CreatureBlow&)> bitten;   // by a creature
         std::function<void(const mobs::Mob&)> staggered;
+        std::function<void(int player, mobs::Combat::Met)> judged;                // what a blow at somebody at another machine met
         std::function<void(const mobs::Mob&, int condition, int by)> caught;      // it began to bleed or burn
         std::function<void(const mobs::Mob&)> sapped;                             // ... and that took health
         std::function<void(const std::string& name, int by)> succumbed;           // ... or killed it
@@ -126,6 +127,9 @@ public:
     // parry; the rest is done here.
     void blows(float dt, const std::vector<mobs::Combat::Target>& marks, const mobs::Combat::HitFn& on_player);
     void parry(uint32_t id, float poise, float dx, float dz) { parried_.push_back({id, poise, dx, dz}); }
+    // WHAT A BLOW AT SOMEBODY ELSEWHERE MET, as their own machine saw it (Target::judges),
+    // and if they parried it, how hard on its poise. False: it was not waiting to hear.
+    bool judged(uint32_t id, uint64_t serial, int player, mobs::Combat::Met how, float parry, const float feet[3]);
     int creature_blows();                        // on each other: how many landed
     // Both halves, for a caller with nothing of its own to add.
     void fight(float dt, const mobs::Combat::HitFn& on_player);
@@ -201,6 +205,7 @@ public:
     struct Tally {
         uint32_t killed = 0;
         uint64_t by_conditions = 0, by_creatures = 0, staggers = 0, sneaks = 0, loot = 0;
+        uint64_t met[int(mobs::Combat::Met::kCount)] = {0, 0, 0, 0}, unanswered = 0;   // blows at players
     } tally;
 
     // --- the world, as a creature finds it ------------------------------------
@@ -225,6 +230,7 @@ private:
     struct Owed { mobs::Mob dead; float t, waits; };
     bool built() const { return builds_ && builds_->table(); }
     void refund(int type, const float where[3], float fuel_left);
+    void tell_settled();                         // its script, how its blow went
     void trees_on_builds();                      // what felling may land on, and
     void spend_build_hits();                     // ... what it did
     void rain_on_fires(float dt);
