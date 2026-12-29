@@ -196,6 +196,31 @@ void write_last_session(const LastSession& s) {
     }
 }
 
+static std::string last_join_path() { return root() + "/last_join.txt"; }
+
+LastJoin read_last_join() {
+    LastJoin s;
+    FILE* f = std::fopen(last_join_path().c_str(), "r");
+    if (!f) return s;
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        char key[32] = "", val[128] = "";
+        if (std::sscanf(line, "%31s %127s", key, val) != 2) continue;
+        if (std::strcmp(key, "address") == 0) s.address = val;
+        else if (std::strcmp(key, "character") == 0) s.character = clean_name(val);
+    }
+    std::fclose(f);
+    return s;
+}
+
+void write_last_join(const LastJoin& s) {
+    make_dirs(root());
+    if (FILE* f = std::fopen(last_join_path().c_str(), "w")) {
+        std::fprintf(f, "address %s\ncharacter %s\n", s.address.c_str(), clean_name(s.character).c_str());
+        std::fclose(f);
+    }
+}
+
 std::string saving_dir(const std::string& dir) { return dir + ".saving"; }
 
 bool commit_dir(const std::string& tmp, const std::string& dir, std::string& error) {

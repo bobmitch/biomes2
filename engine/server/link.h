@@ -17,6 +17,12 @@
 // EVENTS ARE ACTED ON IN THE ORDER THEY WERE TOLD, each once: what has overtaken
 // another waits for it. They travel as many to a message as fit.
 //
+// A SAVE CUTS BOTH WAYS AT ONCE (Tell::Save, decision 8). It is told of when every request
+// the host had done by then has been answered, and no answer to a later one is acted on
+// before: so what the player has at that moment, with what is still unanswered given back
+// (`waiting`), is what goes with the world as the host saved it. An answer that is too
+// early is dropped, and asked for again as a lost one is.
+//
 // PLACES ARE THE OTHER KIND (decision 7): the newest is all that counts, so they are
 // sent once and never again, and one that comes after a newer has is thrown away.
 // They share the road with the rest and nothing else: neither waits for the other.
@@ -89,6 +95,8 @@ public:
     // What a player is still waiting to hear about, oldest first.
     void waiting(int player, const std::function<void(const Request&)>& f) const;
     bool waiting(int player, Ask a, uint64_t target) const;
+    // They have heard of a save, and its moment has not come yet.
+    bool saving(int player) const { const auto e = ends_.find(player); return e != ends_.end() && e->second.saving; }
     size_t waiting() const;
 
     // `down`: what the host sent, kWrap a message included; `places` as much of that as
@@ -108,6 +116,9 @@ private:
         uint32_t told = 0;                 // the last the host has sent
         std::vector<Event> post;           // ... and what it has yet to
         std::map<uint32_t, Untold> untold; // messages not acknowledged, by their first
+        uint32_t saves = 0;                // the last of them that was a save
+        bool saving = false;               // one has been heard of, and waits for the answers up to
+        Event save;                        // ... its `upto`
         uint32_t cast[2] = {0, 0}, caught[2] = {0, 0};   // the last places sent and heard, down and up
         std::function<void(const std::vector<uint8_t>&)> wire;   // set: they are at the other end of it
         std::function<float()> wire_ping;
@@ -121,6 +132,7 @@ private:
     bool arrived(const Parcel& p);
     bool direct(int player) const { return direct() && !wired(player); }
     void answered(int player, const Answer& a);
+    void saved(int player);
     float roll();
 
     Host* host_ = nullptr;

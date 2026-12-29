@@ -469,10 +469,11 @@ if(BIOMES2_ENGINE)
     engine/ui/ui.cpp
     engine/ui/ui_render_d3d12.cpp
     engine/ui/script_api.cpp
+    engine/ui/own_addresses.cpp
     third_party/RmlUi/Backends/RmlUi_Platform_Win32.cpp)
   target_include_directories(engine PRIVATE ${PROJECT_SOURCE_DIR}
                              ${PROJECT_SOURCE_DIR}/third_party/RmlUi/Backends)
-  target_link_libraries(engine PRIVATE RmlUi::RmlUi imm32 biomes2_recast biomes2_lua biomes2_miniaudio)
+  target_link_libraries(engine PRIVATE RmlUi::RmlUi imm32 ws2_32 iphlpapi biomes2_recast biomes2_lua biomes2_miniaudio)
   # M1: the engine links the generator now. Track B was built against the
   # trivial field precisely so a pipeline bug could never be confused with a
   # worldgen bug; that separation ends here, which is what the milestone is.

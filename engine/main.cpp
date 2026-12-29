@@ -64,6 +64,7 @@
 #include "engine/trees/felling.h"
 #include "engine/rocks/mining.h"
 #include "engine/ui/ornaments.h"
+#include "engine/ui/own_addresses.h"
 #include "engine/ui/splash.h"
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
@@ -202,6 +203,18 @@ bool company_scripted();
 bool world_held();                           // a test's: nothing in it is stepped, so two copies can be compared
 bool hosting_wanted();
 void want_hosting(bool on);
+extern std::string g_host_at, g_join_at;
+std::string as_flag(const std::string& words);
+std::string from_flag(const std::string& flag);
+void script_relaunch(const std::string& flags);   // join_test.inl
+std::string join_call(const std::string& address, const std::string& character);
+std::string join_state();
+void join_stop();
+void join_enter();
+engine::ui::CompanyView company_view();
+void guest_saves();                          // the host has saved, and so does he
+void company_saved();                        // ... which he says here
+void company_rewound();
 // What the player has broken out of the ore nodes (engine/rocks/mining.h),
 // saved with the world as mined.bin.
 engine::Mining       g_mining;
@@ -8758,9 +8771,10 @@ void server_setup() {
     g_server.frame_time = [] { return g_frame_t; };
     g_link.init(g_server);
     g_link.on_event = [](int id, const sv::Event& e) {
-        if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said) g_mirror->mirror.hear(e);
+        if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said && e.tell != sv::Tell::Save) g_mirror->mirror.hear(e);
         else if (e.tell == sv::Tell::Arrived) drop_arrived(id, e);
         else if (e.tell == sv::Tell::Said && g_guest) hud_say(e.text);
+        else if (e.tell == sv::Tell::Save && g_guest) guest_saves();
     };
     g_feed.init(world_stores(), g_link);
     g_feed.where = [](int id, float at[2]) {
@@ -10740,6 +10754,7 @@ struct Session {
     double autosave_s = 300.0;  // --autosave <minutes>; 0 never
     std::string relaunch;       // set: start again with these flags once shut down
     std::string message;        // for the menu: why the last request was refused
+    bool join_refused = false;  // ... which was to join somebody
     std::string body;           // --character male|female, carried through a relaunch
     std::string keep_flags;     // dev flags carried through a relaunch
     // From the command line (WinMain).
@@ -10767,16 +10782,21 @@ bool save_world_atomic(const std::string& dir, std::string& err) {
     return save_world(tmp, err) && engine::saves::commit_dir(tmp, dir, err);
 }
 
-bool save_character_atomic(const std::string& path, std::string& err) {
-    g_link.settle();
-    if (!g_surv_ok) { err = "no item table, so no character"; return false; }
+bool keep_character(const engine::player::Survival& who, const std::string& path, std::string& err) {
     const size_t slash = path.find_last_of('/');
     if (slash != std::string::npos && !engine::saves::make_dirs(path.substr(0, slash))) {
         err = "cannot make " + path.substr(0, slash);
         return false;
     }
     const std::string tmp = path + ".saving";
-    return g_surv.save(tmp.c_str(), err) && engine::saves::commit_file(tmp, path, err) && explored_save(path, err);
+    if (!who.save(tmp.c_str(), err) || !engine::saves::commit_file(tmp, path, err)) return false;
+    std::remove((path + ".aside").c_str());   // older than this now (company.inl)
+    return explored_save(path, err);
+}
+bool save_character_atomic(const std::string& path, std::string& err) {
+    g_link.settle();
+    if (!g_surv_ok) { err = "no item table, so no character"; return false; }
+    return keep_character(g_surv, path, err);
 }
 
 // Where the player stands, kept on the character for this world -- so the
@@ -10794,6 +10814,7 @@ bool save_session(std::string& err) {
     const std::string wd = engine::saves::world_dir(world_name());
     const std::string cp = engine::saves::character_path(g_char_name);
     if (!save_world_atomic(wd, err)) return false;
+    company_saved();                 // before anything more is done to it
     if (g_surv_ok && !save_character_atomic(cp, err)) return false;
     engine::saves::LastSession ls;
     ls.world = world_name();
@@ -10807,11 +10828,8 @@ bool save_session(std::string& err) {
 void save_game() {
     if (g_session.front_end) { hud_say("Nothing to save at the main menu"); return; }
     if (g_guest) {
-        // The world is the host's, and so is keeping it.
-        std::string gerr;
-        note_place();
-        if (g_char_name == "player") hud_say("Join with --char-name to keep a character");
-        else hud_say(save_character_atomic(engine::saves::character_path(g_char_name), gerr) ? "Saved " + g_char_name : "Save FAILED: " + gerr);
+        // Kept apart from the world, he would not be of its moment (decision 8).
+        hud_say("You are saved when the host saves");
         return;
     }
     std::string err;
@@ -10832,6 +10850,7 @@ void load_game() {
     std::string cerr;
     if (split) {
         const WorldLoad w = load_world(wd);
+        company_rewound();
         if (w.mismatch && w.meta) { hud_say("Load REFUSED: " + w.err); return; }
         const bool c = load_character(cp, cerr);
         if (!w.any && !c) { hud_say("Nothing to load"); return; }
@@ -10854,16 +10873,42 @@ void load_game() {
 // a fresh process that enters straight away (--enter), or, with an empty
 // world, the main menu over `seed`.
 std::string session_flags(const std::string& world, const std::string& character, uint64_t seed, bool create) {
-    std::string a = "--seed " + std::to_string(static_cast<unsigned long long>(seed));
-    if (world.empty()) a += " --menu";
+    // Out of somebody else's world, the menu stands before the last one of their own.
+    std::string a = world.empty() && g_guest ? std::string() : "--seed " + std::to_string(static_cast<unsigned long long>(seed)) + " ";
+    if (world.empty()) a += "--menu";
     else {
-        a += " --enter --world-name " + engine::saves::clean_name(world) + " --char-name " +
+        a += "--enter --world-name " + engine::saves::clean_name(world) + " --char-name " +
              engine::saves::clean_name(character);
         if (create) a += " --new-world";
     }
     if (!g_session.body.empty()) a += " --character " + g_session.body;
     if (!g_session.keep_flags.empty()) a += " " + g_session.keep_flags;
+    if (hosting_wanted()) a += " --host" + (g_host_at.empty() ? std::string() : " " + g_host_at);
     return a;
+}
+// Words as one flag, whoever wrote them: letters and figures as they are, '_' a space, and
+// anything else by its number.
+std::string as_flag(const std::string& words) {
+    std::string out;
+    for (char c : words) {
+        char b[8];
+        if (std::isalnum(uint8_t(c)) && uint8_t(c) < 0x80) out += c;
+        else if (c == ' ') out += '_';
+        else { std::snprintf(b, sizeof b, "%%%02X", unsigned(uint8_t(c))); out += b; }
+        if (out.size() > 900) break;
+    }
+    return out;
+}
+std::string from_flag(const std::string& flag) {
+    std::string out;
+    for (size_t i = 0; i < flag.size(); ++i) {
+        if (flag[i] == '_') out += ' ';
+        else if (flag[i] == '%' && i + 2 < flag.size() && std::isxdigit(uint8_t(flag[i + 1])) && std::isxdigit(uint8_t(flag[i + 2]))) {
+            out += char(std::strtol(flag.substr(i + 1, 2).c_str(), nullptr, 16));
+            i += 2;
+        } else out += flag[i];
+    }
+    return out;
 }
 
 // Starts this executable again with `flags`, from the same folder. Called
@@ -11404,6 +11449,11 @@ engine::ui::SavesView saves_view() {
     v.generator = worldgen::kGeneratorVersion;
     v.front_end = g_session.front_end;
     v.active = g_session.active;
+    v.friends = hosting_wanted();
+    const engine::saves::LastJoin lj = engine::saves::read_last_join();
+    // One just refused is still there to be put right.
+    v.join_address = g_session.join_refused ? g_join_at : lj.address;
+    v.join_character = g_session.join_refused ? g_char_name : lj.character;
     return v;
 }
 
@@ -11443,6 +11493,7 @@ std::string request_play(const engine::ui::PlayRequest& r) {
         seed = m.seed;
     }
     std::string err;
+    want_hosting(r.friends);
     const Enter e = enter_session(r.world, r.character, r.create, seed, err);
     if (e == Enter::Entered) return "";
     if (e == Enter::Refused) {
@@ -11468,7 +11519,7 @@ std::string delete_save(const std::string& kind, const std::string& name) {
         if (g_session.active && name == g_char_name) return "that character is being played";
         const std::string cp = engine::saves::character_path(name);
         if (!engine::saves::trash_path(cp, err)) return err;
-        for (const std::string& extra : {cp + ".old", engine::map::explored_dir_for(cp)})
+        for (const std::string& extra : {cp + ".old", cp + ".aside", engine::map::explored_dir_for(cp)})
             if (engine::saves::path_exists(extra)) engine::saves::trash_path(extra, err);
         return "";
     }
@@ -12560,10 +12611,17 @@ void setup_ui(HWND hwnd) {
     g_host.delete_save = [](const std::string& kind, const std::string& name) { return delete_save(kind, name); };
     g_host.regenerate = [](const std::string& name) { return regenerate_world(name); };
     g_host.save_and_quit = [](bool to_menu) { return save_and_quit(to_menu); };
+    g_host.join = [](const std::string& address, const std::string& character) { return join_call(address, character); };
+    g_host.joining = [] { return join_state(); };
+    g_host.join_stop = [] { join_stop(); };
+    g_host.join_enter = [] { join_enter(); };
+    g_host.company = [] { return company_view(); };
+    g_host.let_friends = [](bool on) { want_hosting(on); };
     g_host.set_paused = [](bool p) { g_paused = p; };
     g_host.play_sound = [](const std::string& id, const float* p) { return sound(id.c_str(), p); };
     g_host.paused = [] { return g_paused; };
-    g_host.capture_mouse = [hwnd](bool on) { set_capture(hwnd, on); };
+    // A test's hand is not on the mouse, which stays the user's own.
+    g_host.capture_mouse = [hwnd](bool on) { if (company_scripted()) g_captured = on; else set_capture(hwnd, on); };
     g_host.display = [hwnd] { return current_display(hwnd); };
     g_host.display_modes = [hwnd] { return display_modes(hwnd); };
     g_host.apply_display = [hwnd](const engine::ui::DisplayState& d) { apply_display(hwnd, d); };
@@ -23300,6 +23358,141 @@ int run_session_test(HWND hwnd) {
         g_session.active = true;
     }
 
+    // --- E2. joining somebody, from the menu ---------------------------------------------
+    // A host of this machine's own is called through the menu itself, its buttons pressed.
+    std::fprintf(f, "\nE2. joining a friend from the menu\n");
+    {
+        g_session = Session();
+        g_session.front_end = true;
+        g_session.autosave_s = 0.0;
+        setup_ui(hwnd);
+        check(g_ui.ready(), "the menus come up");
+        g_ui.run("mainmenu.open()");
+        std::vector<std::string> turned;
+        const std::string where = "127.0.0.1:7661";
+        sv::Party party;
+        sv::Link line;
+        sv::Terms terms = our_terms();
+        sv::Welcome w;
+        w.seed = seed;
+        w.field = fid;
+        w.world = "crete";
+        w.host = "Minos";
+        party.turned_away = [&](const std::string&, const std::string& why) { turned.push_back(why); };
+        std::string err;
+        // The window's frames, until `till` or for so long.
+        auto frames = [&](float s, const std::function<bool()>& till) {
+            const double t0 = engine::startup_now_ms();
+            while (engine::startup_now_ms() - t0 < double(s) * 1000.0) {
+                party.update(0.016f);
+                join_frame(0.016f);
+                g_ui.update(0.016f);
+                if (till && till()) return true;
+                Sleep(5);
+            }
+            return !till;
+        };
+        auto still = [&](const char* path) {
+            engine::ViewConstants v = {};
+            fill_view(g_camera, float(g_renderer.width()), float(g_renderer.height()), 0.0f, v);
+            std::string e;
+            g_renderer.set_capture_overlay(true);
+            g_renderer.capture(v, path, e);
+            g_renderer.set_capture_overlay(false);
+        };
+        auto press = [&](const char* id) { const bool ok = script_click(id); frames(0.1f, nullptr); return ok; };
+        auto shows = [&](const char* id, const std::string& words) { return script_says(id, words); };
+        frames(0.3f, nullptr);
+        g_camera.x = g_spawn.x;
+        g_camera.y = g_spawn.ground + 12.0f;
+        g_camera.z = g_spawn.z;
+        still("build/session_menu.bmp");
+        check(press("btn-join-screen"), "Join a friend, pressed");
+        check(script_types("address", "") && press("btn-join") && shows("message-join", "Type the host"), "with no address it is asked for");
+        check(script_types("address", "my friends house") && press("btn-join") && shows("message-join", "is not an address"), "what is no address is not called");
+        check(script_types("address", "1.2.3.4 --menu") && press("btn-join") && shows("message-join", "is not an address"), "nor one with something after it");
+        check(script_types("address", where) && press("btn-join") && join_state() == "calling" && shows("calling", where), "somebody is called, and the menu says so");
+        auto there = [&](const char* id, bool is) { return script_ui(id, std::string("assert((e.style.display ~= 'none') == ") + (is ? "true" : "false") + ")"); };
+        check(there("btn-join-stop", true) && there("btn-join", false), "with Stop in the place of Join");
+        still("build/session_join_calling.bmp");
+        check(press("btn-join-stop") && join_state().empty(), "and is not, when it is stopped");
+        check(there("btn-join-stop", false) && there("btn-join", true), "and Join is back");
+        // Nobody is there; then one who has other tables, one whose world is full, and one who will have them.
+        press("btn-join");
+        frames(25.0f, [&] { return shows("message-join", "You could not join"); });
+        check(shows("message-join", "You could not join: nobody answered"), "nobody there: nobody answered");
+        terms.tables[1].second ^= 1;
+        check(party.open(where, line, terms, w, err), "a host is up " + err);
+        press("btn-join");
+        frames(10.0f, [&] { return shows("message-join", "You could not join: your"); });
+        check(shows("message-join", "You could not join: your game files differ from the host's: " + terms.tables[1].first), "other tables: which, by name");
+        still("build/session_join_refused.bmp");
+        terms = our_terms();
+        ++terms.protocol;
+        check(party.open(where, line, terms, w, err), "another host " + err);
+        press("btn-join");
+        frames(10.0f, [&] { return shows("message-join", "another version"); });
+        check(shows("message-join", "You could not join: the host has another version of the game"), "another version of the game is said to be");
+        check(party.open(where, line, our_terms(), w, err), "a third " + err);
+        {
+            std::vector<std::unique_ptr<sv::Guest> > full;
+            for (int i = 0; i < sv::kGuests; ++i) {
+                full.emplace_back(new sv::Guest);
+                std::string e;
+                full.back()->call(where, our_terms(), "Theseus", e);
+                frames(5.0f, [&] { full.back()->update(0.016f); return full.back()->is() == sv::Guest::Is::Welcome; });
+            }
+            press("btn-join");
+            frames(10.0f, [&] { return shows("message-join", "full"); });
+            check(shows("message-join", "You could not join: the world is full"), "a full world is said to be");
+            for (auto& g : full) g->leave();
+        }
+        frames(5.0f, [&] { return party.coming() == 0; });
+        press("btn-join");
+        frames(10.0f, [&] { return !g_session.relaunch.empty(); });
+        check(g_session.relaunch.find("--join " + where + " --char-name hero") == 0, "welcome, the game starts again to join: " + g_session.relaunch);
+        MSG m;
+        while (PeekMessageA(&m, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}       // it asked to be ended for that
+        const engine::saves::LastJoin lj = engine::saves::read_last_join();
+        check(lj.address == where && lj.character == "hero" && saves_view().join_address == where, "and the address is there the next time");
+        party.close();
+        g_session.relaunch.clear();
+        // Words of a stranger's go through a command line and come out as they were.
+        const std::string words = "It's \"over\" -- the host's was 100% full_ & <b>gone</b>";
+        const std::string flag = as_flag(words);
+        check(from_flag(flag) == words && flag.find_first_of(" \"-<>&") == std::string::npos, "why they are at the menu goes there whole, and is one flag: " + flag);
+        want_hosting(true);
+        check(session_flags("w1", "hero", 1, true).find(" --host") != std::string::npos, "friends let in at the menu are let in by the next program");
+        want_hosting(false);
+        check(session_flags("w1", "hero", 1, true).find("--host") == std::string::npos, "and not unless they are");
+        g_ui.shutdown();
+        g_renderer.set_overlay(nullptr);
+        g_paused = false;
+    }
+    // --- E3. what a guest had when the line went -------------------------------------------
+    std::fprintf(f, "\nE3. what a guest has when the line goes is kept beside his character\n");
+    {
+        const std::string cp = engine::saves::character_path("lost_one");
+        std::string err;
+        engine::player::Survival was = g_surv, now = g_surv;
+        was.set_on_given(nullptr);
+        now.set_on_given(nullptr);
+        const int stone = g_items.find("stone"), had = was.inventory().count_of(stone);
+        check(keep_character(was, cp, err), "a character as the world was saved " + err);
+        now.give(stone, 4);
+        check(set_aside(now, cp, 0xABCDEF0123456789ull, err), "and four stones more when the line went " + err);
+        engine::player::Survival s = was;
+        check(!take_aside(s, cp, 0x1111ull) && s.inventory().count_of(stone) == had, "the world has been loaded since: they are gone, as they are from it");
+        check(take_aside(s, cp, 0xABCDEF0123456789ull) && s.inventory().count_of(stone) == had + 4, "it has gone on without a break: they are his");
+        check(keep_character(s, cp, err) && !take_aside(s, cp, 0xABCDEF0123456789ull), "and once he is saved they are not kept twice");
+        const uint64_t run = host_run();
+        company_rewound();
+        check(run != 0 && run == run && host_run() != run, "a world that is loaded again is another to them");
+        std::string terr;
+        delete_save("character", "lost_one");
+        g_session.active = true;
+    }
+
     // --- F. back into the world, in a new process -----------------------------------------
     std::fprintf(f, "\nF. a second process enters the same world (--session-carry 2)\n");
     {
@@ -31834,11 +32027,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
                 g_host_want = true;
                 g_host_at = word_after("--host ");
                 if (!g_host_at.empty() && !std::isdigit(uint8_t(g_host_at[0]))) g_host_at.clear();
-                g_session.keep_flags += std::string(g_session.keep_flags.empty() ? "" : " ") + "--host" + (g_host_at.empty() ? "" : " " + g_host_at);
             }
             // Why the last game ended, from the one that started this.
-            g_session.message = word_after("--menu-says ");
-            for (char& c : g_session.message) if (c == '_') c = ' ';
+            g_session.message = from_flag(word_after("--menu-says "));
             const std::string wn = word_after("--world-name ");
             if (!wn.empty()) g_world_name = engine::saves::clean_name(wn);
         }
@@ -32051,19 +32242,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // --no-menu. Behind it stands the LAST session's world when it can still
     // be played, so "Continue" enters in place -- the world is built inside
     // renderer init, below, and its seed is chosen here.
+    // The seed behind it.
+    auto menu_backdrop = [] {
+        if (g_session.seed_given) return;
+        const engine::saves::LastSession ls = engine::saves::read_last_session();
+        engine::saves::WorldMeta m;
+        std::string merr;
+        if (!ls.world.empty() && engine::saves::read_world_meta(engine::saves::world_dir(ls.world), m, merr) &&
+            m.generator == worldgen::kGeneratorVersion)
+            engine::SeedGround::world_seed = m.seed;
+    };
     if (!headless) {
         const bool force_menu = std::string(cmdline ? cmdline : "").find("--menu") != std::string::npos;
         g_session.front_end = force_menu || (!g_session.want_enter && !g_session.no_menu &&
                                              g_snapshot_dir.empty() && !have_cam);
         if (g_session.front_end) g_session.want_enter = false;
-        if (g_session.front_end && !g_session.seed_given) {
-            const engine::saves::LastSession ls = engine::saves::read_last_session();
-            engine::saves::WorldMeta m;
-            std::string merr;
-            if (!ls.world.empty() && engine::saves::read_world_meta(engine::saves::world_dir(ls.world), m, merr) &&
-                m.generator == worldgen::kGeneratorVersion)
-                engine::SeedGround::world_seed = m.seed;
-        }
+        if (g_session.front_end) menu_backdrop();
     }
 
     // PLAY: the window is up, showing the loading screen (g_splash), from the
@@ -32156,8 +32350,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     if (g_guest) {
         std::string why;
         if (!guest_call(why)) {
-            if (!company_scripted()) MessageBoxA(hwnd, ("You could not join: " + why).c_str(), "biomes", MB_OK | MB_ICONINFORMATION);
-            return 3;
+            if (company_scripted() && g_script != "back") return 3;
+            // Nothing is built yet: this program is the menu's instead, and says so there.
+            g_guest = false;
+            want_copy(false);
+            g_session.no_menu = false;
+            g_session.front_end = g_session.join_refused = true;
+            g_session.message = "You could not join: " + why;
+            g_world_name.clear();
+            menu_backdrop();
         }
     }
     const double init_t0 = engine::startup_now_ms();
@@ -52746,7 +52947,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         if (g_surv_ok) g_clock.set(16.5 * 3600.0);
         g_world.set_game_time(16.5 * 3600.0);
         g_renderer.set_time_of_day(16.5f);
-        g_ui.run("mainmenu.open()");
+        g_ui.run(g_session.join_refused ? "mainmenu.open() mainmenu.show('join')" : "mainmenu.open()");
     }
     if (g_guest) guest_begin();
 
@@ -53248,6 +53449,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
     copy_close();
     g_renderer.shutdown();
     g_physics.shutdown();
+    // A test's hand is on the keys: it is the test that goes on from here.
+    if (!g_session.relaunch.empty() && company_scripted()) { script_relaunch(g_session.relaunch); return 0; }
     // Another world, or back to the menu: this process has saved and let
     // the GPU go, and the next one starts.
     if (!g_session.relaunch.empty()) {

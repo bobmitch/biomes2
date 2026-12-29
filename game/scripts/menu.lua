@@ -115,6 +115,49 @@ function menu.apply_display()
 	build_display()
 end
 
+-- Who is in the world, and for its host what a friend types to come into it.
+-- Rebuilt only when it says something else: the button in it is being clicked.
+local company_was
+local function build_company()
+	local c = engine.company()
+	local others = #c.people > 1
+	local out = {}
+	if others or c.guest then
+		out[#out + 1] = "<h2>" .. (c.guest and widgets.escape("With " .. c.host) or "In this world") .. "</h2>"
+		for _, p in ipairs(c.people) do
+			local side = p.you and "you" or p.host and "host" or ""
+			if p.ping >= 0 then side = side .. (side ~= "" and " · " or "") .. string.format("%d ms", math.floor(p.ping / 10 + 0.5) * 10) end
+			out[#out + 1] = string.format('<div class="one">%s <span class="side">%s</span></div>', widgets.escape(p.name), side)
+		end
+	end
+	if not c.guest then
+		if c.open then
+			out[#out + 1] = "<h2>Friends can join at</h2>"
+			for i = 1, math.min(3, #c.addresses) do
+				out[#out + 1] = '<div class="address">' .. widgets.escape(c.addresses[i]) .. "</div>"
+			end
+			out[#out + 1] = '<button id="btn-friends" class="small" onclick="menu.let_friends(false)">Stop letting friends join</button>'
+		elseif c.wanted then
+			out[#out + 1] = '<div class="side">Opening the world to friends</div>'
+		else
+			out[#out + 1] = '<button id="btn-friends" class="small" onclick="menu.let_friends(true)">Let friends join</button>'
+		end
+		if c.why ~= "" then out[#out + 1] = '<div class="why">' .. widgets.escape("Friends cannot join: " .. c.why) .. "</div>" end
+	end
+	local all = table.concat(out)
+	if all == company_was then return end
+	company_was = all
+	doc:GetElementById("company").inner_rml = all
+	-- It stands still only for somebody on their own.
+	doc:GetElementById("title").inner_rml = (others or c.guest) and "Menu" or "Paused"
+	doc:GetElementById("btn-to-menu").inner_rml = c.guest and "Leave to main menu" or "Save and quit to main menu"
+	doc:GetElementById("btn-quit").inner_rml = c.guest and "Leave and quit" or "Save and quit"
+end
+
+-- Done on the next frame, not inside the click on what it replaces.
+local friends_asked
+function menu.let_friends(on) friends_asked = on end
+
 function menu.init(ctx)
 	doc = ctx:LoadDocument("game/ui/menu.rml")
 	if not doc then
@@ -160,6 +203,7 @@ function menu.open()
 	engine.set_paused(true)
 	engine.capture_mouse(false)
 	menu.show_screen("main")
+	build_company()
 	doc:Show()
 	-- The panel stays usable over the menu: time and weather can be
 	-- auditioned on a frozen frame.
@@ -200,6 +244,11 @@ function menu.toggle_tuning()
 end
 
 function menu.update()
+	if friends_asked ~= nil then
+		engine.let_friends(friends_asked)
+		friends_asked = nil
+	end
+	if open and screen == "main" and not back_to then build_company() end
 	if open and screen == "options" and graphics then graphics:refresh() end
 	if open and screen == "options" and audio then audio:refresh() end
 end

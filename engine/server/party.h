@@ -45,7 +45,8 @@ Terms terms_here(uint32_t generator, const std::string& world_spec);
 std::string unlike(const Terms& ours, const Terms& theirs);
 
 struct Hello { Terms terms; std::string name; };
-struct Welcome { int player = 0; uint64_t seed = 0; uint32_t field = 0; std::string world, host; };
+// `run`: this world since it was last loaded. The same one again, and the host has not gone back to a save.
+struct Welcome { int player = 0; uint64_t seed = 0, run = 0; uint32_t field = 0; std::string world, host; };
 struct Begin { float at[3] = {0, 0, 0}; };
 
 // What is said before the game, one to a message.
@@ -73,6 +74,8 @@ public:
     // the line was, and not by their own leave.
     std::function<void(int player, const std::string& name, const float at[3])> came;
     std::function<void(int player, const std::string& name, bool lost)> went;
+    // The world has been loaded again: those who come from now on are told so.
+    void set_run(uint64_t run) { world_.run = run; }
     // Somebody was turned away.
     std::function<void(const std::string& whose, const std::string& why)> turned_away;
 
@@ -102,8 +105,9 @@ public:
     bool call(const std::string& at, const Terms& ours, const std::string& name, std::string& err);
     Is is() const { return is_; }
     const Welcome& welcome() const { return welcome_; }
-    // Over: why, in words for whoever plays; and whether the host said so.
+    // Over: why, in words for whoever plays; and whether the line just went, with no word of the host's.
     const std::string& why() const { return why_; }
+    bool lost() const { return lost_; }
     // The world is built, and they will stand there: the line is the link's from now on.
     void begin(Link& link, const float at[3]);
     void update(float dt);
@@ -118,6 +122,7 @@ private:
     uint32_t peer_ = 0;
     Welcome welcome_;
     std::string why_;
+    bool lost_ = false;
 };
 
 }  // namespace server

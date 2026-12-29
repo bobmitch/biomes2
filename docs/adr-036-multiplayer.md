@@ -8,7 +8,7 @@ a message the host answers, and what becomes of the world is told to whoever has
 that a second world built from the seed is the same one, with the creatures, logs, thrown things and
 people in it moving as they do in the first; and a player's copy of the world can be drawn, with
 everybody else in it. Phase 4 is built and played on two real computers: two copies join by address, and
-a guest can fight and be hurt.
+a guest can fight and be hurt. Phase 5 is begun: hosting and joining from the menus, and everybody saving together.
 
 ## Goal
 
@@ -549,6 +549,30 @@ Each phase leaves the game playable and every existing test passing.
      `--join-test` picks a stone and a branch and strikes a sapling beside the host and over 250 m off;
      `server --self-test plants` does it 450 m off. Both fail with the plants round one point.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
+   - **Built (2026-12-29, played): HOST AND JOIN FROM THE MENUS.** "Let friends join" stands beside Play and in
+     the pause menu, which also says who is in the world and what a friend types (this machine's addresses on its
+     own network, and the port). Join a friend takes a character and an address, and remembers both.
+     **The host is called from the menu itself**, with the same words as any guest's (HELLO), and hung up on once he
+     has said WELCOME; only then does the engine start again, in his world, and call a second time. So another
+     version, other files, a full world and nobody at home are read on the menu at once. Refused the second
+     time, or by `--join`, that program becomes the main menu instead of ending. Whoever loses the host, or is sent
+     away, comes out at the main menu, which says why.
+   - **Built with it: EVERYBODY SAVES AS THE HOST DOES** (decision 8; `Tell::Save`, `kProtocol` 8), at the autosave, F6
+     and save and quit, and only then: a guest's own save every minute is gone, and his F6 says so.
+     - **The same moment, whatever the line does.** What a guest asks for is on its way for a ping, so "now" is not
+       one moment for both. The host's word says which of the guest's requests are in the world he saved (they are
+       done in order). The guest saves when just those have been answered, with what later ones took out of his bag
+       put back; an answer to a later one that comes too early is dropped, and comes again (link.h).
+     - **Leaving**, he saves, and the host's world is saved after him.
+     - **When the line goes** he cannot know whether the host crashed. What he has is kept BESIDE his character
+       (`.aside`), with the number of that run of the world (`Welcome::run`). Back in the same run it is his again; if
+       the host has loaded a save since, his character is as it was at that save, as the world is.
+     - **As the host quits**, what he has told his guests is waited for, a second and a half at most, before he hangs up.
+     - **Measured.** `server --self-test judged` has a guest carry wood about while the host saves in the midst of it:
+       of 340 pieces none is in both the world and the bag, or in neither, at no delay, 2% lost and 20% lost. Without
+       the rule about early answers, 17 are at 20%. `--join-test` comes in by the menu and has the host killed (no
+       delay) or quit (150 ms); 0 failures and 0 differences. Alone at 4K on a copy of a played save, by turns, three
+       runs each, the median of a frame turning: 11.86 to 11.92 ms before, 11.86 to 11.88 now.
 6. **Steam**, then the **dedicated server for 8**.
 
 ## Phase 0, as measured

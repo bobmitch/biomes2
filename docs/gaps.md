@@ -4082,11 +4082,17 @@ seconds, so nobody has seen it.
   machine has its own, so both can take the same one), vessels, and leaves shaken from a tree.
 - **What a guest carries is his word.** The host checks reach, speed and what an item can do, not that he has it.
 - **The host's F9 and F12 are refused while a friend is there**: a joined copy cannot be told of another world yet.
-- **A guest's character is saved every minute and as he leaves, not when the host saves** (decision 8), so a
-  crash can give one of them back what the other has too.
+- **A guest whose own game crashes goes back to the host's last save, and the world does not**: what he put down
+  since is there and in his bag, and what he picked up is in neither. Five minutes of it at most (the autosave).
+- **A host started with `--no-menu` saves by F6 alone**, and so do his guests; quitting, he saves nothing.
 - **A guest away from the keys holds nobody up, and nobody is put out for idling.**
 - **Leaving goes through starting the program again**, as changing worlds does: 6 to 10 s to the menu.
-- **No way to join from the menu**, and none to find a game on the LAN. Joining is a flag.
+- **Nothing finds a game on the LAN**, and no name can be typed for an address.
+- **The pause menu knows only this machine's addresses on its own network.** For a friend elsewhere the host has to
+  find his router's, and send UDP port 7636 on to this machine. It lists three at most, those with a way out first;
+  a VPN's may be among them.
+- **Joining builds the world in a program of its own**, 6 to 10 s after the host has said yes, and calls again: a
+  place taken in between is a refusal then, shown at the main menu.
 - **Not known to work through a router.** Two real computers have been joined (2026-12-29). The first `--host` on Windows brings up the firewall's
   question; `--host 127.0.0.1` does not.
 - **Ground under a friend far off is worked out by the server's own tiles** beside the host's frame: with three

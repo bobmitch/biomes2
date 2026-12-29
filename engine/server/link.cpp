@@ -129,6 +129,7 @@ void Link::flush(int player) {
     auto away = [&] {
         if (m.events.empty()) return;
         m.first = e.told + 1;
+        for (size_t i = 0; i < m.events.size(); ++i) if (m.events[i].tell == Tell::Save) e.saves = m.first + uint32_t(i);
         e.told += uint32_t(m.events.size());
         Untold& u = e.untold[m.first];
         u.last = e.told;
@@ -221,7 +222,11 @@ void Link::hear(int player, Message& m) {
     for (;;) {
         for (Event& ev : now) {
             ev.seq = ++e->heard;
-            if (on_event) on_event(player, ev);
+            if (ev.tell == Tell::Save) {
+                e->saving = true;
+                e->save = ev;
+                saved(player);
+            } else if (on_event) on_event(player, ev);
             const auto it = ends_.find(player);
             if (it == ends_.end()) return; // it sent them away
             e = &it->second;
@@ -237,9 +242,22 @@ void Link::answered(int player, const Answer& a) {
     End& e = ends_[player];
     const auto it = e.waits.find(a.id);
     if (it == e.waits.end() || it->second.q.ask != a.ask) return;      // heard already
+    if (a.after > e.heard || (e.saving && a.id > e.save.upto)) return; // not yet: it will be asked for again
     const Then then = std::move(it->second.then);
     e.waits.erase(it);                     // before it is told: it may ask again
     if (then) then(a);
+    saved(player);
+}
+
+// The save they have heard of, once its moment has come.
+void Link::saved(int player) {
+    const auto it = ends_.find(player);
+    if (it == ends_.end() || !it->second.saving) return;
+    End& e = it->second;
+    if (!e.waits.empty() && e.waits.begin()->first <= e.save.upto) return;
+    e.saving = false;
+    const Event now = e.save;
+    if (on_event) on_event(player, now);
 }
 
 bool Link::arrived(const Parcel& p) {
@@ -255,6 +273,7 @@ bool Link::arrived(const Parcel& p) {
             Message r;
             r.kind = Kind::Answer;
             r.answer = a;
+            r.answer.after = ends_[p.player].saves;
             send(p.player, false, r);
         }
     } else if (p.up && m.kind == Kind::Ack) {

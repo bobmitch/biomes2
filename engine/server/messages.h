@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 7;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 8;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -147,6 +147,7 @@ struct Answer {
     uint8_t by = 0;                      // Take: how it was picked up
     bool lit = false;                    // CookPut: there is a fire under it
     std::vector<Stack> gives;            // for the bag, and nothing that lies on the ground
+    uint32_t after = 0;                  // the line's own: not to be acted on before this event has been (link.h)
 };
 enum FireDid { kFireFed = 0, kFireCaught = 1, kFireRelit = 2 };   // fed, fed and burning again, lit again on its own wood
 
@@ -238,6 +239,8 @@ enum class Tell : uint8_t {
     Ready,      // everything near them has been sent; `whole`, everything there is
     Burst,      // key: the body that creature left bursts at `when`, and its loot is out
     Said,       // text: a line for them to read
+    Save,       // the host has saved the world: they keep their character as it is with every
+                // request up to `upto` answered, and none after it (decision 8)
     kCount
 };
 struct Event {
@@ -266,6 +269,7 @@ struct Event {
     CreatureState creature;
     PersonState person;                  // by their number (player::Player::id)
     std::string text;                    // at most kMaxSaid, and nothing unprintable
+    uint32_t upto = 0;                   // Save: the last of their requests done by then, 0 none
     std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
 

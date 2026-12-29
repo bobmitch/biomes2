@@ -427,10 +427,22 @@ struct SavesView {
     unsigned long long backdrop_seed = 0;
     int generator = 0;
     bool front_end = false, active = false;
+    bool friends = false;              // they may join whatever is played next
+    std::string join_address, join_character;   // the last joined
+};
+// Who is in the world, and how a friend comes into it (docs/adr-036 phase 5).
+struct CompanyView {
+    struct One { std::string name; bool you = false, host = false; int ping_ms = -1; };   // -1: not known here
+    std::vector<One> people;
+    bool guest = false;                // it is somebody else's world:
+    std::string host;                  // ... theirs
+    bool wanted = false, open = false; // friends are to be let in, and can come
+    std::string why;                   // ... or cannot, and why
+    std::vector<std::string> addresses;   // what a friend types, the likeliest first
 };
 // What engine.play asks: a world and a character; `create` makes the world
 // from `seed` ("" for a random one).
-struct PlayRequest { std::string world, character, seed; bool create = false; };
+struct PlayRequest { std::string world, character, seed; bool create = false, friends = false; };
 
 // An image the UI asks for by name ("icon:<id>"): RGBA8, premultiplied sRGB.
 using ImageSource = std::function<bool(const std::string& name, std::vector<unsigned char>& rgba, int& w, int& h)>;
@@ -509,6 +521,14 @@ struct Host {
     std::function<std::string(const std::string& kind, const std::string& name)> delete_save;
     std::function<std::string(const std::string& world)> regenerate;
     std::function<std::string(bool to_menu)> save_and_quit;
+    // Joining somebody's world, from the menu. join: "" they are being called, else why
+    // not. joining: "" nobody is, "calling", "welcome", or why they were not let in,
+    // said once. join_enter goes in, once welcome: the engine starts again for it.
+    std::function<std::string(const std::string& address, const std::string& character)> join;
+    std::function<std::string()> joining;
+    std::function<void()> join_stop, join_enter;
+    std::function<CompanyView()> company;
+    std::function<void(bool)> let_friends;
 
     const Tunable* find(const std::string& id) const {
         for (const Tunable& t : tunables)

@@ -1,7 +1,7 @@
 <rml>
 <!--
-  The main menu: what a window opens on (engine/main.cpp's session). Two
-  screens -- main and play -- of which game/scripts/mainmenu.lua shows one.
+  The main menu: what a window opens on (engine/main.cpp's session). Three
+  screens -- main, play and join -- of which game/scripts/mainmenu.lua shows one.
   The lists are built there from engine.saves(). Markup only.
 -->
 <head>
@@ -69,9 +69,14 @@
 		.newrow input.text.seed { width: 120dp; }
 		.newrow { display: block; margin-top: 8dp; }
 		.newrow .label { display: block; font-size: 16dp; color: #b5a486; margin-bottom: 2dp; }
-		#play-bar { display: block; margin-top: 18dp; }
-		#play-bar button { display: inline-block; width: 200dp; margin-right: 10dp; }
-		#message { color: #ffc690; font-size: 18dp; margin-top: 10dp; }
+		.bar { display: block; margin-top: 18dp; }
+		.bar button { display: inline-block; width: 200dp; margin-right: 10dp; }
+		.bar button.hidden { display: none; }
+		#message, #message-join, #message-main { display: block; color: #ffc690; font-size: 18dp; margin-top: 10dp; }
+		#friends-row { display: inline-block; vertical-align: middle; margin-left: 8dp; font-size: 18dp; color: #cbbd9f; }
+		#friends-row .label { display: inline-block; margin-left: 8dp; }
+		#address { width: 320dp; font-size: 22dp; }
+		#calling { display: block; margin-top: 16dp; font-size: 19dp; color: #cbbd9f; }
 	</style>
 </head>
 <body>
@@ -83,6 +88,7 @@
 			<div id="subtitle"></div>
 			<button id="btn-continue" class="primary" onclick="mainmenu.continue()">Continue<span id="continue-what"></span></button>
 			<button onclick="mainmenu.show('play')">Play</button>
+			<button id="btn-join-screen" onclick="mainmenu.show('join')">Join a friend</button>
 			<button onclick="mainmenu.options()">Options</button>
 			<button onclick="engine.quit()">Quit</button>
 			<div id="message-main" class="hint"></div>
@@ -112,11 +118,39 @@
 					</div>
 				</div>
 			</div>
-			<div id="play-bar">
+			<div class="bar">
 				<button id="btn-play" class="primary" onclick="mainmenu.play()">Play</button>
 				<button onclick="mainmenu.show('main')">Back</button>
+				<div id="friends-row"><input type="checkbox" id="friends"/><span class="label">Let friends join</span></div>
 			</div>
 			<div id="message"></div>
+		</div>
+
+		<div id="screen-join" class="hidden">
+			<h1>Join a friend</h1>
+			<div class="rule"></div>
+			<div class="cols">
+				<div class="col">
+					<h2>Character</h2>
+					<div class="list" id="join-characters"></div>
+					<div class="newrow">
+						<span class="label">A new character</span>
+						<input type="text" class="text" id="join-new-char" maxlength="32"/>
+						<button class="small" id="btn-join-new" onclick="mainmenu.new_character('join-new-char')">Create</button>
+					</div>
+				</div>
+				<div class="col right">
+					<h2>Address</h2>
+					<input type="text" class="text" id="address" maxlength="64" onchange="mainmenu.address_typed(event)"/>
+					<div id="calling" class="hidden"></div>
+					<div id="message-join"></div>
+				</div>
+			</div>
+			<div class="bar">
+				<button id="btn-join" class="primary" onclick="mainmenu.join()">Join</button>
+				<button id="btn-join-stop" class="hidden" onclick="mainmenu.join_stop()">Stop</button>
+				<button onclick="mainmenu.back()">Back</button>
+			</div>
 		</div>
 	</div>
 </body>
