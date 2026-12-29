@@ -968,6 +968,199 @@ bool TreeFelling::fell_toward(uint32_t id, const float dir[3], bool knocked) {
     return false;
 }
 
+// WHAT IT DOES TO SOMEBODY, and to everything else. hit_bodies and fall_on share the
+// arithmetic of a blow with impacts_frame.
+//
+// A felled trunk on its way somewhere: the line of it, and its crown while it has one.
+struct TreeFelling::Swung { float a[3], b[3], r = 0.0f, mass = 0.0f, crown_c[3] = {0, 0, 0}, crown_r = 0.0f; };
+struct TreeFelling::Hit { float at[3]; float onto[3]; float n[3]; float speed; float mass; float energy; bool crown; };
+
+namespace {
+// Does the faller meet the segment [c, d] of something `target_r`
+// thick, and if so with what? `at` is where it touched, `n` the way
+// the blow pushes, and the energy is the closing speed along n
+// against the mass the body meets there. `speed_at` and `mass_at` are the
+// body's, or worked out from how it was seen to move (fall_on).
+template <class F, class Speed, class Mass, class H>
+bool strike(const F& f, const player::LogTuning& tune, const float c[3], const float d[3], float target_r,
+            const Speed& speed_at, const Mass& mass_at, H& h) {
+    float u = 0.0f, v = 0.0f;
+    const float d2 = seg_seg(f.a, f.b, c, d, u, v);
+    const float hit_r = f.r + target_r;
+    bool touched = d2 <= hit_r * hit_r;
+    float onto[3];
+    h.crown = false;
+    if (touched) {
+        for (int k = 0; k < 3; ++k) h.at[k] = f.a[k] + (f.b[k] - f.a[k]) * u;
+        for (int k = 0; k < 3; ++k) onto[k] = c[k] + (d[k] - c[k]) * v;
+    } else if (f.crown_r > 0.05f) {
+        // The CROWN is what usually reaches: a tree toppling about
+        // its butt comes down on its branches, and they stop it at
+        // about 15 degrees past the diagonal, so the trunk line
+        // never descends onto a neighbour's own trunk at all.
+        float w = 0.0f;
+        const float cd2 = point_seg(f.crown_c, c, d, w);
+        if (cd2 > (f.crown_r + target_r) * (f.crown_r + target_r)) return false;
+        touched = true;
+        h.crown = true;
+        for (int k = 0; k < 3; ++k) h.at[k] = f.crown_c[k];
+        for (int k = 0; k < 3; ++k) onto[k] = c[k] + (d[k] - c[k]) * w;
+    }
+    if (!touched) return false;
+    for (int k = 0; k < 3; ++k) h.onto[k] = onto[k];
+    // How fast it was going THERE -- a tree turning about its base
+    // has a still butt and a fast top -- and how much of that is
+    // INTO what it hit rather than past it.
+    float pv[3];
+    if (!speed_at(h.at, pv)) return false;
+    // The blow is the part of that going INTO what it met: the
+    // closing speed along the line between them. A crown sweeping
+    // PAST a trunk at the same height closes on it hardly at all,
+    // where its full speed used to count in full; a crown coming
+    // down on a shorter tree finds the top of that trunk below it,
+    // so the line tilts upward and the fall's own speed is the blow.
+    float n[3];
+    for (int k = 0; k < 3; ++k) n[k] = onto[k] - h.at[k];
+    const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (nl < 1e-3f) {
+        // Dead centre: take the way it is travelling as the push.
+        const float pl = std::sqrt(pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2]);
+        if (pl < 1e-3f) return false;
+        for (int k = 0; k < 3; ++k) n[k] = pv[k] / pl;
+    } else {
+        for (int k = 0; k < 3; ++k) n[k] /= nl;
+    }
+    h.speed = pv[0] * n[0] + pv[1] * n[1] + pv[2] * n[2];
+    if (h.speed < tune.impact_min_speed) return false;
+    // Which way it is SHOVED is the way the faller is travelling,
+    // flattened -- a tree goes over sideways, never down.
+    const float hl = std::sqrt(pv[0] * pv[0] + pv[2] * pv[2]);
+    if (hl > 1e-3f) { h.n[0] = pv[0] / hl; h.n[1] = 0.0f; h.n[2] = pv[2] / hl; }
+    else { h.n[0] = n[0]; h.n[1] = 0.0f; h.n[2] = n[2]; }
+    // The mass it meets there. The fallback is the old flat half of
+    // the trunk, so a body physics cannot read still does something
+    // -- and the report prints the mass, so it shows if it happens.
+    if (!mass_at(h.at, n, h.mass) || h.mass <= 0.0f) h.mass = 0.5f * f.mass;
+    h.energy = 0.5f * h.mass * h.speed * h.speed;
+    // A GRAZE does nothing, and -- this is the point -- does not use
+    // up the pair's one blow. A crown is six metres across and is
+    // already pressed against its neighbours while the tree stands,
+    // so the first contact of a fall is never the blow: it is the
+    // tree leaning on what it was leaning on. Marked struck there,
+    // every tree spent its blow at 2-3 m/s in the first fifth of a
+    // second and the real landing counted for nothing. A blow worth
+    // less than ONE SWING OF THE AXE is that graze -- bark, twigs
+    // and spring take it -- so it is not recorded at all, and the
+    // same pair is asked again next frame, when the crown is coming
+    // down faster.
+    return h.energy >= tune.impact_per_chop;
+}
+
+}  // namespace
+
+bool TreeFelling::swung(const Piece& p, const float pos[3], const float rot[4], Swung& f) const {
+    // Leaning, not falling: see impact_lean_deg. A log on the ground is
+    // on its side, so this never holds one back.
+    const float up_y = 1.0f - 2.0f * (rot[0] * rot[0] + rot[2] * rot[2]);
+    if (std::acos((std::max)(-1.0f, (std::min)(1.0f, up_y))) * 57.29578f < tune_.impact_lean_deg)
+        return false;
+    // While it still has its crown the whole TREE is swinging, and the
+    // trunk runs on past the bole: a 23 m tree whose bole is 7 m would
+    // otherwise sweep nothing past 7 m and never reach what it is
+    // falling on. Once shed, the trunk is all there is.
+    const TreeShape& fm = shapes_->model(p.model);
+    const float reach = p.crowned ? (std::max)(p.hi, fm.top) : p.hi;
+    float rx = p.ax_hi[0], rz = p.ax_hi[1], rr = 0.0f;
+    if (p.crowned) fm.axis_at(reach, rx, rz, rr);
+    model_point(pos, rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], f.a);
+    model_point(pos, rot, p.scale, rx, reach, rz, f.b);
+    f.crown_r = p.crowned ? fm.crown_r * p.scale : 0.0f;
+    if (p.crowned) model_point(pos, rot, p.scale, 0.0f, fm.crown_centre, 0.0f, f.crown_c);
+    f.r = p.r;
+    f.mass = p.mass;
+    return true;
+}
+
+// ... on whoever stands in its way. One blow a pair, by the same peak-of-the-load rule.
+void TreeFelling::hit_bodies(Piece& p, const std::function<bool(const float c[3], const float d[3], float r, Hit&)>& meets) {
+    for (const Body& who : bodies_) {
+        if (who.height <= 0.1f) continue;
+        const float r = (std::max)(who.radius, 0.05f);
+        const float foot = (std::min)(r, 0.45f * who.height);
+        const float c[3] = {who.feet[0], who.feet[1] + foot, who.feet[2]};
+        const float d[3] = {who.feet[0], who.feet[1] + who.height - foot, who.feet[2]};
+        Hit h;
+        if (!meets(c, d, r, h)) continue;
+        float& peak = p.struck[kPlayerKey + uint64_t(who.player)];
+        if (h.energy <= peak) continue;
+        PlayerHit* ph = nullptr;
+        for (size_t i = player_hits_.size(); i-- > 0;)
+            if (player_hits_[i].tree == p.tree && player_hits_[i].stage == p.stage && player_hits_[i].player == who.player) {
+                ph = &player_hits_[i];
+                break;
+            }
+        if (!ph) {
+            if (player_hits_.size() > 32) player_hits_.erase(player_hits_.begin());
+            player_hits_.push_back(PlayerHit());
+            ph = &player_hits_.back();
+            ph->player = who.player;
+            ph->tree = p.tree;
+            ph->stage = p.stage;
+        }
+        ph->speed = (std::max)(ph->speed, h.speed);
+        ph->mass = (std::max)(ph->mass, h.mass);
+        ph->energy = (std::max)(ph->energy, h.energy);
+        ph->damage += (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
+        peak = h.energy;
+    }
+}
+
+// The bodies are on another machine, so how fast each point goes is how far it was seen to
+// go, and what it weighs is what that machine made it of.
+void TreeFelling::fall_on(const std::vector<Falling>& all) {
+    if (!shapes_) return;
+    for (auto& s : seen_) s.second.seen = false;
+    for (const Falling& g : all) {
+        if (g.now.model >= shapes_->trees.size() || g.dt <= 0.0f) continue;
+        SeenFall& s = seen_[g.now.key];
+        s.seen = true;
+        s.gone = 0.0f;
+        Piece& p = s.p;
+        const bool shed = p.crowned && !g.now.crowned;
+        if (p.key != g.now.key || shed) {
+            p.key = g.now.key;
+            p.tree = g.now.tree;
+            p.model = g.now.model;
+            p.scale = g.now.scale;
+            p.stage = g.now.stage;
+            p.crowned = g.now.crowned;
+            p.lo = g.now.lo;
+            p.hi = g.now.hi;
+            piece_geometry(p);
+            const TreeShape& m = shapes_->model(p.model);
+            const float a[3] = {p.ax_lo[0] * p.scale, p.lo * p.scale, p.ax_lo[1] * p.scale};
+            const float b[3] = {p.ax_hi[0] * p.scale, p.hi * p.scale, p.ax_hi[1] * p.scale};
+            s.heft = p.crowned ? PhysicsWorld::log_heft(p.r, p.lo * p.scale, p.hi * p.scale, (std::max)(m.trunk_top(), p.hi) * p.scale, tune_.crown_mass_share)
+                               : PhysicsWorld::piece_heft(p.r, a, b);
+        }
+        Swung f;
+        if (!swung(p, g.now.pos, g.now.rot, f)) continue;
+        auto speed = [&](const float at[3], float v[3]) {
+            // The same point of it, then and now.
+            float own[3], was[3];
+            world_point(g.now.pos, g.now.rot, 1.0f, at, own);
+            model_point(g.pos, g.rot, 1.0f, own[0], own[1], own[2], was);
+            for (int k = 0; k < 3; ++k) v[k] = (at[k] - was[k]) / g.dt;
+            return true;
+        };
+        hit_bodies(p, [&](const float c[3], const float d[3], float r, Hit& h) {
+            return strike(f, tune_, c, d, r, speed, [&](const float at[3], const float n[3], float& m) { m = s.heft.met(g.now.pos, g.now.rot, at, n); return m > 0.0f; }, h);
+        });
+    }
+    // What it has already done to them is remembered for as long as it may roll on.
+    for (auto it = seen_.begin(); it != seen_.end();) it = !it->second.seen && ++it->second.gone > 1200.0f ? seen_.erase(it) : std::next(it);
+}
+
 // A falling trunk against everything else: the trees still standing, and
 // the logs already lying about.
 //
@@ -1019,103 +1212,14 @@ void TreeFelling::impacts_frame() {
         const float wl = std::sqrt(spin[0] * spin[0] + spin[1] * spin[1] + spin[2] * spin[2]);
         const float len = (p.hi - p.lo) * p.scale;
         if (sp + wl * len < tune_.impact_min_speed) continue;
-        // Leaning, not falling: see impact_lean_deg. A log on the ground is
-        // on its side, so this never holds one back.
-        const float up_y = 1.0f - 2.0f * (rot[0] * rot[0] + rot[2] * rot[2]);
-        if (std::acos((std::max)(-1.0f, (std::min)(1.0f, up_y))) * 57.29578f < tune_.impact_lean_deg)
-            continue;
-        // While it still has its crown the whole TREE is swinging, and the
-        // trunk runs on past the bole: a 23 m tree whose bole is 7 m would
-        // otherwise sweep nothing past 7 m and never reach what it is
-        // falling on. Once shed, the trunk is all there is.
-        float a[3], b[3];
-        const TreeShape& fm = shapes_->model(p.model);
-        const float reach = p.crowned ? (std::max)(p.hi, fm.top) : p.hi;
-        float rx = p.ax_hi[0], rz = p.ax_hi[1], rr = 0.0f;
-        if (p.crowned) fm.axis_at(reach, rx, rz, rr);
-        model_point(pos, rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], a);
-        model_point(pos, rot, p.scale, rx, reach, rz, b);
-        float crown_c[3] = {0, 0, 0};
-        const float crown_r = p.crowned ? fm.crown_r * p.scale : 0.0f;
-        if (p.crowned) model_point(pos, rot, p.scale, 0.0f, fm.crown_centre, 0.0f, crown_c);
-
-        // Does the faller meet the segment [c, d] of something `target_r`
-        // thick, and if so with what? `at` is where it touched, `n` the way
-        // the blow pushes, and the energy is the closing speed along n
-        // against the mass the body meets there.
-        struct Hit { float at[3]; float onto[3]; float n[3]; float speed; float mass; float energy; bool crown; };
-        auto strike = [&](const float c[3], const float d[3], float target_r, Hit& h) -> bool {
-            float u = 0.0f, v = 0.0f;
-            const float d2 = seg_seg(a, b, c, d, u, v);
-            const float hit_r = p.r + target_r;
-            bool touched = d2 <= hit_r * hit_r;
-            float onto[3];
-            h.crown = false;
-            if (touched) {
-                for (int k = 0; k < 3; ++k) h.at[k] = a[k] + (b[k] - a[k]) * u;
-                for (int k = 0; k < 3; ++k) onto[k] = c[k] + (d[k] - c[k]) * v;
-            } else if (crown_r > 0.05f) {
-                // The CROWN is what usually reaches: a tree toppling about
-                // its butt comes down on its branches, and they stop it at
-                // about 15 degrees past the diagonal, so the trunk line
-                // never descends onto a neighbour's own trunk at all.
-                float w = 0.0f;
-                const float cd2 = point_seg(crown_c, c, d, w);
-                if (cd2 > (crown_r + target_r) * (crown_r + target_r)) return false;
-                touched = true;
-                h.crown = true;
-                for (int k = 0; k < 3; ++k) h.at[k] = crown_c[k];
-                for (int k = 0; k < 3; ++k) onto[k] = c[k] + (d[k] - c[k]) * w;
-            }
-            if (!touched) return false;
-            for (int k = 0; k < 3; ++k) h.onto[k] = onto[k];
-            // How fast it was going THERE -- a tree turning about its base
-            // has a still butt and a fast top -- and how much of that is
-            // INTO what it hit rather than past it.
-            float pv[3];
-            if (!physics_->body_point_velocity(p.body, h.at, pv)) return false;
-            // The blow is the part of that going INTO what it met: the
-            // closing speed along the line between them. A crown sweeping
-            // PAST a trunk at the same height closes on it hardly at all,
-            // where its full speed used to count in full; a crown coming
-            // down on a shorter tree finds the top of that trunk below it,
-            // so the line tilts upward and the fall's own speed is the blow.
-            float n[3];
-            for (int k = 0; k < 3; ++k) n[k] = onto[k] - h.at[k];
-            const float nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-            if (nl < 1e-3f) {
-                // Dead centre: take the way it is travelling as the push.
-                const float pl = std::sqrt(pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2]);
-                if (pl < 1e-3f) return false;
-                for (int k = 0; k < 3; ++k) n[k] = pv[k] / pl;
-            } else {
-                for (int k = 0; k < 3; ++k) n[k] /= nl;
-            }
-            h.speed = pv[0] * n[0] + pv[1] * n[1] + pv[2] * n[2];
-            if (h.speed < tune_.impact_min_speed) return false;
-            // Which way it is SHOVED is the way the faller is travelling,
-            // flattened -- a tree goes over sideways, never down.
-            const float hl = std::sqrt(pv[0] * pv[0] + pv[2] * pv[2]);
-            if (hl > 1e-3f) { h.n[0] = pv[0] / hl; h.n[1] = 0.0f; h.n[2] = pv[2] / hl; }
-            else { h.n[0] = n[0]; h.n[1] = 0.0f; h.n[2] = n[2]; }
-            // The mass it meets there. The fallback is the old flat half of
-            // the trunk, so a body physics cannot read still does something
-            // -- and the report prints the mass, so it shows if it happens.
-            if (!physics_->body_impact_mass(p.body, h.at, n, h.mass) || h.mass <= 0.0f)
-                h.mass = 0.5f * p.mass;
-            h.energy = 0.5f * h.mass * h.speed * h.speed;
-            // A GRAZE does nothing, and -- this is the point -- does not use
-            // up the pair's one blow. A crown is six metres across and is
-            // already pressed against its neighbours while the tree stands,
-            // so the first contact of a fall is never the blow: it is the
-            // tree leaning on what it was leaning on. Marked struck there,
-            // every tree spent its blow at 2-3 m/s in the first fifth of a
-            // second and the real landing counted for nothing. A blow worth
-            // less than ONE SWING OF THE AXE is that graze -- bark, twigs
-            // and spring take it -- so it is not recorded at all, and the
-            // same pair is asked again next frame, when the crown is coming
-            // down faster.
-            return h.energy >= tune_.impact_per_chop;
+        Swung f;
+        if (!swung(p, pos, rot, f)) continue;
+        const float (&a)[3] = f.a;
+        const float (&b)[3] = f.b;
+        const float crown_r = f.crown_r;
+        auto strike = [&](const float c[3], const float d[3], float target_r, Hit& h) {
+            return engine::strike(f, tune_, c, d, target_r, [&](const float at[3], float v[3]) { return physics_->body_point_velocity(p.body, at, v); },
+                                  [&](const float at[3], const float n[3], float& m) { return physics_->body_impact_mass(p.body, at, n, m); }, h);
         };
         // One entry per pair, added to as the blow grows.
         auto record = [&](uint64_t struck, bool is_piece, int stage, uint32_t tree, const Hit& h,
@@ -1320,38 +1424,7 @@ void TreeFelling::impacts_frame() {
             bh->damage += (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
             peak = h.energy;
         }
-        for (const Body& who : bodies_) {
-            if (who.height <= 0.1f) continue;
-            const float r = (std::max)(who.radius, 0.05f);
-            const float foot = (std::min)(r, 0.45f * who.height);
-            const float c[3] = {who.feet[0], who.feet[1] + foot, who.feet[2]};
-            const float d[3] = {who.feet[0], who.feet[1] + who.height - foot, who.feet[2]};
-            Hit h;
-            if (strike(c, d, r, h)) {
-                float& peak = p.struck[kPlayerKey + uint64_t(who.player)];
-                if (h.energy > peak) {
-                    PlayerHit* ph = nullptr;
-                    for (size_t i = player_hits_.size(); i-- > 0;)
-                        if (player_hits_[i].tree == p.tree && player_hits_[i].stage == p.stage && player_hits_[i].player == who.player) {
-                            ph = &player_hits_[i];
-                            break;
-                        }
-                    if (!ph) {
-                        if (player_hits_.size() > 32) player_hits_.erase(player_hits_.begin());
-                        player_hits_.push_back(PlayerHit());
-                        ph = &player_hits_.back();
-                        ph->player = who.player;
-                        ph->tree = p.tree;
-                        ph->stage = p.stage;
-                    }
-                    ph->speed = (std::max)(ph->speed, h.speed);
-                    ph->mass = (std::max)(ph->mass, h.mass);
-                    ph->energy = (std::max)(ph->energy, h.energy);
-                    ph->damage += (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
-                    peak = h.energy;
-                }
-            }
-        }
+        hit_bodies(p, [&](const float c[3], const float d[3], float r, Hit& h) { return strike(c, d, r, h); });
     }
 
     // What the blows did, once nothing is iterating the pieces any more:

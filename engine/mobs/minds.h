@@ -24,6 +24,10 @@
 //                         creatures it FEARS or HUNTS that it can see
 //                         (ADR-017): ev.id, ev.kind (its id string), ev.x/y/z,
 //                         ev.dist, ev.fear and ev.hunt (1 or 0)
+//   on_blow(c, ev)        its blow at a player has been judged, by whoever it was
+//                         for (docs/adr-036 decision 4; a friend's machine takes a
+//                         moment): ev.landed (1 or 0), ev.how ("missed", "body",
+//                         "guard" or "parry"), ev.dist to them now
 //   on_stagger(c)         a blow broke its poise (docs/adr-033)
 //   on_alarm(c, ev)       one of its own kind raised the alarm (c:alarm):
 //                         ev.x/y/z the threat, ev.dist to it, ev.from (the id)
@@ -118,6 +122,8 @@ public:
     // A blow has broken its poise (docs/adr-033): on_stagger(c), at once. The
     // stagger itself is the engine's; a script need not answer.
     void staggered(Mob& m) { call(m.kind, "on_stagger", m, 0, nullptr, nullptr); }
+    // Its blow at `player` met this: on_blow, at once.
+    void blow_met(Mob& m, int player, Combat::Met how);
     // Alight, or out (docs/adr-034), told every frame it may have changed. One
     // whose row minds it (OnFire) is run by creatures/on_fire.lua meanwhile, in
     // place of its own script, and loses the blow it was making.
@@ -136,6 +142,7 @@ public:
         uint32_t ticks = 0;
         uint32_t rolls = 0;         // c:random()'s counter
         uint32_t creatures_seen = 0;  // on_see_creature calls, for the tests
+        uint32_t blows_met[int(Combat::Met::kCount)] = {0, 0, 0, 0};   // on_blow calls, too
         bool  alight = false;        // on_fire.lua has it
         // clock_ when it last saw, heard or was struck by each player, by id; a
         // creature alight is on its guard against them all.

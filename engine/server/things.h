@@ -50,7 +50,7 @@ struct Looks {
     }
 };
 // A name as it can be sent.
-std::string sendable(const std::string& name);
+std::string sendable(const std::string& name, size_t most = kMaxName);
 
 struct Stores {
     GameWorld* world = nullptr;

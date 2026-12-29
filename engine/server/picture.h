@@ -92,9 +92,14 @@ public:
         bool  fore = false;
         bool  blow = false;                    // it is making one,
         float lands = 0.0f;                    // ... which lands in so many seconds, under 0 since it did
+        int   at = 0;                          // ... at this player, 0 at none
         // Since the last frame:
         bool  began = false;                   // ... that blow
         bool  staggered = false, flinched = false;
+        // ... THAT BLOW HAS LANDED: for whoever it is at to judge, now, by where they are
+        // (docs/adr-036 decision 4). It began there, facing that way.
+        bool  landed = false;
+        float from[3] = {0, 0, 0}, yaw0 = 0.0f;
         uint32_t cuts = 0;
     };
     const std::vector<mobs::Mob>& mobs() const { return mobs_; }
@@ -112,6 +117,9 @@ public:
     // Felled wood: stumps, logs, clumps of crown. `prev_rot` all 0 but -2 for w is one that
     // was put there (Renderer::set_tree_extras).
     const std::vector<TreeGpuInstance>& wood() const { return wood_; }
+    // Those of it on their way somewhere: as drawn the last time and this, for whom they
+    // may be coming down on (TreeFelling::fall_on).
+    const std::vector<TreeFelling::Falling>& falling() const { return falling_; }
     // What lies and flies about.
     Drops drops;
     // From the middle of a thing that flies point first to its point, by item (drops.h).
@@ -122,12 +130,14 @@ private:
         float at[3] = {0, 0, 0};
         float health = 0.0f;
         double lands_at = -1.0e9;              // the blow last seen begin
+        bool  due = false;                     // ... and not yet seen to land
+        float from[3] = {0, 0, 0}, yaw0 = 0.0f;
         bool  staggers = false, seen = false;
         uint32_t cuts = 0;
         mobs::Mob mob;
         float vel[3] = {0, 0, 0};
     };
-    struct Wood { TreeFelling::LogState s; float vel[3] = {0, 0, 0}; float health = 0.0f, hit = -100.0f; bool seen = false, crowned = false; };
+    struct Wood { TreeFelling::LogState s; double at = 0.0; float vel[3] = {0, 0, 0}; float health = 0.0f, hit = -100.0f; bool seen = false, crowned = false; };
     struct Fading { TreeFelling::LogState s; float left = 1.0f; };
     struct Clump { TreeFelling::Clump c; float vel[3] = {0, 0, 0}; float still = 0.0f, age = 0.0f, fade = 1.0f; bool down = false; };
     struct Lying { Drops::Drop d; float pop = 1.0f; double pulled_at = -1.0; bool seen = false; };
@@ -148,6 +158,7 @@ private:
     std::vector<Fading> fading_;
     std::vector<Clump> clumps_;
     std::vector<TreeGpuInstance> wood_;
+    std::vector<TreeFelling::Falling> falling_;
     std::unordered_map<uint64_t, Lying> lying_;
     std::vector<Lying> going_;                 // left to fade where they lay
 };

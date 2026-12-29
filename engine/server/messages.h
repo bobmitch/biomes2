@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 6;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 7;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -45,6 +45,7 @@ struct Stack { int item = -1; int count = 0; float wear = 0.0f; };
 // follows from it (the arrow on a string, the hand a throw has emptied) is not said.
 const int kWorn = 5;                     // player::kWearSlots
 const size_t kMaxName = 64;
+const size_t kMaxSaid = 200;
 struct PersonState {
     std::string name;                    // at most kMaxName, and nothing unprintable
     bool there = false;                  // has a body: on foot, and alive
@@ -78,6 +79,8 @@ enum class Ask : uint8_t {
     Wake,             // point: their own machine has put them there, in their bed (target) or at the start (0)
     Grave,            // stacks, point: they died there, with this on them
     Throw,            // item, count 1 if it burns, wear, point, vel, spin, rot: it has left their hand
+    Judge,            // target, serial, by: what that creature's blow at them met (mobs::Combat::Met), as
+                      // they saw it land; item what they held up in its way, -1 nothing
     kCount
 };
 const char* ask_name(Ask a);
@@ -108,7 +111,7 @@ struct Request {
     float turn[2] = {0.0f, 1.0f};        // y and w of its rotation: every pose is a yaw
     int   item = -1;                     // Take: the asker's own note, not sent
     int   count = 0;
-    uint8_t by = 0;                      // Drops::PullBy
+    uint8_t by = 0;                      // Drops::PullBy. Judge: Combat::Met
     std::vector<Stack> stacks;
     PersonState person;
     double when = 0.0;                   // Look: since when, on the clock their places are stamped by
@@ -234,6 +237,7 @@ enum class Tell : uint8_t {
                 // them by, 0 for one that is on its way to them
     Ready,      // everything near them has been sent; `whole`, everything there is
     Burst,      // key: the body that creature left bursts at `when`, and its loot is out
+    Said,       // text: a line for them to read
     kCount
 };
 struct Event {
@@ -261,6 +265,7 @@ struct Event {
     DropState lying;
     CreatureState creature;
     PersonState person;                  // by their number (player::Player::id)
+    std::string text;                    // at most kMaxSaid, and nothing unprintable
     std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
 

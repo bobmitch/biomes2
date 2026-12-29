@@ -470,7 +470,7 @@ Each phase leaves the game playable and every existing test passing.
    - **Built (2026-12-28; played on one PC): TWO COPIES OF THE GAME, joined.** `--host [address:][port]`, or "Let
      friends join" under Network in the tuning panel; `--join address[:port]`, with `--char-name` for a
      character that is kept. Port 7636 (UDP). Walking, wearing and holding, swinging, digging, building,
-     picking up, throwing, dying and waking. Blows on a friend are the second half (decision 4).
+     picking up, throwing, dying and waking. Blows on a friend are the second half, below.
 
      **The road.** `engine/server/transport.*` is all that knows the sockets library:
      GameNetworkingSockets 1.6.1, built from its sources with protobuf 21.12 (the last that needs no Abseil),
@@ -508,6 +508,36 @@ Each phase leaves the game playable and every existing test passing.
      second, against 32: with three sheep near and nobody fighting, so it is not the figure for a fight
      (4.7, above). Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame
      turning: 12.11 to 12.15 ms before, 12.12 to 12.15 now. Two computers have not been tried.
+   - **Built (2026-12-29; played on one PC at 150 ms and 2% lost: playable): A GUEST CAN BE HURT**, and his own machine says by what (decision 4).
+
+     **A creature's blow.** Nothing new is sent down: his machine already draws the blow, and knows when it lands
+     and at whom. As it is seen to land it asks what the host asks for a player of its own (`Combat::finds`, one rule
+     for both): is he in reach, in the arc, not got round it, not in a dodge's safe part, and is nothing built
+     nearer. Then `take_blow`, which is what a player alone is hurt by: guard, parry, armour, wear, poise, bleeding and
+     burning. The host is told what it met (`Ask::Judge`): missed, the body, a guard or a parry, and what with.
+
+     **The host waits.** A blow due at somebody who judges for himself is kept (`Combat::judged`), a second at most,
+     and is then a miss. A parry wears the attacker's poise by what the thing held up is worth in the host's own
+     table; one that missed goes on to whatever is built behind. The creature's script hears how every blow at a
+     player went, whoever judged it (`on_blow`). A word about a blow nobody struck, or somebody else's, is refused.
+     A creature thrown off balance in the last twentieth of a second is not seen to land its blow.
+
+     **A falling tree.** Nobody is asked: no creature is waiting to know. His machine has where the wood was drawn and
+     where it is drawn now, so how fast each point of it goes, and what it weighs is worked out as physics would have
+     made it (`Heft`). The rest is felling's own arithmetic, shared (`fall_on`).
+
+     **Lines to read** that the host has for a guest are sent (`Tell::Said`), 200 characters at most and nothing in
+     them that cannot be shown.
+
+     **Measured.** `--join-test` has one satyr set on the guest: a blow that lands (25 health to 21.4, through
+     leather), one rolled through, one parried, which throws it off balance, and its death; then a tree the host
+     fells comes down on him. At no delay and at 150 ms with 2% lost: 0 failures, every blow answered in time, and
+     **0 differences** between the worlds after it all. The tree does him 29 and 30 by his own reckoning, 31 by the
+     host's. That fight, one satyr and nobody else swinging, takes **1.2 KB/s down to the guest and 0.8 up**, 1.8 in the
+     worst moment, against 32. Alone at 4K on a copy of a played save, by turns, three runs each, the median of a
+     frame turning: 12.86 to 13.00 ms before, 12.94 to 12.98 now. Two computers have still not been tried.
+     In the library alone (`server --self-test judged`), through memory, at 150 ms with 2% lost and with 20%: each
+     blow is seen to land once, the host has what was said of it, and the longest answer took 0.45 s.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
 6. **Steam**, then the **dedicated server for 8**.
 

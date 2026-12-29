@@ -86,6 +86,19 @@ void host_open() {
     hud_say("Friends can join your world, at port " + std::to_string(g_party.port()));
     company_note("listening on port " + std::to_string(g_party.port()));
 }
+// What there is to tell those at another machine (`tell`): a line to read.
+void said_frame() {
+    for (const auto& p : g_joined) {
+        if (!asks_for_himself(*p)) continue;
+        for (const std::string& s : p->said) {
+            sv::Event e;
+            e.tell = sv::Tell::Said;
+            e.text = sv::sendable(s, sv::kMaxSaid);
+            g_link.post(p->id, e);
+        }
+        p->said.clear();
+    }
+}
 // Those come from another machine: what they ask is theirs to ask, not the host's for them.
 bool asks_for_himself(const engine::player::Player& p) { return &p != &g_me && g_link.wired(p.id); }
 
@@ -197,6 +210,48 @@ void guest_over() {
     PostQuitMessage(0);
 }
 
+// WHAT CAME DOWN ON HIM (decision 4), as he saw it: the creature drawn on his screen, or
+// the tree, against where he stands and what he is at just now. What it does to him is done
+// here, by what a player on his own is hurt by; the host, whose creature it is, hears what
+// the blow met. One it does not hear of within a second has missed.
+uint64_t g_judged[int(Met::kCount)] = {0, 0, 0, 0};     // this session, for the tests
+uint64_t g_judged_dodged = 0;                            // ... that went through a dodge
+uint64_t g_judged_late = 0;                              // ... which the host had given up on
+void guest_struck() {
+    const sv::Picture& pic = g_mirror->picture;
+    for (size_t i = 0; i < pic.mobs().size(); ++i) {
+        const sv::Picture::Body& b = pic.bodies()[i];
+        if (!b.landed) continue;
+        const engine::mobs::Mob& m = pic.mobs()[i];
+        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
+        if (K.attack.leap_m > 0.0f) slam_shows(m.pos, m.yaw);
+        if (b.at != g_me.id || !g_surv_run) continue;
+        Met met = Met::Missed;
+        float d = 0.0f, parry = 0.0f;
+        const bool there = g_walk && !g_surv.dead() &&
+                           engine::mobs::Combat::finds(K, m.pos, m.yaw, b.from, b.yaw0, g_feet, engine::mobs::Combat::Target().chest, d);
+        if (there && dodge_safe(g_me)) ++g_judged_dodged;
+        else if (there) {
+            // Something built and nearer takes it, which the host does to it.
+            const float from[3] = {m.pos[0], m.pos[1] + engine::mobs::strike_height(K.size), m.pos[2]}, dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
+            uint32_t piece = 0;
+            float off = 0.0f;
+            if (!g_build_ok || !g_structures.aim(from, dir, from, K.attack.reach_m, piece, off) || off >= d) {
+                engine::mobs::Combat::Blow blow = engine::mobs::Combat::blow_of(g_creature_table, m);
+                blow.player = g_me.id;
+                met = take_blow(g_me, blow, parry);
+            }
+        }
+        ++g_judged[int(met)];
+        sv::Request q = asking(sv::Ask::Judge, m.id);
+        q.serial = m.serial;
+        q.by = uint8_t(met);
+        q.item = shield_on_arm(g_me) >= 0 ? shield_on_arm(g_me) : held_tool(g_me);
+        ask(q, [](const sv::Answer& a) { g_judged_late += a.ok ? 0 : 1; });
+    }
+    g_felling.fall_on(pic.falling());        // felling_hits_frame has what it did
+}
+
 // A frame of it, on the wall's clock: his menu stops nobody.
 void guest_frame(float dt) {
     g_host_line.update(dt);
@@ -211,6 +266,7 @@ void guest_frame(float dt) {
     m.whole_s = m.mirror.whole() ? m.whole_s + dt : 0.0f;
     m.picture.update(dt, float(m.mirror.play_time()));
     ++m.pictures;
+    if (g_walk && !loading_world()) guest_struck();
     if (m.mirror.game_time() > 0.0) g_clock.set(m.mirror.game_time());
     if (g_guest_named && (g_guest_saved += dt) > 60.0f && g_walk && !loading_blocks() && !g_surv.dead()) {
         g_guest_saved = 0.0f;
@@ -230,6 +286,7 @@ void company_frame(float wall) {
     if (!g_host_want && g_party.is_open()) { g_party.close(); hud_say("Friends can no longer join"); }
     if (!g_party.is_open()) return;
     g_party.update(wall);
+    said_frame();
     far_ground_frame();
 }
 void company_end() {

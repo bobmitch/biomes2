@@ -80,6 +80,7 @@ struct Person {
     std::map<int, int> bag;      // what they carry, item and count: theirs to keep (decision 8)
     int room = 1 << 20;          // ... and what more of anything fits
     bool elsewhere = false;      // their machine moves them, and says where they are
+    bool judges = false;         // ... and what a blow at them met
     float speed = 0.0f;
     engine::server::PersonState look;                        // what they are drawn from,
     engine::server::Act act = engine::server::Act::None;     // ... and what they are at
@@ -106,6 +107,7 @@ struct Server {
     engine::server::Feed feed;               // ... and what they are told (decision 5)
     engine::server::Looks looks;
     double t = 0.0;                      // seconds of play since it started
+    float felled_on = 0.0f;              // what falling wood has done to those who judge for themselves
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
     uint64_t seed = 0;
 
@@ -141,6 +143,7 @@ struct Server {
                 engine::mobs::Combat::Target q;
                 q.player = p.id;
                 q.present = true;
+                q.judges = p.judges;
                 for (int k = 0; k < 3; ++k) q.feet[k] = p.feet[k];
                 t.push_back(q);
             }
@@ -401,7 +404,10 @@ struct Server {
         sim.step_bodies(float(dt), float(dt));
         // A tree on somebody is theirs to feel, as a blow is.
         for (const engine::TreeFelling::PlayerHit& h : sim.felling.player_hits())
-            for (Person& p : people) p.trees += p.id == h.player ? 1 : 0;
+            for (Person& p : people) {
+                p.trees += p.id == h.player ? 1 : 0;
+                felled_on += p.id == h.player && p.judges ? h.damage : 0.0f;
+            }
         sim.felling.clear_player_hits();
         std::vector<engine::Drops::Target> to;
         for (const Person& p : people) {
@@ -1102,6 +1108,7 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::CookPut: return to && a.item == b.item;
     case Ask::Look: return a.person == b.person && a.when == b.when;
     case Ask::Wake: return to && at;
+    case Ask::Judge: return to && a.serial == b.serial && a.by == b.by && a.item == b.item;
     case Ask::Grave: return at && stacks();
     case Ask::Throw: {
         bool turn = true;
@@ -1129,7 +1136,7 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::Take: return a.held == b.held && a.by == b.by && gives;
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: return true;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: return true;
     default: return gives;
     }
 }
@@ -1147,7 +1154,7 @@ bool all_of_it(const Event& a, const Event& b) {
     auto are = [](const auto* x, const auto* y, int n) { for (int k = 0; k < n; ++k) if (!(x[k] == y[k])) return false; return true; };
     const auto &c = a.clock, &d = b.clock;
     if (!(a.tell == b.tell && a.drop == b.drop && a.item == b.item && a.count == b.count && a.by == b.by && a.what == b.what && a.key == b.key &&
-          a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died)) return false;
+          a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died && a.text == b.text)) return false;
     const auto &g = a.creature, &h = b.creature;
     if (!(g.id == h.id && g.kind == h.kind && g.stars == h.stars && g.health == h.health && g.anim == h.anim && g.bleeding == h.bleeding &&
           g.burning == h.burning && g.moving == h.moving && are(g.pos, h.pos, 3) && g.yaw == h.yaw)) return false;
@@ -1290,6 +1297,7 @@ std::vector<Event> one_of_each() {
     { Event& e = add(Tell::Marks, What::Piece); e.key = 5; e.last = 900; e.marks = {{5, 0u}, {6, 0xDEADBEEFu}, {900, 1u}}; }
     add(Tell::Ready).whole = true;
     { Event& e = add(Tell::Burst); e.key = 4567; e.when = 123.625; }
+    add(Tell::Said).text = "The rain puts out the campfire";
     return all;
 }
 
@@ -3280,6 +3288,258 @@ bool all_of_it(const engine::server::Answer& a, const engine::server::Answer& b)
            a.whole == b.whole && a.broken == b.broken && a.voxels == b.voxels && a.held == b.held && a.by == b.by && a.lit == b.lit;
 }
 
+// A BLOW AT SOMEBODY AT ANOTHER MACHINE is theirs to judge (decision 4): the host's
+// creature strikes and waits, they see it land and say what it met, and the host does
+// what follows from that. The same of a tree that comes down on them, which nobody is asked.
+void judged_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    using engine::TreeFelling;
+    using Combat = engine::mobs::Combat;
+    using Met = Combat::Met;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    s->settle();
+    Simulation& S = s->sim;
+    S.watched = true;
+    const float home[2] = {s->people[0].feet[0], s->people[0].feet[2]};
+    // The host is there, and neither seen nor heard.
+    s->people[0].visibility = s->people[0].level_db = 0.0f;
+    Person two;
+    two.id = 2;
+    two.elsewhere = two.judges = true;
+    two.look.there = true;
+    s->stand(two, home[0] + 6.0f, home[1]);
+    s->people.push_back(two);
+    Friend f;
+    if (!f.open(*s, 2, err)) { check(false, err.c_str()); return; }
+    Picture pic;
+    pic.init(f.stores, f.mirror);
+    pic.drops.set_tuning(s->items.drops);
+    const auto arrives = s->link.on_event;
+    std::vector<std::string> said;
+    s->link.on_event = [&](int id, const Event& e) { if (e.tell == Tell::Said) said.push_back(e.text); else if (id == 2) f.mirror.hear(e); else arrives(id, e); };
+    const auto up = s->link.on_places;
+    s->link.on_places = [&](int id, bool from_them, const Places& p) { if (from_them) up(id, from_them, p); else if (id == 2) f.mirror.hear(p); };
+    s->feed.join(2);
+    std::function<void()> look;
+    auto step = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            f.mirror.me(Server::body(two));
+            f.mirror.voice.look(two.look);
+            s->step(kStep);
+            f.world.stream_trees(home[0], home[1], 96.0f, false);
+            f.mirror.update(float(kStep));
+            pic.update(float(kStep), float(s->t));
+            if (look) look();
+        }
+    };
+    f.world.stream_trees(home[0], home[1], 96.0f, true);
+    step(240);
+    check(f.mirror.whole(), "somebody at another machine has joined, and has it all");
+    const engine::mobs::CreatureKind& K = S.table.kinds[size_t(S.table.find("satyr"))];
+    const int shield = s->items.find("wooden_shield") >= 0 ? s->items.find("wooden_shield")
+                                                           : [&] { for (int i = 0; i < s->items.size(); ++i) if (s->items[i].wear.shield.has) return i; return -1; }();
+    auto put = [&](float dx, float dz, float health) {
+        const float x = two.feet[0] + dx, z = two.feet[2] + dz;
+        const float at[3] = {x, s->world.ground_below(x, z, s->world.ground().height(x, z) + 2.0f), z};
+        const uint32_t id = S.creatures.spawn_at(S.table.find("satyr"), at, 0.0f, s->clock.seconds());
+        S.creatures.find_live(id)->health = health;
+        return id;
+    };
+    auto judge = [&](uint64_t id, uint64_t serial, Met met, int item, int player = 2) {
+        Request q = s->asking(two, Ask::Judge);
+        q.target = id;
+        q.serial = serial;
+        q.by = uint8_t(met);
+        q.item = item;
+        q.player = player;
+        return q;
+    };
+    const struct { const char* name; float ping, loss; } lines[] = {{"through memory", 0.0f, 0.0f}, {"at 150 ms and 2% loss", 0.15f, 0.02f}, {"at 150 ms and 20% loss", 0.15f, 0.20f}};
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        step(60);
+        const uint32_t satyr = put(3.0f, 2.0f, 5000.0f);
+        const uint64_t serial = S.creatures.find_live(satyr)->serial;
+        const Simulation::Tally was = S.tally;
+        struct { int seen = 0, at_them = 0, found = 0, ok = 0, late = 0, back = 0, said[4] = {0, 0, 0, 0}; double longest = 0.0; } J;
+        // One of each by turns, and what the host makes of it.
+        look = [&] {
+            for (size_t i = 0; i < pic.mobs().size(); ++i) {
+                const Picture::Body& b = pic.bodies()[i];
+                const engine::mobs::Mob& m = pic.mobs()[i];
+                if (!b.landed || m.serial != serial) continue;
+                ++J.seen;
+                J.at_them += b.at == 2 ? 1 : 0;
+                float d = 0.0f;
+                J.found += Combat::finds(K, m.pos, m.yaw, b.from, b.yaw0, two.feet, 1.2f, d) ? 1 : 0;
+                const Met met = Met(J.seen % 4);
+                ++J.said[int(met)];
+                const double t0 = s->t;
+                s->link.ask(2, judge(m.id, m.serial, met, met == Met::Parry ? shield : -1), [&J, &s, t0](const Answer& a) {
+                    ++J.back;
+                    ++(a.ok ? J.ok : J.late);
+                    J.longest = (std::max)(J.longest, s->t - t0);
+                });
+            }
+        };
+        const uint64_t landed = S.combat.blows_landed(), missed = S.combat.blows_missed();
+        step(60 * 24);
+        S.combat.drop_swing(satyr);
+        for (int i = 0; i < 90; ++i) { S.combat.drop_swing(satyr); step(1); }
+        const engine::mobs::Minds::Mind* mind = S.minds.mind(satyr);
+        uint64_t met[4], heard = 0, all = 0;
+        for (int k = 0; k < 4; ++k) { met[k] = S.tally.met[k] - was.met[k]; all += met[k]; heard += mind ? mind->blows_met[k] : 0; }
+        const uint64_t unheard = S.tally.unanswered - was.unanswered;
+        std::snprintf(line, sizeof line, "%s: a satyr strikes %llu times, %d seen to land, %d of them in reach of where they stand; they say %d missed, %d hit, %d met a guard, %d were parried, answered in %.2f s at most", L.name,
+                      static_cast<unsigned long long>(all), J.seen, J.found, J.said[0], J.said[1], J.said[2], J.said[3], J.longest);
+        check(all >= 6 && J.seen >= int(all) - (L.loss > 0.1f ? 2 : 0) && J.seen <= int(all) + 1 && J.at_them == J.seen && J.found == J.seen && J.back == J.seen, line);
+        std::snprintf(line, sizeof line, "... and that is what the host has: %llu, %llu, %llu and %llu, with %llu nobody was heard of in time; its script is told of all %llu; %llu landed and %llu missed",
+                      static_cast<unsigned long long>(met[0]), static_cast<unsigned long long>(met[1]), static_cast<unsigned long long>(met[2]), static_cast<unsigned long long>(met[3]),
+                      static_cast<unsigned long long>(unheard), static_cast<unsigned long long>(heard), static_cast<unsigned long long>(S.combat.blows_landed() - landed),
+                      static_cast<unsigned long long>(S.combat.blows_missed() - missed));
+        bool same = J.late == int(unheard) || L.loss > 0.1f;
+        for (int k = 1; k < 4; ++k) same = same && (int(met[k]) == J.said[k] || L.loss > 0.1f);
+        check(same && heard == all && unheard <= (L.loss > 0.1f ? 3u : 0u) && S.combat.blows_missed() - missed == met[0] && S.combat.waiting() == 0, line);
+        std::snprintf(line, sizeof line, "... %llu parries throw it off balance %llu times", static_cast<unsigned long long>(met[3]), static_cast<unsigned long long>(S.tally.staggers - was.staggers));
+        check(met[3] >= 1 && S.tally.staggers - was.staggers == met[3], line);
+
+        // Thrown off balance before it lands, it never does, and nobody is asked.
+        J = {};
+        const uint64_t before = S.tally.met[0] + S.tally.met[1] + S.tally.met[2] + S.tally.met[3];
+        int knocked = 0;
+        for (int i = 0; i < 60 * 30 && knocked < 4; ++i) {
+            step(1);
+            if (S.combat.windup_left(satyr) <= 0.0f || S.combat.windup_left(satyr) > 0.03f + 0.05f * float(knocked)) continue;
+            Simulation::Strike q;
+            q.id = satyr;
+            q.damage = 1.0f;
+            q.poise = 1.0e4f;
+            q.dir[0] = 1.0f;
+            const uint64_t had = S.tally.staggers;
+            S.strike(q);
+            knocked += S.tally.staggers > had ? 1 : 0;
+        }
+        for (int i = 0; i < 60; ++i) { S.combat.drop_swing(satyr); step(1); }
+        std::snprintf(line, sizeof line, "... staggered as it was about to land %d times: %d seen to land, and %llu judged", knocked, J.seen,
+                      static_cast<unsigned long long>(S.tally.met[0] + S.tally.met[1] + S.tally.met[2] + S.tally.met[3] - before));
+        check(knocked == 4 && J.seen <= (L.loss > 0.1f ? 1 : 0) && S.tally.met[0] + S.tally.met[1] + S.tally.met[2] + S.tally.met[3] == before, line);
+
+        // Nobody says anything: a miss after a second, and a word after that is nobody's.
+        look = nullptr;
+        const uint64_t quiet = S.tally.unanswered;
+        for (int i = 0; i < 60 * 8 && S.combat.waiting() == 0; ++i) step(1);
+        const bool waits = S.combat.waiting() == 1;
+        float waited = 0.0f;
+        if (waits && L.ping <= 0.0f) {
+            // Not another's to say, nor of another creature's, nor a parry with nothing, or with a log.
+            Why no[4] = {Why::None, Why::None, Why::None, Why::None};
+            auto ask = [&](const Request& q, int as, Why& w) { s->link.ask(as, q, [&w](const Answer& a) { w = a.why; }); };
+            ask(judge(satyr, serial, Met::Parry, shield, 1), 1, no[0]);
+            ask(judge(satyr, serial + 1, Met::Parry, shield), 2, no[1]);
+            ask(judge(satyr, serial, Met::Parry, -1), 2, no[2]);
+            ask(judge(satyr, serial, Met::Parry, s->items.find("wood")), 2, no[3]);
+            check(no[0] == Why::NotThere && no[1] == Why::NotThere && no[2] == Why::Refused && no[3] == Why::Refused && S.combat.waiting() == 1,
+                  "another player's word, one of another creature and a parry with nothing are refused, and it goes on waiting");
+        }
+        for (; waited < 3.0f && S.combat.waiting() > 0; waited += float(kStep)) step(1);
+        Answer late;
+        bool got = false;
+        s->link.ask(2, judge(satyr, serial, Met::Body, -1), [&](const Answer& a) { late = a; got = true; });
+        for (int i = 0; i < 300 && !got; ++i) step(1);
+        std::snprintf(line, sizeof line, "... with no word of one it has missed after %.2f s, and a word after that is refused (%s)", double(waited), why_text(late.why));
+        check(waits && S.tally.unanswered == quiet + 1 && waited > 0.9f && waited < 1.05f && got && late.why == Why::NotThere, line);
+        S.creatures.remove(satyr);
+        S.combat.clear();
+        step(30);
+    }
+
+    // --- what is built in its way ---
+    s->link.rough(0.0f, 0.0f);
+    {
+        const uint32_t satyr = put(1.9f, 0.0f, 5000.0f);
+        const uint64_t serial = S.creatures.find_live(satyr)->serial;
+        const float turn[4] = {0.0f, 0.70710678f, 0.0f, 0.70710678f}, at[3] = {two.feet[0] + 1.0f, two.feet[1] - 0.1f, two.feet[2]};
+        const uint32_t wall = s->builds.place(s->pieces.find("wood_wall_2x2"), at, turn, 0.0, true);
+        const float whole = s->builds.find(wall)->health;
+        S.creatures.find_live(satyr)->yaw = -1.5707963f;
+        S.combat.begin(*S.creatures.find_live(satyr), 0, 2);
+        for (int i = 0; i < 120 && S.combat.waiting() == 0; ++i) step(1);
+        const float waits = s->builds.find(wall) ? s->builds.find(wall)->health : 0.0f;
+        s->link.ask(2, judge(satyr, serial, Met::Missed, -1), nullptr);
+        const float after = s->builds.find(wall) ? s->builds.find(wall)->health : 0.0f;
+        std::snprintf(line, sizeof line, "a blow that missed them is taken by the wall between, and not before they have said so: %.0f, %.0f, %.0f", double(whole), double(waits), double(after));
+        check(waits == whole && after < whole, line);
+        s->builds.remove(wall);
+        S.creatures.remove(satyr);
+        S.combat.clear();
+    }
+
+    // --- a line for them to read ---
+    {
+        Event e;
+        e.tell = Tell::Said;
+        e.text = sendable("The rain puts out the campfire\n\x01" + std::string(400, 'x'), kMaxSaid);
+        s->link.rough(0.15f, 0.02f);
+        s->link.tell(2, e);
+        step(120);
+        check(said.size() == 1 && said[0] == e.text && said[0].size() == kMaxSaid && said[0].compare(0, 30, "The rain puts out the campfire") == 0, "a line to read reaches them, as long as one may be and with nothing in it that cannot be shown");
+    }
+
+    // --- a tree comes down on them ---
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        step(60);
+        std::vector<TreeInstance> near_by;
+        for (const TreeInstance& t : s->world.tree_field().standing()) {
+            const float d = std::hypot(t.x - home[0], t.z - home[1]);
+            if (d > 8.0f && d < 60.0f && t.height > 9.0f) near_by.push_back(t);
+        }
+        std::sort(near_by.begin(), near_by.end(), [&](const TreeInstance& a, const TreeInstance& b) { return std::hypot(a.x - home[0], a.z - home[1]) < std::hypot(b.x - home[0], b.z - home[1]); });
+        float host = 0.0f, theirs = 0.0f, beside = 0.0f;
+        int tried = 0;
+        for (const TreeInstance& t : near_by) {
+            if (host > 0.0f || ++tried > 8) break;
+            float q[4];
+            engine::tree_standing_rotation(t, q);
+            float lean[3] = {2.0f * (q[0] * q[1] - q[2] * q[3]), 0.0f, 2.0f * (q[1] * q[2] + q[0] * q[3])};
+            const float l = std::hypot(lean[0], lean[2]);
+            if (l < 1e-4f) continue;
+            const float out = 0.6f * t.height;
+            s->stand(two, t.x + lean[0] / l * out, t.z + lean[2] / l * out);
+            s->feed.let_jump(2);
+            step(90);
+            host = theirs = 0.0f;
+            S.felling.fell_toward(t.id, lean, false);
+            for (int i = 0; i < 60 * 6; ++i) {
+                TreeFelling::Body b;
+                b.player = 2;
+                for (int k = 0; k < 3; ++k) b.feet[k] = two.feet[k];
+                // ... and somebody ten metres to one side.
+                TreeFelling::Body c = b;
+                c.player = 3;
+                c.feet[0] += 10.0f * lean[2] / l;
+                c.feet[2] -= 10.0f * lean[0] / l;
+                f.felling.set_players({b, c});
+                s->felled_on = 0.0f;
+                step(1);
+                host += s->felled_on;
+                f.felling.fall_on(pic.falling());
+                for (const TreeFelling::PlayerHit& h : f.felling.player_hits()) (h.player == 2 ? theirs : beside) += h.damage;
+                f.felling.clear_player_hits();
+            }
+        }
+        std::snprintf(line, sizeof line, "%s: a tree comes down on them (the %dth tried) for %.0f as the host has it and %.0f as they see it, and for %.0f on somebody beside it", L.name, tried, double(host), double(theirs), double(beside));
+        check(host > 0.0f && std::fabs(theirs - host) < (L.loss > 0.1f ? 0.5f : 0.3f) * host && beside <= 0.0f, line);
+    }
+}
+
 void messages_test(const std::function<void(bool, const char*)>& check) {
     using namespace engine::server;
     using engine::Drops;
@@ -3965,6 +4225,14 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
     }
     check(act(asking(Ask::TakeRound, 12345)).why == Why::NotThere, "a round of firewood that is not there");
     {
+        Request q = asking(Ask::Judge, 12345);
+        q.serial = 9;
+        q.by = 1;
+        check(act(q).why == Why::NotThere, "a blow nobody struck is not theirs to judge");
+        q.by = 4;
+        check(act(q).why == Why::Malformed, "nor is there a fifth thing it can have met");
+    }
+    {
         Request q = asking(Ask::Look);
         q.person = one_look();
         q.person.hand = -1;
@@ -4444,7 +4712,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"bandwidth", bandwidth_test}};
+        {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

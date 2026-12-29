@@ -26,7 +26,26 @@ void Simulation::blows(float dt, const std::vector<mobs::Combat::Target>& marks,
     parried.swap(parried_);
     for (const Parry& q : parried)
         if (mobs::Mob* m = creatures.find_live(q.id)) wear(*m, q.poise, q.dx, q.dz);
+    tell_settled();
     creature_blows();
+}
+
+void Simulation::tell_settled() {
+    for (const mobs::Combat::Settled& s : combat.take_settled()) {
+        ++tally.met[int(s.how)];
+        tally.unanswered += s.late ? 1 : 0;
+        mobs::Mob* m = creatures.find_live(s.id);
+        if (m && m->serial == s.serial && minds_ok) minds.blow_met(*m, s.player, s.how);
+    }
+}
+
+bool Simulation::judged(uint32_t id, uint64_t serial, int player, mobs::Combat::Met how, float parry, const float feet[3]) {
+    if (!creatures_ok || !combat.judged(id, serial, player, how)) return false;
+    if (effects.judged) effects.judged(player, how);
+    mobs::Mob* m = creatures.find_live(id);
+    if (how == mobs::Combat::Met::Parry && m && m->serial == serial) wear(*m, parry, m->pos[0] - feet[0], m->pos[2] - feet[2]);
+    tell_settled();
+    return true;
 }
 
 // Collected while the swings were walked and applied after: a kill takes the

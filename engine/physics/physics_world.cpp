@@ -460,10 +460,8 @@ uint32_t PhysicsWorld::add_static_capsule(const float a[3], const float b[3], fl
     return h;
 }
 
-uint32_t PhysicsWorld::add_log(const float pos[3], const float rot[4], float trunk_r, float y0,
-                               float y1, float top, float crown_mass, const float spin[3],
-                               bool asleep) {
-    if (!impl_) return 0;
+namespace {
+JPH::ShapeRefC log_shape(float trunk_r, float y0, float y1, float top, float crown_mass) {
     // A capsule spanning [a, b] -- caps included, which is how both of these
     // are measured -- holds this much.
     auto capsule_volume = [trunk_r](float len) {
@@ -494,8 +492,50 @@ uint32_t PhysicsWorld::add_log(const float pos[3], const float rot[4], float tru
         add_capsule(cs, (std::max)(y0, y1 - 2.0f * trunk_r), top, 0.5f);
     }
     JPH::ShapeSettings::ShapeResult r = cs.Create();
-    if (r.HasError()) return 0;
-    JPH::BodyCreationSettings bcs(r.Get(), JPH::RVec3(pos[0], pos[1], pos[2]),
+    return r.HasError() ? JPH::ShapeRefC() : JPH::ShapeRefC(r.Get());
+}
+
+// What a body of this shape weighs, and how it turns, about its middle.
+Heft heft_of(const JPH::ShapeRefC& s) {
+    Heft h;
+    if (!s) return h;
+    const JPH::MassProperties mp = s->GetMassProperties();
+    const JPH::Mat44 inv = mp.mInertia.Inversed3x3();
+    const JPH::Vec3 c = s->GetCenterOfMass();
+    h.mass = mp.mMass;
+    for (int k = 0; k < 3; ++k) h.middle[k] = c[k];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) h.turns[i][j] = inv(JPH::uint(i), JPH::uint(j));
+    return h;
+}
+}  // namespace
+
+Heft PhysicsWorld::log_heft(float trunk_r, float y0, float y1, float top, float crown_mass) {
+    return heft_of(log_shape(trunk_r, y0, y1, top, crown_mass));
+}
+
+float Heft::met(const float pos[3], const float rot[4], const float point[3], const float dir[3]) const {
+    if (mass <= 0.0f) return 0.0f;
+    const JPH::Quat q = JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(), back = q.Conjugated();
+    JPH::Vec3 n(dir[0], dir[1], dir[2]);
+    if (n.Length() < 1e-6f) return 0.0f;
+    // In its own frame, where what it weighs is known.
+    n = back * n.Normalized();
+    const JPH::Vec3 r = back * JPH::Vec3(point[0] - pos[0], point[1] - pos[1], point[2] - pos[2]) - JPH::Vec3(middle[0], middle[1], middle[2]);
+    const JPH::Vec3 rn = r.Cross(n);
+    float k = 1.0f / mass;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) k += rn[JPH::uint(i)] * turns[i][j] * rn[JPH::uint(j)];
+    return k < 1e-9f ? 0.0f : 1.0f / k;
+}
+
+uint32_t PhysicsWorld::add_log(const float pos[3], const float rot[4], float trunk_r, float y0,
+                               float y1, float top, float crown_mass, const float spin[3],
+                               bool asleep) {
+    if (!impl_) return 0;
+    const JPH::ShapeRefC shape = log_shape(trunk_r, y0, y1, top, crown_mass);
+    if (!shape) return 0;
+    JPH::BodyCreationSettings bcs(shape, JPH::RVec3(pos[0], pos[1], pos[2]),
                                   JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
                                   JPH::EMotionType::Dynamic, Layers::MOVING);
     bcs.mFriction = 0.8f;
@@ -512,14 +552,12 @@ uint32_t PhysicsWorld::add_log(const float pos[3], const float rot[4], float tru
     return h;
 }
 
-uint32_t PhysicsWorld::add_piece(const float pos[3], const float rot[4], float radius,
-                                 const float a[3], const float b[3], const float vel[3],
-                                 const float spin[3], bool asleep) {
-    if (!impl_) return 0;
+namespace {
+JPH::ShapeRefC piece_shape(float radius, const float a[3], const float b[3]) {
     const JPH::Vec3 pa(a[0], a[1], a[2]), pb(b[0], b[1], b[2]);
     JPH::Vec3 axis = pb - pa;
     const float len = axis.Length();
-    if (len < 1e-3f || radius <= 0.0f) return 0;
+    if (len < 1e-3f || radius <= 0.0f) return JPH::ShapeRefC();
     axis /= len;
     // An EIGHT-SIDED PRISM, not a capsule. A capsule is a perfect roller:
     // on any slope gravity beats the damping and the log creeps downhill
@@ -547,8 +585,21 @@ uint32_t PhysicsWorld::add_piece(const float pos[3], const float rot[4], float r
     JPH::ConvexHullShapeSettings hull(pts, (std::min)(0.02f, radius * 0.1f));
     hull.SetDensity(650.0f);
     JPH::ShapeSettings::ShapeResult r = hull.Create();
-    if (r.HasError()) return 0;
-    JPH::BodyCreationSettings bcs(r.Get(), JPH::RVec3(pos[0], pos[1], pos[2]),
+    return r.HasError() ? JPH::ShapeRefC() : JPH::ShapeRefC(r.Get());
+}
+}  // namespace
+
+Heft PhysicsWorld::piece_heft(float radius, const float a[3], const float b[3]) {
+    return heft_of(piece_shape(radius, a, b));
+}
+
+uint32_t PhysicsWorld::add_piece(const float pos[3], const float rot[4], float radius,
+                                 const float a[3], const float b[3], const float vel[3],
+                                 const float spin[3], bool asleep) {
+    if (!impl_) return 0;
+    const JPH::ShapeRefC shape = piece_shape(radius, a, b);
+    if (!shape) return 0;
+    JPH::BodyCreationSettings bcs(shape, JPH::RVec3(pos[0], pos[1], pos[2]),
                                   JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
                                   JPH::EMotionType::Dynamic, Layers::MOVING);
     // 0.7, not 0.9: wood on grassy soil is 0.6-0.8, and the difference is

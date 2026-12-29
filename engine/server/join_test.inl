@@ -134,6 +134,207 @@ void script_seen(const char* whom) {
     script_check((std::max)(R.kb_out, R.kb_in) / n < 32.0, s);
 }
 
+// --- one satyr, and a tree (decision 4) -------------------------------------------------
+// The satyr is the host's and is after the guest, whose own machine says what its blows met:
+// one it stands for, one it rolls through, one it parries. Then it is killed.
+void script_place(const char* name, const float at[3]) {
+    const std::string to = g_script_dir + "/" + name;
+    if (FILE* f = std::fopen((to + ".new").c_str(), "w")) { std::fprintf(f, "%.3f %.3f %.3f", double(at[0]), double(at[1]), double(at[2])); std::fclose(f); }
+    std::error_code ec;
+    std::filesystem::rename(to + ".new", to, ec);
+}
+bool script_placed(const char* name, float at[3]) {
+    FILE* f = std::fopen((g_script_dir + "/" + name).c_str(), "r");
+    const bool ok = f && std::fscanf(f, "%f %f %f", &at[0], &at[1], &at[2]) == 3;
+    if (f) std::fclose(f);
+    return ok;
+}
+struct ScriptFight {
+    bool there = false, dead = false, staggers = false;
+    float lands = 1.0e9f, at[3] = {0, 0, 0}, health = 0.0f, was = 0.0f;
+    double kb_in = 0.0, kb_out = 0.0;
+    float peak_in = 0.0f, peak_out = 0.0f, worst_in = 0.0f;
+    int samples = 0;
+    uint64_t met[4] = {0, 0, 0, 0}, dodged = 0;
+} g_fight;
+// How it stands with it, and always face to face.
+void script_foe() {
+    ScriptFight& F = g_fight;
+    const int kind = g_creature_table.find("satyr");
+    const bool was = F.there;
+    F.there = false;
+    F.lands = 1.0e9f;
+    for (size_t i = 0; i < drawn_mobs().size(); ++i) {
+        const engine::mobs::Mob& m = drawn_mobs()[i];
+        if (m.kind != kind) continue;
+        const sv::Picture::Body& b = g_mirror->picture.bodies()[i];
+        F.there = true;
+        F.staggers = F.staggers || b.stagger >= 0.0f;
+        F.health = m.health;
+        if (b.blow && b.at == g_me.id && b.lands > 0.0f) F.lands = b.lands;
+        for (int k = 0; k < 3; ++k) F.at[k] = m.pos[k];
+    }
+    F.dead = F.dead || (was && !F.there);
+    if (!F.there) return;
+    script_look_at(F.at[0], F.at[1] + 1.1f, F.at[2]);
+    if (!g_dodge.on && !g_poise.staggered()) g_char_yaw = std::atan2(F.at[0] - g_feet[0], F.at[2] - g_feet[2]);
+    if (g_surv.health() < 0.6f * g_surv.max_health() && !g_surv.dead()) g_surv.rest();
+}
+void script_fights(std::vector<ScriptStep>& s) {
+    auto met = [](Met m) { return g_judged[int(m)] - g_fight.met[int(m)]; };
+    auto from_here = [] {
+        for (int k = 0; k < 4; ++k) g_fight.met[k] = g_judged[k];
+        g_fight.dodged = g_judged_dodged;
+        g_fight.was = g_surv.health();
+        g_fight.staggers = false;
+    };
+    // Off to one side, away from the hole.
+    s.push_back({1.6f, [] { g_camera.yaw = 1.5707963f; g_camera.pitch = -0.1f; g_script_ahead = 1.0f; script_hold("stone_axe"); }, nullptr, nullptr});
+    s.push_back({0.5f, [] { g_script_ahead = 0.0f; g_surv.rest(); script_place("fight", g_feet); }, nullptr, nullptr});
+    s.push_back({30.0f, nullptr, nullptr, [] { script_foe(); return g_fight.there; }});
+    s.push_back({30.0f, [from_here] {
+        from_here();
+        g_fight.kb_in = -g_run.kb_in;
+        g_fight.kb_out = -g_run.kb_out;
+        g_fight.samples = -g_run.samples;
+    }, [] {
+        // Up to it, or it need not have noticed them.
+        script_foe();
+        g_script_ahead = g_fight.there && std::hypot(g_fight.at[0] - g_feet[0], g_fight.at[2] - g_feet[2]) > 3.0f && g_fight.lands > 1.0f ? 1.0f : 0.0f;
+    }, [met] { return met(Met::Body) >= 1; }});
+    s.push_back({0.4f, [met] {
+        g_script_ahead = 0.0f;
+        char b[160];
+        std::snprintf(b, sizeof b, "a satyr's blow lands: %.1f health to %.1f", double(g_fight.was), double(g_surv.health()));
+        script_check(met(Met::Body) >= 1 && g_surv.health() < g_fight.was, b);
+    }, script_foe, nullptr});
+    // Rolled through: crouch goes down, at a run, a tenth of a second before it lands.
+    s.push_back({60.0f, from_here, [] {
+        script_foe();
+        const bool now = g_fight.lands < 0.12f, off = std::hypot(g_fight.at[0] - g_feet[0], g_fight.at[2] - g_feet[2]) > 3.0f;
+        g_script_ahead = now || (off && g_fight.lands > 1.0f) ? 1.0f : 0.0f;
+        if (now && !g_dodge.on) g_dodge.pressed = true;
+        g_surv.rest();
+    }, [] { return g_judged_dodged > g_fight.dodged; }});
+    s.push_back({0.8f, [] {
+        g_script_ahead = 0.0f;
+        script_check(g_judged_dodged > g_fight.dodged, "one is rolled through");
+    }, script_foe, nullptr});
+    // Parried: what is in the hand goes up in the last moment.
+    s.push_back({60.0f, from_here, [] {
+        script_foe();
+        if (g_fight.lands < 0.12f) { if (!g_guard.held) g_guard.press(); }
+        else if (g_fight.lands > 0.3f) g_guard.release();
+    }, [met] { return met(Met::Parry) >= 1; }});
+    s.push_back({3.0f, [met] {
+        g_guard.release();
+        script_check(met(Met::Parry) >= 1, "one is parried, for no harm (" + std::to_string(int(g_judged[2])) + " met the guard late)");
+    }, script_foe, [] { return g_fight.staggers; }});
+    s.push_back({0.1f, [] { script_check(g_fight.staggers, "... and it is seen thrown off balance for it"); }, script_foe, nullptr});
+    // And killed.
+    s.push_back({40.0f, nullptr, [] {
+        script_foe();
+        const float d = std::hypot(g_fight.at[0] - g_feet[0], g_fight.at[2] - g_feet[2]);
+        g_script_ahead = g_fight.there && d > 2.0f && !g_swing.busy() ? 1.0f : 0.0f;
+        if (g_fight.there && d < 2.2f && !g_swing.busy()) g_want_chop = true;
+    }, [] { return g_fight.dead; }});
+    s.push_back({1.5f, [] {
+        ScriptFight& F = g_fight;
+        g_script_ahead = 0.0f;
+        script_check(F.dead, "it is killed");
+        const double n = (std::max)(1, F.samples + g_run.samples);
+        char b[200];
+        std::snprintf(b, sizeof b, "the fight takes %.1f KB/s in and %.1f out, %.1f in the worst moment; %d words of blows met came to the host too late", (F.kb_in + g_run.kb_in) / n, (F.kb_out + g_run.kb_out) / n,
+                      double(g_run.peak_in), int(g_judged_late));
+        script_check((F.kb_in + g_run.kb_in) / n < 32.0 && g_judged_late == 0, b);
+        script_place("fought", g_feet);
+    }, nullptr, nullptr});
+    // UNDER A TREE, the way it leans: the host fells it.
+    s.push_back({0.1f, [] {
+        float best = 1.0e9f, at[3] = {0, 0, 0};
+        uint32_t id = 0;
+        for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
+            const float d = std::hypot(k.x - g_feet[0], k.z - g_feet[2]);
+            if (d < 10.0f || d > 60.0f || d > best || k.height < 10.0f || k.height > 22.0f) continue;
+            float q[4];
+            engine::tree_standing_rotation(k, q);
+            const float lx = 2.0f * (q[0] * q[1] - q[2] * q[3]), lz = 2.0f * (q[1] * q[2] + q[0] * q[3]), l = std::hypot(lx, lz);
+            if (l < 0.005f) continue;
+            const float x = k.x + lx / l * 0.6f * k.height, z = k.z + lz / l * 0.6f * k.height, y = g_world.ground_below(x, z, k.y + 6.0f);
+            // Level enough that it comes down on them, and nothing standing in its way.
+            if (std::fabs(y - k.y) > 0.12f * k.height || y < 1.0f) continue;
+            bool open = true;
+            for (const worldgen::TreeInstance& o : g_world.tree_field().standing()) {
+                const float ox = o.x - k.x, oz = o.z - k.z, along = (ox * lx + oz * lz) / l, off = std::fabs(ox * lz - oz * lx) / l;
+                open = open && (o.id == k.id || along < 0.0f || along > 1.2f * k.height || off > 3.5f);
+            }
+            if (!open) continue;
+            best = d;
+            id = k.id;
+            at[0] = x; at[1] = y + 0.3f; at[2] = z;
+        }
+        script_check(id != 0, "a tree to stand under");
+        for (int k = 0; k < 3; ++k) g_snap_feet[k] = at[k];
+        if (FILE* f = std::fopen((g_script_dir + "/tree_id").c_str(), "w")) { std::fprintf(f, "%u", id); std::fclose(f); }
+        script_place("under", at);
+    }, nullptr, nullptr});
+    s.push_back({30.0f, nullptr, nullptr, [] { return script_there("under_ok"); }});
+    s.push_back({0.1f, [] { g_snap_walk_frames = 60; }, nullptr, nullptr});
+    s.push_back({60.0f, nullptr, nullptr, [] { return g_snap_walk_frames < 0 && !loading_blocks() && g_run.t > 2.0f; }});
+    s.push_back({12.0f, [] { g_surv.rest(); g_felled_on[0] = 0.0f; script_mark("fell_it"); }, nullptr, [] { return g_felled_on[0] > 0.0f; }});
+    s.push_back({1.5f, nullptr, nullptr, nullptr});
+    s.push_back({0.1f, [] {
+        script_check(g_felled_on[0] > 0.0f, "a tree the host fells comes down on it, for " + std::to_string(int(g_felled_on[0] + 0.5f)) + (g_surv.dead() ? ", which kills it" : ""));
+        script_mark("felled_on");
+    }, nullptr, nullptr});
+}
+void script_fights_host(std::vector<ScriptStep>& s) {
+    s.push_back({120.0f, nullptr, nullptr, [] { return script_there("fight"); }});
+    s.push_back({0.1f, [] {
+        // Beyond them, so it is them it minds.
+        float at[3] = {0, 0, 0};
+        script_placed("fight", at);
+        const float dx = at[0] - g_feet[0], dz = at[2] - g_feet[2], l = (std::max)(1.0f, std::hypot(dx, dz));
+        float p[3] = {at[0] + dx / l * 7.0f, 0.0f, at[2] + dz / l * 7.0f};
+        p[1] = g_world.ground_below(p[0], p[2], at[1] + 6.0f);
+        for (float& k : g_fight.at) k = 0.0f;
+        for (int k = 0; k < 4; ++k) g_fight.met[k] = g_sim.tally.met[k];
+        g_creatures.spawn_at(g_creature_table.find("satyr"), p, std::atan2(-dx, -dz), g_clock.seconds());
+    }, nullptr, nullptr});
+    s.push_back({240.0f, nullptr, nullptr, [] { return script_there("fought"); }});
+    s.push_back({0.1f, [] {
+        const uint64_t* m = g_sim.tally.met;
+        char b[200];
+        std::snprintf(b, sizeof b, "the satyr's blows at the guest: %d missed, %d landed, %d met a guard, %d were parried; no word of %d", int(m[0] - g_fight.met[0]), int(m[1] - g_fight.met[1]), int(m[2] - g_fight.met[2]),
+                      int(m[3] - g_fight.met[3]), int(g_sim.tally.unanswered));
+        script_check(m[0] > g_fight.met[0] && m[1] > g_fight.met[1] && m[3] > g_fight.met[3] && g_sim.tally.unanswered == 0 && g_surv.health() >= g_surv.max_health() - 0.01f, b);
+    }, nullptr, nullptr});
+    s.push_back({60.0f, nullptr, nullptr, [] { return script_there("under"); }});
+    s.push_back({0.1f, [] {
+        float at[3];
+        if (script_placed("under", at) && !g_joined.empty()) g_feed.let_jump(g_joined[0]->id, at);
+        script_mark("under_ok");
+    }, nullptr, nullptr});
+    s.push_back({60.0f, nullptr, nullptr, [] { return script_there("fell_it"); }});
+    s.push_back({0.1f, [] {
+        unsigned id = 0;
+        if (FILE* f = std::fopen((g_script_dir + "/tree_id").c_str(), "r")) { (void)std::fscanf(f, "%u", &id); std::fclose(f); }
+        bool fell = false;
+        g_felled_on[1] = 0.0f;
+        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
+            if (t.id != id) continue;
+            float q[4];
+            engine::tree_standing_rotation(t, q);
+            const float lean[3] = {2.0f * (q[0] * q[1] - q[2] * q[3]), 0.0f, 2.0f * (q[1] * q[2] + q[0] * q[3])};
+            fell = g_felling.fell_toward(id, lean, false);
+            break;
+        }
+        script_check(fell, "fells a tree towards the guest");
+    }, nullptr, nullptr});
+    s.push_back({30.0f, nullptr, nullptr, [] { return script_there("felled_on"); }});
+    s.push_back({0.1f, [] { script_check(g_felled_on[1] > 0.0f, "... which by its own reckoning does them " + std::to_string(int(g_felled_on[1] + 0.5f))); }, nullptr, nullptr});
+}
+
 // What either does with their hands: walks, dresses, swings, digs and builds.
 void script_plays(std::vector<ScriptStep>& s, float yaw) {
     static size_t bricks = 0, pieces = 0;
@@ -231,6 +432,7 @@ void script_make() {
             script_check(g_felling.fell_toward(t->id, lean, false), "fells a tree");
         }, nullptr, nullptr});
         script_plays(s, 3.1415926f);
+        script_fights_host(s);
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("guest_done"); }});
         s.push_back({2.0f, nothing, nullptr, nullptr});
         // THE COMPARISON, and again when they have come back.
@@ -289,6 +491,7 @@ void script_make() {
         if (!again) {
             // Not on top of the host: off to one side of where both began.
             script_plays(s, 0.0f);
+            script_fights(s);
             // Dead: what it had lies in a grave, and it wakes where it began, which has to be believed.
             s.push_back({0.2f, [] { g_surv.damage(10000.0f); }, nullptr, nullptr});
             s.push_back({10.0f, nothing, nullptr, [] { return !g_surv.dead() && g_run.t > 3.0f; }});
@@ -359,7 +562,6 @@ void company_script(float wall) {
         g_captured = true;                   // the keys' own frames ask; the mouse itself is left alone
     }
     script_watch();
-    if (g_guest) { if (g_surv.health() < 5.0f && !g_surv.dead()) g_surv.rest(); }
     R.t += wall;
     if (R.at >= R.steps.size()) return;
     ScriptStep& s = R.steps[R.at];
@@ -476,7 +678,7 @@ int run_join_test() {
         {
             Copy guest;
             guest.start(join + rough + " --script guest");
-            check(wait_for("told1", guest, 240.0f), "the guest played it through");
+            check(wait_for("told1", guest, 420.0f), "the guest played it through");
             const bool over = guest.over(60000);
             check(told("guest") && over && guest.code() == 0, "and left of its own accord");
             compare("1");

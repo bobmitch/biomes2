@@ -91,6 +91,8 @@ public:
     };
     // Where to draw it now. False: it is not there, or not yet, or no longer.
     bool drawn(Place::Of of, uint64_t key, Seen& out) const;
+    // The next word of it past the moment it is drawn at. False if none has come, or it is its end.
+    bool next(Place::Of of, uint64_t key, Place& p, double& when) const;
     // It is known of, and is not there yet at the moment that is drawn.
     bool coming(Place::Of of, uint64_t key) const;
     // The moment drawn just now, of what is told of most often: when what is said to
