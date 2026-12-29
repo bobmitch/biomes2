@@ -164,8 +164,8 @@ void Tracks::update(float dt) {
         }
         const size_t was = before(t);
         const double behind = goal - t.at;
-        if (std::fabs(behind) > double(kLost)) {
-            t.cut = true;
+        const bool lost = std::fabs(behind) > double(kLost);
+        if (lost) {
             t.at = goal;
         } else t.at += double(dt) * (std::max)(0.5, (std::min)(1.5, 1.0 + 4.0 * behind));
         const bool rests = last.p.still || last.end;
@@ -178,11 +178,19 @@ void Tracks::update(float dt) {
         }
         t.dry = dry;
         const size_t is = before(t);
+        // Still not heard of, or not drawn at the word there is of it yet, it stands where it
+        // was: it is put somewhere when that is another place, and not every frame till then.
+        const bool stands = is == was && (is + 1 >= t.m.size() || jumps(t.m[is], t.m[is + 1]));
+        t.cut = lost && !stands;
         for (size_t k = was; k < is; ++k) t.cut = t.cut || jumps(t.m[k], t.m[k + 1]);
         if (t.cut) ++tally.cuts;
         for (size_t k = 0; k < is; ++k) t.m.pop_front();
         // Done with: at its end, and nothing after it for a while.
-        const bool over = t.m.size() == 1 && ((t.m[0].end && t.at > t.m[0].t + double(kLost)) ||
+        // From when that was seen, not when it was: word of a death may be older than that when it
+        // comes, and whoever draws it has yet to ask.
+        const bool ends = t.m.size() == 1 && t.m[0].end && t.at >= t.m[0].t;
+        t.ended = !ends ? -1.0 : t.ended < 0.0 ? here_ : t.ended;
+        const bool over = t.m.size() == 1 && ((ends && here_ - t.ended > double(kLost)) ||
                                               (it->first.first == int(Place::Of::Person) && now - t.m[0].t > double(kAway)));
         it = over ? tracks_.erase(it) : std::next(it);
     }

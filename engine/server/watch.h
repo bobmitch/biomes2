@@ -77,7 +77,8 @@ public:
             ++look.looks;
             look.off_sum += double(off);
             look.of[k.first] = (std::max)(look.of[k.first], off);
-            const float share = put ? 0.0f : (off - 0.01f) / ((std::max)(speed, 0.25f) * 0.5f * (std::max)(s.gap, kPace[s.p.pace & 3]));
+            // (A few centimetres are the last of a thing coming to rest, the word of which was lost.)
+            const float share = put ? 0.0f : (off - 0.04f) / ((std::max)(speed, 0.25f) * 0.5f * (std::max)(s.gap, kPace[s.p.pace & 3]));
             if (share > look.share) { look.share = share; look.share_off = off; look.share_speed = speed; }
             if (off > look.off) {
                 look.off = off;
@@ -85,12 +86,18 @@ public:
                 std::snprintf(b, sizeof b, "%s %llu at %.2f s", k.first == 0 ? "creature" : k.first == 1 ? "log" : "drop", static_cast<unsigned long long>(k.second), s.at);
                 look.what = b;
             }
-            if (s.p.pace == 0) look.behind = (std::max)(look.behind, float(now - s.at));
+            // One that has stopped, the word of which was lost, waits where it is: only one
+            // that has gone on since is behind.
+            if (s.p.pace == 0 && gap(had.back().p, s.p.pos) > 0.05f) look.behind = (std::max)(look.behind, float(now - s.at));
             const auto was = last_.find(k);
-            if (s.cut) ++look.cuts;
+            // Not heard of for kLost, it is put where it is next heard of: that is the rule, and
+            // what a bad line does. Any other time it is wrong.
+            const bool waited = was != last_.end() && s.at - was->second.since > double(kLost);
+            if (s.cut) look.cuts += waited ? 0 : 1;
             else if (was != last_.end()) look.step = (std::max)(look.step, (gap(was->second.p, s.p.pos) - 0.012f) / ((std::max)(speed, 0.25f) * dt));
             Last l;
             for (int c = 0; c < 3; ++c) l.p[c] = s.p.pos[c];
+            l.since = was != last_.end() && gap(was->second.p, s.p.pos) < 0.001f ? was->second.since : s.at;
             last[k] = l;
         }
         last_.swap(last);
@@ -98,7 +105,7 @@ public:
 
 private:
     struct At { double t; float p[3]; };
-    struct Last { float p[3]; };
+    struct Last { float p[3]; double since; };         // where it was drawn, and since when
     static float gap(const float a[3], const float b[3]) { return std::hypot(std::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]); }
     static void step(const At& a, const At& b, double at, float& speed, bool& put) {
         const float d = gap(a.p, b.p), v = d / float(b.t - a.t);
