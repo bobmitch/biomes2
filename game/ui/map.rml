@@ -104,6 +104,7 @@
 	<div id="bar">
 		<h1>Map</h1>
 		<div id="where"></div>
+		<button class="small" id="seen" onclick="map.seen()"></button>
 		<button class="small" onclick="map.centre()">Centre on me</button>
 	</div>
 	<div id="north">N</div>

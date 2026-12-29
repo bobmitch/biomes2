@@ -15,6 +15,7 @@
 
 #include "engine/props/drops.h"
 #include "engine/server/messages.h"
+#include "engine/server/night.h"
 
 #include <functional>
 #include <map>
@@ -47,6 +48,11 @@ public:
     std::function<void(int player, const PersonState&, double when)> look;
     // Their machine has put them there, and it stands to reason: they are to be believed there.
     std::function<void(int player, const float at[3])> woke;
+    // THE NIGHT (night.h). Whether that bed can be slept in now is asked of whoever has a
+    // sky to see the sun go down in. Neither set, nobody sleeps, and nobody points.
+    std::function<bool(uint32_t bed)> can_sleep;
+    Night night;
+    std::function<void(int player, const float at[3])> pinged;
     float start[3] = {0, 0, 0};                            // where somebody with no bed wakes
     std::function<void(const Answer&)> answered;           // every answer as it is given (a test's to look at)
 
@@ -97,6 +103,7 @@ private:
     Why cook(const Request& q, const Body& b, Answer& r);
     Why looks(const Request& q);
     Why wake(const Request& q);
+    Why sleep(const Request& q, const Body& b);
     Why judge(const Request& q, const Body& b);
     Why grave(const Request& q, const Body& b, Answer& r);
     Why throws(const Request& q, const Body& b, Answer& r);

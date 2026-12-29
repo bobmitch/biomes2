@@ -88,6 +88,8 @@ struct Player {
     bool  grounded = true, swimming = false;
     float pitch = 0.0f;             // where they look, up positive
     bool  elsewhere = false;        // another machine moves them, and says so
+    bool  abed = false;             // lying in a bed
+    bool  hidden = false;           // they would rather not be on their friends' maps
     float walk_v[2] = {0.0f, 0.0f};     // the way last asked of physics
     float commit_v[2] = {0.0f, 0.0f};   // ... and as a swing began
     float lunge_speed = 0.0f;

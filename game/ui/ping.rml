@@ -3,7 +3,8 @@
   The map's ping in the play view (middle click on the map): an icon standing
   at the place with its distance under it, seen through whatever is in the
   way, and an arrow at the edge of the screen while the place is off it.
-  game/scripts/ping.lua places it. Takes no mouse, as the HUD takes none.
+  game/scripts/ping.lua places it. One of the player's own, and one of each friend's,
+  with whose it is. Takes no mouse, as the HUD takes none.
 -->
 <head>
 	<title>Ping</title>
@@ -12,10 +13,10 @@
 		body { width: 100%; height: 100%; pointer-events: none; }
 		div { pointer-events: none; }
 		@keyframes ping { from { transform: scale(0.85); } to { transform: scale(1.15); } }
-		#at { position: absolute; width: 34dp; height: 34dp; }
-		#beat { width: 34dp; height: 34dp; animation: 0.5s sine-in-out infinite alternate ping; }
-		#icon { width: 34dp; height: 34dp; }
-		#dist {
+		.at { position: absolute; width: 34dp; height: 34dp; }
+		.beat { width: 34dp; height: 34dp; animation: 0.5s sine-in-out infinite alternate ping; }
+		.icon { width: 34dp; height: 34dp; }
+		.dist {
 			position: absolute; width: 100dp; text-align: center;
 			font-size: 18dp; color: #c8f6ff;
 			font-effect: outline(1dp #000000c0);
@@ -23,7 +24,13 @@
 	</style>
 </head>
 <body>
-	<div id="at"><div id="beat"><img id="icon" src="icon:map.ping"/></div></div>
-	<div id="dist"></div>
+	<div class="at" id="at"><div class="beat"><img class="icon" id="icon" src="icon:map.ping"/></div></div>
+	<div class="dist" id="dist"></div>
+	<div class="at" id="at2"><div class="beat"><img class="icon" id="icon2" src="icon:map.ping"/></div></div>
+	<div class="dist" id="dist2"></div>
+	<div class="at" id="at3"><div class="beat"><img class="icon" id="icon3" src="icon:map.ping"/></div></div>
+	<div class="dist" id="dist3"></div>
+	<div class="at" id="at4"><div class="beat"><img class="icon" id="icon4" src="icon:map.ping"/></div></div>
+	<div class="dist" id="dist4"></div>
 </body>
 </rml>

@@ -13,12 +13,14 @@ const char* ask_name(Ask a) {
     static const char* k[size_t(Ask::kCount)] = {"strike a creature", "strike wood", "strike a sapling", "strike ore",
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
-        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow"};
+        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow",
+        "go to bed", "point something out"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
     static const char* k[size_t(Why::kCount)] = {"", "malformed", "no such player", "not there", "out of reach", "not yours",
-        "full", "rain", "no fuel", "nothing to stand on", "no station", "too deep", "not ready", "refused", "too many waiting"};
+        "full", "rain", "no fuel", "nothing to stand on", "no station", "too deep", "not ready", "refused", "too many waiting",
+        "somebody is in it"};
     return w < Why::kCount ? k[size_t(w)] : "?";
 }
 
@@ -30,7 +32,7 @@ const char* what_name(What w) {
 bool operator==(const PersonState& a, const PersonState& b) {
     for (int k = 0; k < kWorn; ++k) if (a.wears[k] != b.wears[k]) return false;
     return a.name == b.name && a.there == b.there && a.hand == b.hand && a.lit == b.lit && a.on_arm == b.on_arm && a.bleeding == b.bleeding &&
-           a.burning == b.burning;
+           a.burning == b.burning && a.hidden == b.hidden;
 }
 
 namespace {
@@ -186,9 +188,9 @@ template <class A> void named(A& a, std::string& s, size_t most = kMaxName) {
 template <class A> void fields(A& a, PersonState& p) {
     named(a, p.name);
     if (!a.ok) return;
-    uint8_t f = uint8_t((p.there ? 1 : 0) | (p.lit ? 2 : 0) | (p.on_arm ? 4 : 0) | (p.bleeding ? 8 : 0) | (p.burning ? 16 : 0));
-    byte(a, f, 31);
-    if (A::kReads) { p.there = (f & 1) != 0; p.lit = (f & 2) != 0; p.on_arm = (f & 4) != 0; p.bleeding = (f & 8) != 0; p.burning = (f & 16) != 0; }
+    uint8_t f = uint8_t((p.there ? 1 : 0) | (p.lit ? 2 : 0) | (p.on_arm ? 4 : 0) | (p.bleeding ? 8 : 0) | (p.burning ? 16 : 0) | (p.hidden ? 32 : 0));
+    byte(a, f, 63);
+    if (A::kReads) { p.there = (f & 1) != 0; p.lit = (f & 2) != 0; p.on_arm = (f & 4) != 0; p.bleeding = (f & 8) != 0; p.burning = (f & 16) != 0; p.hidden = (f & 32) != 0; }
     for (int& w : p.wears) num(a, w, -1, 65534);
     num(a, p.hand, -1, 65534);
 }
@@ -257,8 +259,11 @@ template <class A> void fields(A& a, Request& q) {
     case Ask::Look:
         fields(a, q.person); real64(a, q.when, 0.0, kLongest);
         break;
-    case Ask::Wake:
+    case Ask::Wake: case Ask::Sleep:
         u64(a, q.target); point(a, q.point);
+        break;
+    case Ask::Ping:
+        point(a, q.point);
         break;
     case Ask::Grave:
         stacks(a, q.stacks, 0); point(a, q.point);
@@ -307,7 +312,7 @@ template <class A> void fields(A& a, Answer& r) {
     case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: stacks(a, r.gives, 0); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: break;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -524,6 +529,8 @@ template <class A> void fields(A& a, Event& e) {
     case Tell::Burst: key(a, What::Creature, e.key); real64(a, e.when, 0.0, kLongest); break;
     case Tell::Said: named(a, e.text, kMaxSaid); break;
     case Tell::Save: u32(a, e.upto); break;
+    case Tell::Night: num(a, e.abed, 0, kMaxPlayer); num(a, e.wanted, 0, kMaxPlayer); flag(a, e.passing); break;
+    case Tell::Ping: num(a, e.player, 1, kMaxPlayer); point(a, e.at); break;
     case Tell::Marks:
         key(a, e.what, e.last);
         if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;

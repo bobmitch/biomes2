@@ -57,7 +57,7 @@ void friend_quiet(engine::player::Player& p) {
     p.arm = ThrowArm();
     p.dodge = DodgeRun();
     p.aim.cancel();
-    p.crouch = p.swimming = false;
+    p.crouch = p.swimming = p.abed = false;
     p.grounded = true;
     p.speed = 0.0f;
     p.poise = engine::Poise();
@@ -131,6 +131,7 @@ std::vector<FriendThing> friend_things() {
         {"flinch", 1.2f, 0.15f, [](Player& p) { friend_hold(p, "stone_axe"); p.flinched = 0.0f; }, still_there, true},
         {"punch", 1.2f, 0.20f, [](Player& p) { friend_hold(p, nullptr); p.swing.begin(g_items.tuning.fist); }, still_there, true},
         {"torch", 1.6f, 1.2f, [](Player& p) { friend_hold(p, "torch"); }, still_there, true},
+        {"abed", 1.6f, 1.2f, [](Player& p) { friend_hold(p, "stone_axe"); p.abed = true; }, still_there, true},
         {"burning", 1.6f, 1.2f, [](Player& p) { friend_hold(p, "torch"); p.afflicted.a.left[engine::kBurning] = p.afflicted.a.left[engine::kBleeding] = 9.0f; }, still_there, true}};
 }
 

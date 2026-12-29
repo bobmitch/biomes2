@@ -69,7 +69,7 @@ bool Mirror::hear(const Event& e) {
         bursts_[e.key] = e.when;
         while (bursts_.size() > 256) bursts_.erase(bursts_.begin());
         break;
-    case Tell::Arrived: case Tell::Said: case Tell::Save: case Tell::kCount: return false;
+    case Tell::Arrived: case Tell::Said: case Tell::Save: case Tell::Night: case Tell::Ping: case Tell::kCount: return false;
     }
     return true;
 }

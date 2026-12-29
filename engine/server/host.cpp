@@ -69,7 +69,7 @@ void Host::receive(const Request& q, std::vector<Answer>& out) {
     }
 }
 
-void Host::forget(int player) { seats_.erase(player); names_.erase(player); }
+void Host::forget(int player) { seats_.erase(player); names_.erase(player); night.rise(player); }
 
 Answer Host::answer(const Request& q) {
     Answer r;
@@ -81,6 +81,7 @@ Answer Host::answer(const Request& q) {
     else if (q.ask == Ask::Look) r.why = looks(q);          // from wherever they are
     else if (q.ask == Ask::Wake) r.why = wake(q);
     else if (q.ask == Ask::Judge) r.why = judge(q, b);
+    else if (q.ask == Ask::Ping) { if (pinged) pinged(q.player, q.point); else r.why = Why::NotReady; }
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
     else switch (q.ask) {
@@ -102,7 +103,8 @@ Answer Host::answer(const Request& q) {
         case Ask::CookTake: case Ask::CookPut: r.why = cook(q, b, r); break;
         case Ask::Grave:          r.why = grave(q, b, r); break;
         case Ask::Throw:          r.why = throws(q, b, r); break;
-        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::kCount: r.why = Why::Malformed; break;
+        case Ask::Sleep:          r.why = sleep(q, b); break;
+        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
@@ -520,6 +522,7 @@ Why Host::looks(const Request& q) {
 // start of the world, and of nowhere else.
 Why Host::wake(const Request& q) {
     if (!woke) return Why::NotReady;
+    night.rise(q.player);
     if (q.target == 0) {
         if (off(q.point, start) > kWakesWithin) return Why::OutOfReach;
     } else {
@@ -528,6 +531,25 @@ Why Host::wake(const Request& q) {
         if (off(q.point, p->pos) > kWakesWithin) return Why::OutOfReach;
     }
     woke(q.player, q.point);
+    return Why::None;
+}
+
+// THEY LIE DOWN, or get up. Whose bed it is they know themselves, as whose bag; that it is
+// one, that nobody else is in it and that it can be slept in now is looked at here.
+Why Host::sleep(const Request& q, const Body& b) {
+    if (q.target == 0) night.rise(q.player);           // wherever they say it puts them
+    if (off(q.point, b.at) > kUseReach + kBehind) return Why::OutOfReach;
+    if (q.target != 0) {
+        const build::Placed* p = q.target <= 0xFFFFFFFFull ? builds_->find(uint32_t(q.target)) : nullptr;
+        if (!p || !(*builds_->table())[int(p->type)].bed) return Why::NotThere;
+        if (!reaches(q, p->pos, kUseReach + 1.5f + kBehind) || off(q.point, p->pos) > kUseReach) return Why::OutOfReach;
+        if (night.passing()) return Why::NotReady;
+        const int whose = night.in(p->id);
+        if (whose != 0 && whose != q.player) return Why::Taken;
+        if (!can_sleep || !can_sleep(p->id)) return Why::Refused;
+        night.lie(q.player, p->id);
+    }
+    if (woke) woke(q.player, q.point);
     return Why::None;
 }
 

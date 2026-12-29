@@ -120,7 +120,7 @@ an id, so one sent twice counts once.
 | Story | An event happens once a world. What it teaches is earned by being there or by visiting after; someone who joins late can always catch up. The smith's quest already works so. |
 | Creatures | Tougher for each further player near. Done by dividing damage they take, so it changes smoothly as people come and go. Not their own damage. |
 | Loot | Lies in the world for anyone. A boss's Gift and trophy go to everyone near. |
-| Friendly fire | **Off**: nothing a friend does hurts you: a swing, a throw, a tree they felled. Your own tree still does. World option: on. |
+| Friendly fire | **Off for direct attacks**: a friend's swing, throw or arrow does nothing to you. **A tree still hurts whoever it falls on**, whoever felled it (the user, 2026-12-29). World option: on. |
 | Building | Anyone may build on, repair or take down anything. A bed is its claimant's. |
 | Graves | Only their owner can empty one. |
 | Map | Explored ground and marks are personal; a ping is seen by all. Friends show on the map unless they turn it off. |
@@ -573,6 +573,30 @@ Each phase leaves the game playable and every existing test passing.
        the rule about early answers, 17 are at 20%. `--join-test` comes in by the menu and has the host killed (no
        delay) or quit (150 ms); 0 failures and 0 differences. Alone at 4K on a copy of a played save, by turns, three
        runs each, the median of a frame turning: 11.86 to 11.92 ms before, 11.86 to 11.88 now.
+   - **Built (2026-12-29, played): THE RULES OF PLAY**, decision 9's sleep, friendly fire, map and creatures
+     (`kProtocol` 9).
+     - **Sleep.** In company E on a bed is a request (`Ask::Sleep`) and the host keeps who is in one
+       (`engine/server/night.h`). The game runs on: whoever lies down is seen lying there, can be struck, and gets up
+       with E or a step. With half of those in the world abed (1 of 2, 2 of 3, 2 of 4), everybody is told "The night
+       passes" (`Tell::Night`), and 1.2 s later the clock and the weather go to the morning. Whoever is up goes on
+       walking and sees the sky change; only the sleepers wake healed, and no blow lands on one while it passes.
+       Getting up, dying, leaving, losing the bed and the dawn each take somebody out. Alone it is as it was.
+     - **Friendly fire** needed no change: a swing, a throw and an arrow look for creatures, trees, ore and pieces and
+       never for people. What was missing was anything to keep it so: `--players-test` D8 strikes a friend and a satyr
+       in the same place with every kind of weapon there is, and `--join-test` has the host strike his guest.
+     - **The map.** Friends are arrows with their names on both maps, and a dot on the minimap's edge when beyond it.
+       "Friends see you" on the map turns oneself off (`PersonState::hidden`), and is kept with the settings. A ping goes
+       to everybody (`Ask::Ping`, `Tell::Ping`), one a player, with its owner's name.
+     - **Found with it: somebody who stood still could be drawn as they no longer were.** A change of what they hold is
+       told surely, with where they stood, and coming late it was laid over what they had begun since, for up to a second:
+       a friend lying down with something else in the hand stayed on their feet. It corrects the place alone now
+       (`Tracks::add`); `--copy-test people` at 150 ms fails without it.
+     - **Tougher creatures.** What a creature takes is divided by 1 + 0.3 for each player past the first within 100 m
+       of it (creatures.json `company`; Valheim's own two numbers), burning and bleeding too. Its poise is not.
+     - **Measured.** `server --self-test company`: a blow of 50 takes 42.5 off a satyr with one player near, 32.7 with
+       two, 26.6 with three, 22.4 with four. `--join-test` at no delay and at 150 ms has a guest sleep a night away while
+       the host walks through it: 22 h to 6, the guest whole again and up where it stood. Alone at 4K on a copy of a
+       played save, by turns, three runs each, the median of a frame turning: 12.92 to 12.97 ms before, 12.85 to 13.01 now.
 6. **Steam**, then the **dedicated server for 8**.
 
 ## Phase 0, as measured

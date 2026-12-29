@@ -761,6 +761,65 @@ int run_players_test() {
                   "D6 the Satyr Lord dies with both near: the Gift and the horns to each");
             g_guide.clear();
         }
+        // D8. FRIENDLY FIRE (decision 9): whatever player 1 does straight at player 2 goes by
+        // them, and the same done to a satyr standing there hurts it.
+        {
+            const char* const ways[] = {"stone_axe", "club", "hunting_knife", nullptr, "spear", "torch", "arrow"};
+            const char* const said[] = {"an axe", "a club", "a knife", "a fist", "a spear thrown", "a burning torch thrown", "an arrow"};
+            for (int w = 0; w < 7; ++w) {
+                float off[2] = {0.0f, 0.0f};
+                bool same = true;
+                for (int who = 0; who < 2; ++who) {
+                    fresh();
+                    g_afflicted.clear();
+                    two.afflicted = Afflicted();
+                    D.clear();
+                    const float d = w < 4 ? 1.3f : 4.0f, at[3] = {home[0], g_world.ground_below(home[0], home[2] + d, home[1] + 6.0f), home[2] + d};
+                    uint32_t foe = 0;
+                    if (who == 0) put_two(0.0f, d);
+                    else { put_two(-12.0f, 0.0f); foe = C.spawn_at(satyr, at, 0.0f, g_clock.seconds()); }
+                    step();
+                    g_camera.x = home[0];
+                    g_camera.y = home[1] + 1.6f;
+                    g_camera.z = home[2];
+                    g_camera.yaw = 0.0f;
+                    g_camera.pitch = std::atan2(at[1] + 1.0f - g_camera.y, d);
+                    const float health = who ? C.find_live(foe)->health : two.surv.health(), worn = two.poise.worn;
+                    if (w < 4) {
+                        if (ways[w]) { g_surv.give(g_items.find(ways[w]), 1); equip_from_bag(g_items.find(ways[w]), g_me); }
+                        g_swing.clear();
+                        start_swing(hand_tool());
+                        for (int i = 0; i < 120 && !g_swing.update(dt); ++i) {}
+                        land_swing(tsim);
+                        g_swing.clear();
+                        for (int i = 0; i < 20; ++i) step();
+                    } else {
+                        const float hand[3] = {home[0], home[1] + 1.4f, home[2] + 0.5f};
+                        const float v[3] = {0.0f, w == 5 ? 2.0f : 0.5f, w == 5 ? 9.0f : 16.0f}, spin[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+                        (void)spin;
+                        (void)q;
+                        if (w == 5) {              // as the hand lets go of it, hard
+                            g_surv.give(g_items.find("torch"), 1);
+                            equip_from_bag(g_items.find("torch"), g_me);
+                            throw_release(false, 1.0f, true);
+                        } else D.set_thrower(D.throw_point(ways[w], hand, hand, v, g_clock.seconds()), 1);
+                        run(0.7f);
+                    }
+                    if (who) {
+                        const Mob* m = C.find_live(foe);
+                        off[1] = health - (m ? m->health : 0.0f);
+                    } else {
+                        off[0] = health - two.surv.health();
+                        same = two.poise.worn == worn && !two.poise.staggered() && !two.afflicted.a.any() && two.afflicted.a.meter[0] <= 0.0f && two.afflicted.a.meter[1] <= 0.0f;
+                    }
+                }
+                std::snprintf(buf, sizeof buf, "D8 %s of player 1's does player 2 %.1f, with nothing off their poise and neither blood nor fire; a satyr there, %.1f", said[w], off[0], off[1]);
+                check(off[0] == 0.0f && same && off[1] > 0.0f, buf);
+            }
+            if (g_surv.equipped() >= 0) g_surv.use_slot(g_surv.equipped());
+            C.clear();
+            D.clear();
+        }
         // D7. Gone, with something on its way to them.
         {
             fresh();

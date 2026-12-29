@@ -158,6 +158,8 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
     poise_immune_s = 1.5f;
     zones = ZoneTuning();
     gore = GoreTuning();
+    tougher = 0.3f;
+    company_m = 100.0f;
     try {
         const jsonlite::Value root = jsonlite::parse_file(path);
         if (root.has("gore")) {
@@ -216,6 +218,12 @@ bool CreatureTable::load(const char* path, const worldgen::ArchetypeTable& biome
             if (zones.clear_of_build_m < 0.0f) throw std::runtime_error("zones: clear_of_build_m >= 0");
             if (zones.size_m < 8.0f || zones.active_m <= 0.0f || zones.release_m < zones.active_m)
                 throw std::runtime_error("zones: size_m >= 8, active_m > 0, release_m >= active_m");
+        }
+        if (root.has("company")) {
+            const jsonlite::Value& z = root.at("company");
+            if (z.has("tougher")) tougher = float(z.number("tougher"));
+            if (z.has("near_m")) company_m = float(z.number("near_m"));
+            if (tougher < 0.0f || tougher > 10.0f || company_m < 0.0f) throw std::runtime_error("company: tougher 0..10, near_m >= 0");
         }
         if (root.has("poise")) {
             const jsonlite::Value& z = root.at("poise");

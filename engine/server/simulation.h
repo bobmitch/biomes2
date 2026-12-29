@@ -151,6 +151,9 @@ public:
     };
     // `landed`: told once it has, before anything that might take it away.
     Struck strike(const Strike& s, const std::function<void(const mobs::Mob&, float through)>& landed = nullptr);
+    // What share of any harm a creature standing there takes, by how many players are near
+    // (CreatureTable::tougher): 1 for one or none.
+    float softness(const float at[3]) const;
     // Its poise: true if this one broke it.
     bool wear(mobs::Mob& m, float poise, float dx, float dz);
 

@@ -252,6 +252,9 @@ public:
     std::vector<SpawnRule> spawns;
     ZoneTuning zones;
     GoreTuning gore;
+    // THE MORE THE TOUGHER (docs/adr-036 decision 9): a blow does a creature 1 / (1 + this) of
+    // its harm for one more player within `company_m` of it, 1 / (1 + twice this) for two.
+    float tougher = 0.3f, company_m = 100.0f;
 };
 
 }  // namespace mobs

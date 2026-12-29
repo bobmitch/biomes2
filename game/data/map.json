@@ -18,7 +18,7 @@
   "minimap_span": 1,
   "_note_marks": "Marks (phase 4). discover_m is how near a site the player must come for on_site_discovered (raised once per character per site; progression.lua decides whether it pins). icons are a mark's picture by its KIND, in the items' shape language (unit square, y down; e ellipse [cx, cy, rx, ry], r rect [x0, y0, x1, y1], p polygon x, y pairs, c #rrggbb[aa]); a kind with no row draws as mark. pip is the arrow on the minimap's edge pointing at a mark outside it. The sailing gauge's (ADR-023): wind is its arrow, drawn pointing right (+x); bow the notch at its top; vessel_* a vessel's plan, bow up, filling the square (a pieces.json vessel names hers as gauge_icon; the gauge gives it her proportions); vessel_sail the yard over it, turned as it is braced.",
   "discover_m": 100.0,
-  "_note_pins": "pin_kinds are the icons a player's own marker may take, in the order the map's editor offers them, the first a new marker's; each kind needs its row in icons, and is what the character's save holds, so rename the name and never the kind. ping_s is how long a ping (middle click on the map) shows in the play view and on the minimap, counted only while the play view shows; ping and ping_pip are its icons.",
+  "_note_pins": "pin_kinds are the icons a player's own marker may take, in the order the map's editor offers them, the first a new marker's; each kind needs its row in icons, and is what the character's save holds, so rename the name and never the kind. ping_s is how long a ping (middle click on the map) shows in the play view and on the minimap, counted only while the play view shows; ping and ping_pip are its icons. friend is another player, drawn pointing right and turned the way they face; friend_pip is one past the minimap's edge.",
   "pin_kinds": [
     {"kind": "pin", "name": "Pin"},
     {"kind": "home", "name": "Home"},
@@ -417,6 +417,14 @@
     "bow": [
       {"p": [0.5, 0.02, 0.98, 0.92, 0.02, 0.92], "c": "#101418f0"},
       {"p": [0.5, 0.2, 0.82, 0.8, 0.18, 0.8], "c": "#ffffff"}
+    ],
+    "friend": [
+      {"p": [0.97, 0.5, 0.12, 0.08, 0.32, 0.5, 0.12, 0.92], "c": "#101418e0"},
+      {"p": [0.86, 0.5, 0.22, 0.2, 0.4, 0.5, 0.22, 0.8], "c": "#ffa64a"}
+    ],
+    "friend_pip": [
+      {"e": [0.5, 0.5, 0.4, 0.4], "c": "#101418e0"},
+      {"e": [0.5, 0.5, 0.28, 0.28], "c": "#ffa64a"}
     ],
     "pip": [
       {

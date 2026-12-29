@@ -197,6 +197,9 @@ bool world_stopped();                        // the menu stops it only when nobo
 bool asks_for_himself(const engine::player::Player& p);
 bool far_ground_at(float x, float z);
 bool not_in_company(const char* what);
+bool abed();                                 // lying in a bed, in company: nothing else is done there
+void night_told(int abed, int wanted, bool passing);
+void point_out(float x, float z);            // the map's ping, for everybody else
 void guest_frame(float dt);
 void company_script(float wall);             // --script: a test's hand on the keys (join_test.inl)
 bool company_scripted();
@@ -457,6 +460,7 @@ float& g_lunge_speed = g_me.lunge_speed;       // m/s a thrust added to the walk
 
 // After physics has moved the capsule: the character's speed, facing and
 // pose. (vx, vz) is the velocity asked for, which decides the facing.
+void lying(engine::LocomotionInput& in);
 void update_character(float dt, float t, float vx, float vz) {
     if (!g_anim.ready()) return;
     float speed = 0.0f;
@@ -478,7 +482,7 @@ void update_character(float dt, float t, float vx, float vz) {
         g_char_speed = 0.0f;
         g_char_yaw = raft->yaw;
     }
-    if (raft) {
+    if (raft || abed()) {
     } else if (g_poise.staggered()) {     // it faces as it did when it was struck
     } else if (g_dodge.on) {
         g_char_yaw = g_dodge.yaw;
@@ -506,6 +510,7 @@ void update_character(float dt, float t, float vx, float vz) {
     in.held = held_in_hand();
     in.hold_anim = held_hold_anim(in.hold_weight);
     if (raft) { in.grounded = true; in.swimming = false; in.vertical = 0.0f; }
+    if (abed()) lying(in);
     in.move = move_now(in.move_u);
     in.bow = bow_in_hand() >= 0;
     in.bow_up = g_archer.on || g_archer.recovering();
@@ -3320,7 +3325,7 @@ uint32_t aim_raft() {
 void raft_hold_passenger() {
     const engine::build::Raft* r = raft_aboard();
     if (!r) {
-        if (g_physics.character_held()) g_physics.set_character_held(false);
+        if (g_physics.character_held() && !abed()) g_physics.set_character_held(false);
         return;
     }
     float seat[3];
@@ -4243,6 +4248,7 @@ bool aim_bed(uint32_t& id);
 bool bed_is_mine(uint32_t id);
 bool try_sleep(uint32_t bed);
 std::string sleep_refusal(uint32_t bed);
+std::string abed_prompt();
 // Talking (ADR-022), defined with the creatures below.
 bool talk_open();
 void talk_next();
@@ -4420,6 +4426,7 @@ void update_prompt() {
     // Aboard a raft the prompt is the raft's: the sail, the way on her,
     // the wind and the hull.
     if (raft_aboard()) { g_prompt = raft_prompt(); return; }
+    if (abed()) { g_prompt = abed_prompt(); return; }
     // With the hammer out the crosshair is the BUILD line: what is in
     // hand, and why it cannot go where you are pointing. The build menu
     // (right mouse) is where the piece is chosen; this is what the wheel's
@@ -6000,6 +6007,7 @@ bool bare_handed() { return g_surv_ok && g_surv.hand() == engine::player::ToolUs
 bool throw_hand_empty();
 int held_item_now() {
     if (g_held_force_item >= 0) return g_held_force_item;
+    if (abed()) return -1;
     if (throw_hand_empty()) return -1;      // it has just left the hand: the next is not in it yet
     if (!g_surv_ok || g_surv.hand() == engine::player::ToolUse::None) return -1;
     const int slot = g_surv.equipped();
@@ -6247,6 +6255,17 @@ void fellows_forget() {
     g_fellows.clear();
 }
 
+// LYING IN A BED: the last moment of the clip of falling dead, which is the only one there
+// is of a body on its back.
+void lying(engine::LocomotionInput& in) {
+    in.body_clip = "Death01";
+    in.body_t = 2.36f;                     // held at its end, which is at 2.4
+    in.speed = in.vertical = 0.0f;
+    in.grounded = true;
+    in.swimming = in.crouch = in.held = in.torch = in.bow = in.bow_up = in.shield_up = false;
+    in.hold_anim = nullptr;
+}
+
 // How the animator is to pose one, and what the right hand holds (-1 nothing).
 void fellow_input(const sv::Person& p, engine::LocomotionInput& in, int& item) {
     const sv::PersonState& L = p.is;
@@ -6263,6 +6282,7 @@ void fellow_input(const sv::Person& p, engine::LocomotionInput& in, int& item) {
     // before the next is in it.
     item = bow >= 0 ? (p.act == sv::Act::Draw ? g_items.find(g_items[bow].bow.ammo) : -1) : L.hand;
     if (p.act == sv::Act::Thrown && g_items.valid(p.with) && p.act_t < 0.7f * g_items[p.with].thrown.recover_s) item = -1;
+    if (p.act == sv::Act::Abed) { item = -1; lying(in); return; }
     in.held = item >= 0;
     if (g_items.valid(item) && !g_items[item].held.hold_anim.empty()) {
         in.hold_anim = g_items[item].held.hold_anim.c_str();
@@ -6360,7 +6380,7 @@ void publish_people(float dt, std::vector<float>& bones, std::vector<float>& tin
         } else if (burns && f.anim.joint_world(cr.model().find("hand_r"), f.at, f.yaw, flame)) flame[1] += 0.25f;
         else burns = false;
         const int sh = p.is.wears[engine::player::kWearShield];
-        if (model(sh) >= 0 && f.anim.shield_matrix(f.at, f.yaw, !p.is.on_arm, m)) d.hold(engine::CharacterRenderer::kShield, model(sh), m);
+        if (model(sh) >= 0 && p.act != sv::Act::Abed && f.anim.shield_matrix(f.at, f.yaw, !p.is.on_arm, m)) d.hold(engine::CharacterRenderer::kShield, model(sh), m);
         const int bow = in.bow ? p.is.hand : -1;
         if (model(bow) >= 0 && f.anim.bow_matrix(f.at, f.yaw, g_items[bow].bow.brace_m, p.act == sv::Act::Draw, m, nock)) {
             d.hold(engine::CharacterRenderer::kBow, model(bow), m);
@@ -8699,6 +8719,7 @@ sv::Place body_place(const engine::player::Player& p) {
         b.grounded = g_physics.character_supported();
         b.swimming = g_physics.medium() == engine::Medium::Swimming;
         b.pitch = g_camera.pitch;
+        if (p.abed) { b.grounded = true; b.swimming = b.crouched = false; b.speed = 0.0f; }
         if (raft_aboard()) { b.grounded = b.crouched = true; b.swimming = false; }      // seated at the helm
     }
     if (p.swing.aimed()) b.pitch = p.swing.aim_pitch();
@@ -8715,6 +8736,7 @@ sv::PersonState person_state(const engine::player::Player& p) {
     s.there = p.on_foot && !(g_surv_run && p.surv.dead());
     s.bleeding = p.afflicted.a.on(engine::kBleeding);
     s.burning = p.afflicted.a.on(engine::kBurning);
+    s.hidden = p.hidden;
     if (!g_surv_ok) return s;
     for (int k = 0; k < engine::player::kWearSlots; ++k) s.wears[k] = p.surv.shown(k);
     s.hand = held_tool(p);
@@ -8755,6 +8777,44 @@ void elsewhere_frame() {
         p->on_foot = l != g_looks.all.end() && l->second.is.there;
     }
 }
+// WHAT FRIENDS POINT OUT, until the map's script has taken it (engine.pings).
+std::vector<engine::ui::PingView> g_pings;
+engine::ui::PingView g_ping_last;            // for the tests, and how many there have been
+int g_pings_seen = 0;
+void ping_seen(int player, const float at[3]) {
+    engine::ui::PingView v;
+    v.player = player;
+    v.x = at[0];
+    v.z = at[2];
+    const auto l = g_looks.all.find(player);
+    if (l != g_looks.all.end()) v.name = l->second.is.name;
+    if (g_pings.size() < 16) g_pings.push_back(v);
+    g_ping_last = v;
+    ++g_pings_seen;
+}
+void point_out(float x, float z) {
+    if (!in_company()) return;
+    sv::Request q = asking(sv::Ask::Ping, 0);
+    q.point[0] = x;
+    q.point[2] = z;
+    ask(q, nullptr);
+}
+// Where friends are, for the map: all of them, near or far, but for those who would rather not.
+std::vector<engine::ui::FriendView> friend_views() {
+    std::vector<engine::ui::FriendView> out;
+    for (const sv::Person& p : drawn_people()) {
+        if (p.id == g_me.id || p.is.hidden) continue;
+        engine::ui::FriendView v;
+        v.id = p.id;
+        v.name = p.is.name;
+        v.x = p.at[0];
+        v.z = p.at[2];
+        v.yaw = p.yaw;
+        out.push_back(v);
+    }
+    return out;
+}
+
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
 void server_setup() {
     g_server.init(g_world, g_sim, g_structures, g_mining);
@@ -8771,7 +8831,9 @@ void server_setup() {
     g_server.frame_time = [] { return g_frame_t; };
     g_link.init(g_server);
     g_link.on_event = [](int id, const sv::Event& e) {
-        if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said && e.tell != sv::Tell::Save) g_mirror->mirror.hear(e);
+        if (e.tell == sv::Tell::Night) { if (g_guest) night_told(e.abed, e.wanted, e.passing); }
+        else if (e.tell == sv::Tell::Ping) { if (g_guest) ping_seen(e.player, e.at); }
+        else if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said && e.tell != sv::Tell::Save) g_mirror->mirror.hear(e);
         else if (e.tell == sv::Tell::Arrived) drop_arrived(id, e);
         else if (e.tell == sv::Tell::Said && g_guest) hud_say(e.text);
         else if (e.tell == sv::Tell::Save && g_guest) guest_saves();
@@ -8929,10 +8991,13 @@ std::vector<engine::mobs::Combat::Target> blow_targets() {
     }
     return out;
 }
+bool sleeping();
 void combat_frame(float dt) {
     // In a dodge's safe part no blow finds them at all.
     std::vector<engine::mobs::Combat::Target> marks = blow_targets();
-    for (engine::mobs::Combat::Target& t : marks) t.present = t.present && g_surv_run && !dodge_safe(*player_of(t.player));
+    for (engine::mobs::Combat::Target& t : marks)
+        t.present = t.present && g_surv_run && !dodge_safe(*player_of(t.player)) && !(g_server.night.passing() && g_server.night.lies(t.player)) &&
+                    !(t.player == g_me.id && sleeping());
     g_sim.blows(dt, marks, [](const engine::mobs::Combat::Blow& struck) {
         // Somebody at another machine is not asked of here: their own has seen it land, or
         // not, and says so (Ask::Judge).
@@ -9303,6 +9368,7 @@ void what_at(const engine::player::Player& p, sv::Act& act, float& t, int& with)
     act = sv::Act::None;
     t = 0.0f;
     with = -1;
+    if (p.abed) { act = sv::Act::Abed; return; }
     if (p.poise.staggered()) return;
     if (p.dodge.on) {
         act = sv::Act::Dodge;
@@ -9440,7 +9506,7 @@ void lunge_frame(float dt, float& vx, float& vz) {
 // A SWING COMMITS (docs/adr-031). Its direction is the look's on the press and
 // its tool says how long the body is not the player's.
 bool  swing_locked() { return g_walk && g_swing.locked(); }
-bool  body_locked() { return swing_locked() || g_dodge.on || g_poise.staggered(); }
+bool  body_locked() { return abed() || swing_locked() || g_dodge.on || g_poise.staggered(); }
 float swing_yaw() { return g_swing.aimed() ? g_swing.aim_yaw() : g_camera.yaw; }
 float swing_pitch() { return g_swing.aimed() ? g_swing.aim_pitch() : g_camera.pitch; }
 // ... and its feet: not a swimmer's, a passenger's or a held body's.
@@ -9448,7 +9514,7 @@ bool swing_holds_feet() {
     return swing_locked() && g_physics.medium() != engine::Medium::Swimming && !g_physics.character_held() && !raft_aboard();
 }
 
-bool feet_held() { return swing_holds_feet() || g_dodge.on || g_poise.staggered(); }
+bool feet_held() { return abed() || swing_holds_feet() || g_dodge.on || g_poise.staggered(); }
 
 // What somebody would guard with: null for bare hands, the hammer and the
 // jackhammer, and for what the right button aims (the spear, the torch).
@@ -9473,7 +9539,7 @@ int shield_on_arm(const engine::player::Player& p) {
 }
 // Drawn on the forearm, or slung on the back while the hands are both busy.
 void place_shield(bool show) {
-    const int sh = show && g_surv_ok ? g_surv.shown(engine::player::kWearShield) : -1;
+    const int sh = show && !abed() && g_surv_ok ? g_surv.shown(engine::player::kWearShield) : -1;
     const int model = sh >= 0 && size_t(sh) < g_held_models.size() ? g_held_models[size_t(sh)] : -1;
     float place[12];
     const bool on = model >= 0 && g_anim.shield_matrix(g_feet, g_char_yaw, shield_on_arm(g_me) < 0, place);
@@ -9932,7 +9998,7 @@ void archer_frame(float dt) {
     }
 }
 void place_bow(bool show) {
-    const int bow = show ? bow_in_hand() : -1;
+    const int bow = show && !abed() ? bow_in_hand() : -1;
     const int model = bow >= 0 && size_t(bow) < g_held_models.size() ? g_held_models[size_t(bow)] : -1;
     float at[12], nock[12];
     const bool on = model >= 0 && g_anim.bow_matrix(g_feet, g_char_yaw, g_items[bow].bow.brace_m, g_archer.on, at, nock);
@@ -11078,8 +11144,9 @@ struct SleepState {
     float dark = 0.0f;      // 0..1, what the screen shows
     int day = 0;            // the day they wake on
     bool was_paused = false;
+    bool company = false;   // the world goes on round them, and the host says when the night goes
 } g_sleep;
-constexpr float kSleepFall = 1.2f, kSleepHold = 1.6f, kSleepWake = 1.2f;
+constexpr float kSleepFall = sv::kNightFalls, kSleepHold = 1.6f, kSleepWake = 1.2f;
 // THE WEATHER SLEEPS THROUGH THE NIGHT TOO. The weather, the sea, the clouds
 // and the lightning run on the window loop's own clock (`t`, real seconds of
 // play), not the game clock, so a sleep that jumps only the game clock wakes
@@ -11148,58 +11215,175 @@ double sleep_wake_seconds() {
 
 bool sleeping() { return g_sleep.phase != 0; }
 
-// E on their own bed. False, with the reason said, when they cannot sleep.
+void fall_asleep(bool company);
+void lie_down(uint32_t bed);
+void rise_from(const float at[3]);
+void night_goes();
+void rested();
+const float kLyingOff = 0.75f;     // of the feet from a lying body's middle, along the bed
+
+// E on their own bed. False, with the reason said, when they cannot sleep; and false too in
+// company, where they lie down once the host has said they may.
 bool try_sleep(uint32_t bed) {
     if (sleeping()) return false;
     if (!bed_is_mine(bed)) return false;
-    if (g_guest) { hud_say("Only the host can sleep the night away yet"); return false; }
     const std::string why = sleep_refusal(bed);
     if (!why.empty()) { hud_say(why); return false; }
+    if (in_company()) { lie_down(bed); return false; }
+    fall_asleep(false);
+    g_paused = true;
+    return true;
+}
+void fall_asleep(bool company) {
     g_sleep.phase = 1;
     g_sleep.t = 0.0f;
     g_sleep.dark = 0.0f;
     g_sleep.was_paused = g_paused;
+    g_sleep.company = company;
     g_sleep.day = int(sleep_wake_seconds() / 86400.0) + 1;
-    g_paused = true;
     g_swing.clear();
+}
+
+// IN COMPANY NOTHING STOPS (docs/adr-036 decision 9): they lie down, and lie there until half
+// of everybody does, which the host counts (server/night.h), or until they get up again: by
+// any key that would have moved them or done something, or by being hurt.
+struct Abed {
+    uint32_t bed = 0;
+    float back[3] = {0, 0, 0};      // where they stood
+    float health = 0.0f;
+    int in_bed = 0, wanted = 0;     // of everybody, as the host last said
+} g_abed;
+bool abed() { return g_me.abed; }
+std::string abed_prompt() {
+    std::string s = "[E] Get up";
+    if (g_abed.wanted > 1) s += "   " + std::to_string(g_abed.in_bed) + " of " + std::to_string(g_abed.wanted) + " in bed";
+    return s;
+}
+// Where the feet go for the body to lie along it, head to one end: on its back, that is most
+// of a metre behind them.
+bool bed_place(uint32_t bed, float feet[3], float& yaw) {
+    const engine::build::Placed* q = g_structures.find(bed);
+    if (!q || int(q->type) >= g_pieces.size()) return false;
+    const engine::build::PieceDef& d = g_pieces[int(q->type)];
+    const float to[3] = {0.5f * (d.lo[0] + d.hi[0]), d.hi[1], 0.5f * (d.lo[2] + d.hi[2]) + kLyingOff}, z[3] = {0.0f, 0.0f, 1.0f};
+    float way[3];
+    engine::build::piece_point(q->pos, q->rot, to, feet);
+    engine::build::piece_dir(q->rot, z, way);
+    yaw = std::atan2(way[0], way[2]);
     return true;
+}
+void lie_down(uint32_t bed) {
+    if (g_me.abed || g_link.waiting(g_me.id, sv::Ask::Sleep, bed)) return;
+    float at[3], yaw = 0.0f;
+    if (!bed_place(bed, at, yaw)) return;
+    sv::Request q = asking(sv::Ask::Sleep, bed);
+    for (int k = 0; k < 3; ++k) q.point[k] = at[k];
+    ask(q, [=](const sv::Answer& a) {
+        if (!a.ok) { hud_say(a.why == sv::Why::Taken ? "Somebody is in this bed" : "You cannot sleep now"); return; }
+        if (!g_walk || g_surv.dead()) { rise_from(g_feet); return; }
+        g_abed.bed = bed;
+        g_abed.health = g_surv.health();
+        for (int k = 0; k < 3; ++k) { g_abed.back[k] = g_feet[k]; g_feet[k] = at[k]; }
+        g_me.abed = true;
+        g_char_yaw = yaw;
+        g_crouch = false;
+        g_swing.clear();
+        g_guard.lower();
+        g_archer.down();
+        g_throw.cancel();
+        g_physics.set_character_held(true, at);
+        g_physics.place_character(at[0], at[1], at[2]);
+        g_feed.let_jump(g_me.id);
+    });
+}
+void rise_from(const float at[3]) {
+    sv::Request q = asking(sv::Ask::Sleep, 0);
+    for (int k = 0; k < 3; ++k) q.point[k] = at[k];
+    ask(q, nullptr);
+}
+void get_up() {
+    if (!g_me.abed) return;
+    rise_from(g_abed.back);
+    g_me.abed = false;
+    g_physics.set_character_held(false);
+    g_physics.place_character(g_abed.back[0], g_abed.back[1] + 0.05f, g_abed.back[2]);
+    for (int k = 0; k < 3; ++k) g_feet[k] = g_abed.back[k];
+    g_have_prev_feet = false;
+    g_feed.let_jump(g_me.id);
+}
+// What they press while they lie there, `moving` a key that walks: none of it does what it
+// does out of bed.
+void abed_keys(bool moving) {
+    if (!g_me.abed) return;
+    const bool any = moving || g_want_chop || g_want_pick || g_want_build || g_want_unbuild || g_want_quick || g_want_throw || g_want_dig || g_dodge.pressed || g_archer.on;
+    g_want_chop = g_want_pick = g_want_build = g_want_unbuild = g_want_quick = g_want_throw = g_want_dig = g_dig_held = g_dodge.pressed = false;
+    if (g_archer.on) g_archer.down();
+    if (any && !sleeping()) get_up();
+}
+bool morning_already() { return g_clock.hour() > g_items.sleep_wake_hour - 0.01f && g_clock.hour() < 12.0f; }
+void night_told(int in_bed, int wanted, bool passing) {
+    g_abed.in_bed = in_bed;
+    g_abed.wanted = wanted;
+    if (!passing) return;
+    if (g_me.abed && !sleeping()) fall_asleep(true);
+    else if (!sleeping()) hud_say("The night passes");
 }
 
 // The night passes, while the screen is dark.
 void sleep_now() {
+    night_goes();
+    rested();
+}
+void night_goes() {
     const double before = g_clock.seconds();
     const double wake = sleep_wake_seconds();
     if (wake > g_clock.seconds()) g_clock.set(wake);
-    g_surv.rest();
     const float rate = g_clock.rate();
     if (rate > 0.0f) g_clock_skip += (g_clock.seconds() - before) / double(rate);
     g_renderer.set_time_of_day(g_clock.hour());
     g_world.set_game_time(g_clock.seconds());
+}
+void rested() {
+    g_surv.rest();
     g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone,
                          "You slept until morning", std::string(), false);
     if (g_progress_ok) g_progress.slept(g_me.id);   // what a first night earns is the script's (ADR-022)
 }
 
-// A frame of a sleep, on the wall clock (the game is paused).
+// A frame of a sleep, on the wall clock (the game is paused, unless they are in company).
 void sleep_frame(float wall_dt) {
+    if (g_me.abed) {
+        const float health = g_surv.health();
+        const bool hurt = health < g_abed.health - 0.01f;
+        g_abed.health = health;
+        if (!g_walk || g_surv.dead()) { g_me.abed = false; g_physics.set_character_held(false); rise_from(g_feet); }
+        else if (!sleeping() && (hurt || !g_structures.find(g_abed.bed) || morning_already())) get_up();
+    }
     if (!sleeping()) return;
+    if (g_sleep.company && (g_surv.dead() || !g_me.abed)) { g_sleep = SleepState(); return; }
     g_sleep.t += wall_dt;
     if (g_sleep.phase == 1) {
         g_sleep.dark = (std::min)(1.0f, g_sleep.t / kSleepFall);
         if (g_sleep.t >= kSleepFall) {
-            sleep_now();
+            if (!g_sleep.company) sleep_now();
             g_sleep.phase = 2;
             g_sleep.t = 0.0f;
             g_sleep.dark = 1.0f;
         }
     } else if (g_sleep.phase == 2) {
-        if (g_sleep.t >= kSleepHold) { g_sleep.phase = 3; g_sleep.t = 0.0f; }
+        // The host's clock is what goes to morning: on a bad line the word of it is late.
+        if (g_sleep.t >= kSleepHold && (!g_sleep.company || morning_already() || g_sleep.t > 8.0f)) {
+            if (g_sleep.company) rested();
+            g_sleep.phase = 3;
+            g_sleep.t = 0.0f;
+        }
     } else {
         g_sleep.dark = (std::max)(0.0f, 1.0f - g_sleep.t / kSleepWake);
         if (g_sleep.t >= kSleepWake) {
             g_sleep.phase = 0;
             g_sleep.dark = 0.0f;
-            g_paused = g_sleep.was_paused;
+            if (g_sleep.company) get_up();
+            else g_paused = g_sleep.was_paused;
             hud_say("You wake rested");
         }
     }
@@ -12090,6 +12274,7 @@ void register_tunables() {
     // THE LINE TO THE HOST (engine/server/link.h): 0 and 0 is through memory.
     range("net_ping", "Network", "Ping", 0.0f, 500.0f, 10.0f, "ms",
           [&] { return g_link.ping() * 1000.0f; }, [&](float v) { g_link.rough(v * 0.001f, g_link.loss()); });
+    toggle("on_map", "Play", "Friends see me on their maps", [] { return !g_me.hidden; }, [](bool b) { g_me.hidden = !b; });
     toggle("host", "Network", "Let friends join", [&] { return hosting_wanted(); }, [&](bool b) { want_hosting(b); });
     toggle("draw_mirror", "Network", "Draw what a player is told", [&] { return copy_wanted(); }, [&](bool b) { want_copy(b); });
     range("friends", "Network", "Scripted friends", 0.0f, 3.0f, 1.0f, "",
@@ -12627,6 +12812,9 @@ void setup_ui(HWND hwnd) {
     g_host.apply_display = [hwnd](const engine::ui::DisplayState& d) { apply_display(hwnd, d); };
     g_host.creatures = [] { return creature_views(); };
     g_host.people = [] { return person_views(); };
+    g_host.friends = [] { return friend_views(); };
+    g_host.ping = [](float x, float z) { point_out(x, z); };
+    g_host.pings = [] { std::vector<engine::ui::PingView> v; v.swap(g_pings); return v; };
     // The frame profile (F2): the CPU's laps and the GPU's live windows.
     g_host.set_profile = [](bool on) {
         engine::cpu_profile().set_enabled(on);
@@ -23232,11 +23420,105 @@ int run_session_test(HWND hwnd) {
             check(std::fabs(g_clock.seconds() - (day0 + double(g_items.sleep_wake_hour) * 3600.0)) < 1.0,
                   "and from 01:30 they wake at 06:00 the same morning");
             // Another bed is not theirs to sleep in: E claims it instead.
-            const float bp2[3] = {bp[0] + 4.0f, bp[1], bp[2]};
+            const float bp2[3] = {bp[0] - 1.3f, bp[1], bp[2]};
             const uint32_t other = g_structures.place(bt, bp2, q, g_clock.seconds());
             at(23.0);
             check(other != 0 && !try_sleep(other) && !sleeping(), "an unclaimed bed is not slept in");
+            // IN COMPANY (docs/adr-036 decision 9): two friends up, who are the host's idea of them.
             g_structures.remove(other);
+            {
+                const bool walk0 = g_walk;
+                const float feet0[3] = {g_feet[0], g_feet[1], g_feet[2]}, yaw00 = g_char_yaw;
+                host_rules();
+                for (int id : {2, 3}) {
+                    g_joined.emplace_back(new engine::player::Player);
+                    engine::player::Player& p = *g_joined.back();
+                    p.id = id;
+                    p.name = id == 2 ? "Theseus" : "Ariadne";
+                    p.on_foot = true;
+                    p.feet[0] = bp[0] + 5.0f + float(id);
+                    p.feet[1] = bp[1];
+                    p.feet[2] = bp[2];
+                    join_world(p);
+                }
+                at(22.5);
+                g_walk = true;
+                g_physics.place_character(bp[0] + 1.2f, bp[1] + 0.05f, bp[2]);
+                for (int k = 0; k < 3; ++k) g_feet[k] = bp[k] + (k == 0 ? 1.2f : 0.0f);
+                const float stood[3] = {g_feet[0], g_feet[1], g_feet[2]};
+                engine::player::Player& two = *g_joined[0];
+                auto go = [&](float s) {
+                    for (float x = 0.0f; x < s; x += 1.0f / 30.0f) {
+                        night_frame(1.0f / 30.0f);
+                        sleep_frame(1.0f / 30.0f);
+                        update_character(1.0f / 30.0f, x, 0.0f, 0.0f);
+                    }
+                };
+                two.said.clear();
+                try_sleep(bed_id);
+                go(3.0f);
+                float hip[3] = {0, 0, 0}, head[3] = {0, 0, 0};
+                const engine::CharacterModel& man = g_renderer.character().model();
+                const bool posed = g_anim.joint_world(man.find("pelvis"), g_feet, g_char_yaw, hip) && g_anim.joint_world(man.find("Head"), g_feet, g_char_yaw, head);
+                std::snprintf(sb, sizeof sb, "with two friends up they lie down and wait, the game going on: \"%s\", and Theseus reads \"%s\"", abed_prompt().c_str(),
+                              two.said.empty() ? "" : two.said.back().c_str());
+                check(abed() && !sleeping() && !world_stopped() && !g_paused && feet_held() && body_locked() && abed_prompt() == "[E] Get up   1 of 2 in bed" &&
+                          !two.said.empty() && two.said.back().find("is in bed") != std::string::npos && g_clock.seconds() < day0 + 23.0 * 3600.0, sb);
+                std::snprintf(sb, sizeof sb, "... on the bed, hips %.2f and %.2f m from its middle and %.2f over its floor, head %.2f and %.2f, %.2f", double(hip[0] - bp[0]), double(hip[2] - bp[2]),
+                              double(hip[1] - bp[1]), double(head[0] - bp[0]), double(head[2] - bp[2]), double(head[1] - bp[1]));
+                const float half[2] = {0.5f * (g_pieces[bt].hi[0] - g_pieces[bt].lo[0]), 0.5f * (g_pieces[bt].hi[2] - g_pieces[bt].lo[2])};
+                check(posed && std::fabs(hip[0] - bp[0]) < 0.3f && std::fabs(head[0] - bp[0]) < half[0] && std::fabs(hip[2] - bp[2]) < 0.35f && std::fabs(head[2] - bp[2]) < half[1] &&
+                          hip[1] - bp[1] > g_pieces[bt].hi[1] && hip[1] - bp[1] < g_pieces[bt].hi[1] + 0.4f, sb);
+                g_want_pick = true;
+                abed_keys(false);
+                go(0.2f);
+                check(!abed() && !g_want_pick && !g_server.night.lies(1) && std::hypot(g_feet[0] - stood[0], g_feet[2] - stood[2]) < 0.01f, "E gets them up, where they stood");
+                try_sleep(bed_id);
+                go(0.2f);
+                const bool lay = abed();
+                g_surv.damage(2.0f);
+                go(0.2f);
+                check(lay && !abed() && !g_server.night.lies(1), "and so does being hurt");
+                try_sleep(bed_id);
+                go(0.2f);
+                // Theseus lies down too, by his own request: half, and the night goes.
+                sv::Request q2 = asking(sv::Ask::Sleep, bed_id, two);
+                for (int k = 0; k < 3; ++k) q2.point[k] = bp[k];
+                sv::Why taken = sv::Why::None;
+                g_link.ask(2, q2, [&](const sv::Answer& a) { taken = a.why; });
+                const uint32_t second = g_structures.place(bt, bp2, q, g_clock.seconds());
+                two.feet[0] = bp2[0] - 1.5f;
+                q2 = asking(sv::Ask::Sleep, second, two);
+                for (int k = 0; k < 3; ++k) q2.point[k] = bp2[k];
+                g_link.ask(2, q2, nullptr);
+                const float worse = g_surv.health();
+                g_clock_skip = 0.0;
+                g_joined[1]->said.clear();
+                go(0.5f);
+                const bool darkens = sleeping() && g_sleep.dark > 0.2f && g_sleep.dark < 0.8f && !g_paused;
+                const double before = g_clock.seconds();
+                std::vector<engine::mobs::Combat::Target> marks = blow_targets();
+                go(1.2f);
+                const double after = g_clock.seconds(), skipped = g_clock_skip;
+                go(5.0f);
+                std::snprintf(sb, sizeof sb, "with a second of the three it passes: %.1f h to %.1f, the weather's clock %.0f s on; health %.1f to %.1f; they are up where they stood",
+                              std::fmod(before / 3600.0, 24.0), std::fmod(after / 3600.0, 24.0), skipped, double(worse), double(g_surv.health()));
+                check(taken == sv::Why::Taken && darkens && before < day0 + 23.0 * 3600.0 && std::fabs(after - (day0 + 86400.0 + double(g_items.sleep_wake_hour) * 3600.0)) < 1.0 && skipped > 300.0 &&
+                          !sleeping() && !abed() && g_surv.health() == g_surv.max_health() && worse < g_surv.max_health() && !g_paused && g_server.night.abed() == 0 &&
+                          std::hypot(g_feet[0] - stood[0], g_feet[2] - stood[2]) < 0.01f, sb);
+                g_structures.remove(second);
+                for (const auto& p : g_joined) leave_world(*p);
+                g_joined.clear();
+                night_frame(0.0f);
+                check(!in_company(), "and they go home");
+                at(23.0);
+                check(try_sleep(bed_id) && g_paused, "alone again, the game stops for a sleep as it did");
+                for (int k = 0; k < 1000 && sleeping(); ++k) sleep_frame(1.0f / 30.0f);
+                g_walk = walk0;
+                g_char_yaw = yaw00;
+                for (int k = 0; k < 3; ++k) g_feet[k] = feet0[k];
+                g_physics.place_character(feet0[0], feet0[1], feet0[2]);
+            }
             test_unshelter(room);
             g_structures.remove(warm);
             g_paused = was_pause;
@@ -28381,6 +28663,93 @@ int run_map_test(HWND hwnd) {
                 for (int k = 0; k < 32; ++k) g_ui.update(0.5f);
                 const int c4 = cyan("build/map_ping_gone.bmp", ahead.sx * W, ahead.sy * H, 0.03f * H);
                 check(c4 >= 0 && c4 < c1 / 10, num("and it goes after its %.0f s in view (%.0f px left)", g_map_tuning.ping_s, double(c4)));
+            }
+
+            // --- F2. friends, and what they point out -------------------------------------
+            std::fprintf(f, "\nF2. friends on the map\n");
+            {
+                static engine::player::Player pals[2];
+                const char* const names[2] = {"Theseus", "Ariadne"};
+                for (int i = 0; i < 2; ++i) {
+                    pals[i].id = 2 + i;
+                    pals[i].name = names[i];
+                    pals[i].on_foot = true;
+                    pals[i].yaw = i ? 0.0f : 1.5707963f;                     // east, and south
+                    pals[i].feet[0] = g_camera.x + (i ? 700.0f : 60.0f);
+                    pals[i].feet[1] = g_spawn.ground;
+                    pals[i].feet[2] = g_camera.z + (i ? 100.0f : 40.0f);
+                    join_world(pals[i]);
+                }
+                auto tick = [&] { people_frame(0.05f); for (int k = 0; k < 3; ++k) g_ui.update(0.05f); };
+                for (int i = 0; i < 2; ++i) g_looks.set(pals[i].id, person_state(pals[i]), 0.0);
+                tick();
+                auto amber = [&](const std::vector<uint8_t>& px2, int w, int h, float fx, float fy, float r) {
+                    int hits = 0;
+                    for (int y = (std::max)(0, int(fy - r)); y < (std::min)(h, int(fy + r)); ++y)
+                        for (int x = (std::max)(0, int(fx - r)); x < (std::min)(w, int(fx + r)); ++x) {
+                            const uint8_t* c = &px2[(size_t(y) * w + x) * 3];
+                            hits += c[0] > 225 && c[1] > 135 && c[1] < 200 && c[2] < 120;
+                        }
+                    return hits;
+                };
+                auto shot = [&](const char* path, std::vector<uint8_t>& px2, int& w, int& h) {
+                    fill_view(g_camera, g_res_w, g_res_h, 0.0f, v);
+                    return g_renderer.capture(v, path, err) && read_bmp24(path, w, h, px2);
+                };
+                std::vector<uint8_t> px2;
+                int w = 0, h = 0;
+                g_ui.run("map.open()");
+                tick();
+                float ax, ay, bx, by;
+                check(shot("build/map_friends.bmp", px2, w, h), "build/map_friends.bmp " + err);
+                mp::world_to_screen(g_map_draw.resolved(), pals[0].feet[0], pals[0].feet[2], ax, ay);
+                mp::world_to_screen(g_map_draw.resolved(), pals[1].feet[0], pals[1].feet[2], bx, by);
+                const int a1 = amber(px2, w, h, ax, ay, 14.0f), b1 = amber(px2, w, h, bx, by, 14.0f);
+                check(a1 > 15 && b1 > 15 && g_ui.run("local d = 0 for _, k in ipairs(rmlui.contexts['main'].documents) do local e = k:GetElementById('mknfriend2') if e and e.inner_rml:find('Theseus') then d = 1 end end assert(d == 1)"),
+                      num("both are on it where they are, named: %.0f and %.0f px", double(a1), double(b1)));
+                g_ui.run("map.close()");
+                tick();
+                check(shot("build/map_friends_mini.bmp", px2, w, h), "build/map_friends_mini.bmp " + err);
+                const mp::MapView mm = g_map_draw.mini();
+                mp::world_to_screen(mm, pals[0].feet[0], pals[0].feet[2], ax, ay);
+                const int a2 = amber(px2, w, h, ax, ay, 9.0f), b2 = amber(px2, w, h, mm.x + mm.w - 8.0f, mm.y + 0.5f * mm.h + 100.0f / 700.0f * 0.5f * mm.w, 9.0f);
+                check(a2 > 8 && b2 > 8, num("on the minimap one at %.0f px, and one past its edge as a dot on it (%.0f)", double(a2), double(b2)));
+                // Would rather not be seen.
+                pals[1].hidden = true;
+                tick();
+                check(g_host.friends().size() == 1 && g_host.friends()[0].name == "Theseus", "Ariadne turns it off, and is on nobody's");
+                pals[1].hidden = false;
+                // ... and this player's own, from the map's bar.
+                g_ui.run("map.open()");
+                tick();
+                const float shown0 = person_state(g_me).hidden ? 1.0f : 0.0f;
+                g_ui.run("engine.set('on_map', 0)");
+                const bool hid = person_state(g_me).hidden;
+                g_ui.run("engine.set('on_map', 1)");
+                check(shown0 == 0.0f && hid && !person_state(g_me).hidden, "and this player's own goes out with how they look");
+                g_ui.run("map.close()");
+                // THEIR PINGS, one each, with whose it is.
+                g_ui.run("ping.clear()");
+                const float p1[3] = {g_camera.x + 90.0f, 0.0f, g_camera.z}, p2[3] = {g_camera.x + 90.0f, 0.0f, g_camera.z + 25.0f}, p3[3] = {g_camera.x + 90.0f, 0.0f, g_camera.z - 25.0f};
+                ping_seen(2, p1);
+                ping_seen(2, p2);
+                ping_seen(3, p3);
+                tick();
+                check(g_ui.run("local a = ping.all() assert(#a == 2 and a[1].name == 'Theseus' and a[2].name == 'Ariadne' and ping.at() == nil)"), "a second ping of Theseus's takes the place of his first; Ariadne's is her own");
+                check(shot("build/map_friends_ping.bmp", px2, w, h), "build/map_friends_ping.bmp " + err);
+                auto blue = [&](float fx, float fy, float r) {
+                    int hits = 0;
+                    for (int y = (std::max)(0, int(fy - r)); y < (std::min)(h, int(fy + r)); ++y)
+                        for (int x = (std::max)(0, int(fx - r)); x < (std::min)(w, int(fx + r)); ++x) { const uint8_t* c = &px2[(size_t(y) * w + x) * 3]; hits += c[0] < 130 && c[1] > 200 && c[2] > 220; }
+                    return hits;
+                };
+                const engine::ui::ViewPoint s2 = g_host.view_point(p2[0], p2[2]), s3 = g_host.view_point(p3[0], p3[2]);
+                const int n2 = blue(s2.sx * W, s2.sy * H, 0.03f * H), n3 = blue(s3.sx * W, s3.sy * H, 0.03f * H);
+                check(n2 > 40 && n3 > 40, num("both stand in the play view: %.0f and %.0f px", double(n2), double(n3)));
+                for (int k = 0; k < 40; ++k) g_ui.update(0.5f);
+                check(g_ui.run("assert(#ping.all() == 0)"), "and both go after their time");
+                for (engine::player::Player& p : pals) leave_world(p);
+                people_frame(0.05f);
             }
 
             // --- G. the inventory's mouse and keys, by the window's own messages ---
@@ -53046,6 +53415,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (sprinting) sp = sprint_speed();
             walk_moving = moving;
             walk_sprinting = sprinting;
+            if (abed()) abed_keys(moving || (keys && g_captured && !g_ui.typing() && (GetAsyncKeyState(VK_SPACE) & 0x8000)));
             // Committed to a swing: no stride, no sprint's cost, no turning.
             {
                 const float dl = (std::max)(1.0f, std::sqrt(mx * mx + mz * mz));

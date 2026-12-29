@@ -4066,8 +4066,7 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: two copies joined (ADR-036 phase 4, 2026-12-28 and 29)
 
-- **A tree a friend felled hurts you**, guest or host, where the rules of play (decision 9) say only your own does.
-  A log does not know who felled it. Nor does anything say whose blow killed a guest.
+- **Nothing says whose blow, or whose tree, killed somebody.**
 - **A parry is seen at once and the stagger it causes is not**: that is the host's to say, and comes the ping and
   about a sixth of a second later (0.4 s at 150 ms). Played at 150 ms, it was playable.
 - **A blow judged more than a second after it landed on the host's side counts there as a miss**, though it has hurt
@@ -4075,7 +4074,7 @@ seconds, so nobody has seen it.
 - **A blow met by one guest's guard is heard and seen by them and the host**, not by a third player.
 - **A log that rolls on after its guest has judged it stays judged by its peak**, as the host's does, but its speed is
   worked out from how it was drawn: 49 against 50 damage with no delay, 59 against 68 at 150 ms.
-- **Only the host can**: launch a vessel, sleep a night away, talk to the hermit, use a shrine or a tablet, dig with
+- **Only the host can**: launch a vessel, talk to the hermit, use a shrine or a tablet, dig with
   Zeus' bolt, move the clock. A guest is told so. A Gift for a guest goes into the host's idea of his bag, and is lost.
 - **A guest cannot kick a log**: his physics has it standing still where the host last had it.
 - **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
@@ -4087,6 +4086,14 @@ seconds, so nobody has seen it.
 - **A host started with `--no-menu` saves by F6 alone**, and so do his guests; quitting, he saves nothing.
 - **A guest away from the keys holds nobody up, and nobody is put out for idling.**
 - **Leaving goes through starting the program again**, as changing worlds does: 6 to 10 s to the menu.
+- **No world options**: a night that wants everybody in bed, and friendly fire on, are decision 9's and not built.
+- **A guest's night does not count for the story**: the eagle's visit after a first night's sleep is raised for the
+  host alone, as every guest's story is.
+- **A sleeper is healed by the hour the night leaves them, not by the hours they lay there**: down a moment before
+  the others is as good as all night.
+- **"Friends do not see you" is kept by the friends' own machines.** The host must know where everybody is, and what
+  he sends to draw a body is what a changed program could put on a map.
+- **A creature's poise is not tougher in company**: four players stagger one as fast as four single ones would.
 - **Nothing finds a game on the LAN**, and no name can be typed for an address.
 - **The pause menu knows only this machine's addresses on its own network.** For a friend elsewhere the host has to
   find his router's, and send UDP port 7636 on to this machine. It lists three at most, those with a way out first;
