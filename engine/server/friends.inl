@@ -175,7 +175,7 @@ void friends_frame(float dt) {
         const size_t i = g_friends.size();
         g_friends.emplace_back(new Friend);
         Friend& f = *g_friends.back();
-        f.here.id = 2 + int(i);
+        f.here.id = (hosting_wanted() ? 10 : 2) + int(i);      // a guest is one of the first
         f.here.name = kFriendNames[i];
         f.here.on_foot = true;
         f.here.elsewhere = i % 2 == 1;
