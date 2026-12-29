@@ -3988,8 +3988,7 @@ seconds, so nobody has seen it.
 - **`--net-rough` in a headless mode does not make it wait** (every mode but `--request-test`): the
   line's own clock is run on until each thing is answered, so those try the bytes, the loss and the
   order, not playing with the delay.
-- Nobody is dropped for not answering: a request is asked again for ever. Phase 4 decides when
-  somebody has gone.
+- ~~Nobody is dropped for not answering~~: somebody whose line is lost has gone (phase 4).
 
 ## Multiplayer: the world's changes sent out (ADR-036 phase 3, 2026-12-28)
 
@@ -3998,8 +3997,6 @@ seconds, so nobody has seen it.
   as the spheres they were, with the save, and send those.
 - **How fast a player may be sent to is a constant** (`Feed::rate`), where decision 7 wants it measured.
   The sockets library measures it; phase 4 has it to use.
-- **A joiner is not asked who they are.** Version, generator and tables are to be compared first (decision
-  5): items and pieces go by their place in the tables.
 - **An answer and the event of what it did travel apart**: a player told "placed" has the wall itself up to
   a twentieth of a second and a ping's wobble before or after.
 - **A log lapped by the sea is told of again and again**, about twice a second at most, as it stirs and lies.
@@ -4042,9 +4039,6 @@ seconds, so nobody has seen it.
 
 - **A death leaves no body.** They are gone from where they fell, a grave is there, and they stand where they
   woke. A ragdoll would be each machine's own, as a creature's is.
-- **Who may put somebody somewhere is still the host's word alone** (`Feed::let_jump`). When one elsewhere dies
-  and wakes, their own machine decides it, and there is no request to say so: their next place is refused as
-  absurd. The first job of joining over a real line.
 - **Only their picture is there**: no wake or splash from their swimming, no footsteps, no grit off their boots,
   and no sound. They press the grass.
 - **The first time anybody wears a combination of clothes** its outfit is made in that frame, 60 to 120 ms.
@@ -4069,6 +4063,28 @@ seconds, so nobody has seen it.
   the spit in one step.
 - **In `server` nobody hears of a death**: the story (`Effects::dying`) is not there yet, so a
   boss that died there would leave no Gift.
+
+## Multiplayer: two copies joined (ADR-036 phase 4, first half, 2026-12-28)
+
+- **Nothing hurts a guest but himself**: creatures' blows and falling trees pass him by, and blows met by his guard
+  with them, until his own machine judges them (decision 4, the second half).
+- **Only the host can**: launch a vessel, sleep a night away, talk to the hermit, use a shrine or a tablet, dig with
+  Zeus' bolt, move the clock. A guest is told so. A Gift for a guest goes into the host's idea of his bag, and is lost.
+- **A guest cannot kick a log**: his physics has it standing still where the host last had it.
+- **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
+  machine has its own, so both can take the same one), vessels, and leaves shaken from a tree.
+- **Messages the host has for a guest are not sent** ("the rain puts out the campfire").
+- **What a guest carries is his word.** The host checks reach, speed and what an item can do, not that he has it.
+- **The host's F9 and F12 are refused while a friend is there**: a joined copy cannot be told of another world yet.
+- **A guest's character is saved every minute and as he leaves, not when the host saves** (decision 8), so a
+  crash can give one of them back what the other has too.
+- **A guest away from the keys holds nobody up, and nobody is put out for idling.**
+- **Leaving goes through starting the program again**, as changing worlds does: 6 to 10 s to the menu.
+- **No way to join from the menu**, and none to find a game on the LAN. Joining is a flag.
+- **Never tried between two computers**, nor through a router. The first `--host` on Windows brings up the firewall's
+  question; `--host 127.0.0.1` does not.
+- **Ground under a friend far off is worked out by the server's own tiles** beside the host's frame: with three
+  friends each far from the others the cost has not been measured.
 
 ## Multiplayer: to discuss, nothing decided (2026-12-28)
 

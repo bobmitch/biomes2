@@ -467,6 +467,47 @@ Each phase leaves the game playable and every existing test passing.
 
 4. **Two machines, direct IP**: walk, dig, build, fight one satyr, at 150 ms and 2% loss.
    This is the point to decide whether to go on.
+   - **Built (2026-12-28; played on one PC): TWO COPIES OF THE GAME, joined.** `--host [address:][port]`, or "Let
+     friends join" under Network in the tuning panel; `--join address[:port]`, with `--char-name` for a
+     character that is kept. Port 7636 (UDP). Walking, wearing and holding, swinging, digging, building,
+     picking up, throwing, dying and waking. Blows on a friend are the second half (decision 4).
+
+     **The road.** `engine/server/transport.*` is all that knows the sockets library:
+     GameNetworkingSockets 1.6.1, built from its sources with protobuf 21.12 (the last that needs no Abseil),
+     both submodules, nothing to ship beside the game. It encrypts with Windows' own bcrypt, on Linux with
+     OpenSSL's libcrypto. `Link` already ordered, split and sent again, so what goes over the
+     socket is the same bytes as through memory, UNRELIABLE; only the words before the game are the library's
+     reliable ones. Its measured ping now sets how soon something is sent again. Alone, nothing goes near a
+     socket.
+
+     **Who is let in** (`party.*`). The first word is the protocol, the generator's version, the world's own
+     changes to it (`BIOMES_L0`) and a mark of each table that both must have the same (items, pieces, recipes,
+     creatures, archetypes). The first that is not the same is said by name, to both. The host answers with a
+     number for them, the seed and the world's field id, which the joiner checks before it builds anything. Four
+     in all. The answer to a refusal takes under half a second, no world having been made.
+
+     **A joiner's world IS its copy.** The mirror's stores are the game's own (`g_world`, `g_structures` and the
+     rest), so what is walked on, aimed at and drawn is one thing, and nothing on that machine steps any of
+     it: no creatures, no felled wood, no fires, no clock. Its own body, what it bleeds, and the splinters it
+     throws about are its own. The loading screen stays until the host's changes round it are all in.
+
+     **Three things had to be asked for** that were done straight to the world: a grave laid, waking (at
+     their own bed, or where the world begins; the host then expects them there and nowhere else), and a thing
+     thrown, with where it leaves the hand and how fast, held to what the item can do.
+
+     **What the host had to learn.** Its menu stops nothing while somebody is there. It does not pick up,
+     catch or call back things for those who ask for themselves. And a friend far off stands on ground the
+     host has not drawn, so the server's own (`GroundWorld`) is laid under them: 138 m off, a spear thrown came
+     to rest 0.15 m from the surface.
+
+     **Measured.** `--join-test` starts two real copies, each with a script at its keys, and compares all
+     that each has, field by field (`facts`, by the same visit as `differences`): **0 differences**, at no
+     delay and at 150 ms with 2% lost, and 0 again after the guest had left, the host had built, and the guest had
+     come back. Everybody was seen to walk, dress, change what they hold and swing. A guest whose program is
+     ended is noticed and gone. In the scripts' ordinary play each way is 0.5 to 1.1 KB/s, 2.0 in the worst
+     second, against 32: with three sheep near and nobody fighting, so it is not the figure for a fight
+     (4.7, above). Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame
+     turning: 12.11 to 12.15 ms before, 12.12 to 12.15 now. Two computers have not been tried.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
 6. **Steam**, then the **dedicated server for 8**.
 
