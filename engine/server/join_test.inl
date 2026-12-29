@@ -335,6 +335,117 @@ void script_fights_host(std::vector<ScriptStep>& s) {
     s.push_back({0.1f, [] { script_check(g_felled_on[1] > 0.0f, "... which by its own reckoning does them " + std::to_string(int(g_felled_on[1] + 0.5f))); }, nullptr, nullptr});
 }
 
+// --- what grows -----------------------------------------------------------------------
+// The guest at a stone, a fallen branch and a sapling, put down beside each in turn: E on the
+// first two, as the window has it, prompt and all, and the axe at the third. `far` is where the
+// host has no plants of its own (forage.h), or it would prove nothing.
+struct ScriptPlant {
+    worldgen::ForageInstance f = {};
+    bool found = false;
+    int  had = 0, item = -1;
+} g_plant;
+// The host's: they are believed where they say they were put, until they are done with it.
+void script_lets_jump(std::vector<ScriptStep>& s, const char* until) {
+    const std::string end = until;
+    s.push_back({180.0f, nullptr, [] {
+        static int n = 0;
+        float at[3];
+        const std::string k = std::to_string(n);
+        if (g_joined.empty() || !script_placed(("jump" + k).c_str(), at)) return;
+        g_feed.let_jump(g_joined[0]->id, at);
+        script_mark(("jump_ok" + k).c_str());
+        ++n;
+    }, [end] { return script_there(end.c_str()); }});
+}
+// The guest's: put down at g_snap_feet, once the host has been told to expect it.
+void script_jumps(std::vector<ScriptStep>& s, const std::string& jump) {
+    s.push_back({30.0f, [jump] { script_place(("jump" + jump).c_str(), g_snap_feet); }, nullptr, [jump] { return script_there(("jump_ok" + jump).c_str()); }});
+    s.push_back({0.1f, [] { g_snap_walk_frames = 60; }, nullptr, nullptr});
+    s.push_back({60.0f, nullptr, nullptr, [] { return g_snap_walk_frames < 0 && !loading_blocks() && g_run.t > 1.0f; }});
+}
+void script_forages(std::vector<ScriptStep>& s, bool far_off) {
+    using Form = engine::Forage::Form;
+    // Told apart over both visits: the host counts them all in one go.
+    int n = far_off ? 3 : 0;
+    const struct { Form form; const char* name; } kinds[] = {{Form::Stone, "a stone"}, {Form::Branch, "a fallen branch"}, {Form::Sapling, "a sapling"}};
+    for (const auto& K : kinds) {
+        const Form form = K.form;
+        const std::string name = K.name, jump = std::to_string(n++);
+        s.push_back({0.1f, [=] {
+            const engine::Forage& F = g_world.forage();
+            float best = 1.0e9f, at[3] = {0, 0, 0};
+            g_plant = ScriptPlant();
+            for (const worldgen::ForageInstance& f : F.plants()) {
+                const float d = std::hypot(f.x - g_feet[0], f.z - g_feet[2]);
+                if (F.form_of(f) != form || d > best || f.y < 1.5f || !F.ripe(f.id, g_world.game_time())) continue;
+                if (far_off && std::hypot(f.x - g_spawn.x, f.z - g_spawn.z) < 245.0f) continue;
+                for (int i = 0; i < 8; ++i) {
+                    const float a = 0.7854f * float(i), x = f.x + 1.3f * std::cos(a), z = f.z + 1.3f * std::sin(a);
+                    const float y = g_world.ground_below(x, z, f.y + 3.0f);
+                    if (std::fabs(y - f.y) > 0.3f) continue;
+                    best = d;
+                    g_plant.f = f;
+                    g_plant.found = true;
+                    at[0] = x; at[1] = y + 0.2f; at[2] = z;
+                    break;
+                }
+            }
+            script_check(g_plant.found, name + (far_off ? " far from the host" : " near the host") + " to go to");
+            for (int k = 0; k < 3; ++k) g_snap_feet[k] = g_plant.found ? at[k] : g_feet[k];
+        }, nullptr, nullptr});
+        script_jumps(s, jump);
+        auto look = [form] {
+            const float up = form == Form::Sapling ? 1.0f : form == Form::Stone ? 0.08f : 0.0f;
+            script_look_at(g_plant.f.x, g_plant.f.y + up, g_plant.f.z);
+        };
+        // In the bag, and the world's word of it come too.
+        auto got = [] {
+            engine::Forage::Done d;
+            return g_plant.item >= 0 && g_surv.inventory().count_of(g_plant.item) > g_plant.had && g_world.forage().done(g_plant.f.id, d);
+        };
+        s.push_back({1.0f, [=] {
+            g_plant.item = g_items.find(g_world.forage().species(g_plant.f.species).item);
+            g_surv.rest();
+            script_hold("stone_axe");
+            look();
+        }, look, nullptr});
+        s.push_back({6.0f, [=] {
+            look();
+            g_plant.had = g_surv.inventory().count_of(g_plant.item);
+            if (form == Form::Sapling) g_want_chop = true;
+            else {
+                update_prompt();
+                script_check(g_prompt.compare(0, 8, "[E] Pick") == 0, name + ": " + (g_prompt.empty() ? std::string("no prompt") : g_prompt));
+                g_want_pick = true;
+            }
+        }, look, [got] { return got() || g_run.t > 5.0f; }});
+        s.push_back({0.1f, [=] {
+            engine::Forage::Done d;
+            const bool told = g_world.forage().done(g_plant.f.id, d);
+            char b[200];
+            std::snprintf(b, sizeof b, "... %.0f m from where the host began: %s, and %d %s more in the bag",
+                          double(std::hypot(g_plant.f.x - g_spawn.x, g_plant.f.z - g_spawn.z)),
+                          !told ? "nothing came of it" : d.picked ? "it is gone" : "it is struck", g_plant.item < 0 ? 0 : g_surv.inventory().count_of(g_plant.item) - g_plant.had,
+                          g_plant.item < 0 ? "things" : g_items[g_plant.item].id.c_str());
+            script_check(g_plant.found && got(), b);
+        }, nullptr, nullptr});
+        if (form != Form::Stone) continue;
+        // Asked for again, as if somebody quicker had had it: they are told.
+        s.push_back({5.0f, [] {
+            g_tree_msg[0] = 0;
+            ask(asking(sv::Ask::PickPlant, g_plant.f.id), picked_some);
+        }, nullptr, [] { return g_tree_msg[0] != 0; }});
+        s.push_back({0.1f, [=] {
+            script_check(std::string(g_tree_msg) == "It is already gone" && g_surv.inventory().count_of(g_plant.item) == g_plant.had + 1,
+                         std::string("one that is gone is refused, and says so: ") + g_tree_msg);
+        }, nullptr, nullptr});
+    }
+    if (!far_off) return;
+    // Home, where what lies about is in sight of both (feed.h, kSight) and can be compared.
+    s.push_back({0.1f, [] { g_snap_feet[0] = g_spawn.x; g_snap_feet[1] = g_spawn.ground + 0.5f; g_snap_feet[2] = g_spawn.z; }, nullptr, nullptr});
+    script_jumps(s, std::to_string(n));
+}
+
 // What either does with their hands: walks, dresses, swings, digs and builds.
 void script_plays(std::vector<ScriptStep>& s, float yaw) {
     static size_t bricks = 0, pieces = 0;
@@ -433,7 +544,7 @@ void script_make() {
         }, nullptr, nullptr});
         script_plays(s, 3.1415926f);
         script_fights_host(s);
-        s.push_back({60.0f, nothing, nullptr, [] { return script_there("guest_done"); }});
+        script_lets_jump(s, "guest_done");
         s.push_back({2.0f, nothing, nullptr, nullptr});
         // THE COMPARISON, and again when they have come back.
         for (const char* n : {"1", "2"}) {
@@ -466,6 +577,7 @@ void script_make() {
                     std::snprintf(b, sizeof b, "%.0f m off they stand on ground of the server's making, and their spear lies %.2f m from it", double(away), double(off));
                     script_check(away > 100.0f && far_ground_at(p[0], p[2]) && off < 1.5f, b);
                 }, nullptr, nullptr});
+                script_lets_jump(s, "foraged");
             }
             s.push_back({3.5f, [] { g_script_held = true; }, nullptr, nullptr});
             s.push_back({1.0f, [k] { script_mark(("hold" + k).c_str()); }, nullptr, nullptr});
@@ -504,13 +616,14 @@ void script_make() {
                 g_script_ahead = 1.0f;
             }, nullptr, nullptr});
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
+            script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
         }
         else {
             s.push_back({0.1f, [] {
                 float at[3] = {0, 0, 0};
                 for (int i = 0; i < 256; ++i) {
-                    const float a = 0.0245f * float(i), r = 130.0f + float(i % 4) * 20.0f, x = g_spawn.x + std::cos(a) * r, z = g_spawn.z + std::sin(a) * r;
+                    const float a = 0.0245f * float(i), r = 300.0f + float(i % 4) * 20.0f, x = g_spawn.x + std::cos(a) * r, z = g_spawn.z + std::sin(a) * r;
                     const engine::SeedGround& G = g_world.ground();
                     const float y = G.height(x, z);
                     if (y < 3.0f || std::fabs(G.height(x + 3.0f, z) - y) > 0.8f || std::fabs(G.height(x, z + 3.0f) - y) > 0.8f) continue;
@@ -529,6 +642,9 @@ void script_make() {
             s.push_back({0.8f, [] { script_hold("spear"); g_camera.pitch = 0.05f; place_walk_camera(0.0f); }, nullptr, nullptr});
             s.push_back({6.0f, [] { g_want_quick = true; }, nullptr, nullptr});
             s.push_back({0.1f, [] { script_mark("far_done"); }, nullptr, nullptr});
+            s.push_back({2.0f, nothing, nullptr, nullptr});
+            script_forages(s, true);
+            s.push_back({0.1f, [] { script_mark("foraged"); }, nullptr, nullptr});
         }
         const std::string k = again ? "2" : "1";
         s.push_back({120.0f, nothing, nullptr, [k] { return script_there(("hold" + k).c_str()); }});
@@ -678,7 +794,7 @@ int run_join_test() {
         {
             Copy guest;
             guest.start(join + rough + " --script guest");
-            check(wait_for("told1", guest, 420.0f), "the guest played it through");
+            check(wait_for("told1", guest, 480.0f), "the guest played it through");
             const bool over = guest.over(60000);
             check(told("guest") && over && guest.code() == 0, "and left of its own accord");
             compare("1");
@@ -686,7 +802,7 @@ int run_join_test() {
         if (wait_for("come_again", host, 60.0f)) {
             Copy again;
             again.start(join + rough + " --script again");
-            check(wait_for("end_me", again, 200.0f), "it came back");
+            check(wait_for("end_me", again, 300.0f), "it came back");
             told("again");
             compare("2");
             again.end();

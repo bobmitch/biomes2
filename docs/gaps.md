@@ -3960,8 +3960,8 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: what falls, rolls and floats (ADR-036 phase 3, step 2, 2026-12-27)
 
-- **Plants go round one point** (`Forage`), and in the game so do the rocks to walk into
-  (`RockRenderer::sync_colliders`, the local player). Trees, rocks and trunks go round all.
+- **In the game the rocks to walk into go round one point** (`RockRenderer::sync_colliders`, the
+  local player). Trees, rocks, plants and trunks go round all.
 - **At a low frame rate walking into a log can miss it.** At 37 frames a second a jog is 14 cm
   a frame, and two goes in six carry the player over a log with no knock (at 60 and 144, none);
   the rest are softer. It was so before the bodies had steps of their own
@@ -4066,11 +4066,6 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: two copies joined (ADR-036 phase 4, 2026-12-28 and 29)
 
-- **A guest cannot pick up stones, fallen branches or berries, nor strike a sapling, once he is away from the host**
-  (played, 2026-12-29). The host has plants within 150 m of its own camera alone (`Forage::update` goes round one
-  point), so past that it does not find the one asked for and refuses, and the guest is told nothing: E does
-  nothing. The cause is from the code, not measured. Plants have to go round everybody, as trees and rocks do
-  (`GameWorld::keep_round`).
 - **A tree a friend felled hurts you**, guest or host, where the rules of play (decision 9) say only your own does.
   A log does not know who felled it. Nor does anything say whose blow killed a guest.
 - **A parry is seen at once and the stagger it causes is not**: that is the host's to say, and comes the ping and
@@ -4092,7 +4087,7 @@ seconds, so nobody has seen it.
 - **A guest away from the keys holds nobody up, and nobody is put out for idling.**
 - **Leaving goes through starting the program again**, as changing worlds does: 6 to 10 s to the menu.
 - **No way to join from the menu**, and none to find a game on the LAN. Joining is a flag.
-- **Never tried between two computers**, nor through a router. The first `--host` on Windows brings up the firewall's
+- **Not known to work through a router.** Two real computers have been joined (2026-12-29). The first `--host` on Windows brings up the firewall's
   question; `--host 127.0.0.1` does not.
 - **Ground under a friend far off is worked out by the server's own tiles** beside the host's frame: with three
   friends each far from the others the cost has not been measured.

@@ -64,8 +64,7 @@ double ms_since(Clock::time_point t) {
 }
 
 // A server needs what can be touched, not what can be seen, so this is far under
-// the renderer's draw distances: GameWorld::kPeopleReach round everybody. (The
-// plants go round the first of them alone: see gaps.md.)
+// the renderer's draw distances: GameWorld::kPeopleReach round everybody.
 using engine::server::kStep;
 
 // Somebody in the world, as far as the simulation is told of them.
@@ -303,7 +302,7 @@ struct Server {
         world.stream_rocks(0.0f, 0.0f, 0.0f, wait);
         world.stream_trees(0.0f, 0.0f, 0.0f, false);
         if (wait) world.stream_trees(0.0f, 0.0f, 0.0f, true);
-        world.stream_forage(at[0], at[1], wait);
+        world.stream_forage(0.0f, 0.0f, 0.0f, wait);
         world.settle_on_ground(float(t), wait);
         sim.felling.stream(r);
     }
@@ -4663,6 +4662,108 @@ void world_test(const std::function<void(bool, const char*)>& check) {
     else check(false, err.c_str());
 }
 
+// WHAT GROWS, FOR SOMEBODY FAR OFF: plants go round everybody (GameWorld::keep_round), so
+// one is there to be picked, and a sapling to be struck, where the first of them has none.
+void plants_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    std::string err;
+    char line[200];
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->sim.table.spawns.clear();
+    s->settle();
+    engine::Forage& F = s->world.forage();
+    const engine::SeedGround& G = s->world.ground();
+    const float home[2] = {s->at[0], s->at[1]};
+    // Dry ground there is something of each to do on, of the seed's own making.
+    float there[2] = {0.0f, 0.0f};
+    bool found = false;
+    for (int i = 0; i < 64 && !found; ++i) {
+        const float a = 0.0982f * float(i), x = home[0] + std::cos(a) * 450.0f, z = home[1] + std::sin(a) * 450.0f;
+        bool kinds[2] = {false, false};
+        for (int k = 0; G.height(x, z) > 3.0f && k < F.species_count(); ++k) {
+            const float c = G.table().forage.species[size_t(k)].cell;
+            std::vector<worldgen::ForageInstance> got;
+            worldgen::forage_in_cells(G.world(), G.params(), G.table(), k, int((x - 60.0f) / c), int((z - 60.0f) / c), int((x + 60.0f) / c), int((z + 60.0f) / c), got);
+            if (!got.empty()) kinds[F.struck_kind(k) ? 1 : 0] = true;
+        }
+        found = kinds[0] && kinds[1];
+        there[0] = x; there[1] = z;
+    }
+    check(found, "somewhere 450 m from the start with things to pick and saplings");
+    if (!found) return;
+    Person p = s->people[0];
+    p.id = 2;
+    s->people.push_back(p);
+    auto far_one = [&]() -> Person& { return *s->person(2); };
+    s->stand(far_one(), there[0], there[1]);
+    Friend f;
+    if (!f.open(*s, 2, err)) { check(false, err.c_str()); return; }
+    s->link.on_event = [&](int, const Event& e) { f.mirror.hear(e); };
+    s->feed.join(2);
+    auto run = [&](float secs, const std::function<bool()>& till) {
+        for (float t = 0.0f; t < secs && !(till && till()); t += float(kStep)) {
+            s->step(kStep);
+            f.mirror.update(float(kStep));
+            std::this_thread::sleep_for(std::chrono::microseconds(200));   // the plants' own thread is not the step's
+        }
+    };
+    auto near_to = [&](float x, float z) {
+        size_t n = 0;
+        for (const worldgen::ForageInstance& k : F.plants()) n += std::hypot(k.x - x, k.z - z) < 100.0f ? 1 : 0;
+        return n;
+    };
+    run(20.0f, [&] { return F.settled() && near_to(there[0], there[1]) > 0; });
+    std::snprintf(line, sizeof line, "%zu plants round the one, %zu round the other, 450 m off", near_to(home[0], home[1]), near_to(there[0], there[1]));
+    check(near_to(home[0], home[1]) > 0 && near_to(there[0], there[1]) > 0, line);
+    for (const bool struck : {false, true}) {
+        // Asked for by what the SEED says is there, as a friend's own machine has it, whether
+        // or not the host does.
+        worldgen::ForageInstance plant = {};
+        float best = 1.0e9f;
+        for (int k = 0; k < F.species_count(); ++k) {
+            if (F.struck_kind(k) != struck) continue;
+            const float c = G.table().forage.species[size_t(k)].cell;
+            std::vector<worldgen::ForageInstance> got;
+            worldgen::forage_in_cells(G.world(), G.params(), G.table(), k, int((there[0] - 60.0f) / c), int((there[1] - 60.0f) / c), int((there[0] + 60.0f) / c), int((there[1] + 60.0f) / c), got);
+            for (const worldgen::ForageInstance& g : got) {
+                const float d = std::hypot(g.x - there[0], g.z - there[1]);
+                if (d < best) { best = d; plant = g; }
+            }
+        }
+        s->stand(far_one(), plant.x + 1.2f, plant.z);
+        Request q = s->asking(far_one(), struck ? Ask::StrikeSapling : Ask::PickPlant);
+        q.target = plant.id;
+        if (struck) {
+            const float at[3] = {plant.x, plant.y + 0.8f, plant.z};
+            float l = 0.0f;
+            for (int k = 0; k < 3; ++k) { q.point[k] = at[k]; q.dir[k] = at[k] - q.from[k]; l += q.dir[k] * q.dir[k]; }
+            for (float& d : q.dir) d /= std::sqrt(l);
+        }
+        Answer got;
+        bool heard = false;
+        s->link.ask(2, q, [&](const Answer& a) { got = a; heard = true; s->pocket(2, a); });
+        run(10.0f, [&] { return heard; });
+        engine::Forage::Done d;
+        const bool done = F.done(plant.id, d);
+        std::snprintf(line, sizeof line, "%s there is %s%s%s", struck ? "a sapling" : F.species(plant.species).name.c_str(), struck ? "struck" : "picked",
+                      got.ok ? "" : ": refused, ", got.ok ? "" : why_text(got.why));
+        check(got.ok && done && (struck ? d.blows == 1 && !s->world.drops().drops().empty() : d.picked && !far_one().bag.empty()), line);
+    }
+    run(3.0f, nullptr);
+    size_t apart_by = 0;
+    const std::string how = apart(*s, f, far_one(), apart_by);
+    check(apart_by == 0, ("their copy of the world has it so too" + (how.empty() ? how : ": " + how)).c_str());
+    // The one goes for a walk: what the other wants stays, and what neither does is let go.
+    s->stand(s->people[0], home[0] - 200.0f, home[1]);
+    run(20.0f, [&] { return F.settled() && s->t > 0.0; });
+    const size_t kept = near_to(there[0], there[1]);
+    s->people.pop_back();
+    run(1.0f, nullptr);
+    std::snprintf(line, sizeof line, "%zu are kept while the first walks about, and %zu when the second has gone", kept, near_to(there[0], there[1]));
+    check(kept > 0 && near_to(there[0], there[1]) == 0, line);
+}
+
 // Somebody joins the world that is open.
 int join_it(Server& s) {
     std::string err;
@@ -4711,7 +4812,7 @@ int self_test(const std::string& only) {
     std::printf("server --self-test: seed 0, generator %d\n", worldgen::kGeneratorVersion);
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
-        {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
+        {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
         {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {

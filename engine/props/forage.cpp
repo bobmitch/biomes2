@@ -116,7 +116,7 @@ void Forage::set_world(const worldgen::SeedWorld* w, const worldgen::WorldParams
     queue_.clear();
     done_.clear();
     in_flight_.clear();
-    last_cx_ = last_cz_ = 1 << 30;
+    round_ = StreamSet();
     stop_ = false;
     if (world_ && table_ && table_->forage.present && !table_->forage.species.empty())
         threads_.push_back(std::thread(&Forage::worker, this));
@@ -150,12 +150,10 @@ void Forage::worker() {
     }
 }
 
-bool Forage::update(float x, float z, bool settle, const BoxFn& on_new) {
+bool Forage::update(const std::vector<StreamAt>& at, bool settle, const BoxFn& on_new) {
     if (threads_.empty()) return false;
     bool changed = false;
     for (int pass = 0; pass < 4000; ++pass) {
-        const int cx = int(std::floor(x / kTileM)), cz = int(std::floor(z / kTileM));
-        const int reach = int(std::ceil(kStreamRadius / kTileM)) + 1;
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& d : done_) {
@@ -171,33 +169,20 @@ bool Forage::update(float x, float z, bool settle, const BoxFn& on_new) {
             }
             done_.clear();
         }
-        if (cx != last_cx_ || cz != last_cz_) {
-            last_cx_ = cx;
-            last_cz_ = cz;
-            std::vector<std::pair<float, TileKey> > want;
-            for (int j = cz - reach; j <= cz + reach; ++j) {
-                for (int i = cx - reach; i <= cx + reach; ++i) {
-                    const float tx = (i + 0.5f) * kTileM - x, tz = (j + 0.5f) * kTileM - z;
-                    const float d = std::sqrt(tx * tx + tz * tz) - 0.7072f * kTileM;
-                    if (d > kStreamRadius) continue;
-                    TileKey k = {i, j};
-                    if (tiles_.count(k)) continue;
-                    want.push_back(std::make_pair(d, k));
-                }
-            }
-            std::sort(want.begin(), want.end(), [](const std::pair<float, TileKey>& a, const std::pair<float, TileKey>& b) {
-                return a.first < b.first;
-            });
+        if (round_.moved(at, kTileM)) {
+            const std::vector<std::pair<int, int> > want =
+                StreamSet::wanted(at, kTileM, [this](int i, int j) { return tiles_.count(TileKey{i, j}) != 0; });
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 queue_.clear();
-                for (const auto& w : want)
-                    if (!in_flight_.count(w.second)) queue_.push_back(w.second);
+                for (const std::pair<int, int>& w : want) {
+                    const TileKey k = {w.first, w.second};
+                    if (!in_flight_.count(k)) queue_.push_back(k);
+                }
             }
             cv_.notify_all();
             for (auto it = tiles_.begin(); it != tiles_.end();) {
-                const float tx = (it->first.x + 0.5f) * kTileM - x, tz = (it->first.z + 0.5f) * kTileM - z;
-                if (std::sqrt(tx * tx + tz * tz) > kStreamRadius + 2.2f * kTileM) {
+                if (StreamSet::left_behind(at, kTileM, it->first.x, it->first.z)) {
                     it = tiles_.erase(it);
                     changed = true;
                 } else {

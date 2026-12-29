@@ -2375,6 +2375,7 @@ int room_past_pulls(int item, const engine::player::Player& p = g_me) {
     }
     return bag.room_for(item);
 }
+void not_picked(const sv::Answer& a);
 // Has it set off, `want` of it (0: all).
 void pull_drop(uint32_t id, int want, engine::Drops::PullBy by, const engine::player::Player& p = g_me) {
     if (g_link.waiting(p.id, sv::Ask::PickUp, id)) return;
@@ -2387,7 +2388,9 @@ void pull_drop(uint32_t id, int want, engine::Drops::PullBy by, const engine::pl
         q.item = g_items.find(d.item);
         if (want <= 0) q.count = d.count;
     }
-    ask(q, nullptr, p);
+    // Only for a key pressed: what reach and touch pull is asked again and again.
+    if (by == engine::Drops::PullBy::Key && &p == &g_me) ask(q, [](const sv::Answer& a) { if (!a.ok) not_picked(a); }, p);
+    else ask(q, nullptr, p);
 }
 // The capsule a drop is measured from.
 void body_line(const engine::player::Player& p, float a[3], float b[3], float& r) {
@@ -4261,9 +4264,15 @@ bool equip_from_bag(int item, engine::player::Player& p) {
     return true;
 }
 
+// What E was refused: the host found it gone, or taken by somebody quicker. Alone it
+// does not happen, what is aimed at being what is there.
+void not_picked(const sv::Answer& a) {
+    hud_say(a.why == sv::Why::NotThere || a.why == sv::Why::NotReady || a.why == sv::Why::NotYours ? "It is already gone" : "You could not pick that up");
+}
 // What E took off a plant, or of a log.
 void picked_some(const sv::Answer& a) {
-    if (!a.ok || a.gives.empty()) return;
+    if (!a.ok) { not_picked(a); return; }
+    if (a.gives.empty()) return;
     const int left = pocket(g_me, a.gives);
     hud_say("+" + std::to_string(a.gives[0].count - left) + " " + g_items[a.gives[0].item].name + (left > 0 ? " (inventory full: the rest set down)" : ""));
     train_pickup();
@@ -8653,7 +8662,7 @@ void copy_host_frame(float t) {
     const float x = g_camera.x, z = g_camera.z;
     g_world.stream_rocks(x, z, engine::GameWorld::kPeopleReach, false);
     g_world.stream_trees(x, z, engine::GameWorld::kPeopleReach, false);
-    g_world.stream_forage(x, z, false);
+    g_world.stream_forage(x, z, engine::Forage::kStreamRadius, false);
     g_world.settle_on_ground(t, false);
     g_world.update_weather(t);
     static std::vector<engine::BrickKey> unseen;
@@ -30007,7 +30016,7 @@ int run_survival_test(HWND hwnd) {
     {
         check(g_surv_ok, "game/data/items.json loads");
         check(fo.ready() && fo.species_count() > 0, num("forage species: %.0f", fo.species_count()));
-        fo.update(g_spawn.x, g_spawn.z, true);
+        fo.update({engine::StreamAt{g_spawn.x, g_spawn.z, engine::Forage::kStreamRadius}}, true);
         const std::vector<worldgen::ForageInstance>& ps = fo.plants();
         std::vector<uint32_t> patches;
         int within = 0;

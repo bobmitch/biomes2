@@ -520,7 +520,7 @@ renderer: sizes from `PropShapes`, chips, dust and sound out through `Effects`.
 - **What DRAWS a body asks for it between its last two steps**: `body_drawn`,
   `ragdoll_drawn`, `Drops::drawn`, `TreeFelling::draw_list`. A pose read raw is up to a
   sixtieth of a second ahead.
-- **Trees, rocks and trunks to walk into go round EVERYBODY** (`GameWorld::keep_round`,
+- **Trees, rocks, plants and trunks to walk into go round EVERYBODY** (`GameWorld::keep_round`,
   `StreamAt`, `TreeFelling::stream`): 192 m round each. `felling_frame` is the game's frame
   of it. A tile still wanted by one of them is never dropped for another.
 - A fall is repeatable to the digit only until its first touch: Jolt's contacts do not come
