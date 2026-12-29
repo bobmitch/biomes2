@@ -182,6 +182,13 @@ public:
     // The world box the last dig that wrote anything actually changed:
     // what was written plus a voxel, not the sphere (a crater's sphere is
     // mostly sky). The navmesh and anything else told after a dig wants it.
+    // All that has been dug since it was last asked: false if nothing. For ONE asker.
+    bool take_dug_box(float lo[3], float hi[3]) {
+        if (!dug_any_) return false;
+        for (int k = 0; k < 3; ++k) { lo[k] = dug_lo_[k]; hi[k] = dug_hi_[k]; }
+        dug_any_ = false;
+        return true;
+    }
     void last_dig_box(float lo[3], float hi[3]) const {
         for (int k = 0; k < 3; ++k) { lo[k] = last_dig_lo_[k]; hi[k] = last_dig_hi_[k]; }
     }
@@ -245,6 +252,8 @@ public:
 
 private:
     float last_dig_lo_[3] = {0.0f, 0.0f, 0.0f}, last_dig_hi_[3] = {0.0f, 0.0f, 0.0f};
+    float dug_lo_[3] = {0.0f, 0.0f, 0.0f}, dug_hi_[3] = {0.0f, 0.0f, 0.0f};
+    bool dug_any_ = false;
     uint64_t dig_serial_ = 0;
     std::thread async_dig_;
     std::atomic<bool> async_ready_{false};

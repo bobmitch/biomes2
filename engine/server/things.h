@@ -100,6 +100,10 @@ Place::Of place_of_kind(What w);
 // most `most` of them, and how many in all. Drops and creatures further than `reach`
 // from `near_to` are not asked after, nor anything in the air or on its way to somebody.
 size_t differences(const Stores& a, const Stores& b, const float near_to[2], float reach, size_t most, std::vector<std::string>& out);
+// The same between two PROGRAMS, neither of which has the other's: everything `differences`
+// asks after in the one, a line to a thing, and two such lists against each other.
+void facts(const Stores& s, const float near_to[2], float reach, std::vector<std::string>& out);
+size_t differences(const std::vector<std::string>& a, const std::vector<std::string>& b, size_t most, std::vector<std::string>& out);
 
 }  // namespace server
 }  // namespace engine

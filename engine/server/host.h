@@ -45,6 +45,9 @@ public:
     std::function<float()> frame_time;                     // the clock a struck tree shakes by
     // How a player looks since `when`, by the clock their places are stamped with.
     std::function<void(int player, const PersonState&, double when)> look;
+    // Their machine has put them there, and it stands to reason: they are to be believed there.
+    std::function<void(int player, const float at[3])> woke;
+    float start[3] = {0, 0, 0};                            // where somebody with no bed wakes
     std::function<void(const Answer&)> answered;           // every answer as it is given (a test's to look at)
 
     // One has arrived. Answers now ready, this one's and any it was holding up.
@@ -90,6 +93,10 @@ private:
     Why fire(const Request& q, const Body& b, Answer& r);
     Why cook(const Request& q, const Body& b, Answer& r);
     Why looks(const Request& q);
+    Why wake(const Request& q);
+    Why grave(const Request& q, const Body& b, Answer& r);
+    Why throws(const Request& q, const Body& b, Answer& r);
+    std::map<int, std::string> names_;     // as they last said how they look
 };
 
 }  // namespace server

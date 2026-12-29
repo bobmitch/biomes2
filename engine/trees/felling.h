@@ -305,6 +305,8 @@ public:
     void touched_trees(std::vector<uint64_t>& ids) const;    // every one
     Touched& touched() { return touched_; }
     bool log_state(uint64_t key, LogState& out) const;
+    // Every log here is told of: one that lies is only something to walk into.
+    void set_told(bool told) { told_ = told; }
     void put_log(const LogState& s);
     void take_log(uint64_t key);
     void logs(std::vector<uint64_t>& keys) const;
@@ -561,6 +563,7 @@ private:
     const PropShapes* shapes_ = nullptr;
     Effects       show_;
     PhysicsWorld* physics_ = nullptr;
+    bool told_ = false;
     player::LogTuning tune_;
     std::unordered_map<uint32_t, uint32_t> colliders_;   // tree id -> body
     std::unordered_map<uint32_t, float>    collider_y_;  // the base each was built at

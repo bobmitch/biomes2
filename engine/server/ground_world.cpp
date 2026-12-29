@@ -60,7 +60,7 @@ void GroundWorld::worker() {
 
 void GroundWorld::drop(const Key& k, Tile& t) {
     if (t.mesh) physics_->remove_body(t.mesh);
-    else if (t.have) physics_->remove_chunk({k.x, 0, k.z, 0});
+    else if (t.have) physics_->remove_chunk({k.x, layer_, k.z, 0});
     t.mesh = 0;
 }
 
@@ -85,7 +85,7 @@ void GroundWorld::take() {
                                                unsigned(r.out.tris.size()));
         } else {
             const float at[3] = {float(r.key.x) * kGroundTile, 0.0f, float(r.key.z) * kGroundTile};
-            physics_->set_chunk({r.key.x, 0, r.key.z, 0}, at, kEditVoxel, r.out.heights.data());
+            physics_->set_chunk({r.key.x, layer_, r.key.z, 0}, at, kEditVoxel, r.out.heights.data());
         }
         t.have = r.gen;
     }

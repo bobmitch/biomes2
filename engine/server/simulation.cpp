@@ -75,6 +75,12 @@ void Simulation::init_bodies(GameWorld& world, PhysicsWorld& physics) {
     });
 }
 
+void Simulation::step_own_bodies(float dt, float left) {
+    physics_->update_bodies(dt, left);
+    bodies_stepped += double(dt);
+    world_->drops().update(dt, world_->game_time());
+}
+
 void Simulation::step_bodies(float dt, float left) {
     physics_->update_bodies(dt, left);
     bodies_stepped += double(dt);

@@ -174,7 +174,10 @@ public:
     void run(double here);
     // The host has put them somewhere, or knows they will be (they woke in their bed):
     // the next place they give is believed, and drawn with nothing between.
-    void let_jump(int player) { seats_[player].jump = true; }
+    void let_jump(int player) { seats_[player].jump = true; seats_[player].to_known = false; }
+    // ... or their own machine has, there: only a place near it is, and until one has come
+    // those from before go on as they were.
+    void let_jump(int player, const float at[3]);
     void forget(int player) { seats_.erase(player); }
     // Where they were last, and when on the host's clock. False if they never said.
     bool at(int player, Place& p, double& when) const;
@@ -189,7 +192,8 @@ private:
         ClockGuess clock;
         Place last;
         double said = 0.0, when = 0.0, came = 0.0; // by their clock, by ours, and when it came
-        bool any = false, jump = false;
+        bool any = false, jump = false, to_known = false;
+        float to[3] = {0, 0, 0};                   // where they are to be, if that is known
         int cuts = 0;
         Tracks seen;                               // by their clock
         std::deque<std::pair<double, PersonState> > looks;   // since when, by theirs

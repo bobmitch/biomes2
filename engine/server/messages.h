@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 5;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 6;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -75,6 +75,9 @@ enum class Ask : uint8_t {
     CookTake,         // target
     CookPut,          // target, item
     Look,             // person, when: how they look has changed
+    Wake,             // point: their own machine has put them there, in their bed (target) or at the start (0)
+    Grave,            // stacks, point: they died there, with this on them
+    Throw,            // item, count 1 if it burns, wear, point, vel, spin, rot: it has left their hand
     kCount
 };
 const char* ask_name(Ask a);
@@ -109,6 +112,8 @@ struct Request {
     std::vector<Stack> stacks;
     PersonState person;
     double when = 0.0;                   // Look: since when, on the clock their places are stamped by
+    float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};      // Throw
+    float wear = 0.0f;
 };
 
 // Why not.

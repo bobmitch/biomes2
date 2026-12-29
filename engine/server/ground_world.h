@@ -29,6 +29,8 @@ public:
     static constexpr float kReach = 48.0f, kProps = 40.0f;
 
     ~GroundWorld() { shutdown(); }
+    // Its chunks go by numbers in this layer: apart from a mesher's, where there is one too.
+    void set_layer(int y) { layer_ = y; }
     void init(GameWorld* world, PhysicsWorld* physics, const PropShapes* shapes, const RockMeshes& rocks, int threads);
     void shutdown();
     // `wait` blocks until everything within reach is in.
@@ -55,6 +57,7 @@ private:
     void drop(const Key& k, Tile& t);
     void props(const Points& round);
 
+    int layer_ = 0;
     GameWorld* world_ = nullptr;
     PhysicsWorld* physics_ = nullptr;
     const PropShapes* shapes_ = nullptr;

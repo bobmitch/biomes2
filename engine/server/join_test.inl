@@ -1,0 +1,499 @@
+// TWO COPIES OF THE GAME, and somebody at the keys of each (docs/adr-036-multiplayer.md
+// phase 4). Included by main.cpp.
+//
+//   engine.exe --join-test [ping]      starts them itself: build/join_test.txt, the exit
+//                                      code the failures. Both are the ordinary window loop,
+//                                      so what is tested is what is played. `ping` runs the
+//                                      line of that many ms alone (0 or 150).
+//   --script host|guest|again --script-dir <dir>
+//
+// They have no word for one another but the game's own line: what the test itself wants
+// said is a file in the folder they share. At the end the host's world is held still, each
+// writes down all it has (things.h `facts`), and the two lists are compared.
+
+std::string read_text(const std::string& path);
+std::string g_script, g_script_dir;
+float g_script_ahead = 0.0f;
+bool  g_script_sprint = false;
+bool  g_script_held = false;
+bool company_scripted() { return !g_script.empty(); }
+bool world_held() { return g_script_held; }
+
+struct ScriptStep {
+    float s;                                 // how long it lasts, or at most: until `till`
+    std::function<void()> begin, each;
+    std::function<bool()> till;
+};
+struct ScriptRun {
+    std::vector<ScriptStep> steps;
+    size_t at = 0;
+    float t = 0.0f;
+    bool begun = false, ready = false;
+    FILE* out = nullptr;
+    // What is seen of the other one, in this copy's picture.
+    float seen_from[3] = {0, 0, 0}, seen_far = 0.0f, seen_fast = 0.0f;
+    bool  seen = false;
+    std::set<int> acts, hands;
+    int   worn = 0;
+    std::string named;
+    bool  still_wanted = false, still_done = false;
+    double kb_out = 0.0, kb_in = 0.0;
+    float peak_out = 0.0f, peak_in = 0.0f;
+    int   samples = 0;
+    double first_ms = 0.0;
+} g_run;
+
+bool script_there(const char* what) { return engine::saves::file_exists(g_script_dir + "/" + what); }
+void script_mark(const char* what) {
+    if (FILE* f = std::fopen((g_script_dir + "/" + what).c_str(), "w")) std::fclose(f);
+}
+void script_check(bool ok, const std::string& what) {
+    if (!g_run.out) return;
+    std::fprintf(g_run.out, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+    std::fflush(g_run.out);
+}
+void script_still(const std::string& name) {
+    RECT cr;
+    engine::ViewConstants v = {};
+    std::string err;
+    (void)cr;
+    fill_view(g_camera, float(g_renderer.width()), float(g_renderer.height()), drawn_time(g_frame_t), v);
+    if (!g_renderer.capture(v, (g_script_dir + "/" + name).c_str(), err)) script_check(false, name + ": " + err);
+}
+void script_look_at(float x, float y, float z) {
+    for (int i = 0; i < 40; ++i) {           // the camera swings round the player as it turns
+        const float dx = x - g_camera.x, dy = y - g_camera.y, dz = z - g_camera.z;
+        g_camera.yaw = std::atan2(dx, dz);
+        g_camera.pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz));
+        place_walk_camera(0.0f);
+    }
+}
+void script_hold(const char* id, int n = 1) {
+    const int item = g_items.find(id);
+    if (item < 0) { script_check(false, std::string("no such item: ") + id); return; }
+    if (g_surv.inventory().count_of(item) < n) g_surv.give(item, n - g_surv.inventory().count_of(item));
+    g_surv.use_slot(g_surv.equipped());      // hands empty, then this in them
+    equip_from_bag(item, g_me);
+}
+// A piece put where they stand and `ahead` of them, as a click with the hammer does.
+void script_build(const char* id, float ahead, float side) {
+    script_hold("hammer");
+    build_refresh_menu();
+    build_select(id);
+    const float yaw = (g_guest ? 0.0f : 3.1415926f);
+    const float x = g_feet[0] + std::sin(yaw) * ahead - std::cos(yaw) * side, z = g_feet[2] + std::cos(yaw) * ahead + std::sin(yaw) * side;
+    script_look_at(x, g_world.ground_below(x, z, g_feet[1] + 3.0f), z);
+}
+void script_facts(const std::string& name) {
+    std::vector<std::string> all;
+    const float at[2] = {g_spawn.x, g_spawn.z};
+    sv::facts(g_guest ? g_mirror->stores : world_stores(), at, 100.0f, all);
+    if (FILE* f = std::fopen((g_script_dir + "/" + name).c_str(), "w")) {
+        for (const std::string& s : all) std::fprintf(f, "%s\n", s.c_str());
+        std::fclose(f);
+    }
+}
+void script_watch() {
+    ScriptRun& R = g_run;
+    for (const sv::Person& p : drawn_people()) {
+        if (p.id == g_me.id) continue;
+        if (!R.seen) { R.seen = true; for (int k = 0; k < 3; ++k) R.seen_from[k] = p.at[k]; }
+        R.seen_far = (std::max)(R.seen_far, std::hypot(p.at[0] - R.seen_from[0], p.at[2] - R.seen_from[2]));
+        R.seen_fast = (std::max)(R.seen_fast, p.speed);
+        R.acts.insert(int(p.act));
+        R.hands.insert(p.is.hand);
+        R.named = p.is.name;
+        int n = 0;
+        for (int w : p.is.wears) n += w >= 0 ? 1 : 0;
+        R.worn = (std::max)(R.worn, n);
+        if (p.act == sv::Act::Swing && p.act_t > 0.4f && !R.still_done) R.still_wanted = true;
+    }
+    if (R.still_wanted && !R.still_done) {
+        R.still_done = true;
+        for (const sv::Person& p : drawn_people()) if (p.id != g_me.id) script_look_at(p.at[0], p.at[1] + 1.0f, p.at[2]);
+        script_still(g_script + "_sees.bmp");
+    }
+    const sv::Transport::Quality q = g_guest ? g_host_line.quality() : g_joined.empty() ? sv::Transport::Quality() : g_party.quality(g_joined[0]->id);
+    if (g_guest || !g_joined.empty()) {
+        R.kb_out += double(q.out) / 1024.0;
+        R.kb_in += double(q.in) / 1024.0;
+        R.peak_out = (std::max)(R.peak_out, q.out / 1024.0f);
+        R.peak_in = (std::max)(R.peak_in, q.in / 1024.0f);
+        ++R.samples;
+    }
+}
+void script_seen(const char* whom) {
+    const ScriptRun& R = g_run;
+    char s[300];
+    std::snprintf(s, sizeof s, "sees %s, called \"%s\", go %.1f m at %.1f m/s", whom, R.named.c_str(), double(R.seen_far), double(R.seen_fast));
+    script_check(R.seen && R.seen_far > 4.0f && R.seen_fast > 3.0f, s);
+    std::snprintf(s, sizeof s, "... in %d garments, with %d things in hand by turns, and swing", R.worn, int(R.hands.size()));
+    script_check(R.worn >= 2 && R.hands.size() >= 3 && R.acts.count(int(sv::Act::Swing)) > 0, s);
+    const double n = (std::max)(1, R.samples);
+    std::snprintf(s, sizeof s, "%.1f KB/s out and %.1f in, %.1f and %.1f at most", R.kb_out / n, R.kb_in / n, double(R.peak_out), double(R.peak_in));
+    script_check((std::max)(R.kb_out, R.kb_in) / n < 32.0, s);
+}
+
+// What either does with their hands: walks, dresses, swings, digs and builds.
+void script_plays(std::vector<ScriptStep>& s, float yaw) {
+    static size_t bricks = 0, pieces = 0;
+    static float from[3];
+    auto still = [] { g_script_ahead = 0.0f; g_script_sprint = false; };
+    s.push_back({2.0f, [yaw] { for (int k = 0; k < 3; ++k) from[k] = g_feet[k]; g_camera.yaw = yaw; g_camera.pitch = -0.2f; g_script_ahead = 1.0f; }, nullptr, nullptr});
+    s.push_back({1.0f, [] { g_script_sprint = true; }, nullptr, nullptr});
+    s.push_back({0.5f, [still] {
+        still();
+        const float d = std::hypot(g_feet[0] - from[0], g_feet[2] - from[2]);
+        char b[100];
+        std::snprintf(b, sizeof b, "walks and runs %.1f m", double(d));
+        script_check(d > 5.0f, b);
+    }, nullptr, nullptr});
+    for (const char* w : {"leather_cap", "leather_tunic", "leather_boots"}) s.push_back({0.3f, [w] { script_hold(w); }, nullptr, nullptr});
+    s.push_back({0.8f, [] { script_hold("stone_axe"); g_surv.rest(); }, nullptr, nullptr});
+    for (int i = 0; i < 2; ++i) s.push_back({1.3f, [] { g_want_chop = true; }, nullptr, nullptr});
+    // A hole, three deep.
+    s.push_back({0.6f, [yaw] {
+        bricks = g_world.edits().brick_count();
+        script_hold("horn_pick");
+        g_surv.rest();
+        const float x = g_feet[0] + std::sin(yaw) * 1.5f, z = g_feet[2] + std::cos(yaw) * 1.5f;
+        script_look_at(x, g_world.ground_below(x, z, g_feet[1] + 2.0f), z);
+    }, nullptr, nullptr});
+    for (int i = 0; i < 3; ++i) s.push_back({1.6f, [] { g_want_chop = true; }, nullptr, nullptr});
+    s.push_back({1.0f, [] { script_check(g_world.edits().brick_count() > bricks, "digs"); }, nullptr, nullptr});
+    // A bench and a floor by it.
+    s.push_back({0.5f, [] { pieces = g_structures.pieces().size(); g_surv.give(g_items.find("wood"), 60); script_build("workbench", -2.5f, 0.0f); }, nullptr, nullptr});
+    s.push_back({1.0f, [] { g_want_build = true; }, nullptr, nullptr});
+    s.push_back({0.5f, [] { script_build("wood_floor_2x2", 0.0f, 3.0f); }, nullptr, nullptr});
+    s.push_back({1.5f, [] { g_want_build = true; }, nullptr, nullptr});
+    s.push_back({0.1f, [] {
+        const size_t n = g_structures.pieces().size() - pieces;
+        script_check(n >= 2, "builds a bench and a floor (" + std::to_string(n) + " pieces more; " + g_ghost.why + ")");
+    }, nullptr, nullptr});
+    // Wood set down and picked up again, with E.
+    static int wood = 0;
+    s.push_back({1.5f, [yaw] {
+        const int item = g_items.find("wood");
+        wood = g_surv.inventory().count_of(item);
+        sv::Request q = asking(sv::Ask::SetDown, 0);
+        q.stacks.push_back({item, 5, 0.0f});
+        q.point[0] = g_feet[0] - std::cos(yaw) * 1.6f;
+        q.point[2] = g_feet[2] + std::sin(yaw) * 1.6f;
+        q.point[1] = g_feet[1] + 0.5f;
+        g_surv.inventory().remove(item, 5);
+        ask(q, nullptr);
+    }, nullptr, nullptr});
+    s.push_back({0.3f, [] {
+        const engine::Drops::Drop* by = nullptr;
+        for (const engine::Drops::Drop& d : g_world.drops().drops())
+            if (d.item == "wood" && !d.gib && std::hypot(d.pos[0] - g_feet[0], d.pos[2] - g_feet[2]) < 3.0f) by = &d;
+        script_check(by && g_surv.inventory().count_of(g_items.find("wood")) == wood - 5, "sets wood down, and it lies there");
+        if (by) script_look_at(by->pos[0], by->pos[1], by->pos[2]);
+    }, nullptr, nullptr});
+    s.push_back({2.0f, [] { g_want_pick = true; }, nullptr, nullptr});
+    s.push_back({0.1f, [] { script_check(g_surv.inventory().count_of(g_items.find("wood")) == wood, "and picks it up again"); }, nullptr, nullptr});
+    s.push_back({0.8f, [yaw] { script_hold("spear"); g_surv.rest(); g_camera.yaw = yaw; g_camera.pitch = 0.1f; place_walk_camera(0.0f); }, nullptr, nullptr});
+    s.push_back({2.5f, [] { g_want_quick = true; }, nullptr, nullptr});
+    s.push_back({0.1f, [] { script_check(g_surv.inventory().count_of(g_items.find("spear")) == 0, "throws the spear in hand"); }, nullptr, nullptr});
+}
+void script_say_who() {
+    script_check(true, "in the world " + std::string(g_guest ? "as " + std::to_string(g_me.id) : "as its host") + ", " + std::to_string(int((engine::startup_now_ms() - g_run.first_ms) * 0.001)) + " s after its first frame");
+}
+void script_make() {
+    std::vector<ScriptStep>& s = g_run.steps;
+    auto nothing = std::function<void()>();
+    auto leave = [] { if (g_run.out) std::fprintf(g_run.out, "done\n"); PostQuitMessage(0); };
+    if (g_script == "host") {
+        s.push_back({0.0f, [] {
+            script_say_who();
+            // Some to stand about and be told of, and none that would come for anybody.
+            g_creature_table.spawns.clear();
+            const int kind = g_creature_table.find("amalthea");
+            for (int i = 0; i < 3 && kind >= 0; ++i) {
+                const float x = g_spawn.x + 14.0f + 2.5f * float(i), z = g_spawn.z - 6.0f;
+                const float p[3] = {x, g_world.ground_below(x, z, g_world.ground().height(x, z) + 3.0f), z};
+                g_creatures.spawn_at(kind, p, 0.0f, g_clock.seconds());
+            }
+        }, nullptr, nullptr});
+        s.push_back({90.0f, [] { script_mark("up"); }, nullptr, [] { return script_there("guest_in"); }});
+        // A tree comes down between them and the sheep, the way it leans.
+        s.push_back({0.5f, [] {
+            const worldgen::TreeInstance* t = nullptr;
+            float best = 1.0e9f;
+            for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
+                const float d = std::hypot(k.x - g_spawn.x, k.z - g_spawn.z);
+                if (d > 32.0f && d < 70.0f && d < best) { best = d; t = &k; }
+            }
+            if (!t) { script_check(false, "a tree to fell"); return; }
+            float q[4];
+            engine::tree_standing_rotation(*t, q);
+            const float lean[3] = {2.0f * (q[0] * q[1] - q[2] * q[3]), 0.0f, 2.0f * (q[1] * q[2] + q[0] * q[3])};
+            script_check(g_felling.fell_toward(t->id, lean, false), "fells a tree");
+        }, nullptr, nullptr});
+        script_plays(s, 3.1415926f);
+        s.push_back({60.0f, nothing, nullptr, [] { return script_there("guest_done"); }});
+        s.push_back({2.0f, nothing, nullptr, nullptr});
+        // THE COMPARISON, and again when they have come back.
+        for (const char* n : {"1", "2"}) {
+            const std::string k = n;
+            if (k == "2") {
+                s.push_back({30.0f, nothing, nullptr, [] { return g_joined.empty(); }});
+                s.push_back({0.5f, [] { script_check(g_joined.empty() && g_players.size() == 1, "they left, and are gone from the world"); g_run.seen = false; }, nullptr, nullptr});
+                // Built while nobody is told.
+                s.push_back({0.5f, [] { script_build("wood_floor_2x2", 0.0f, -3.0f); }, nullptr, nullptr});
+                s.push_back({1.0f, [] { g_want_build = true; }, nullptr, nullptr});
+                s.push_back({90.0f, [] { script_mark("come_again"); }, nullptr, [] { return script_there("again_in"); }});
+                // Off where the host's own ground is not, and what they throw there comes to rest on it.
+                s.push_back({60.0f, nothing, nullptr, [] { return script_there("far"); }});
+                s.push_back({0.1f, [] {
+                    float at[3] = {0, 0, 0};
+                    if (FILE* f = std::fopen((g_script_dir + "/far").c_str(), "r")) { (void)std::fscanf(f, "%f %f %f", &at[0], &at[1], &at[2]); std::fclose(f); }
+                    if (!g_joined.empty()) g_feed.let_jump(g_joined[0]->id, at);
+                    script_mark("far_ok");
+                }, nullptr, nullptr});
+                s.push_back({60.0f, nothing, nullptr, [] { return script_there("far_done"); }});
+                s.push_back({0.1f, [] {
+                    if (g_joined.empty()) return;
+                    const float* p = g_joined[0]->feet;
+                    const float away = std::hypot(p[0] - g_feet[0], p[2] - g_feet[2]);
+                    float off = 1.0e9f;
+                    for (const engine::Drops::Drop& d : g_world.drops().drops())
+                        if (d.item == "spear" && std::hypot(d.pos[0] - p[0], d.pos[2] - p[2]) < 60.0f)
+                            off = std::fabs(d.pos[1] - g_world.ground_below(d.pos[0], d.pos[2], d.pos[1] + 4.0f));
+                    char b[160];
+                    std::snprintf(b, sizeof b, "%.0f m off they stand on ground of the server's making, and their spear lies %.2f m from it", double(away), double(off));
+                    script_check(away > 100.0f && far_ground_at(p[0], p[2]) && off < 1.5f, b);
+                }, nullptr, nullptr});
+            }
+            s.push_back({3.5f, [] { g_script_held = true; }, nullptr, nullptr});
+            s.push_back({1.0f, [k] { script_mark(("hold" + k).c_str()); }, nullptr, nullptr});
+            s.push_back({30.0f, [k] { script_facts("host" + k + ".facts"); if (k == "1") script_seen("the guest"); }, nullptr, [k] { return script_there(("told" + k).c_str()); }});
+            s.push_back({0.5f, [] { g_script_held = false; }, nullptr, nullptr});
+            s.push_back({0.1f, [k] { script_mark(("go" + k).c_str()); }, nullptr, nullptr});
+        }
+        // The second time their program is ended with no word: the line is lost.
+        s.push_back({40.0f, nothing, nullptr, [] { return g_joined.empty(); }});
+        s.push_back({0.2f, [] { script_check(g_joined.empty(), "a guest whose program ends is noticed, and gone"); }, nullptr, nullptr});
+        s.push_back({0.1f, leave, nullptr, nullptr});
+    } else {
+        const bool again = g_script == "again";
+        s.push_back({0.5f, [again] {
+            script_say_who();
+            script_check(g_mirror->mirror.ready(), "the world it is in was there before it stood in it");
+            if (again) {
+                script_check(g_structures.pieces().size() >= 5, "what was built is there, " + std::to_string(g_structures.pieces().size()) + " pieces, and what was while it was away");
+                script_check(g_surv.inventory().count_of(g_items.find("hammer")) > 0, "with what its character had");
+            }
+            script_mark(again ? "again_in" : "guest_in");
+        }, nullptr, nullptr});
+        if (!again) {
+            // Not on top of the host: off to one side of where both began.
+            script_plays(s, 0.0f);
+            // Dead: what it had lies in a grave, and it wakes where it began, which has to be believed.
+            s.push_back({0.2f, [] { g_surv.damage(10000.0f); }, nullptr, nullptr});
+            s.push_back({10.0f, nothing, nullptr, [] { return !g_surv.dead() && g_run.t > 3.0f; }});
+            s.push_back({1.5f, [] {
+                script_check(!g_surv.dead() && std::hypot(g_feet[0] - g_spawn.x, g_feet[2] - g_spawn.z) < 6.0f, "dies, and wakes where it began");
+                int graves = 0;
+                for (const engine::Drops::Drop& d : g_world.drops().drops()) graves += d.shape == engine::Drops::Shape::Grave ? 1 : 0;
+                script_check(graves == 1 && g_surv.inventory().count_of(g_items.find("hammer")) == 0, "what it had is in a grave");
+                g_camera.yaw = 1.2f;
+                g_script_ahead = 1.0f;
+            }, nullptr, nullptr});
+            s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
+            s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
+        }
+        else {
+            s.push_back({0.1f, [] {
+                float at[3] = {0, 0, 0};
+                for (int i = 0; i < 256; ++i) {
+                    const float a = 0.0245f * float(i), r = 130.0f + float(i % 4) * 20.0f, x = g_spawn.x + std::cos(a) * r, z = g_spawn.z + std::sin(a) * r;
+                    const engine::SeedGround& G = g_world.ground();
+                    const float y = G.height(x, z);
+                    if (y < 3.0f || std::fabs(G.height(x + 3.0f, z) - y) > 0.8f || std::fabs(G.height(x, z + 3.0f) - y) > 0.8f) continue;
+                    at[0] = x; at[1] = y + 0.5f; at[2] = z;
+                    break;
+                }
+                script_check(at[0] != 0.0f, "somewhere far to go");
+                for (int k = 0; k < 3; ++k) g_snap_feet[k] = at[k];
+                if (FILE* f = std::fopen((g_script_dir + "/far.new").c_str(), "w")) { std::fprintf(f, "%.3f %.3f %.3f", double(at[0]), double(at[1]), double(at[2])); std::fclose(f); }
+                std::error_code ec;
+                std::filesystem::rename(g_script_dir + "/far.new", g_script_dir + "/far", ec);
+            }, nullptr, nullptr});
+            s.push_back({30.0f, nothing, nullptr, [] { return script_there("far_ok"); }});
+            s.push_back({0.1f, [] { g_snap_walk_frames = 90; }, nullptr, nullptr});
+            s.push_back({60.0f, nothing, nullptr, [] { return g_snap_walk_frames < 0 && !loading_blocks() && g_run.t > 3.0f; }});
+            s.push_back({0.8f, [] { script_hold("spear"); g_camera.pitch = 0.05f; place_walk_camera(0.0f); }, nullptr, nullptr});
+            s.push_back({6.0f, [] { g_want_quick = true; }, nullptr, nullptr});
+            s.push_back({0.1f, [] { script_mark("far_done"); }, nullptr, nullptr});
+        }
+        const std::string k = again ? "2" : "1";
+        s.push_back({120.0f, nothing, nullptr, [k] { return script_there(("hold" + k).c_str()); }});
+        s.push_back({30.0f, [k, again] {
+            script_facts("guest" + k + ".facts");
+            if (!again) script_seen("the host");
+            const sv::Mirror::Tally& t = g_mirror->mirror.tally;
+            script_check(t.refused == 0, "refused nothing it was told (" + std::to_string(t.amiss) + " things asked for again by the marks)");
+            script_check(g_link.tally.bad == 0, "and had nothing that could not be sent");
+            for (const sv::Person& p : drawn_people()) if (p.id != g_me.id) script_look_at(p.at[0], p.at[1] + 0.8f, p.at[2]);
+            script_still(g_script + "_end.bmp");
+            script_mark(("told" + k).c_str());
+        }, nullptr, [k] { return script_there(("go" + k).c_str()); }});
+        if (!again) s.push_back({0.1f, leave, nullptr, nullptr});
+        else s.push_back({60.0f, [] { script_check(true, "waits to be ended"); script_mark("end_me"); }, nullptr, nullptr});
+    }
+}
+
+void company_script(float wall) {
+    if (g_script.empty()) return;
+    ScriptRun& R = g_run;
+    if (!R.out) {
+        R.out = std::fopen((g_script_dir + "/" + g_script + ".txt").c_str(), "w");
+        if (!R.out) { PostQuitMessage(1); return; }
+        script_make();
+        R.first_ms = engine::startup_now_ms();
+    }
+    if (!R.ready) {
+        if (!g_walk || loading_blocks()) return;
+        R.ready = true;
+        g_captured = true;                   // the keys' own frames ask; the mouse itself is left alone
+    }
+    script_watch();
+    if (g_guest) { if (g_surv.health() < 5.0f && !g_surv.dead()) g_surv.rest(); }
+    R.t += wall;
+    if (R.at >= R.steps.size()) return;
+    ScriptStep& s = R.steps[R.at];
+    if (!R.begun) { R.begun = true; R.t = 0.0f; if (s.begin) s.begin(); }
+    else if (s.each) s.each();
+    const bool done = s.till ? s.till() : R.t >= s.s;
+    if (!done && R.t >= s.s) script_check(false, "waited " + std::to_string(int(s.s)) + " s in vain at step " + std::to_string(R.at));
+    if (done || R.t >= s.s) { ++R.at; R.begun = false; }
+}
+
+// --- the one that starts them --------------------------------------------------------------
+
+struct Copy {
+    PROCESS_INFORMATION pi = {};
+    bool started = false;
+    bool start(const std::string& args) {
+        char exe[MAX_PATH] = {0};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        const std::string cl = std::string("\"") + exe + "\" " + args;
+        STARTUPINFOA si = {};
+        si.cb = sizeof si;
+        std::vector<char> line(cl.begin(), cl.end());
+        line.push_back('\0');
+        started = CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi) != 0;
+        return started;
+    }
+    bool over(DWORD ms) { return !started || WaitForSingleObject(pi.hProcess, ms) == WAIT_OBJECT_0; }
+    int code() { DWORD c = 999; if (started) GetExitCodeProcess(pi.hProcess, &c); return int(c); }
+    void end() { if (started && !over(0)) { TerminateProcess(pi.hProcess, 77); over(5000); } }     // its own child, and no other
+    ~Copy() { end(); if (started) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); } }
+};
+
+int run_join_test() {
+    std::remove("build/join_test.txt");
+    FILE* f = std::fopen("build/join_test.txt", "w");
+    if (!f) return 1;
+    int fails = 0;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(f, "%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(f);
+        if (!ok) ++fails;
+    };
+    auto lines = [](const std::string& path) {
+        std::vector<std::string> v;
+        std::string t;
+        if (FILE* q = std::fopen(path.c_str(), "rb")) { char b[4096]; for (size_t n; (n = std::fread(b, 1, sizeof b, q)) > 0;) t.append(b, n); std::fclose(q); }
+        for (size_t i = 0; i < t.size();) {
+            size_t e = (std::min)(t.find('\n', i), t.size());
+            std::string s = t.substr(i, e - i);
+            if (!s.empty() && s.back() == '\r') s.pop_back();
+            if (!s.empty()) v.push_back(s);
+            i = e + 1;
+        }
+        return v;
+    };
+    const std::string all = GetCommandLineA();
+    const size_t which = all.find("--join-test ");
+    const int only = which == std::string::npos ? -1 : (std::isdigit(uint8_t(all[which + 12])) ? std::atoi(all.c_str() + which + 12) : -1);
+    for (const int ping : {0, 150}) {
+        if (only >= 0 && only != ping) continue;
+        const std::string dir = "build/join_test/" + std::to_string(ping);
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        if (engine::saves::path_exists(dir)) { check(false, "VOID: " + dir + " is in use, and what is left in it would be taken for this run's"); continue; }
+        engine::saves::make_dirs(dir + "/saves");
+        std::fprintf(f, "\n%s\n", ping ? "150 ms and 2% of messages lost" : "One computer, as it is");
+        const std::string at = "127.0.0.1:" + std::to_string(7650 + (ping ? 1 : 0));
+        const std::string both = " --no-menu --no-audio --res 1280 720 --sea-state 0.2 --script-dir " + dir;
+        auto there = [&](const char* n) { return engine::saves::file_exists(dir + "/" + n); };
+        auto wait_for = [&](const char* n, Copy& by, float s) {
+            const double t0 = engine::startup_now_ms();
+            while (!there(n) && !by.over(100) && engine::startup_now_ms() - t0 < double(s) * 1000.0) {}
+            return there(n);
+        };
+        auto told = [&](const char* who) {
+            std::vector<std::string> v = lines(dir + "/" + who + ".txt");
+            bool done = false;
+            for (const std::string& s : v) {
+                if (s == "done") done = true;
+                else check(s.compare(0, 2, "ok") == 0, std::string(who) + ": " + (s.size() > 6 ? s.substr(6) : s));
+            }
+            return done;
+        };
+        Copy host;
+        host.start("--host " + at + both + " --saves-root " + dir + "/saves --world-name shared --char-name Host --script host");
+        check(wait_for("up", host, 120.0f), "the host's world is up");
+        if (!there("up")) { for (const std::string& s : lines("build/engine_error.txt")) std::fprintf(f, "      %s\n", s.c_str()); continue; }
+        const std::string join = "--join " + at + both + " --saves-root " + dir + "/saves_guest --char-name Friend";
+        // Those who are not the same are told so, by name, and build no world.
+        if (!ping) for (const char* as : {"protocol", "generator", "pieces.json"}) {
+            Copy no;
+            const double t0 = engine::startup_now_ms();
+            no.start(join + " --script guest --join-as " + as);
+            const bool over = no.over(30000);
+            std::string why;
+            for (const std::string& s : lines("build/join.txt")) why += s;
+            const std::string want = std::string(as) == "pieces.json" ? "pieces.json" : std::string(as) == "generator" ? "world" : "version";
+            char s[80];
+            std::snprintf(s, sizeof s, " (%.1f s)", (engine::startup_now_ms() - t0) * 0.001);
+            check(over && no.code() == 3 && why.find(want) != std::string::npos, std::string("another ") + as + " is refused: " + why + s);
+        }
+        const std::string rough = ping ? " --net-rough 150 2" : "";
+        auto compare = [&](const char* n) {
+            const std::vector<std::string> a = lines(dir + "/host" + n + ".facts"), b = lines(dir + "/guest" + n + ".facts");
+            std::vector<std::string> how;
+            const size_t d = sv::differences(a, b, 12, how);
+            std::map<std::string, int> kinds;
+            for (const std::string& s : a) ++kinds[s.substr(0, s.find_last_of(' ', s.find(';')))];
+            std::string of;
+            for (const auto& k : kinds) of += (of.empty() ? "" : ", ") + std::to_string(k.second) + " " + k.first;
+            check(a.size() > 5 && d == 0, "the two worlds have " + std::to_string(d) + " differences (" + of + ")");
+            for (const std::string& s : how) std::fprintf(f, "      %s\n", s.c_str());
+        };
+        {
+            Copy guest;
+            guest.start(join + rough + " --script guest");
+            check(wait_for("told1", guest, 240.0f), "the guest played it through");
+            const bool over = guest.over(60000);
+            check(told("guest") && over && guest.code() == 0, "and left of its own accord");
+            compare("1");
+        }
+        if (wait_for("come_again", host, 60.0f)) {
+            Copy again;
+            again.start(join + rough + " --script again");
+            check(wait_for("end_me", again, 200.0f), "it came back");
+            told("again");
+            compare("2");
+            again.end();
+        } else check(false, "the host waits for it to come back");
+        const bool over = host.over(90000);
+        check(told("host") && over && host.code() == 0, "the host went on throughout");
+        for (const std::string& s : lines("build/host.txt")) std::fprintf(f, "      host.txt: %s\n", s.c_str());
+    }
+    std::fprintf(f, "\n%d failures\n", fails);
+    std::fclose(f);
+    return fails;
+}
