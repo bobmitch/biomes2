@@ -4665,8 +4665,9 @@ void Renderer::update_trees(const ViewConstants& view, bool settle) {
         mushrooms_.update(view.cam_pos,
                           [this](float x, float z, float from_y) { return world_->ground_below(x, z, from_y, true); },
                           settle ? 1 << 20 : 1);
-    // The plants to pick round the camera; the grass under a new one re-bakes.
-    world_->stream_forage(view.cam_pos[0], view.cam_pos[2], settle,
+    // The plants to pick, round the camera and everybody; the grass under a new one
+    // re-bakes, where there is any: the foliage has tiles round this camera alone.
+    world_->stream_forage(view.cam_pos[0], view.cam_pos[2], Forage::kStreamRadius, settle,
                           [this](const float lo[3], const float hi[3]) { foliage_.invalidate_box(lo, hi); });
     cpu_profile().lap("streaming: mushrooms, forage");
     if (undergrowth_on_)

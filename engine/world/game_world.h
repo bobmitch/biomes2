@@ -88,7 +88,7 @@ public:
     Drops& drops() { return drops_; }
     const Drops& drops() const { return drops_; }
 
-    // Trees and rocks are kept round EVERYBODY in the world as well as round
+    // Trees, rocks and plants are kept round EVERYBODY in the world as well as round
     // whoever asks: out to kPeopleReach, which is what can be touched there.
     using People = std::vector<std::array<float, 2> >;
     static constexpr float kPeopleReach = 192.0f;
@@ -97,7 +97,7 @@ public:
     // all in. A radius of 0: round everybody alone.
     void stream_rocks(float x, float z, float radius, bool wait);
     void stream_trees(float x, float z, float radius, bool wait);
-    void stream_forage(float x, float z, bool wait, const Forage::BoxFn& on_new = Forage::BoxFn());
+    void stream_forage(float x, float z, float radius, bool wait, const Forage::BoxFn& on_new = Forage::BoxFn());
     // Trees the player dug out from under drop straight down to the new
     // ground under their trunk -- not physics, they stay upright and
     // choppable. Rocks the same way, from the support under their whole

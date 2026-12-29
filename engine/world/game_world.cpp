@@ -85,8 +85,8 @@ void GameWorld::stream_trees(float x, float z, float radius, bool wait) {
     }
 }
 
-void GameWorld::stream_forage(float x, float z, bool wait, const Forage::BoxFn& on_new) {
-    if (forage_on_) forage_.update(x, z, wait, on_new);
+void GameWorld::stream_forage(float x, float z, float radius, bool wait, const Forage::BoxFn& on_new) {
+    if (forage_on_) forage_.update(stream_round(x, z, radius), wait, on_new);
 }
 
 // --- digging -----------------------------------------------------------------------

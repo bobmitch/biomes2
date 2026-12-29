@@ -7,7 +7,8 @@ whatever falls in it, and what a hit does to either, and what a player does to t
 a message the host answers, and what becomes of the world is told to whoever has joined it, so
 that a second world built from the seed is the same one, with the creatures, logs, thrown things and
 people in it moving as they do in the first; and a player's copy of the world can be drawn, with
-everybody else in it. Nothing else is built: there is no second machine yet.
+everybody else in it. Phase 4 is built and played on two real computers: two copies join by address, and
+a guest can fight and be hurt.
 
 ## Goal
 
@@ -538,6 +539,15 @@ Each phase leaves the game playable and every existing test passing.
      frame turning: 12.86 to 13.00 ms before, 12.94 to 12.98 now. Two computers have still not been tried.
      In the library alone (`server --self-test judged`), through memory, at 150 ms with 2% lost and with 20%: each
      blow is seen to land once, the host has what was said of it, and the longest answer took 0.45 s.
+   - **Played on two real computers (2026-12-29): it worked well, and the user goes on with multiplayer.** One fault
+     was found: E did nothing for a guest at a stone or a fallen branch.
+   - **Fixed (2026-12-29, played): PLANTS GO ROUND EVERYBODY.** The host had them within 150 m of its own camera alone, so
+     further off it did not find the one asked for, refused, and the guest was told nothing. Beside the host it
+     always worked. `Forage` streams now as trees and rocks do (`GameWorld::keep_round`, 192 m round each of the
+     others), and what one player still wants is not dropped for another. Drawing them and clearing the grass
+     from under them go by the machine's own camera, as before. A pick-up the host refuses is said in a line.
+     `--join-test` picks a stone and a branch and strikes a sapling beside the host and over 250 m off;
+     `server --self-test plants` does it 450 m off. Both fail with the plants round one point.
 5. **Everything else**: story, vessels, sleep, saves, joining late, the options.
 6. **Steam**, then the **dedicated server for 8**.
 

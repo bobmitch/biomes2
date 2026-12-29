@@ -8,7 +8,7 @@
 // free -- a plant is a pure function of its cell, so a zone can be rebuilt
 // from the seed whenever it is needed and thrown away when it is not -- and
 // the record half is only what the player CHANGED: picked plants, by id,
-// with the game time they were picked (`picked_`). So: 64 m tiles round the
+// with the game time they were picked (`picked_`). So: 64 m tiles round every
 // player, generated on a worker as they come into reach (RockField's shape)
 // and dropped when they leave it, over a sparse map of picks that is the
 // only thing saved. A BVH would buy nothing: every query is "near the
@@ -29,6 +29,7 @@
 #ifndef ENGINE_FORAGE_H
 #define ENGINE_FORAGE_H
 
+#include "engine/world/stream_at.h"
 #include "engine/world/touched.h"
 #include "worldgen/world.h"
 
@@ -93,11 +94,12 @@ public:
     void set_world(const worldgen::SeedWorld* w, const worldgen::WorldParams* wp,
                    const worldgen::ArchetypeTable* table);
 
-    // Tiles out to kStreamRadius round (x, z); `settle` waits for them (a
-    // still, a test). True when the resident set changed. The boxes of new
-    // plants are handed to `on_new` (the foliage re-bakes under them).
+    // Tiles in anybody's reach (stream_at.h): one that somebody still wants is
+    // not dropped for another. `settle` waits for them (a still, a test). True
+    // when the resident set changed. The boxes of new plants, whoever they are
+    // near, are handed to `on_new` (the foliage re-bakes what it has of them).
     using BoxFn = std::function<void(const float lo[3], const float hi[3])>;
-    bool update(float x, float z, bool settle, const BoxFn& on_new = BoxFn());
+    bool update(const std::vector<StreamAt>& at, bool settle, const BoxFn& on_new = BoxFn());
 
     // The ripe plant the ray from `eye` along `dir` is on, within `reach` of
     // `hand` and in front of `occluder` metres of ray.
@@ -202,7 +204,7 @@ private:
     Touched touched_;
     static const size_t kMaxKnocks = 64;
     std::vector<Knock> knocks_;
-    int last_cx_ = 1 << 30, last_cz_ = 1 << 30;
+    StreamSet round_;
     bool settled_ = false;
 
     mutable std::mutex mu_;
