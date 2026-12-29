@@ -99,6 +99,8 @@ void Tracks::add(const Key& k, const Moment& m, bool sure) {
         if (!at.p.still || !q.p.still || at.end || q.end || apart(at.p, q.p) > 0.02f) return false;
         // One put where they stood is told of it then, not when they next set out.
         if (at.p.of == Place::Of::Person && at.p.cuts != q.p.cuts) return false;
+        // Where they are and no more: standing there they may have aimed, crouched or lain down since.
+        if (at.p.of == Place::Of::Person) { for (int k = 0; k < 3; ++k) q.p.pos[k] = at.p.pos[k]; return true; }
         const int pace = q.p.pace;
         q.p = at.p;
         q.p.pace = pace;
