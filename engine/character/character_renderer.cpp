@@ -479,6 +479,7 @@ void CharacterRenderer::set_creatures(const std::vector<float>& bones, const std
     creature_grooms_.clear();
     creature_pelts_.clear();
     creature_held_.clear();
+    dress_.clear();
     creature_bones_.assign(bones.begin(), bones.begin() + std::ptrdiff_t(off));
     creature_tints_.assign(tints.begin(), tints.begin() + std::ptrdiff_t(k * 3));
     creature_fades_.assign(k, 0.0f);
@@ -498,6 +499,13 @@ void CharacterRenderer::set_creature_held(const std::vector<int>& models, const 
         if (i >= creature_n_ || h <= 0 || size_t(h) >= meshes_.size() || meshes_[size_t(creature_models_[i])].joints > kHeldBone)
             creature_held_[i] = -1;
     }
+}
+
+void CharacterRenderer::set_creature_dress(const std::vector<Dress>& d) {
+    dress_.assign(d.begin(), d.begin() + std::ptrdiff_t((std::min)(d.size(), creature_n_)));
+    for (size_t i = 0; i < dress_.size(); ++i)
+        for (int& h : dress_[i].held)
+            if (h <= 0 || size_t(h) >= meshes_.size() || meshes_[size_t(h)].indices == 0 || meshes_[size_t(creature_models_[i])].joints > kNockBone) h = -1;
 }
 
 bool CharacterRenderer::creature_near(const float p[3], float r) const {
@@ -607,6 +615,7 @@ void CharacterRenderer::prepare(UINT frame) {
         for (bool& ok : prev_held_ok_) ok = false;
     }
     std::unordered_map<uint64_t, std::vector<float>> seen, sockets;
+    std::unordered_map<uint64_t, WasHeld> dressed;
     held_model_of_[frame][0] = 0;
     for (size_t i = 0; i < creature_n_; ++i) {
         const size_t per = meshes_[size_t(creature_models_[i])].joints * 12;
@@ -637,7 +646,27 @@ void CharacterRenderer::prepare(UINT frame) {
             std::memcpy(dst + size_t(kMaxJoints + kHeldBone) * 12, last, 48);
             if (id != 0) sockets[id].assign(now, now + 12);
         }
+        if (i >= dress_.size()) continue;
+        const auto was = prev_dress_.find(id);
+        WasHeld keep = {};
+        for (int k = 0; k < kHolds; ++k) {
+            if (dress_[i].held[k] < 0) continue;
+            float* dst = bones_cpu_[frame] + (i + 1) * block;
+            const float* now = dress_[i].place[k];
+            const float* last = now;
+            if (id != 0 && was != prev_dress_.end() && was->second.ok[k]) {
+                const float* q = was->second.m[k];
+                const float dx = q[3] - now[3], dy = q[7] - now[7], dz = q[11] - now[11];
+                if (dx * dx + dy * dy + dz * dz < 16.0f) last = q;
+            }
+            std::memcpy(dst + size_t(held_bone(k)) * 12, now, 48);
+            std::memcpy(dst + size_t(kMaxJoints + held_bone(k)) * 12, last, 48);
+            keep.ok[k] = true;
+            std::memcpy(keep.m[k], now, 48);
+        }
+        if (id != 0) dressed[id] = keep;
     }
+    prev_dress_.swap(dressed);
     prev_creature_.swap(seen);
     prev_sockets_.swap(sockets);
     body_model_[frame][0] = 0;
@@ -697,8 +726,10 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
         }
         cmd->SetGraphicsRootShaderResourceView(1, base + stride * b);
         cmd->DrawIndexedInstanced(strand_rgb_[b] ? me.bald : me.indices, 1, 0, 0, 0);
-        for (size_t k = 0; b == 0 && k < worn_.size(); ++k) {
-            const int wi = worn_[k];
+        const Dress* dress = b > 0 && size_t(b - 1) < dress_.size() ? &dress_[b - 1] : nullptr;
+        const std::vector<int>* worn = b == 0 ? &worn_ : dress ? &dress->worn : nullptr;
+        for (size_t k = 0; worn && k < worn->size(); ++k) {
+            const int wi = (*worn)[k];
             if (wi <= 0 || size_t(wi) >= meshes_.size() || meshes_[size_t(wi)].joints != me.joints) continue;
             const Mesh& w = meshes_[size_t(wi)];
             cmd->IASetVertexBuffers(0, 1, &w.vbv);
@@ -707,8 +738,8 @@ void CharacterRenderer::draw_bodies(ID3D12GraphicsCommandList* cmd, UINT frame) 
             cmd->DrawIndexedInstanced(w.indices, 1, 0, 0, 0);
         }
         // What the hand holds, with the same block bound (ADR-025).
-        for (int k = 0; k < (b == 0 ? kHolds - 1 : 1); ++k) {
-            const int hm = b == 0 ? held_draw_[frame][k] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
+        for (int k = 0; k < (b == 0 || dress ? kHolds - 1 : 1); ++k) {
+            const int hm = b == 0 ? held_draw_[frame][k] : dress ? dress->held[k] : (held_model_of_[frame][b] > 0 ? held_model_of_[frame][b] : -1);
             if (hm < 0 || size_t(hm) >= meshes_.size()) continue;
             const Mesh& hmesh = meshes_[size_t(hm)];
             cmd->IASetVertexBuffers(0, 1, &hmesh.vbv);

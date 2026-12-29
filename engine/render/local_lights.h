@@ -43,6 +43,7 @@ struct LocalLight {
     // a burning body, whose flames are its own (Renderer::set_body_flames).
     bool  card = true;
     bool  body = false;               // that light: its smoke is the body's too
+    float clear = 0.0f;               // no part of a body this near it casts: the hand a torch is in
     uint32_t id = 0;                  // set by the renderer
 };
 

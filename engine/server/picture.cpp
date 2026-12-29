@@ -61,6 +61,7 @@ const Picture::Body* Picture::body(uint64_t serial) const {
 void Picture::update(float dt, float t) {
     if (!m_) return;
     creatures(dt);
+    persons(dt);
     felled(dt, t);
     lying(dt);
 }
@@ -142,6 +143,89 @@ void Picture::creatures(float dt) {
         }
         it = shown_.erase(it);
     }
+}
+
+void Picture::persons(float dt) {
+    people.begin();
+    if (s_.items)
+        for (const Tracks::Key& k : m_->tracks.all()) {
+            Tracks::Seen at;
+            if (k.first != int(Place::Of::Person) || !m_->tracks.drawn(Place::Of::Person, k.second, at)) continue;
+            // Nobody is drawn before it is known who.
+            const Event* e = m_->as_of(What::Person, k.second, at.at);
+            if (e) people.see(int(k.second), at.p, at.at, at.cut, e->person, *s_.items, dt);
+        }
+    people.end();
+}
+
+float act_length(const player::ItemTable& items, Act a, int with) {
+    const bool has = items.valid(with);
+    switch (a) {
+    case Act::Swing: { const player::ToolStats& t = has ? items[with].tool : items.tuning.fist; return t.impact_s + t.recover_s; }
+    case Act::Dodge: return with >= 0 && size_t(with) < items.tuning.loads.size() ? items.tuning.loads[size_t(with)].dodge.time_s : 0.0f;
+    case Act::Thrown: return has ? items[with].thrown.recover_s : 0.0f;
+    case Act::Loosed: return has ? items[with].bow.recover_s : 0.0f;
+    case Act::Flinch: return 0.5f;
+    default: return 1.0e9f;
+    }
+}
+
+void People::begin() {
+    all_.clear();
+    for (auto& s : shown_) s.second.seen = false;
+}
+
+void People::end() {
+    for (auto it = shown_.begin(); it != shown_.end();) {
+        if (it->second.seen) { ++it; continue; }
+        gone_[it->first] = it->second.cuts + 1;
+        it = shown_.erase(it);
+    }
+}
+
+void People::see(int id, const Place& at, double when, bool cut, const PersonState& is, const player::ItemTable& items, float dt) {
+    if (!is.there) return;
+    const bool fresh = shown_.find(id) == shown_.end();
+    Shown& was = shown_[id];
+    if (fresh) was.cuts = gone_[id];                          // another body than the one that went
+    Person p;
+    p.id = id;
+    p.is = is;
+    for (int k = 0; k < 3; ++k) p.at[k] = at.pos[k];
+    p.yaw = at.yaw;
+    p.pitch = at.pitch;
+    p.speed = at.speed;
+    p.grounded = at.grounded;
+    p.swimming = at.swimming;
+    p.crouched = at.crouched;
+    // Further than anybody goes in the time: put there, whoever forgot to say so.
+    const float gone = std::hypot(at.pos[0] - was.at[0], at.pos[2] - was.at[2]);
+    cut = !fresh && (cut || gone > 2.0f + 30.0f * dt);
+    if (cut) ++was.cuts;
+    p.cuts = was.cuts;
+    if (dt > 0.0f) { float v[3]; velocity(was.at, p.at, dt, fresh || cut, v); was.vertical = v[1]; }
+    p.vertical = p.grounded && !p.swimming ? 0.0f : was.vertical;
+    if (at.stagger > 0.0f) {
+        p.stagger = (std::max)(0.0f, (std::min)(1.0f, 1.0f - at.stagger / (std::max)(0.05f, items.tuning.poise.stagger_s)));
+        p.fore = at.fore;
+    }
+    p.staggered = p.stagger >= 0.0f && !was.staggers;
+    // A stagger ends whatever they were at.
+    if (p.stagger < 0.0f && at.act != Act::None && at.act_t < act_length(items, at.act, at.with)) {
+        p.act = at.act;
+        p.act_t = at.act_t;
+        p.with = at.with;
+    }
+    if (runs(p.act)) {
+        const double since = when - double(p.act_t);
+        p.began = p.act != Act::Guard && (p.act != was.act || std::fabs(since - was.began) > 0.1);
+        was.began = since;
+    }
+    if (p.act != Act::None) was.act = p.act;
+    was.staggers = p.stagger >= 0.0f;
+    for (int k = 0; k < 3; ++k) was.at[k] = p.at[k];
+    was.seen = true;
+    all_.push_back(p);
 }
 
 void Picture::felled(float dt, float t) {

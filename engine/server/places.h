@@ -21,8 +21,12 @@
 // fast again. One that was PUT somewhere (Place::cuts), or not heard of for kLost, is
 // there at once with nothing between.
 //
+// WHAT A PERSON IS AT (Act) is one of those too, with a clock of its own: seen begun at the
+// moment it began, between two places or not, and going on by itself from there.
+//
 // Two ends here: `Tracks`, what a player's machine keeps of all it hears of, and
-// `Bodies`, what the host keeps of where people say they are.
+// `Bodies`, what the host keeps of where people say they are, and of what they say they
+// look like. `Voice` is what a person's own machine says it with.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_SERVER_PLACES_H
 #define ENGINE_SERVER_PLACES_H
@@ -32,8 +36,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <utility>
+#include <vector>
 
 namespace engine {
 namespace server {
@@ -112,6 +118,8 @@ private:
     // The two it is drawn between: `a` the last at or before its clock.
     static size_t before(const Track& t);
     static bool jumps(const Moment& a, const Moment& b);
+    // What a person is at, at a moment between the two (`b` null: after the last).
+    static void at_what(const Moment& a, const Moment* b, double at, Place& p);
 
     std::map<Key, Track> tracks_;
     ClockGuess clock_;
@@ -119,9 +127,41 @@ private:
     float slack_ = 0.0f;
 };
 
+// A BODY'S OWN END OF IT: when it is time to say where it is.
+class Saying {
+public:
+    // `p` filled in but for `pace`, `still` and `ago`. True if it is to be sent now.
+    bool due(Place& p, float dt);
+private:
+    Place last_;
+    float since_ = 1.0e9f, still_ = 0.0f;
+};
+
+// WHAT A PERSON'S OWN MACHINE SAYS OF THEM: where their body is and what it is at, over
+// and over, and what it is drawn from whenever that has changed. Both by one clock.
+class Voice {
+public:
+    void me(const Place& p) { me_ = p; have_me_ = true; }
+    void look(const PersonState& s) { look_ = s; have_look_ = true; }
+    std::function<void(const Places&)> say;
+    // Has to arrive. False: it could not be asked, and is to be said again.
+    std::function<bool(const PersonState&, double when)> tell;
+    void again() { told_any_ = false; }            // what was told may be lost: once more
+    void update(float dt);
+private:
+    Place me_;
+    PersonState look_, told_;
+    bool have_me_ = false, have_look_ = false, told_any_ = false;
+    Saying saying_;
+    float since_ = 0.0f;
+    double here_ = 0.0;
+};
+
 // WHERE PEOPLE ARE, as each one's machine says (decision 3). It is believed unless it
 // is absurd: nobody runs, rides or falls as fast as kFastest. What is refused is not
 // handed on, and they stay where they were last believed to be.
+// What they look like is kept as of the same clock, so the host draws them as their own
+// friends do: as they were at one moment, a moment ago.
 class Bodies {
 public:
     static constexpr float kFastest = 25.0f;       // m/s over the ground: a dodge off a ship is under 20
@@ -137,6 +177,10 @@ public:
     void forget(int player) { seats_.erase(player); }
     // Where they were last, and when on the host's clock. False if they never said.
     bool at(int player, Place& p, double& when) const;
+    // How they look since `when` by their clock. By the host's, that is what it returns.
+    double look(int player, const PersonState& s, double when, double here);
+    // Where to draw them now, and as what. False: they are not there to be drawn yet.
+    bool drawn(int player, Tracks::Seen& at, PersonState& is) const;
 
     struct Tally { uint64_t taken = 0, absurd = 0; } tally;
 private:
@@ -146,18 +190,13 @@ private:
         double said = 0.0, when = 0.0, came = 0.0; // by their clock, by ours, and when it came
         bool any = false, jump = false;
         int cuts = 0;
+        Tracks seen;                               // by their clock
+        std::deque<std::pair<double, PersonState> > looks;   // since when, by theirs
+        double looked = 0.0;                       // the last of them by the host's
     };
+    double ours(const Seat& s, double theirs, double here) const;
     std::map<int, Seat> seats_;
-};
-
-// A body's own end of it: when it is time to say where it is.
-class Saying {
-public:
-    // `p` filled in but for `pace`, `still` and `ago`. True if it is to be sent now.
-    bool due(Place& p, float dt);
-private:
-    Place last_;
-    float since_ = 1.0e9f, still_ = 0.0f;
+    double ran_ = -1.0;
 };
 
 }  // namespace server

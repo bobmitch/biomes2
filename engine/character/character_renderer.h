@@ -16,7 +16,9 @@
 // poses a frame, each a block of the bone buffer of its own (bound per draw
 // by moving root SRV t0's address), its TINT in the block's last record. They
 // cast into the cascades and into whatever light faces are redrawn anyway;
-// the light faces' bookkeeping (pose_serial) is the player's alone.
+// the light faces' bookkeeping (pose_serial) is the player's alone. OTHER
+// PLAYERS (docs/adr-036) go in among them, with clothes and all four of the
+// player's holds besides (set_creature_dress).
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_CHARACTER_RENDERER_H
 #define ENGINE_CHARACTER_RENDERER_H
@@ -27,6 +29,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -123,9 +126,22 @@ public:
     // What each creature holds, as set_held is for the player: a model a body
     // (-1 none) and 12 floats a body. After set_creatures.
     void set_creature_held(const std::vector<int>& models, const std::vector<float>& sockets);
+    // ... and one that is a person, dressed as the player is: its model a body with
+    // what the clothes cover left out (dressed_body's), the clothes over it, and
+    // each of the holds below, -1 none. By body from the first, those past the end
+    // with none. After set_creatures.
+    struct Dress {
+        std::vector<int> worn;
+        int   held[4] = {-1, -1, -1, -1};
+        float place[4][12] = {};
+        void hold(int k, int model, const float* m) { held[k] = m ? model : -1; if (m) std::memcpy(place[k], m, sizeof place[k]); }
+    };
+    void set_creature_dress(const std::vector<Dress>& d);
+    static const int kRight = 0, kShield = 1, kBow = 2, kString = 3;   // the last a record alone
     void hair_bodies(std::vector<HairSystem::Body>& out) const;
     void strands_on(const HairSystem& hair, const std::vector<uint32_t>& groom_rgb);
     static const uint64_t kPlayerHairId = 1;
+    static uint64_t hair_id(uint64_t creature) { return creature * 2u + 16u; }   // set_creatures' id
     // Before init: the groom whose region the pack's scalp is shaded under.
     void set_scalp(const hair::GroomDef* g) { scalp_def_ = g; }
     // Whether a creature's root joint is within r of p.
@@ -205,13 +221,15 @@ private:
     std::vector<int> creature_held_;
     std::vector<float> creature_sockets_;
     std::unordered_map<uint64_t, std::vector<float>> prev_sockets_;
+    std::vector<Dress> dress_;
+    struct WasHeld { bool ok[4]; float m[4][12]; };
+    std::unordered_map<uint64_t, WasHeld> prev_dress_;
     int held_model_of_[kFrames][kMaxBodies] = {};      // by block, what its hand holds; 0 none
     CharacterModel man_;
     bool man_is_player_ = false;
     uint32_t strand_rgb_[kMaxBodies] = {};      // 0 none, else the hair's sRGB | 1
     const hair::GroomDef* scalp_def_ = nullptr;
     float room_[kMaxBodies][7] = {};            // set_body_light's, last frame's
-    static uint64_t hair_id(uint64_t creature) { return creature * 2u + 16u; }
     UINT bodies_[kFrames] = {0, 0};   // blocks written this frame (the player's is block 0)
     std::vector<float> joints_, committed_;   // joint positions, now and at the last serial
     float bound_c_[3] = {0, 0, 0}, bound_r_ = 0.0f;

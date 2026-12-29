@@ -43,6 +43,8 @@ public:
     struct Body { float feet[3] = {0, 0, 0}, at[3] = {0, 0, 0}; float radius = 0.35f; };
     std::function<bool(int player, Body&)> body;           // false: nobody by that id
     std::function<float()> frame_time;                     // the clock a struck tree shakes by
+    // How a player looks since `when`, by the clock their places are stamped with.
+    std::function<void(int player, const PersonState&, double when)> look;
     std::function<void(const Answer&)> answered;           // every answer as it is given (a test's to look at)
 
     // One has arrived. Answers now ready, this one's and any it was holding up.
@@ -87,6 +89,7 @@ private:
     Why set_down(const Request& q, const Body& b, Answer& r);
     Why fire(const Request& q, const Body& b, Answer& r);
     Why cook(const Request& q, const Body& b, Answer& r);
+    Why looks(const Request& q);
 };
 
 }  // namespace server

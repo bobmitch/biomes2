@@ -606,9 +606,26 @@ the tuning panel, draws a `Mirror` in place of the host's world, through memory 
   the loot comes out of it then.
 - **Their own dig is a guess laid on the copy** (`Mirror::guess_dig`), lifted off and laid again round every word
   of the host's about the ground. Whoever moves a player says `g_feed.let_jump(id)`.
-- Left: another player's body (name, clothes, what they hold and swing); sounds are the host's and come early.
-- `--copy-test` (the window's functions; stills `build/copy_host.bmp`, `copy_copy.bmp`) and
+- Left: sounds are the host's and come early.
+- `--copy-test world` (the window's functions; stills `build/copy_host.bmp`, `copy_copy.bmp`) and
   `server --self-test picture` are the guards.
+
+**The ninth: ANOTHER PLAYER'S BODY IS DRAWN** (2026-12-28, played), in both worlds. There is still no
+second machine: **`--friends <n>`** (or Network in the tuning panel) puts up to three scripted people beside you.
+- **What a body looks like is `PersonState`** (`What::Person`, reliable; up as `Ask::Look`): name, what each part
+  shows, the tool in hand, torch lit, shield on the arm, bleeding, burning. **What it is doing is an `Act`** in its
+  `Place`: swing, dodge, guard, aim, throw, thrown, draw, loosed, flinch, with a clock. Anything new a body can
+  be SEEN at is one of the two: `person_state` or `what_at` (main.cpp) to say it, `move_of` or `fellow_input` to
+  pose it, and `differences` for a look.
+- **`move_of` is the local player's rule too**: a move added for the player there is seen on everybody.
+- **An act is known by when it began**, so losing a message never begins one twice. `Person::began` is true for
+  one picture: a clip is triggered there and nowhere else.
+- **Drawing asks `drawn_people()`**, never `g_players`. Each is a `Fellow` (animator, light, fire), dressed through
+  `outfit_of` and `CharacterRenderer::Dress`; put somewhere, they are another body to the renderer.
+- `Player::elsewhere` is one another machine moves: the host takes their place as told and runs none of their
+  survival.
+- `--copy-test people` (`engine/server/people_test.inl`; `BIOMES_PEOPLE_LINE=0..3` one of its four alone; stills
+  `build/people_*.bmp`) and `server --self-test people` are the guards.
 
 Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least

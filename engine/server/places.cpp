@@ -97,6 +97,8 @@ void Tracks::add(const Key& k, const Moment& m, bool sure) {
     // quarter of a centimetre of that.
     auto lies = [](const Moment& at, Moment& q) {
         if (!at.p.still || !q.p.still || at.end || q.end || apart(at.p, q.p) > 0.02f) return false;
+        // One put where they stood is told of it then, not when they next set out.
+        if (at.p.of == Place::Of::Person && at.p.cuts != q.p.cuts) return false;
         const int pace = q.p.pace;
         q.p = at.p;
         q.p.pace = pace;
@@ -123,6 +125,7 @@ void Tracks::add(const Key& k, const Moment& m, bool sure) {
         if (m.t - t.m.back().t > double(took) + 1.0e-3) {
             Moment stood = t.m.back();
             stood.t = m.t - double(took);
+            if (runs(stood.p.act)) stood.p.act_t += float(stood.t - t.m.back().t);
             stood.held = true;
             // Its clock ran on while it stood, and nothing is seen of putting that back.
             if (t.set && t.at > stood.t) t.at = stood.t;
@@ -213,7 +216,30 @@ bool Tracks::drawn(Place::Of of, uint64_t key, Seen& out) const {
     out.p.stagger = (std::max)(0.0f, a.p.stagger - float(t.at - a.t));
     out.p.fore = a.p.fore;
     if (out.p.blow && a.p.stagger > 0.0f && &says == &a) out.p.blow = false;
+    at_what(a, b && !jumps(a, *b) && !b->end ? b : nullptr, t.at, out.p);
     return true;
+}
+
+// One that runs began when it says, whichever word of it is the first to come; before
+// that the one before it goes on, and past its own end is for whoever draws it to see. A
+// guard says when it was struck and not when it went up, which is when it was first told of.
+void Tracks::at_what(const Moment& a, const Moment* b, double at, Place& p) {
+    p.act = a.p.act;
+    p.with = a.p.with;
+    p.act_t = a.p.act_t + (runs(a.p.act) ? float(at - a.t) : 0.0f);
+    if (!b) return;
+    const Place& q = b->p;
+    const double began = runs(q.act) && (q.act != Act::Guard || a.p.act == Act::Guard) ? b->t - double(q.act_t) : b->t;
+    if (runs(q.act) && began <= at) {
+        p.act = q.act;
+        p.with = q.with;
+        p.act_t = float(at - began);
+        return;
+    }
+    if (runs(a.p.act)) return;
+    if (q.act == a.p.act && q.with == a.p.with) p.act_t = a.p.act_t + (q.act_t - a.p.act_t) * float((at - a.t) / (b->t - a.t));
+    // Through to the moment it left the hand.
+    else if (a.p.act == Act::Throw && q.act == Act::Thrown && began > a.t) p.act_t = a.p.act_t * float(1.0 - (at - a.t) / (began - a.t));
 }
 
 bool Tracks::coming(Place::Of of, uint64_t key) const {
@@ -264,13 +290,48 @@ void Bodies::take(int player, const Places& p, double here) {
         s.said = said;
         s.came = here;
         // On our clock, and never before the one before it.
-        s.when = (std::max)(s.any ? s.when + 1.0e-3 : 0.0, (std::min)(here, here + (said - s.clock.now(here))));
+        s.when = (std::max)(s.any ? s.when + 1.0e-3 : 0.0, ours(s, said, here));
         s.any = true;
+        Places one;
+        one.when = p.when;
+        one.all.assign(1, q);
+        one.all[0].cuts = s.cuts;
+        s.seen.hear(one);
         ++tally.taken;
     }
 }
 
-void Bodies::run(double here) { for (auto& s : seats_) s.second.clock.run(here); }
+double Bodies::ours(const Seat& s, double theirs, double here) const {
+    return s.clock.any() ? (std::min)(here, here + (theirs - s.clock.now(here))) : here;
+}
+
+void Bodies::run(double here) {
+    const float dt = ran_ < 0.0 ? 0.0f : float(here - ran_);
+    ran_ = here;
+    for (auto& s : seats_) {
+        s.second.clock.run(here);
+        s.second.seen.update(dt);
+    }
+}
+
+double Bodies::look(int player, const PersonState& is, double when, double here) {
+    Seat& s = seats_[player];
+    if (!s.looks.empty()) when = (std::max)(when, s.looks.back().first);
+    s.looks.push_back(std::make_pair(when, is));
+    // Nothing is drawn as long ago as that.
+    while (s.looks.size() > 1 && (s.looks[1].first < when - 5.0 || s.looks.size() > 64)) s.looks.pop_front();
+    s.looked = (std::max)(s.looked, ours(s, when, here));
+    return s.looked;
+}
+
+bool Bodies::drawn(int player, Tracks::Seen& at, PersonState& is) const {
+    const auto it = seats_.find(player);
+    if (it == seats_.end() || it->second.looks.empty() || !it->second.seen.drawn(Place::Of::Person, uint64_t(player), at)) return false;
+    size_t i = it->second.looks.size() - 1;
+    while (i > 0 && it->second.looks[i].first > at.at + 1.0e-6) --i;
+    is = it->second.looks[i].second;
+    return true;
+}
 
 bool Bodies::at(int player, Place& p, double& when) const {
     const auto it = seats_.find(player);
@@ -282,9 +343,12 @@ bool Bodies::at(int player, Place& p, double& when) const {
 
 bool Saying::due(Place& p, float dt) {
     since_ += dt;
+    // At nothing, or holding something that stands as it did.
+    const bool holds = p.act == last_.act && p.with == last_.with &&
+                       (p.act == Act::None || (p.act == Act::Guard && p.act_t > 1.0f) || (!runs(p.act) && std::fabs(p.act_t - last_.act_t) < 0.005f));
     const bool same = apart(p, last_) < 0.01f && std::fabs(std::remainder(p.yaw - last_.yaw, 6.2831853f)) < 0.01f &&
-                      std::fabs(p.pitch - last_.pitch) < 0.02f && p.crouched == last_.crouched && p.rolling == last_.rolling &&
-                      p.guarding == last_.guarding && p.swimming == last_.swimming && p.grounded == last_.grounded && p.stagger <= 0.0f;
+                      std::fabs(p.pitch - last_.pitch) < 0.02f && p.crouched == last_.crouched && holds &&
+                      p.swimming == last_.swimming && p.grounded == last_.grounded && p.stagger <= 0.0f;
     still_ = same ? still_ + dt : 0.0f;
     p.still = same && still_ > 0.05f;
     p.pace = 0;
@@ -292,6 +356,27 @@ bool Saying::due(Place& p, float dt) {
     since_ = 0.0f;
     last_ = p;
     return true;
+}
+
+void Voice::update(float dt) {
+    if (dt <= 0.0f) return;
+    here_ += double(dt);
+    since_ += dt;
+    if (since_ < kPace[0] - 1.0e-4f) return;
+    if (have_look_ && tell && !(told_any_ && told_ == look_) && tell(look_, here_)) {
+        told_ = look_;
+        told_any_ = true;
+    }
+    Place p = me_;
+    p.of = Place::Of::Person;
+    if (have_me_ && say && saying_.due(p, since_)) {
+        Places out;
+        out.when = here_;
+        as_sent(p);
+        out.all.push_back(p);
+        say(out);
+    }
+    since_ = 0.0f;
 }
 
 }  // namespace server

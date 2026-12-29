@@ -23,6 +23,7 @@
 #include "engine/server/messages.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,20 @@ namespace player { class ItemTable; }
 namespace server {
 class Simulation;
 
+// HOW EVERYBODY LOOKS, by player id, and since when on the host's clock of play. The host's
+// is filled by whoever knows (its own players' from what they are, the others' from what
+// they say); a mirror's from what it is told.
+struct Looks {
+    struct One { PersonState is; double when = 0.0; };
+    std::map<int, One> all;
+    void set(int id, const PersonState& s, double when) {
+        const auto it = all.find(id);
+        if (it == all.end() || !(it->second.is == s)) all[id] = {s, when};
+    }
+};
+// A name as it can be sent.
+std::string sendable(const std::string& name);
+
 struct Stores {
     GameWorld* world = nullptr;
     build::Structures* builds = nullptr;      // its table may not have loaded: then nothing is built
@@ -46,6 +61,7 @@ struct Stores {
     mobs::Creatures* creatures = nullptr;     // none, and there are none
     mobs::Sufferings* suffering = nullptr;    // ... and which bleed or burn
     Simulation* sim = nullptr;                // the host's alone: what moves them
+    Looks* looks = nullptr;                   // none, and there is nobody to see
 };
 
 uint64_t brick_number(const BrickKey& k);
@@ -63,6 +79,8 @@ void brick_parts(uint64_t key, const Brick& b, std::vector<Event>& out);
 // for it: a kind of piece or item that is in no table here.
 bool put(const Stores& s, const Event& e);
 void take(const Stores& s, What w, uint64_t key);
+// Everything a person is said to wear is worn there, and what they hold is held.
+bool wearable(const PersonState& p, const player::ItemTable& items);
 // The same for the same thing, never 0; 0 if there is none. What runs on by itself
 // between messages is left out: how long meat has cooked, and where a thing is
 // that is still moving.

@@ -3430,7 +3430,7 @@ void Renderer::record_lights(const ViewConstants& view) {
         light_face(pos, fwd, uph, fov, L.range, d.vp, d.right, d.up);
         for (int k = 0; k < 3; ++k) d.pos[k] = pos[k];
         d.range = L.range;
-        d.clear = (torch_on_ && L.id == 0u) ? kTorchBodyClear : 0.0f;
+        d.clear = (torch_on_ && L.id == 0u) ? kTorchBodyClear : L.clear;
         // Does the body's sphere reach into this face's frustum?
         d.body = false;
         if (body) {

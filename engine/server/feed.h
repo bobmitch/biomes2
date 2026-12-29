@@ -20,8 +20,9 @@
 //   pieces   Structures::write, insert and remove: there is no other way to one
 //   trees    TreeFelling::hurt_tree and fell; ore Mining::strike; plants Forage::pick and
 //            strike (touched.h in each)
-//   logs, drops and creatures are moved by physics and by dozens of rules, so they are looked
-//            at instead: every one, each time, against the mark of it as last told
+//   logs, drops and creatures are moved by physics and by dozens of rules, and how a person
+//            looks by a dozen more, so they are looked at instead: every one, each time,
+//            against the mark of it as last told
 // What somebody forgets all the same is found by the MARKS: a round of every thing a
 // player has been told of, over and over, a few at a time (things.h). Theirs differs:
 // they say so, and are owed it.
@@ -78,7 +79,7 @@ public:
 
     // Somebody has come, with the seed and nothing else, and somebody has gone.
     void join(int player);
-    void leave(int player) { seats_.erase(player); bodies.forget(player); }
+    void leave(int player) { seats_.erase(player); bodies.forget(player); if (s_.looks) s_.looks->all.erase(player); }
     // THE HOST HAS MOVED SOMEBODY: they woke in their bed, or came into the world. They
     // are drawn there with nothing between, and the place they next give is believed.
     // Whoever moves a player has to say so (a short way is not seen to be a jump).
@@ -88,6 +89,7 @@ public:
     // Where they are, x and z: false for nobody by that number.
     std::function<bool(int player, float at[2])> where;
     // The people whose bodies are this machine's own to move, as they stand (`ago` back).
+    // Asked just before what has changed is looked for: how they look belongs to that moment.
     std::function<void(std::vector<Place>&)> people;
     // ... and everybody else, as they say. What they say goes to its `take`, at time().
     Bodies bodies;
@@ -166,7 +168,7 @@ private:
     Link* link_ = nullptr;
     std::map<int, Seat> seats_;
     std::vector<GameWorld::DigOp> digs_;                     // since last time
-    std::unordered_map<uint64_t, uint32_t> seen_[3];         // logs, drops and creatures, as last looked at
+    std::unordered_map<uint64_t, uint32_t> seen_[4];         // logs, drops, creatures and people, as last looked at
     // What is on the move, or was a moment ago: once for everybody.
     struct Walker { float pos[3] = {0, 0, 0}; double t = 0.0; int cuts = 0; float quiet = 0.0f; bool here = false; };
     struct Mover { Place p; double t = 0.0; };

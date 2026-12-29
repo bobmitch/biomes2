@@ -4,6 +4,7 @@
 #include "engine/build/structures.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/simulation.h"
+#include "engine/server/things.h"
 #include "engine/world/game_world.h"
 
 #include <algorithm>
@@ -76,6 +77,7 @@ Answer Host::answer(const Request& q) {
     Body b;
     if (!valid(q)) r.why = Why::Malformed;
     else if (!body || !body(q.player, b)) r.why = Why::NoPlayer;
+    else if (q.ask == Ask::Look) r.why = looks(q);          // from wherever they are
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
     else switch (q.ask) {
@@ -95,7 +97,7 @@ Answer Host::answer(const Request& q) {
         case Ask::SetDown:        r.why = set_down(q, b, r); break;
         case Ask::Fire:           r.why = fire(q, b, r); break;
         case Ask::CookTake: case Ask::CookPut: r.why = cook(q, b, r); break;
-        case Ask::kCount:         r.why = Why::Malformed; break;
+        case Ask::Look: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
@@ -498,6 +500,13 @@ Why Host::cook(const Request& q, const Body&, Answer& r) {
     if ((*builds_->table())[int(p->type)].cook_rule((*sim_->items)[q.item].id) < 0) return Why::Refused;
     if (builds_->cook_put(id, (*sim_->items)[q.item].id) < 0) return Why::Full;
     r.lit = builds_->cook_fire(*p);
+    return Why::None;
+}
+
+Why Host::looks(const Request& q) {
+    if (!look || !sim_->items) return Why::NotReady;
+    if (!wearable(q.person, *sim_->items)) return Why::Refused;
+    look(q.player, q.person, q.when);
     return Why::None;
 }
 

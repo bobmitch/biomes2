@@ -115,6 +115,8 @@
 //                    turning, hull, hull_max} -- RaftView says what each is
 //   engine.creatures() -> { {id, kind, name, stars, npc, health, max_health,
 //                            dist, hurt_s, sx, sy}, ... }
+//   engine.people() -> { {id, name, dist, sx, sy}, ... }: everybody else playing
+//                      who is in clear view within 120 m, nearest first
 //
 // Talking (docs/adr-022-guide-and-hermit.md): the conversation open now.
 // What is said and when is progression.lua's; this is only the panel's view.
@@ -377,6 +379,13 @@ struct CreatureView {
     float sx = 0.0f, sy = 0.0f;
 };
 
+// Somebody else playing, in clear view: their name, over their head.
+struct PersonView {
+    int id = 0;
+    std::string name;
+    float dist = 0.0f, sx = 0.0f, sy = 0.0f;
+};
+
 struct ProfileRow {
     std::string name;
     double ms = 0.0, max_ms = 0.0;
@@ -484,6 +493,7 @@ struct Host {
     std::function<void(float, float, float&, float&)> map_to_world;
     // The nameplates (ADR-017). Unset: an empty list.
     std::function<std::vector<CreatureView>()> creatures;
+    std::function<std::vector<PersonView>()> people;
     std::function<DialogueView()> dialogue;
     std::function<RaftView()> raft;     // unset or not aboard: engine.raft() is nil
     std::function<void()> dialogue_next;

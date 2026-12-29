@@ -80,6 +80,11 @@ struct Person {
     int room = 1 << 20;          // ... and what more of anything fits
     bool elsewhere = false;      // their machine moves them, and says where they are
     float speed = 0.0f;
+    engine::server::PersonState look;                        // what they are drawn from,
+    engine::server::Act act = engine::server::Act::None;     // ... and what they are at
+    float act_t = 0.0f, stagger = 0.0f, pitch = 0.0f;
+    int   with = -1;
+    bool  crouched = false, swimming = false;
 };
 
 struct Server {
@@ -98,6 +103,7 @@ struct Server {
     engine::server::Host host;               // what the people in it ask for (decision 6)
     engine::server::Link link;
     engine::server::Feed feed;               // ... and what they are told (decision 5)
+    engine::server::Looks looks;
     double t = 0.0;                      // seconds of play since it started
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
     uint64_t seed = 0;
@@ -164,8 +170,10 @@ struct Server {
         link.on_amiss = [this](int id, engine::server::What w, uint64_t key) { feed.amiss(id, w, key); };
         link.on_places = [this](int id, bool up, const engine::server::Places& p) { if (up) feed.bodies.take(id, p, feed.time()); };
         feed.people = [this](std::vector<engine::server::Place>& out) {
-            for (const Person& p : people) if (!p.elsewhere) out.push_back(body(p));
+            for (const Person& p : people)
+                if (!p.elsewhere) { out.push_back(body(p)); looks.set(p.id, p.look, feed.time()); }
         };
+        host.look = [this](int id, const engine::server::PersonState& s, double when) { looks.set(id, s, feed.bodies.look(id, s, when, feed.time())); };
         link.on_event = [this](int id, const engine::server::Event& e) {
             Person* p = person(id);
             if (!p) return;
@@ -191,6 +199,7 @@ struct Server {
         q.creatures = &me.sim.creatures;
         q.suffering = &me.sim.afflicted;
         q.sim = &me.sim;
+        q.looks = &me.looks;
         return q;
     }
 
@@ -201,6 +210,13 @@ struct Server {
         for (int k = 0; k < 3; ++k) b.pos[k] = p.feet[k];
         b.yaw = p.yaw;
         b.speed = p.speed;
+        b.pitch = p.pitch;
+        b.crouched = p.crouched;
+        b.swimming = p.swimming;
+        b.stagger = p.stagger;
+        b.act = p.act;
+        b.act_t = p.act_t;
+        b.with = p.with;
         return b;
     }
 
@@ -1083,6 +1099,7 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::TakeGrave: return to && stacks();
     case Ask::SetDown: return at && stacks();
     case Ask::CookPut: return to && a.item == b.item;
+    case Ask::Look: return a.person == b.person && a.when == b.when;
     default: return to;
     }
 }
@@ -1104,7 +1121,7 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::Take: return a.held == b.held && a.by == b.by && gives;
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
-    case Ask::SetDown: return true;
+    case Ask::SetDown: case Ask::Look: return true;
     default: return gives;
     }
 }
@@ -1147,6 +1164,7 @@ bool all_of_it(const Event& a, const Event& b) {
     if (!(x.item == y.item && x.count == y.count && x.shape == y.shape && are(x.pos, y.pos, 3) && are(x.rot, y.rot, 4) && x.spawn_s == y.spawn_s &&
           x.wear == y.wear && x.flying == y.flying && x.lit == y.lit && x.stuck == y.stuck && x.pulled == y.pulled && x.thrower == y.thrower &&
           x.puller == y.puller && x.by == y.by && x.owner == y.owner && x.contents.size() == y.contents.size())) return false;
+    if (!(a.person == b.person)) return false;
     for (size_t i = 0; i < x.contents.size(); ++i)
         if (x.contents[i].item != y.contents[i].item || x.contents[i].count != y.contents[i].count || x.contents[i].wear != y.contents[i].wear) return false;
     return true;
@@ -1157,8 +1175,8 @@ bool all_of_it(const engine::server::Place& a, const engine::server::Place& b) {
     for (int k = 0; k < 4; ++k) if (a.rot[k] != b.rot[k] || (k < 3 && a.pos[k] != b.pos[k])) return false;
     return a.of == b.of && a.key == b.key && a.ago == b.ago && a.pace == b.pace && a.cuts == b.cuts && a.still == b.still && a.yaw == b.yaw &&
            a.speed == b.speed && a.grounded == b.grounded && a.swimming == b.swimming && a.anim == b.anim && a.blow == b.blow && a.lands == b.lands &&
-           a.at == b.at && a.stagger == b.stagger && a.fore == b.fore && a.crouched == b.crouched && a.rolling == b.rolling && a.guarding == b.guarding &&
-           a.pitch == b.pitch;
+           a.at == b.at && a.stagger == b.stagger && a.fore == b.fore && a.crouched == b.crouched && a.act == b.act &&
+           a.act_t == b.act_t && a.with == b.with && a.pitch == b.pitch;
 }
 // One of each, with something in every field.
 // `kept`: whether what is sent of each is what was put in it, as near as it is sent.
@@ -1174,7 +1192,7 @@ std::vector<engine::server::Place> one_of_each_place(bool* kept = nullptr) {
         p.rot[0] = 0.5f; p.rot[1] = -0.1f; p.rot[2] = 0.7f; p.rot[3] = 0.5f;
         p.yaw = -2.5f; p.speed = 5.04f; p.grounded = false; p.swimming = true;
         p.anim = 2; p.blow = true; p.lands = -0.2504f; p.at = 3; p.stagger = 0.613f; p.fore = true;
-        p.crouched = p.rolling = p.guarding = true; p.pitch = -0.7f;
+        p.crouched = true; p.act = engine::server::Act::Throw; p.act_t = -0.8125f; p.with = 300; p.pitch = -0.7f;
         const engine::server::Place q = p;
         engine::server::as_sent(p);
         all.push_back(p);
@@ -1186,12 +1204,21 @@ std::vector<engine::server::Place> one_of_each_place(bool* kept = nullptr) {
         if (person || p.of == engine::server::Place::Of::Creature)
             ok = ok && near_to(std::remainder(p.yaw - q.yaw, 6.2831853f), 0.0f, 1.0e-3f) && near_to(p.speed, q.speed, 0.06f) && p.grounded == q.grounded &&
                  p.swimming == q.swimming && near_to(p.stagger, q.stagger, 0.02f) && p.fore == q.fore &&
-                 (person ? p.crouched && p.rolling && p.guarding && near_to(p.pitch, q.pitch, 0.01f)
+                 (person ? p.crouched && p.act == q.act && p.with == q.with && near_to(p.act_t, q.act_t, 1.0e-3f) && near_to(p.pitch, q.pitch, 0.01f)
                          : p.anim == q.anim && p.blow && near_to(p.lands, q.lands, 1.0e-3f) && p.at == q.at);
         else for (int c = 0; c < 4; ++c) ok = ok && near_to(p.rot[c], q.rot[c], 1.0e-4f);
         *kept = *kept && ok;
     }
     return all;
+}
+
+engine::server::PersonState one_look() {
+    engine::server::PersonState s;
+    s.name = "Ariadne of Knossos";
+    s.there = s.lit = s.on_arm = s.bleeding = s.burning = true;
+    for (int k = 0; k < engine::server::kWorn; ++k) s.wears[k] = 300 + k;
+    s.hand = 41;
+    return s;
 }
 
 // One of every kind of event, with something in every field that kind has.
@@ -1250,6 +1277,7 @@ std::vector<Event> one_of_each() {
         e.creature.id = 12; e.creature.kind = 3; e.creature.stars = 2; e.creature.health = 31.5f; e.creature.anim = 2; e.creature.yaw = -2.5f;
         e.creature.bleeding = e.creature.burning = e.creature.moving = true;
     }
+    add(Tell::Thing, What::Person).person = one_look();
     for (int k = 0; k < int(What::kCount); ++k) add(Tell::Gone, What(k));
     { Event& e = add(Tell::Marks, What::Piece); e.key = 5; e.last = 900; e.marks = {{5, 0u}, {6, 0xDEADBEEFu}, {900, 1u}}; }
     add(Tell::Ready).whole = true;
@@ -1267,6 +1295,7 @@ struct Friend {
     engine::TreeFelling felling;
     engine::mobs::Creatures creatures;
     engine::mobs::Sufferings suffering;
+    engine::server::Looks looks;
     engine::server::Stores stores;
     engine::server::Mirror mirror;
     engine::server::Watch watch;
@@ -1285,8 +1314,16 @@ struct Friend {
         creatures.set_table(&s.sim.table);
         stores.creatures = &creatures;
         stores.suffering = &suffering;
+        stores.looks = &looks;
         mirror.init(stores);
-        mirror.say = [&s, this](const engine::server::Places& p) { s.link.cast(id, true, p); };
+        mirror.voice.say = [&s, this](const engine::server::Places& p) { s.link.cast(id, true, p); };
+        mirror.voice.tell = [&s, this](const engine::server::PersonState& p, double when) {
+            engine::server::Request q;
+            q.ask = engine::server::Ask::Look;
+            q.person = p;
+            q.when = when;
+            return s.link.ask(id, q, nullptr);
+        };
         mirror.amiss = [&s, this](What w, const std::vector<uint64_t>& keys) { s.link.amiss(id, w, keys); };
         return true;
     }
@@ -2805,6 +2842,9 @@ void bandwidth_test(const std::function<void(bool, const char*)>& check) {
     std::vector<Person> own(4);
     for (int k = 0; k < 4; ++k) {
         own[size_t(k)].id = k + 1;
+        own[size_t(k)].look.name = "Somebody" + std::to_string(k);
+        own[size_t(k)].look.there = true;
+        own[size_t(k)].look.hand = s->items.find("stone_axe");
         s->stand(own[size_t(k)], cx + 2.0f * float(k), cz);
         if (k == 0) continue;
         own[size_t(k)].elsewhere = true;
@@ -2834,7 +2874,12 @@ void bandwidth_test(const std::function<void(bool, const char*)>& check) {
             q.feet[0] = cx + r * std::sin(a);
             q.feet[2] = cz + r * std::cos(a);
             q.feet[1] = ground(q.feet[0], q.feet[2]);
-            if (q.id == 1) s->people[0] = q; else friends[q.id]->mirror.me(Server::body(q));
+            // Never still: one swing after another, and who bleeds changes with every blow.
+            q.act = Act::Swing;
+            q.with = q.look.hand;
+            q.act_t = std::fmod(float(i) * float(kStep), 0.8f);
+            q.look.bleeding = (i / 90 + q.id) % 3 == 0;
+            if (q.id == 1) s->people[0] = q; else { friends[q.id]->mirror.me(Server::body(q)); friends[q.id]->mirror.voice.look(q.look); }
         }
         if (i == 60 * 8)
             for (int k = 0; k < 40 && !s->world.tree_field().is_felled(falls.id); ++k) {
@@ -2869,6 +2914,303 @@ void bandwidth_test(const std::function<void(bool, const char*)>& check) {
     std::snprintf(line, sizeof line, "a fight, four players, five satyrs, a herd and a tree coming down: %.1f KB/s down to each, %.1f of it places, %.1f in the worst second, against 32; telling them takes the host %.3f ms", fight,
                   of_places, most, ms[ms.size() / 2]);
     check(s->world.tree_field().is_felled(falls.id) && fight > 2.0 && most < 32.0 && up0 > 0, line);
+}
+
+// SOMEBODY ELSE'S BODY: each thing a person can be at, one after another, on the host's own
+// player and on one at another machine, as the host sees the second and as a third sees both.
+// They go along a line at one pace, so where one is drawn says which moment of theirs is
+// drawn, and everything else of them has to be of that moment.
+void people_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    s->settle();
+    const float home[2] = {s->people[0].feet[0], s->people[0].feet[2]};
+    for (int id = 2; id <= 3; ++id) {
+        Person p;
+        p.id = id;
+        p.elsewhere = true;
+        s->stand(p, home[0], home[1] + 3.0f * float(id));
+        s->people.push_back(p);
+    }
+    std::map<int, std::unique_ptr<Friend> > friends;
+    const auto arrives = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) { if (e.tell == Tell::Arrived || !friends.count(id)) arrives(id, e); else friends[id]->mirror.hear(e); };
+    const auto up = s->link.on_places;
+    s->link.on_places = [&](int id, bool from_them, const Places& p) { if (from_them) up(id, from_them, p); else if (friends.count(id)) friends[id]->mirror.hear(p); };
+    for (int id = 2; id <= 3; ++id) {
+        friends[id].reset(new Friend);
+        if (!friends[id]->open(*s, id, err)) { check(false, err.c_str()); return; }
+        s->feed.join(id);
+    }
+    Picture pic;
+    pic.init(friends[3]->stores, friends[3]->mirror);
+    People host;
+    const engine::player::ItemTable& items = s->items;
+    const int axe = items.find("stone_axe"), spear = items.find("spear"), bow = items.find("bow"), torch = items.find("torch"),
+              shield = items.find("shield"), hood = items.find("wool_hood");
+    int shield_item = shield;
+    for (int i = 0; i < items.size() && shield_item < 0; ++i)
+        if (items[i].kind == engine::player::ItemKind::Wear && items[i].wear.slot == engine::player::kWearShield) shield_item = i;
+    check(axe >= 0 && spear >= 0 && bow >= 0 && torch >= 0 && shield_item >= 0 && hood >= 0, "there is an axe, a spear, a bow, a torch, a shield and a hood");
+
+    // The rules one at a time.
+    {
+        // A field of a look that is not the same is seen to be, each of them.
+        typedef std::function<void(PersonState&)> Change;
+        const std::vector<Change> fields = {[](PersonState& p) { p.name = "Nobody"; }, [](PersonState& p) { p.there = false; }, [&](PersonState& p) { p.wears[2] = hood; },
+                                            [&](PersonState& p) { p.hand = axe; }, [](PersonState& p) { p.lit = true; }, [](PersonState& p) { p.on_arm = true; },
+                                            [](PersonState& p) { p.bleeding = true; }, [](PersonState& p) { p.burning = true; }};
+        PersonState was;
+        was.name = "Theseus";
+        was.there = true;
+        Looks a, b;
+        a.set(2, was, 0.0);
+        Stores one = s->stores(), other = s->stores();
+        one.looks = &a;
+        other.looks = &b;
+        size_t seen = 0, told = 0;
+        const float at[2] = {home[0], home[1]};
+        std::vector<std::string> how;
+        b.set(2, was, 0.0);
+        const size_t same = differences(one, other, at, 100.0f, 4, how);
+        for (const Change& c : fields) {
+            PersonState q = was;
+            c(q);
+            b.set(2, q, 1.0);
+            seen += differences(one, other, at, 100.0f, 4, how) == 1 ? 1 : 0;
+            told += b.all[2].when == 1.0 ? 1 : 0;
+            b.all.clear();
+            b.set(2, was, 0.0);
+        }
+        std::snprintf(line, sizeof line, "each of the %zu things a person is known by counts as a change of them (%zu) and as a difference (%zu), and none is none (%zu)", fields.size(), told, seen, same);
+        check(same == 0 && seen == fields.size() && told == fields.size(), line);
+
+        std::string longest(size_t(kMaxName) - 1, 'a');
+        longest += "\xC3\xA9";                              // an e with its accent, half of which has room
+        check(sendable("a\nb") == "ab" && sendable("\xC3\xA9") == "\xC3\xA9" && sendable(longest).size() == size_t(kMaxName) - 1, "a name has no line in it, and is cut at a whole letter");
+
+        People one_of;
+        Place p;
+        p.of = Place::Of::Person;
+        p.act = Act::Swing;
+        p.act_t = 0.1f;
+        p.with = axe;
+        auto look = [&](double when, bool there) {
+            PersonState q = was;
+            q.there = there;
+            one_of.begin();
+            one_of.see(2, p, when, false, q, items, 1.0f / 60.0f);
+            one_of.end();
+            return one_of.all().empty() ? engine::server::Person() : one_of.all()[0];
+        };
+        const engine::server::Person first = look(1.0, true);
+        p.stagger = 0.3f;
+        const engine::server::Person struck = look(1.02, true);
+        p.stagger = 0.0f;
+        const bool away = look(1.04, false).id != 2;
+        const engine::server::Person again = look(1.06, true);
+        check(first.act == Act::Swing && first.began && struck.act == Act::None && struck.staggered, "a stagger ends what they were at");
+        check(away && again.id == 2 && again.cuts != first.cuts, "one who was gone for a picture is another body when they are back");
+    }
+
+    // What they do, by the second.
+    const auto script = [&](float t, Person& p) {
+        p.act = Act::None;
+        p.act_t = p.stagger = 0.0f;
+        p.with = -1;
+        p.crouched = p.swimming = false;
+        PersonState& L = p.look;
+        L.name = p.id == 1 ? "Theseus" : "Ariadne";
+        L.there = true;
+        L.hand = axe;
+        L.lit = L.on_arm = L.bleeding = L.burning = false;
+        for (int& w : L.wears) w = -1;
+        auto at = [&](Act a, float since, float length, int with) {
+            if (t < since || t >= since + length) return;
+            p.act = a;
+            p.act_t = t - since;
+            p.with = with;
+        };
+        const float swing = act_length(items, Act::Swing, axe), dodge = act_length(items, Act::Dodge, 1);
+        at(Act::Swing, 0.50f, swing, axe);
+        at(Act::Swing, 0.52f + swing, swing, axe);         // and the next at once
+        at(Act::Dodge, 2.63f, dodge, 1);
+        L.wears[engine::player::kWearShield] = shield_item;
+        L.on_arm = t < 5.0f;
+        if (t >= 3.6f && t < 4.6f) { p.act = Act::Guard; p.act_t = t < 4.11f ? kActMost : t - 4.11f; }
+        if (t >= 5.0f) L.hand = bow;
+        if (t >= 5.2f && t < 5.9f) { p.act = Act::Draw; p.act_t = (std::min)(1.0f, (t - 5.2f) / 0.6f); p.with = bow; }
+        at(Act::Loosed, 5.9f, act_length(items, Act::Loosed, bow), bow);
+        if (t >= 6.5f) L.hand = spear;
+        if (t >= 6.7f && t < 7.3f) { p.act = Act::Aim; p.act_t = (t - 6.7f) / 0.6f; p.with = spear; }
+        if (t >= 7.3f && t < 7.6f) { p.act = Act::Throw; p.act_t = -(7.6f - t) / 0.3f; p.with = spear; }
+        at(Act::Thrown, 7.6f, act_length(items, Act::Thrown, spear), spear);
+        if (t >= 7.6f) L.hand = -1;
+        if (t >= 8.5f && t < 9.0f) p.stagger = 9.0f - t;
+        at(Act::Flinch, 9.4f, 0.5f, -1);
+        at(Act::Swing, 10.2f, act_length(items, Act::Swing, -1), -1);      // the fist
+        p.crouched = t >= 11.0f && t < 11.8f;
+        p.swimming = t >= 12.0f && t < 12.8f;
+        if (t >= 11.5f) { L.hand = torch; L.lit = true; L.wears[engine::player::kWearHead] = hood; }
+        L.bleeding = t >= 9.0f && t < 10.5f;
+        L.burning = t >= 12.0f;
+        p.pitch = 0.5f * std::sin(t);
+    };
+    const float kPaceOf = 3.0f, kLength = 13.5f;
+    struct Then { float x; Person p; };
+    struct Seer {                                            // one looking at one
+        const char* who;
+        int of;
+        size_t looks = 0, missing = 0, wrong_act = 0, wrong_look = 0, wrong_way = 0;
+        float act_off = 0.0f, level_off = 0.0f, stagger_off = 0.0f;
+        std::vector<std::pair<int, int> > begun;
+        int staggers = 0, cuts = 0, cuts0 = -1;
+    };
+    const struct { const char* name; float ping, loss, slack; } lines[] = {
+        {"through memory", 0.0f, 0.0f, 0.055f}, {"at 150 ms and 2% loss", 0.15f, 0.02f, 0.30f}, {"at 150 ms and 30% loss", 0.15f, 0.30f, 1.5f}};
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        std::map<int, Person> own;
+        for (const Person& p : s->people) own[p.id] = p;
+        std::map<int, std::vector<Then> > been;
+        std::vector<Seer> seers = {{"the host of one elsewhere", 2}, {"one elsewhere of the host's own", 1}, {"one elsewhere of another", 2}};
+        bool watch = false;
+        float t = -4.0f;                                     // standing about first, until the clocks agree
+        for (auto& o : own) { o.second.feet[0] = home[0]; o.second.feet[2] = home[1] + 3.0f * float(o.first); }
+        for (const auto& o : own) s->feed.let_jump(o.first);
+        for (int i = 0; t < kLength + 2.0f; ++i, t += float(kStep)) {
+            for (auto& o : own) {
+                Person& p = o.second;
+                script(t, p);
+                if (t > -0.5f) { p.speed = kPaceOf; p.yaw = 1.5707963f; p.feet[0] += kPaceOf * float(kStep); }
+                been[o.first].push_back({p.feet[0], p});
+                if (o.first == 1) s->people[0] = p;
+                else { friends[o.first]->mirror.me(Server::body(p)); friends[o.first]->mirror.voice.look(p.look); }
+            }
+            s->step(kStep);
+            for (auto& f : friends) f.second->mirror.update(float(kStep));
+            pic.update(float(kStep), float(s->t));
+            host.begin();
+            Tracks::Seen at;
+            PersonState is;
+            if (s->feed.bodies.drawn(2, at, is)) host.see(2, at.p, at.at, at.cut, is, items, float(kStep));
+            host.end();
+            watch = t > 0.2f && t < kLength;
+            for (size_t k = 0; k < seers.size(); ++k) {
+                Seer& q = seers[k];
+                const engine::server::Person* p = nullptr;
+                for (const engine::server::Person& c : (k == 0 ? host : pic.people).all()) if (c.id == q.of) p = &c;
+                if (!watch) continue;
+                if (!p) { ++q.missing; continue; }
+                ++q.looks;
+                if (p->began) q.begun.push_back(std::make_pair(int(p->act), p->with));
+                q.staggers += p->staggered ? 1 : 0;
+                if (q.cuts0 < 0) q.cuts0 = int(p->cuts);
+                q.cuts = int(p->cuts) - q.cuts0;
+                // Which moment of theirs this is.
+                const std::vector<Then>& b = been[q.of];
+                size_t n = 0;
+                while (n + 1 < b.size() && b[n + 1].x <= p->at[0]) ++n;
+                const Person& truth = b[n].p;
+                const float ahead = (p->at[0] - b[n].x) / kPaceOf;
+                // Within a step or so of a change either is right.
+                auto any = [&](const std::function<bool(const Person&)>& ok, float within) {
+                    const size_t w = size_t(within / float(kStep)) + 1;
+                    for (size_t j = n > w ? n - w : 0; j < b.size() && j <= n + w; ++j) if (ok(b[j].p)) return true;
+                    return false;
+                };
+                const bool same = p->stagger >= 0.0f || any([&](const Person& w) { return w.act == p->act && w.with == p->with; }, 0.02f);
+                // What a lost word would have told of is made good by the next.
+                if (!same && !any([&](const Person& w) { return w.act == p->act && w.with == p->with; }, 0.055f + 6.0f * L.loss)) ++q.wrong_act;
+                if (p->act == truth.act && p->with == truth.with && p->act != Act::None && !(p->act == Act::Guard && truth.act_t > 1.0f)) {
+                    if (runs(p->act)) q.act_off = (std::max)(q.act_off, std::fabs(p->act_t - truth.act_t - ahead));
+                    else q.level_off = (std::max)(q.level_off, std::fabs(p->act_t - truth.act_t));
+                }
+                q.wrong_look += any([&](const Person& w) { return w.look == p->is; }, 0.055f + (L.loss > 0.0f ? L.slack : 0.0f)) ? 0 : 1;
+                q.wrong_way += any([&](const Person& w) { return w.crouched == p->crouched && w.swimming == p->swimming && std::fabs(w.pitch - p->pitch) < 0.02f; }, 0.055f + 6.0f * L.loss) ? 0 : 1;
+            }
+        }
+        const std::vector<std::pair<int, int> > right = {{int(Act::Swing), axe}, {int(Act::Swing), axe}, {int(Act::Dodge), 1}, {int(Act::Loosed), bow},
+                                                         {int(Act::Thrown), spear}, {int(Act::Flinch), -1}, {int(Act::Swing), -1}};
+        for (const Seer& q : seers) {
+            std::string begun;
+            for (const auto& b : q.begun) begun += std::to_string(b.first) + " ";
+            std::snprintf(line, sizeof line, "%s, %s: in %zu pictures (missing from %zu) they are at what they were at that moment in all but %zu, its clock out by %.3f s and how far drawn by %.2f; moving as they were in all but %zu", L.name, q.who,
+                          q.looks, q.missing, q.wrong_act, double(q.act_off), double(q.level_off), q.wrong_way);
+            check(q.looks > 700 && q.missing == 0 && q.wrong_act == 0 && q.act_off < 0.02f && q.level_off < 0.12f + 1.5f * L.loss && q.wrong_way <= (L.loss > 0.1f ? 4u : 0u), line);
+            std::snprintf(line, sizeof line, "... and look it, in all but %zu; each swing, dodge, throw and flinch is begun once (%zu of %zu: %s), and the stagger (%d); never put anywhere (%d)", q.wrong_look,
+                          q.begun.size(), right.size(), begun.c_str(), q.staggers, q.cuts);
+            check(q.wrong_look == 0 && (L.loss > 0.1f ? q.begun.size() <= right.size() && q.begun.size() + 1 >= right.size() : q.begun == right) && q.staggers == 1 && q.cuts == 0, line);
+        }
+    }
+
+    // They die, and wake somewhere else with nothing: there with nothing between, and in the
+    // clothes they woke in from the first picture of it.
+    for (const auto& L : lines) {
+        s->link.rough(L.ping, L.loss);
+        int naked_there = 0, dressed_here = 0, between = 0, there = 0;
+        for (int id : {1, 2}) {
+            Person p = *s->person(id);
+            p.look.wears[engine::player::kWearHead] = hood;
+            p.act = Act::None;
+            p.speed = 0.0f;
+            const float a = p.feet[0] = home[0], b = home[0] + 40.0f;
+            s->feed.let_jump(id);
+            for (int i = 0; i < 60 * 7; ++i) {
+                if (i == 60 * 3) { p.feet[0] = b; p.look.wears[engine::player::kWearHead] = -1; s->feed.let_jump(id); }
+                if (id == 1) s->people[0] = p;
+                else { friends[2]->mirror.me(Server::body(p)); friends[2]->mirror.voice.look(p.look); }
+                s->step(kStep);
+                for (auto& f : friends) f.second->mirror.update(float(kStep));
+                pic.update(float(kStep), float(s->t));
+                if (i < 60 * 2) continue;
+                for (const engine::server::Person& c : pic.people.all()) {
+                    if (c.id != id) continue;
+                    const bool at_a = std::fabs(c.at[0] - a) < 0.1f, at_b = std::fabs(c.at[0] - b) < 0.1f, dressed = c.is.wears[engine::player::kWearHead] >= 0;
+                    between += !at_a && !at_b ? 1 : 0;
+                    naked_there += at_a && !dressed ? 1 : 0;
+                    dressed_here += at_b && dressed ? 1 : 0;
+                    there += at_b ? 1 : 0;
+                }
+            }
+        }
+        std::snprintf(line, sizeof line, "%s, one who dies wakes forty metres off with nothing: seen between in %d pictures, undressed where they fell in %d and dressed where they woke in %d, of %d there", L.name, between, naked_there, dressed_here, there);
+        check(between == 0 && there > 200 && naked_there + dressed_here <= int(60.0f * (L.ping > 0.0f ? L.slack : 0.0f)) + 1, line);
+    }
+    // What the host is told that cannot be is refused, and somebody who leaves is gone.
+    {
+        s->link.rough(0.0f, 0.0f);
+        Request q;
+        q.ask = Ask::Look;
+        q.person.there = true;
+        q.person.wears[engine::player::kWearHead] = axe;
+        Answer a;
+        s->link.ask(2, q, [&](const Answer& r) { a = r; });
+        const bool hat = !a.ok;
+        q.person.wears[engine::player::kWearHead] = -1;
+        q.person.hand = 60000;
+        s->link.ask(2, q, [&](const Answer& r) { a = r; });
+        check(hat && !a.ok && s->looks.all[2].is.hand != 60000, "an axe for a hat and a tool that is none are refused");
+        std::vector<std::string> how;
+        const float at[2] = {home[0], home[1]};
+        for (int i = 0; i < 60; ++i) { s->step(kStep); friends[3]->mirror.update(float(kStep)); }
+        const size_t n = differences(s->stores(), friends[3]->stores, at, 100.0f, 4, how);
+        std::snprintf(line, sizeof line, "what is known of everybody is the same at the host's and elsewhere (%zu differ%s%s), %zu of them", n, how.empty() ? "" : ": ", how.empty() ? "" : how[0].c_str(), friends[3]->looks.all.size());
+        check(n == 0 && friends[3]->looks.all.size() == 3, line);
+        s->feed.leave(2);
+        s->people.erase(s->people.begin() + 1);
+        for (int i = 0; i < 60; ++i) { s->step(kStep); friends[3]->mirror.update(float(kStep)); pic.update(float(kStep), float(s->t)); }
+        bool still = false;
+        for (const engine::server::Person& c : pic.people.all()) still = still || c.id == 2;
+        check(!still && !friends[3]->looks.all.count(2), "one who leaves is not there any more");
+    }
 }
 
 // WHAT A PLAYER ASKS FOR (link.h, host.h): the bytes, somebody who does each thing
@@ -2917,6 +3259,8 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         q.count = 1;
         q.by = 2;
         q.stacks = {{4, 50, 0.0f}, {7, 1, 0.625f}};
+        q.person = one_look();
+        q.when = 99.125;
         samples.push_back(m);
         Message r;
         r.kind = Kind::Answer;
@@ -3564,6 +3908,13 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         s->link.rough(0.0f, 0.0f);
     }
     check(act(asking(Ask::TakeRound, 12345)).why == Why::NotThere, "a round of firewood that is not there");
+    {
+        Request q = asking(Ask::Look);
+        q.person = one_look();
+        q.person.hand = -1;
+        for (int& w : q.person.wears) w = -1;
+        check(act(q).ok && s->looks.all[1].is == q.person, "what somebody looks like is as they say");
+    }
     s->host.answered = nullptr;
     int all = 0;
     std::string lost;
@@ -3708,7 +4059,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"bandwidth", bandwidth_test}};
+        {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

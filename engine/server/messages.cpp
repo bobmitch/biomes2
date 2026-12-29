@@ -13,7 +13,7 @@ const char* ask_name(Ask a) {
     static const char* k[size_t(Ask::kCount)] = {"strike a creature", "strike wood", "strike a sapling", "strike ore",
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
-        "set down", "tend a fire", "take off a spit", "put on a spit"};
+        "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
@@ -23,8 +23,14 @@ const char* why_text(Why w) {
 }
 
 const char* what_name(What w) {
-    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop", "a creature"};
+    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop", "a creature", "a person"};
     return w < What::kCount ? k[size_t(w)] : "?";
+}
+
+bool operator==(const PersonState& a, const PersonState& b) {
+    for (int k = 0; k < kWorn; ++k) if (a.wears[k] != b.wears[k]) return false;
+    return a.name == b.name && a.there == b.there && a.hand == b.hand && a.lit == b.lit && a.on_arm == b.on_arm && a.bleeding == b.bleeding &&
+           a.burning == b.burning;
 }
 
 namespace {
@@ -165,6 +171,27 @@ template <class A> void stacks(A& a, std::vector<Stack>& s, size_t least) {
 }
 
 const float kMostDamage = 100000.0f;
+const double kLongest = 1.0e12;           // of any clock, seconds: thirty thousand years
+
+// Somebody's name: nothing in it that cannot be printed.
+template <class A> void named(A& a, std::string& s) {
+    if (!many(a, s, 0, kMaxName)) return;
+    for (char& c : s) {
+        uint8_t u = uint8_t(c);
+        byte(a, u, 255);
+        if (u < 0x20 || u == 0x7F) a.ok = false;
+        if (A::kReads) c = char(u);
+    }
+}
+template <class A> void fields(A& a, PersonState& p) {
+    named(a, p.name);
+    if (!a.ok) return;
+    uint8_t f = uint8_t((p.there ? 1 : 0) | (p.lit ? 2 : 0) | (p.on_arm ? 4 : 0) | (p.bleeding ? 8 : 0) | (p.burning ? 16 : 0));
+    byte(a, f, 31);
+    if (A::kReads) { p.there = (f & 1) != 0; p.lit = (f & 2) != 0; p.on_arm = (f & 4) != 0; p.bleeding = (f & 8) != 0; p.burning = (f & 16) != 0; }
+    for (int& w : p.wears) num(a, w, -1, 65534);
+    num(a, p.hand, -1, 65534);
+}
 
 template <class A> void fields(A& a, Request& q) {
     pick(a, q.ask);
@@ -227,6 +254,9 @@ template <class A> void fields(A& a, Request& q) {
     case Ask::CookPut:
         u64(a, q.target, 1); num(a, q.item, 0, 65535);
         break;
+    case Ask::Look:
+        fields(a, q.person); real64(a, q.when, 0.0, kLongest);
+        break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -261,12 +291,11 @@ template <class A> void fields(A& a, Answer& r) {
     case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: stacks(a, r.gives, 0); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
-    case Ask::SetDown: break;
+    case Ask::SetDown: case Ask::Look: break;
     case Ask::kCount: a.ok = false; break;
     }
 }
 
-const double kLongest = 1.0e12;           // of any clock, seconds: thirty thousand years
 const float kSized = 1000.0f;
 
 // A thing's number. Those of 32 bits go as 32.
@@ -386,13 +415,8 @@ template <class A> void fields(A& a, DropState& d) {
     flag(a, d.pulled);
     if (a.ok && d.pulled) { num(a, d.puller, 0, kMaxPlayer); byte(a, d.by, 3); }
     if (!a.ok || d.item >= 0) return;
-    if (!many(a, d.owner, 0, kMaxName)) return;
-    for (char& c : d.owner) {
-        uint8_t u = uint8_t(c);
-        byte(a, u, 255);
-        if (u < 0x20 || u == 0x7F) a.ok = false;
-        if (A::kReads) c = char(u);
-    }
+    named(a, d.owner);
+    if (!a.ok) return;
     stacks(a, d.contents, 0);
 }
 
@@ -410,9 +434,10 @@ template <class A> void fields(A& a, CreatureState& c) {
 }
 
 const float kPlaceStep = 1.0f / 256.0f, kTurnStep = 6.2831853f / 65536.0f;
-const float kAgoLeast = -3.2f, kLandsLeast = -30.0f;
+const float kAgoLeast = -3.2f, kLandsLeast = -30.0f, kActLeast = -2.0f;
 
-// About seventeen bytes a creature, twenty-one a log.
+// About seventeen bytes a creature, twenty-one a log; a person sixteen, and five more while
+// they are at something.
 template <class A> void fields(A& a, Place& p) {
     // What it is of, its pace, whether it is still, its cuts: a byte.
     uint8_t head = uint8_t(uint32_t(p.of) | uint32_t(p.pace) << 2 | (p.still ? 16u : 0u) | uint32_t(p.cuts) << 5);
@@ -435,7 +460,8 @@ template <class A> void fields(A& a, Place& p) {
     const bool person = p.of == Place::Of::Person;
     bool staggers = p.stagger > 0.0f;
     uint8_t f = uint8_t((p.grounded ? 1 : 0) | (p.swimming ? 2 : 0) | (staggers ? 4 : 0) | (p.fore ? 8 : 0));
-    if (person) f = uint8_t(f | (p.crouched ? 16 : 0) | (p.rolling ? 32 : 0) | (p.guarding ? 64 : 0));
+    bool acts = person && p.act != Act::None;
+    if (person) f = uint8_t(f | (p.crouched ? 16 : 0) | (acts ? 32 : 0));
     else f = uint8_t(f | (p.blow ? 16 : 0) | (uint32_t(p.anim) & 3) << 5);
     byte(a, f, 127);
     if (A::kReads) {
@@ -443,11 +469,19 @@ template <class A> void fields(A& a, Place& p) {
         p.swimming = (f & 2) != 0;
         staggers = (f & 4) != 0;
         p.fore = (f & 8) != 0;
-        if (person) { p.crouched = (f & 16) != 0; p.rolling = (f & 32) != 0; p.guarding = (f & 64) != 0; }
+        if (person) { p.crouched = (f & 16) != 0; acts = (f & 32) != 0; if (f & 64) a.ok = false; }
         else { p.blow = (f & 16) != 0; p.anim = (f >> 5) & 3; }
     }
     if (staggers) steps(a, p.stagger, 0.02f, 0.02f, 1);
-    if (person) { steps(a, p.pitch, -1.6f, 0.0125f, 1); return; }
+    if (person) {
+        steps(a, p.pitch, -1.6f, 0.0125f, 1);
+        if (!acts) return;
+        pick(a, p.act);
+        if (p.act == Act::None) a.ok = false;             // said to be, and is not
+        steps(a, p.act_t, kActLeast, 1.0e-3f, 2);
+        num(a, p.with, -1, 65534);
+        return;
+    }
     if (p.blow) { steps(a, p.lands, kLandsLeast, 1.0e-3f, 2); num(a, p.at, 0, kMaxPlayer); }
 }
 
@@ -492,6 +526,7 @@ template <class A> void fields(A& a, Event& e) {
         case What::Plant: flag(a, e.plant.picked); real64(a, e.plant.when, 0.0, kLongest); num(a, e.plant.blows, 0, 255); break;
         case What::Drop: fields(a, e.lying); break;
         case What::Creature: fields(a, e.creature); break;
+        case What::Person: fields(a, e.person); break;
         case What::kCount: a.ok = false; break;
         }
         break;
@@ -577,6 +612,7 @@ void as_sent(Place& p) {
     p.stagger = p.stagger > 0.0f ? (std::max)(0.02f, (std::min)(5.1f, p.stagger)) : 0.0f;
     p.pitch = (std::max)(-1.6f, (std::min)(1.58f, p.pitch));
     p.lands = (std::max)(kLandsLeast, (std::min)(30.0f, p.lands));
+    p.act_t = (std::max)(kActLeast, (std::min)(kActMost, p.act_t));
     p.ago = (std::max)(-3.2f, (std::min)(3.3f, p.ago));
     std::vector<uint8_t> b;
     Writer w(b);

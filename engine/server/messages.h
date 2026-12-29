@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 4;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 5;            // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -39,6 +39,22 @@ const float   kFarthest = 20000.0f;     // of any point, from the middle of the 
 
 // `count` of an item, so worn.
 struct Stack { int item = -1; int count = 0; float wear = 0.0f; };
+
+// WHAT A PERSON IS DRAWN FROM besides where they are and what they are at (Place): said
+// when it changes, and it must arrive. Items by their place in the table, -1 none. What
+// follows from it (the arrow on a string, the hand a throw has emptied) is not said.
+const int kWorn = 5;                     // player::kWearSlots
+const size_t kMaxName = 64;
+struct PersonState {
+    std::string name;                    // at most kMaxName, and nothing unprintable
+    bool there = false;                  // has a body: on foot, and alive
+    int  wears[kWorn] = {-1, -1, -1, -1, -1};   // what each part SHOWS (Survival::shown); the last is the shield
+    int  hand = -1;                      // the tool in it; a bow is in the left one
+    bool lit = false;                    // a torch burns in it
+    bool on_arm = false;                 // the shield: else on the back
+    bool bleeding = false, burning = false;
+};
+bool operator==(const PersonState& a, const PersonState& b);
 
 enum class Ask : uint8_t {
     StrikeCreature,   // target, serial, point, dir, and the blow
@@ -58,6 +74,7 @@ enum class Ask : uint8_t {
     Fire,             // target, count 1 with a piece of its fuel in hand, 0 with none
     CookTake,         // target
     CookPut,          // target, item
+    Look,             // person, when: how they look has changed
     kCount
 };
 const char* ask_name(Ask a);
@@ -90,6 +107,8 @@ struct Request {
     int   count = 0;
     uint8_t by = 0;                      // Drops::PullBy
     std::vector<Stack> stacks;
+    PersonState person;
+    double when = 0.0;                   // Look: since when, on the clock their places are stamped by
 };
 
 // Why not.
@@ -127,10 +146,10 @@ enum FireDid { kFireFed = 0, kFireCaught = 1, kFireRelit = 2 };   // fed, fed an
 //
 // THE KINDS OF THING IT IS MADE OF, past the seed. Each goes by a number of its own
 // (things.h), and is sent whole, as it is now: told of twice, it is the same thing.
-enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, Creature, kCount };
+enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, Creature, Person, kCount };
 const char* what_name(What w);
 // Those that move about: what is said of one says when it was so (Event::when).
-inline bool moves(What w) { return w == What::Log || w == What::Drop || w == What::Creature; }
+inline bool moves(What w) { return w == What::Log || w == What::Drop || w == What::Creature || w == What::Person; }
 
 struct ClockState {
     double game_s = 0.0, play_s = 0.0;   // the world's clock, and the seconds of play the weather runs on
@@ -197,7 +216,6 @@ struct CreatureState {
     bool   bleeding = false, burning = false, moving = false;
     float  pos[3] = {0, 0, 0}, yaw = 0.0f;
 };
-const size_t kMaxName = 64;
 const size_t kMaxMarks = 80;
 
 enum class Tell : uint8_t {
@@ -237,8 +255,30 @@ struct Event {
     PlantState plant;
     DropState lying;
     CreatureState creature;
+    PersonState person;                  // by their number (player::Player::id)
     std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
+
+// WHAT A PERSON IS AT, one thing at a time, and its clock. Those that RUN say how many
+// seconds ago they began, so one is seen begun when it was whichever word of it comes
+// first, and goes on by itself; the others say how far they have got.
+enum class Act : uint8_t {
+    None,
+    Swing,            // with: the tool, -1 the fist
+    Dodge,            // with: the load whose dodge it is
+    Guard,            // seconds since it last met a blow
+    Aim,              // with what is to be thrown: 0 the arm down, 1 fully drawn
+    Throw,            // ... on its way out of the hand: the move's u, up to 0 as it goes
+    Thrown,           // ... and it has gone
+    Draw,             // with the bow: 0..1
+    Loosed,
+    Flinch,           // a blow their poise held
+    kCount
+};
+inline bool runs(Act a) {
+    return a == Act::Swing || a == Act::Dodge || a == Act::Guard || a == Act::Thrown || a == Act::Loosed || a == Act::Flinch;
+}
+const float kActMost = 60.0f;            // seconds one is counted for
 
 // WHERE SOMETHING IS, one moment of it. What it is, the events have said; a person is
 // known by their number alone.
@@ -261,8 +301,11 @@ struct Place {
     int      at = 0;                     // ... at this player, 0 at none
     float    stagger = 0.0f;             // seconds of it left
     bool     fore = false;               // ... falling forward
-    bool     crouched = false, rolling = false, guarding = false;    // a person's
+    bool     crouched = false;           // a person's
     float    pitch = 0.0f;               // ... and where they look, up positive
+    Act      act = Act::None;            // ... what they are at,
+    float    act_t = 0.0f;               // ... its clock, and what with
+    int      with = -1;
 };
 const int kCuts = 8;
 struct Places {
