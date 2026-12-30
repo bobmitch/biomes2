@@ -143,7 +143,7 @@ struct PhysicsWorld::Impl {
 PhysicsWorld::PhysicsWorld() = default;
 PhysicsWorld::~PhysicsWorld() = default;
 
-bool PhysicsWorld::init(std::string& error) {
+bool PhysicsWorld::init(std::string& error, int bodies) {
     // BEFORE Impl is constructed, not after. Impl holds a TempAllocatorImpl
     // that takes 16 MB in its constructor through Jolt's allocator hooks, and
     // those hooks are null until RegisterDefaultAllocator installs them --
@@ -162,7 +162,7 @@ bool PhysicsWorld::init(std::string& error) {
 
     // Sized for the resident set: one static body per chunk, 768 slots, plus
     // room for what B6 and B7 add.
-    impl_->system.Init(4096, 0, 8192, 2048,
+    impl_->system.Init(JPH::uint(bodies), 0, 8192, 2048,
                        impl_->bp_layers, impl_->obj_vs_bp, impl_->obj_pair);
     impl_->system.SetGravity(JPH::Vec3(0.0f, -kGravity, 0.0f));
     impl_->contacts.reset(new ContactRecorder(this));

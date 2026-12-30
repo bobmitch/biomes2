@@ -74,7 +74,8 @@ public:
     PhysicsWorld();
     ~PhysicsWorld();
 
-    bool init(std::string& error);
+    // `bodies`: the most there may ever be, everything collided with included.
+    bool init(std::string& error, int bodies = 4096);
     void shutdown();
     // Downward, m/s^2: a stylised fall, over twice the Earth's.
     static constexpr float kGravity = 22.0f;

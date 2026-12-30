@@ -436,7 +436,7 @@ struct SavesView {
     int generator = 0;
     bool front_end = false, active = false;
     bool friends = false;              // they may join whatever is played next
-    std::string join_address, join_character;   // the last joined
+    std::string join_address, join_character, join_password;   // the last joined
 };
 // Who is in the world, and how a friend comes into it (docs/adr-036 phase 5).
 struct CompanyView {
@@ -535,7 +535,7 @@ struct Host {
     // Joining somebody's world, from the menu. join: "" they are being called, else why
     // not. joining: "" nobody is, "calling", "welcome", or why they were not let in,
     // said once. join_enter goes in, once welcome: the engine starts again for it.
-    std::function<std::string(const std::string& address, const std::string& character)> join;
+    std::function<std::string(const std::string& address, const std::string& character, const std::string& password)> join;
     std::function<std::string()> joining;
     std::function<void()> join_stop, join_enter;
     std::function<CompanyView()> company;

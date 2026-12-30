@@ -1442,10 +1442,13 @@ void script_plays(std::vector<ScriptStep>& s, float yaw) {
 void script_say_who() {
     script_check(true, "in the world " + std::string(g_guest ? "as " + std::to_string(g_me.id) : "as its host") + ", " + std::to_string(int((engine::startup_now_ms() - g_run.first_ms) * 0.001)) + " s after its first frame");
 }
+bool script_serving();                       // server_test.inl
+void script_serves(std::vector<ScriptStep>& s);
 void script_make() {
     std::vector<ScriptStep>& s = g_run.steps;
     auto nothing = std::function<void()>();
     auto leave = [] { if (g_run.out) std::fprintf(g_run.out, "done\n"); PostQuitMessage(0); };
+    if (script_serving()) { script_serves(s); return; }
     if (g_script == "host") {
         s.push_back({0.0f, [] {
             script_say_who();
@@ -1719,9 +1722,10 @@ void company_script(float wall) {
 struct Copy {
     PROCESS_INFORMATION pi = {};
     bool started = false;
-    bool start(const std::string& args) {
+    bool start(const std::string& args, const std::string& program = std::string()) {
         char exe[MAX_PATH] = {0};
-        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        if (program.empty()) GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        else std::snprintf(exe, sizeof exe, "%s", program.c_str());
         const std::string cl = std::string("\"") + exe + "\" " + args;
         STARTUPINFOA si = {};
         si.cb = sizeof si;

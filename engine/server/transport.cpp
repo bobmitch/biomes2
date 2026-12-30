@@ -251,6 +251,19 @@ std::string Transport::whose(uint32_t peer) const {
     return b;
 }
 
+std::string Transport::address(uint32_t peer) const {
+    const auto it = i_->peers.find(peer);
+    SteamNetConnectionInfo_t c;
+    if (it == i_->peers.end() || !i_->s->GetConnectionInfo(it->second.line, &c)) return "?";
+    SteamNetworkingIPAddr a = c.m_addrRemote;
+    a.m_port = 0;
+    const bool old = a.IsIPv4() || a.IsLocalHost();
+    if (!old) for (int k = 8; k < 16; ++k) a.m_ipv6[k] = 0;
+    char b[SteamNetworkingIPAddr::k_cchMaxString] = {};
+    a.ToString(b, sizeof b, false);
+    return old ? std::string(b) : std::string(b) + "/64";
+}
+
 void Transport::rough(float ping_s, float loss) {
     std::string err;
     if (!library(err)) return;

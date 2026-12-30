@@ -1,4 +1,5 @@
 #include "engine/props/forage.h"
+#include "engine/world/background.h"
 #include "worldgen/assign/json_lite.h"
 
 #include <algorithm>
@@ -123,6 +124,7 @@ void Forage::set_world(const worldgen::SeedWorld* w, const worldgen::WorldParams
 }
 
 void Forage::worker() {
+    background::begin();
     for (;;) {
         TileKey k;
         {
@@ -480,19 +482,21 @@ bool Forage::load(const char* path, uint64_t field_id, std::string& error) {
         for (uint32_t i = 0; i < n; ++i) {
             uint32_t id = 0;
             double t = 0.0;
-            if (std::fread(&id, 4, 1, f) != 1 || std::fread(&t, 8, 1, f) != 1) break;
+            if (std::fread(&id, 4, 1, f) != 1 || std::fread(&t, 8, 1, f) != 1) { ok = false; break; }
             picked_[id] = t;
         }
         struck_.clear();
         uint32_t ns = 0;
-        if (v2 && std::fread(&ns, 4, 1, f) == 1) {
+        if (v2 && std::fread(&ns, 4, 1, f) != 1) ok = false;
+        if (v2 && ok) {
             for (uint32_t i = 0; i < ns; ++i) {
                 uint32_t id = 0;
                 int32_t blows = 0;
-                if (std::fread(&id, 4, 1, f) != 1 || std::fread(&blows, 4, 1, f) != 1) break;
+                if (std::fread(&id, 4, 1, f) != 1 || std::fread(&blows, 4, 1, f) != 1) { ok = false; break; }
                 struck_[id] = blows;
             }
         }
+        if (!ok) error = std::string(path) + " is truncated";
     } else if (error.empty()) {
         error = std::string(path) + " is not a forage save";
     }

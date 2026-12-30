@@ -205,8 +205,9 @@ LastJoin read_last_join() {
     char line[256];
     while (std::fgets(line, sizeof line, f)) {
         char key[32] = "", val[128] = "";
-        if (std::sscanf(line, "%31s %127s", key, val) != 2) continue;
-        if (std::strcmp(key, "address") == 0) s.address = val;
+        if (std::sscanf(line, "%31s %127[^\r\n]", key, val) != 2) continue;
+        if (std::strcmp(key, "password") == 0) s.password = val;
+        else if (std::strcmp(key, "address") == 0) s.address = val;
         else if (std::strcmp(key, "character") == 0) s.character = clean_name(val);
     }
     std::fclose(f);
@@ -216,7 +217,7 @@ LastJoin read_last_join() {
 void write_last_join(const LastJoin& s) {
     make_dirs(root());
     if (FILE* f = std::fopen(last_join_path().c_str(), "w")) {
-        std::fprintf(f, "address %s\ncharacter %s\n", s.address.c_str(), clean_name(s.character).c_str());
+        std::fprintf(f, "address %s\ncharacter %s\npassword %s\n", s.address.c_str(), clean_name(s.character).c_str(), s.password.c_str());
         std::fclose(f);
     }
 }
@@ -263,6 +264,24 @@ bool rename_path(const std::string& from, const std::string& to, std::string& er
     fs::rename(fs::u8path(from), fs::u8path(to), ec);
     if (ec) { error = "cannot rename " + from + ": " + ec.message(); return false; }
     return true;
+}
+
+static std::string& log_ref() { static std::string d = "build"; return d; }
+void set_log_dir(const std::string& dir) { log_ref() = dir; }
+std::string log_path(const std::string& name) { return log_ref() + "/" + name; }
+void log_line(const std::string& name, const std::string& line) {
+    const std::string p = log_path(name);
+    FILE* f = std::fopen(p.c_str(), "a");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    if (std::ftell(f) > 1024 * 1024) {
+        std::fclose(f);
+        std::remove((p + ".old").c_str());
+        std::rename(p.c_str(), (p + ".old").c_str());
+        if (!(f = std::fopen(p.c_str(), "a"))) return;
+    }
+    std::fprintf(f, "%s\n", line.c_str());
+    std::fclose(f);
 }
 
 std::string format_time(int64_t t) {

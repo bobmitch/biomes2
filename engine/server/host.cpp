@@ -32,6 +32,15 @@ const float kGather = 7.0f;               // pick-up reach at its longest, and a
 float off(const float a[3], const float b[3]) {
     return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
 }
+// Of a purse: what it takes to look into it, whether or not it is then done.
+float price(Ask a) {
+    switch (a) {
+    case Ask::Dig: case Ask::Place: case Ask::SetDown: case Ask::Throw: case Ask::Look: case Ask::Talk: return 3.0f;
+    case Ask::Ping: return 5.0f;
+    case Ask::Grave: case Ask::Site: return 10.0f;
+    default: return 1.0f;
+    }
+}
 // A number for a whole one, 0..1: the same every time.
 float chance_of(uint64_t n) {
     uint64_t x = n + 0x9E3779B97F4A7C15ull;
@@ -43,8 +52,22 @@ float chance_of(uint64_t n) {
 
 }  // namespace
 
-void Host::receive(const Request& q, std::vector<Answer>& out) {
+void Host::tick(float dt) {
+    for (auto& s : seats_) {
+        s.second.purse = (std::min)(kPurse, s.second.purse + kEarns * dt);
+        s.second.buried = (std::max)(0.0f, s.second.buried - dt);
+    }
+}
+
+void Host::receive(const Request& q, std::vector<Answer>& out, bool far_off) {
     Seat& s = seats_[q.player];
+    auto afford = [&](float cost) {
+        if (!far_off) return true;
+        if (s.purse < cost) { ++tally.unpaid; return false; }
+        s.purse -= cost;
+        return true;
+    };
+    if (q.id != s.next && !afford(0.25f)) return;
     if (q.id < s.next) {                       // done already
         ++tally.again;
         const auto it = s.given.find(q.id);
@@ -58,7 +81,9 @@ void Host::receive(const Request& q, std::vector<Answer>& out) {
     }
     Request now = q;
     for (;;) {
+        if (!afford(price(now.ask))) return;
         s.next = now.id + 1;
+        s.early.erase(now.id);
         const Answer a = answer(now);
         s.given[a.id] = a;
         // Longer than anybody can still be asking about.
@@ -68,6 +93,7 @@ void Host::receive(const Request& q, std::vector<Answer>& out) {
         const auto it = s.early.find(s.next);
         if (it == s.early.end()) return;
         now = it->second;
+        if (far_off && s.purse < price(now.ask)) return;       // it is asked again
         s.early.erase(it);
     }
 }
@@ -133,6 +159,8 @@ Answer Host::answer(const Request& q) {
     ++(r.ok ? tally.done : tally.refused);
     return r;
 }
+
+bool Host::crowded(size_t more) const { return limits.lying > 0 && world_->drops().drops().size() + more > size_t(limits.lying); }
 
 bool Host::reaches(const Request& q, const float at[3], float reach) const { return off(q.from, at) <= reach; }
 
@@ -309,7 +337,7 @@ Why Host::dig(const Request& q, const Body&, Answer& r) {
     const player::ItemDef& d = (*sim_->items)[q.item];
     const player::ToolStats& t = d.tool;
     const bool pick = d.use == player::ToolUse::Pick && t.dig_depth_m > 0.0f;
-    if (!pick && d.use != player::ToolUse::Dig) return Why::Refused;
+    if (!pick && (d.use != player::ToolUse::Dig || !limits.tools)) return Why::Refused;
     if (!reaches(q, q.point, pick ? t.reach_m + t.dig_radius_m + 1.0f : 2.0f * kDigFar)) return Why::OutOfReach;
     float depth = 0.0f, radius = q.radius;
     if (pick) {
@@ -364,8 +392,19 @@ Why Host::place(const Request& q, const Body& b, Answer& r) {
     const float turn[4] = {0.0f, q.turn[0], 0.0f, q.turn[1]};
     const bool grounded = build::stands_on(q.point[1], world_->ground_below(q.point[0], q.point[2], q.point[1] + 2.0f));
     std::vector<uint32_t> touch;
-    if (!grounded) builds_->touching(q.type, q.point, turn, touch);
+    builds_->touching(q.type, q.point, turn, touch);
     if (!grounded && touch.empty()) return Why::NoSupport;
+    // The very same thing in the very same place is there already.
+    for (uint32_t id : touch) {
+        const build::Placed* p = builds_->find(id);
+        if (p && int(p->type) == int(q.type) && off(p->pos, q.point) < 0.02f && std::fabs(p->rot[1] * turn[1] + p->rot[3] * turn[3]) > 0.9999f) return Why::Taken;
+    }
+    if (limits.pieces > 0 && int(builds_->pieces().size()) >= limits.pieces) return Why::Full;
+    if (limits.pieces_near > 0) {
+        int n = 0;
+        for (const build::Placed& p : builds_->pieces()) n += std::fabs(p.pos[0] - q.point[0]) < 4.0f && std::fabs(p.pos[1] - q.point[1]) < 4.0f && std::fabs(p.pos[2] - q.point[2]) < 4.0f ? 1 : 0;
+        if (n >= limits.pieces_near) return Why::Full;
+    }
     r.target = builds_->place(q.type, q.point, turn, world_->game_time(), grounded);
     if (r.target && placed) placed(q.player, q.type, q.point);
     return r.target ? Why::None : Why::Refused;
@@ -595,6 +634,7 @@ Why Host::take_grave(const Request& q, const Body&, Answer& r) {
 Why Host::set_down(const Request& q, const Body& b, Answer&) {
     if (!world_->drops().ready() || !sim_->items) return Why::NotReady;
     if (off(q.point, b.at) > kGather + kBehind) return Why::OutOfReach;
+    if (crowded(q.stacks.size())) return Why::Full;
     for (const Stack& s : q.stacks) if (!sim_->items->valid(s.item)) return Why::Refused;
     for (const Stack& s : q.stacks) {
         const std::string& item = (*sim_->items)[s.item].id;
@@ -645,8 +685,10 @@ Why Host::cook(const Request& q, const Body&, Answer& r) {
 Why Host::looks(const Request& q) {
     if (!look || !sim_->items) return Why::NotReady;
     if (!wearable(q.person, *sim_->items)) return Why::Refused;
-    names_[q.player] = q.person.name;
-    look(q.player, q.person, q.when);
+    PersonState is = q.person;
+    if (named) { const std::string n = named(q.player); if (!n.empty()) is.name = n; }
+    names_[q.player] = is.name;
+    look(q.player, is, q.when);
     return Why::None;
 }
 
@@ -708,6 +750,11 @@ Why Host::grave(const Request& q, const Body& b, Answer& r) {
     Drops& D = world_->drops();
     if (!D.ready() || !sim_->items) return Why::NotReady;
     if (off(q.point, b.at) > 4.0f * kBehind) return Why::OutOfReach;
+    // Nobody dies twice in a few seconds.
+    Seat& seat = seats_[q.player];
+    if (seat.buried > 0.0f) return Why::NotReady;
+    if (limits.graves > 0 && D.count_of(Drops::Shape::Grave) >= limits.graves) return Why::Full;
+    seat.buried = 3.0f;
     std::vector<player::Carried> stuff;
     for (const Stack& s : q.stacks) {
         if (!sim_->items->valid(s.item)) return Why::Refused;
@@ -728,6 +775,7 @@ Why Host::throws(const Request& q, const Body& b, Answer& r) {
     if (off(q.point, b.at) > kUseReach + kBehind) return Why::OutOfReach;
     const float none[3] = {0, 0, 0};
     if (off(q.vel, none) > 1.2f * d.thrown.speed_max + 5.0f) return Why::Refused;
+    if (crowded(1)) return Why::Full;
     const double now = world_->game_time();
     const uint32_t id = d.thrown.point ? D.throw_point(d.id, q.from, q.point, q.vel, now)
                                        : D.throw_held(d.id, q.point, q.rot, q.vel, q.spin, q.count > 0, now);

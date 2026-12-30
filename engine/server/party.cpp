@@ -1,11 +1,13 @@
 #include "engine/server/party.h"
 
+#include "engine/server/sha256.h"
 #include "engine/server/things.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 
 namespace engine {
 namespace server {
@@ -15,8 +17,9 @@ namespace {
 const uint8_t kSaid = 0, kGame = 1;       // the first byte of everything on the line: which of the two it is
 const char kMark[4] = {'B', 'I', 'O', '2'};
 const size_t kMostTables = 64, kMostPath = 80, kMostWhy = 300;
-const float kSilence = 15.0f;             // seconds somebody may take to say who they are
-const float kBuilding = 300.0f;           // ... and to build the world
+const float kSilence = 8.0f;              // seconds somebody may take to say who they are
+const float kBuilding = 180.0f;           // ... and to build the world
+const size_t kMostTries = 4096;           // addresses remembered for their wrong passwords
 const int kPatience = 200;                // messages that are none, from one line
 
 struct Out {
@@ -123,8 +126,13 @@ void write(const Word& w, std::vector<uint8_t>& out) {
     case Word::Is::Begin:
         for (float v : w.begin.at) { uint32_t b; std::memcpy(&b, &v, 4); o.num(b, 4); }
         break;
+    case Word::Is::Locked: case Word::Is::Key: out.insert(out.end(), w.lock.begin(), w.lock.end()); break;
     case Word::Is::kCount: break;
     }
+}
+
+std::array<uint8_t, 32> key_for(const std::string& password, const std::array<uint8_t, 32>& lock) {
+    return hmac_sha256(password, std::vector<uint8_t>(lock.begin(), lock.end()));
 }
 
 bool read(const uint8_t* bytes, size_t n, Word& w) {
@@ -167,6 +175,11 @@ bool read(const uint8_t* bytes, size_t n, Word& w) {
             if (!(v >= -kFarthest && v <= kFarthest)) in.ok = false;
         }
         break;
+    case Word::Is::Locked: case Word::Is::Key:
+        if (in.left < w.lock.size()) return false;
+        std::copy(in.p, in.p + w.lock.size(), w.lock.begin());
+        in.left -= w.lock.size();
+        break;
     case Word::Is::kCount: return false;
     }
     return in.ok && in.left == 0;
@@ -183,9 +196,17 @@ bool Party::open(const std::string& at, Link& link, const Terms& ours, const Wel
     ours_ = ours;
     world_ = world;
     line_->opened = [this](uint32_t peer) {
-        // Nobody holds more lines open than there could be people.
-        if (guests_.size() >= size_t(4 * kGuests)) { line_->hang_up(peer, "too many are calling"); return; }
-        guests_[peer] = Guest();
+        Guest g;
+        g.address = line_->address(peer);
+        // Nobody holds more lines open than there could be people, and nobody all of them.
+        size_t waiting = 0, his = 0;
+        for (const auto& o : guests_) { waiting += o.second.in ? 0 : 1; his += !o.second.in && o.second.address == g.address ? 1 : 0; }
+        std::string why = door.shut ? door.shut(g.address) : std::string();
+        const auto t = tries_.find(g.address);
+        if (why.empty() && t != tries_.end() && t->second.wrong >= door.wrong) why = "too many wrong passwords: wait " + std::to_string(int(t->second.for_s / 60.0f) + 1) + " minutes";
+        if (why.empty() && (waiting >= size_t(door.guests + 24) || his >= size_t(door.waiting_each))) why = "too many are calling";
+        guests_[peer] = g;
+        if (!why.empty()) no(peer, why);
     };
     line_->came = [this](uint32_t peer, const uint8_t* b, size_t n) { hear(peer, b, n); };
     line_->closed = [this](uint32_t peer, const std::string&, bool said) {
@@ -236,32 +257,43 @@ void Party::hear(uint32_t peer, const uint8_t* bytes, size_t n) {
     Guest& g = it->second;
     if (bytes[0] == kGame) {
         const int player = g.player;
+        if (g.player == 0) { hang_up(peer, "that was not to be said now"); return; }
+        // What follows a BEGIN may overtake it.
         if (g.in && link_->came(player, bytes + 1, n - 1)) return;
         // What it said may have been the end of them.
         const auto still = guests_.find(peer);
-        if (still != guests_.end() && ++still->second.bad > kPatience) send_away(player, "what you send cannot be read");
+        if (still != guests_.end() && (still->second.bad += 1.0f) > float(kPatience)) hang_up(peer, "what you send cannot be read");
         return;
     }
     Word w;
     if (!read(bytes, n, w)) { no(peer, "that is no game of ours"); return; }
-    if (w.is == Word::Is::Hello && g.player == 0) {
+    if (w.is == Word::Is::Hello && g.player == 0 && !g.asked) {
         const std::string why = unlike(ours_, w.hello.terms);
         if (!why.empty()) { no(peer, why); return; }
-        int free = 0;
-        for (int id = 2; id < 2 + kGuests && !free; ++id) {
-            bool taken = false;
-            for (const auto& o : guests_) taken = taken || o.second.player == id;
-            if (!taken) free = id;
-        }
-        if (!free) { no(peer, "the world is full"); return; }
-        g.player = free;
         g.name = sendable(w.hello.name.empty() ? std::string("somebody") : w.hello.name);
+        if (door.password.empty()) { seat(peer, g); return; }
+        std::random_device any;
+        for (uint8_t& b : g.lock) b = uint8_t(any());
+        g.asked = true;
         g.silent = 0.0f;
         Word a;
-        a.is = Word::Is::Welcome;
-        a.welcome = world_;
-        a.welcome.player = free;
+        a.is = Word::Is::Locked;
+        a.lock = g.lock;
         say(peer, a);
+    } else if (w.is == Word::Is::Key && g.asked && g.player == 0) {
+        const std::array<uint8_t, 32> want = key_for(door.password, g.lock);
+        uint8_t off = 0;
+        for (size_t i = 0; i < want.size(); ++i) off = uint8_t(off | (want[i] ^ w.lock[i]));
+        if (off != 0) {
+            if (tries_.size() >= kMostTries && !tries_.count(g.address)) tries_.erase(tries_.begin());
+            Tries& t = tries_[g.address];
+            ++t.wrong;
+            t.for_s = door.shut_s;
+            no(peer, "that is not the password");
+            return;
+        }
+        tries_.erase(g.address);
+        seat(peer, g);
     } else if (w.is == Word::Is::Begin && g.player && !g.in) {
         g.in = true;
         Transport* line = line_.get();
@@ -277,25 +309,62 @@ void Party::hear(uint32_t peer, const uint8_t* bytes, size_t n) {
     } else no(peer, "that was not to be said now");
 }
 
+// A place, if there is one, under a name nobody there has.
+void Party::seat(uint32_t peer, Guest& g) {
+    int free = 0;
+    for (int id = 2; id < 2 + door.guests && !free; ++id) {
+        bool taken = false;
+        for (const auto& o : guests_) taken = taken || o.second.player == id;
+        if (!taken) free = id;
+    }
+    if (!free) { no(peer, "the world is full"); return; }
+    auto had = [&](const std::string& n) {
+        for (const auto& o : guests_) if (o.first != peer && o.second.player && o.second.name == n) return true;
+        return n == world_.host && !n.empty();
+    };
+    const std::string own = g.name;
+    for (int i = 2; had(g.name) && i < 20; ++i) g.name = own.substr(0, kMaxName - 4) + " " + std::to_string(i);
+    g.player = free;
+    g.silent = 0.0f;
+    Word a;
+    a.is = Word::Is::Welcome;
+    a.welcome = world_;
+    a.welcome.player = free;
+    say(peer, a);
+}
+
+void Party::hang_up(uint32_t peer, const std::string& why) {
+    const auto it = guests_.find(peer);
+    if (it == guests_.end()) return;
+    const Guest was = it->second;
+    line_->hang_up(peer, why);
+    guests_.erase(it);
+    if (was.in && went) went(was.player, was.name, false);
+}
+
+std::string Party::address(int player) const {
+    for (const auto& g : guests_) if (g.second.player == player) return g.second.address;
+    return std::string();
+}
+const std::string& Party::name(int player) const {
+    static const std::string none;
+    for (const auto& g : guests_) if (g.second.player == player) return g.second.name;
+    return none;
+}
+
 void Party::update(float dt) {
     if (!line_) return;
+    for (auto t = tries_.begin(); t != tries_.end();) if ((t->second.for_s -= dt) <= 0.0f) t = tries_.erase(t); else ++t;
     line_->poll();
     std::vector<uint32_t> quiet;
+    for (auto& g : guests_) g.second.bad = (std::max)(0.0f, g.second.bad - 2.0f * dt);
     for (auto& g : guests_)
         if (!g.second.in && (g.second.silent += dt) > (g.second.player ? kBuilding : kSilence)) quiet.push_back(g.first);
     for (uint32_t p : quiet) no(p, "you said nothing for too long");
 }
 
 void Party::send_away(int player, const std::string& why) {
-    for (const auto& g : guests_) {
-        if (g.second.player != player) continue;
-        const uint32_t peer = g.first;
-        const Guest was = g.second;
-        line_->hang_up(peer, why);
-        guests_.erase(peer);
-        if (was.in && went) went(player, was.name, false);
-        return;
-    }
+    for (const auto& g : guests_) if (player > 0 && g.second.player == player) { hang_up(g.first, why); return; }
 }
 
 Transport::Quality Party::quality(int player) const {
@@ -305,7 +374,8 @@ Transport::Quality Party::quality(int player) const {
 
 // --- the end of one who joins ---------------------------------------------------------------
 
-bool Guest::call(const std::string& at, const Terms& ours, const std::string& name, std::string& err) {
+bool Guest::call(const std::string& at, const Terms& ours, const std::string& name, std::string& err, const std::string& password) {
+    password_ = password;
     std::unique_ptr<Transport> t(new Transport);
     line_ = std::move(t);
     line_->opened = [this, ours, name](uint32_t peer) {
@@ -327,6 +397,17 @@ bool Guest::call(const std::string& at, const Terms& ours, const std::string& na
         Word w;
         if (!read(b, n, w)) return;
         if (w.is == Word::Is::No) over(w.no);
+        else if (w.is == Word::Is::Locked && is_ == Is::Calling) {
+            const bool again = locked_;
+            locked_ = true;
+            if (password_.empty() || again) { over("this world wants a password"); return; }
+            Word a;
+            a.is = Word::Is::Key;
+            a.lock = key_for(password_, w.lock);
+            std::vector<uint8_t> out;
+            write(a, out);
+            line_->send(peer_, out.data(), out.size(), true);
+        }
         else if (w.is == Word::Is::Welcome && is_ == Is::Calling) { welcome_ = w.welcome; is_ = Is::Welcome; }
     };
     line_->closed = [this](uint32_t, const std::string& why, bool said) {
@@ -345,6 +426,11 @@ void Guest::over(const std::string& why) {
     why_ = why;
 }
 
+void Guest::utter(const std::vector<uint8_t>& bytes) {
+    std::vector<uint8_t> m(1, kGame);
+    m.insert(m.end(), bytes.begin(), bytes.end());
+    if (line_ && peer_) line_->send(peer_, m.data(), m.size(), false);
+}
 void Guest::begin(Link& link, const float at[3]) {
     if (is_ != Is::Welcome) return;
     link_ = &link;

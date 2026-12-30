@@ -2,6 +2,7 @@
 
 #include "engine/physics/physics_world.h"
 #include "engine/world/game_world.h"
+#include "engine/world/background.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,7 @@ void GroundWorld::shutdown() {
 }
 
 void GroundWorld::worker() {
+    background::begin();
     for (;;) {
         Job j;
         {

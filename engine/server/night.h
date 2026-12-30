@@ -11,9 +11,26 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
 
 namespace engine {
+namespace build { class PieceTable; class Structures; struct Placed; }
+namespace player { class ItemTable; }
+namespace progress { class WorldClock; }
 namespace server {
+class Simulation;
+
+// --- the rules a bed goes by, the same for whoever keeps the world -----------------------
+
+// What a piece still wants to be under cover, or "" when it is.
+std::string cover_wants(Simulation& sim, const build::PieceTable& pieces, const build::Placed& q);
+// Why nobody can sleep in `bed` now, or "" when they can: the hour, a roof and walls, a fire, an enemy.
+std::string sleep_refusal(Simulation& sim, const build::Structures& builds, const progress::WorldClock& clock, const player::ItemTable& items, uint32_t bed);
+// The game second they wake, and whether that is past already.
+double wakes_at(const progress::WorldClock& clock, const player::ItemTable& items);
+bool   morning(const progress::WorldClock& clock, const player::ItemTable& items);
+// The clock goes there. Seconds of PLAY that were: the weather sleeps through them too.
+double night_goes(progress::WorldClock& clock, const player::ItemTable& items);
 
 const float kNightFalls = 1.2f;            // seconds a sleeper's screen takes to darken
 

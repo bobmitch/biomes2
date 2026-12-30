@@ -1,5 +1,6 @@
 #include "engine/trees/tree_field.h"
 #include "engine/world/seed_ground.h"
+#include "engine/world/background.h"
 
 #include <chrono>
 
@@ -74,6 +75,7 @@ size_t TreeField::tiles_queued() const {
 }
 
 void TreeField::worker() {
+    background::begin();
     for (;;) {
         TileKey k;
         {

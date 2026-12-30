@@ -1014,7 +1014,7 @@ float Rafts::steady_speed(const VesselDef& V, float wind, float from_rad, float 
 bool Rafts::save(const std::string& path, uint64_t field_id, std::string& err) const {
     std::ofstream f(path, std::ios::trunc);
     if (!f) { err = "cannot write " + path; return false; }
-    f << "RAFT001 " << field_id << "\n";
+    f << "RAFT002 " << field_id << "\n";
     f << "aboard " << aboard_ << "\n";
     char line[512];
     for (const Raft& r : rafts_) {
@@ -1024,6 +1024,8 @@ bool Rafts::save(const std::string& path, uint64_t field_id, std::string& err) c
                       double(r.yaw), double(r.health), r.ladder);
         f << line;
     }
+    f << "end\n";                // all of it, or it was cut short
+    f.flush();
     return bool(f);
 }
 
@@ -1034,12 +1036,15 @@ bool Rafts::load(const std::string& path, uint64_t field_id, std::string& err) {
     std::string magic;
     uint64_t fid = 0;
     f >> magic >> fid;
-    if (magic != "RAFT001") { err = path + ": not a raft file"; return false; }
+    bool whole = magic == "RAFT001";      // which said no more when it was done
+    if (!whole && magic != "RAFT002") { err = path + ": not a raft file"; return false; }
     if (fid != field_id) { err = path + ": another world's rafts"; return false; }
     std::string word;
     uint32_t want_aboard = 0;
     while (f >> word) {
-        if (word == "aboard") {
+        if (word == "end") {
+            whole = true;
+        } else if (word == "aboard") {
             f >> want_aboard;
         } else if (word == "raft") {
             uint32_t id = 0;
@@ -1063,6 +1068,7 @@ bool Rafts::load(const std::string& path, uint64_t field_id, std::string& err) {
             std::getline(f, rest);
         }
     }
+    if (!whole) { err = path + " is truncated"; return false; }
     if (want_aboard && find(want_aboard)) { aboard_ = want_aboard; find(want_aboard)->helm = me_; }
     return true;
 }

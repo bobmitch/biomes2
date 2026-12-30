@@ -41,6 +41,7 @@ bool Link::wired(int player) const {
 bool Link::came(int player, const uint8_t* bytes, size_t n) {
     const auto it = ends_.find(player);
     if (it == ends_.end() || !it->second.wire || n > kMaxMessage) { ++tally.bad; return false; }
+    if (!it->second.up && (it->second.words -= 1.0f) < 0.0f) { it->second.words = 0.0f; it->second.over += 1.0f; ++tally.unread; return true; }
     Parcel p;
     p.player = player;
     p.up = !it->second.up;
@@ -187,6 +188,13 @@ void Link::catch_places(int player, bool up, const Places& p) {
     if (on_places) on_places(player, up, p);
 }
 
+float Link::overdue(int player) const {
+    const auto it = ends_.find(player);
+    float a = 0.0f;
+    if (it != ends_.end()) for (const auto& u : it->second.untold) a = (std::max)(a, u.second.age);
+    return a;
+}
+
 size_t Link::backlog(int player) const {
     const auto it = ends_.find(player);
     size_t n = 0;
@@ -268,7 +276,7 @@ bool Link::arrived(const Parcel& p) {
         // A connection speaks for one player.
         if (!host_ || m.request.player != p.player) { ++tally.bad; return false; }
         std::vector<Answer> out;
-        host_->receive(m.request, out);
+        host_->receive(m.request, out, bool(e.wire));
         for (const Answer& a : out) {
             Message r;
             r.kind = Kind::Answer;
@@ -286,6 +294,7 @@ bool Link::arrived(const Parcel& p) {
     } else if (!p.up && m.kind == Kind::Events) {
         hear(p.player, m);
     } else if (m.kind == Kind::Places) {
+        if (p.up && e.wire && (e.casts -= 1.0f) < 0.0f) { e.casts = 0.0f; return true; }
         catch_places(p.player, p.up, m.places);
     } else { ++tally.bad; return false; }  // the wrong way round
     return true;
@@ -296,6 +305,12 @@ void Link::update(float dt) {
     for (const auto& kv : ends_) any = any || kv.second.wire;
     if (!any) return;
     now_ += dt;
+    if (host_) host_->tick(dt);
+    for (auto& kv : ends_) {
+        kv.second.words = (std::min)(kWords, kv.second.words + kWords * dt);
+        kv.second.casts = (std::min)(kCasts, kv.second.casts + kCasts * dt);
+        kv.second.over = (std::max)(0.0f, kv.second.over - 0.5f * kWords * dt);
+    }
     // Those due, in the order they arrive; what serving them sends is for later.
     std::vector<Parcel> due;
     for (size_t i = 0; i < road_.size();) {
@@ -319,22 +334,27 @@ void Link::update(float dt) {
         for (const auto& a : e.ahead) if (r.ahead.size() < kMaxAhead) r.ahead.push_back(a.first);
         send(id, true, r);
     }
-    // Not heard of in half as long again as it should take: once more.
+    // Not heard of in half as long again as it should take: once more. After a few of those it is
+    // not lost but waited for, and asked after less and less often.
+    const auto wait = [](float again, int times) { return times < 3 ? again : (std::max)(again, (std::min)(1.0f, again * float(1 << (std::min)(times - 2, 6)))); };
     std::vector<std::pair<int, Message> > up;
     std::vector<std::pair<int, std::vector<uint8_t> > > down;
     for (auto& kv : ends_) {
         const float again = 0.05f + 1.5f * (kv.second.wire ? (std::min)(2.0f, kv.second.wire_ping ? kv.second.wire_ping() : 0.2f) : ping_);
         for (auto& w : kv.second.waits) {
-            if ((w.second.since += dt) < again) continue;
+            if ((w.second.since += dt) < wait(again, w.second.times)) continue;
             w.second.since = 0.0f;
+            ++w.second.times;
             Message m;
             m.kind = Kind::Request;
             m.request = w.second.q;
             up.push_back(std::make_pair(kv.first, m));
         }
         for (auto& u : kv.second.untold) {
-            if ((u.second.since += dt) < again) continue;
+            u.second.age += dt;
+            if ((u.second.since += dt) < wait(again, u.second.times)) continue;
             u.second.since = 0.0f;
+            ++u.second.times;
             down.push_back(std::make_pair(kv.first, u.second.bytes));
         }
     }

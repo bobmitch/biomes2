@@ -89,6 +89,7 @@ public:
     // A grave's model is in metres at 1; drawn this much bigger, so the
     // headstone (1.07 m) stands clear of a meadow 60 cm deep.
     static constexpr float kGraveScale = 1.25f;
+    static const int kMostInPile = 100000;         // of anything; more is another pile
 
     // What sent a drop on its way to the player: what is said and trained
     // when it arrives is the caller's, by this.
@@ -353,6 +354,7 @@ public:
     int take(uint32_t id, int want);
 
     const std::vector<Drop>& drops() const { return d_; }
+    int count_of(Shape s) const { int n = 0; for (const Drop& d : d_) n += d.shape == s ? 1 : 0; return n; }
     // How big one is drawn, metres: its own size, or its shape's.
     float scale_for(const Drop& d) const { return d.size > 0.0f ? d.size : scale_of(d.shape); }
     float scale_of(Shape s) const;

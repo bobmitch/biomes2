@@ -1,5 +1,6 @@
 #include "engine/rocks/rock_field.h"
 #include "engine/world/seed_ground.h"
+#include "engine/world/background.h"
 
 #include <algorithm>
 #include <cmath>
@@ -51,6 +52,7 @@ void RockField::shutdown() {
 }
 
 void RockField::worker() {
+    background::begin();
     for (;;) {
         TileKey k;
         {

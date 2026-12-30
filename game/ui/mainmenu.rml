@@ -75,7 +75,8 @@
 		#message, #message-join, #message-main { display: block; color: #ffc690; font-size: 18dp; margin-top: 10dp; }
 		#friends-row { display: inline-block; vertical-align: middle; margin-left: 8dp; font-size: 18dp; color: #cbbd9f; }
 		#friends-row .label { display: inline-block; margin-left: 8dp; }
-		#address { width: 320dp; font-size: 22dp; }
+		#address, #password { width: 320dp; font-size: 22dp; }
+		.col h2.second { margin-top: 18dp; }
 		#calling { display: block; margin-top: 16dp; font-size: 19dp; color: #cbbd9f; }
 	</style>
 </head>
@@ -142,6 +143,8 @@
 				<div class="col right">
 					<h2>Address</h2>
 					<input type="text" class="text" id="address" maxlength="64" onchange="mainmenu.address_typed(event)"/>
+					<h2 class="second">Password, if it wants one</h2>
+					<input type="password" class="text" id="password" maxlength="64" onchange="mainmenu.address_typed(event)"/>
 					<div id="calling" class="hidden"></div>
 					<div id="message-join"></div>
 				</div>

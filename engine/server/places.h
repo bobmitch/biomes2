@@ -242,6 +242,8 @@ private:
         Place last;
         float at[3] = {0, 0, 0};                   // ... in the world, as it was then
         double said = 0.0, when = 0.0, came = 0.0; // by their clock, by ours, and when it came
+        double spare = 0.5;                        // seconds more than have passed here that they may say it took
+        float shoved = 0.0f, stepped = 0.0f;       // ... and metres off their slack used up, which come back in a second
         bool any = false, jump = false, to_known = false;
         float to[3] = {0, 0, 0};                   // where they are to be, if that is known
         int cuts = 0;

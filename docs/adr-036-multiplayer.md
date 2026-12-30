@@ -696,7 +696,81 @@ Each phase leaves the game playable and every existing test passing.
        as it changes hands. `--join-test` has a guest push one ashore and one afloat, with two real copies.
        Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 12.93 to 12.98 ms
        before, 12.89 to 13.03 now.
-6. **Steam**, then the **dedicated server for 8**.
+6. **The dedicated server for 8.** Built 2026-12-30, not yet played on, and not yet on a real Linux machine.
+   `server --home <folder>` (`engine/server/dedicated.*`, `tools/server/serve.cpp`; [server.md](server.md) is how it is
+   run): a world opened or made, a port listened on, and everybody in it a guest. The decisions:
+   - **One set of rules, used by both.** What only the window's program did for its guests moved out of it, and it uses
+     the same: `Company` (letting in, where everybody is, what is told that is no part of the world, the night, whom
+     creatures hear and see), `Deeds` (what the story does to the world: craters, the breach, prefabs, arrivals), `Keep`
+     (a world's files, vessels' sea and wind and hulls, things thrown), `sun.h` (the sun, for whoever has no picture).
+     `Dedicated` joins them up as `main.cpp` does. The story is the same script; every person in it is a guest.
+   - **Nobody is player 1.** Numbers for guests go from 2 as they did, and nobody has 1.
+   - **With nobody in it the world stands still**: no hours, fires, creatures or weather. A server that went on would
+     burn everybody's fires out by the next evening, and nobody would have seen it.
+   - **It is saved** every five minutes with somebody in, two seconds after somebody leaves, and as it stops (Ctrl-C,
+     SIGTERM, a terminal that closes, `--tell stop`), beside the last save and then in its place. Everybody's character
+     is saved with it on their own machines (decision 8), and they are told before the lines close.
+   - **What it cannot read whole it does not open.** Several of a world's files cut short had been read as if they were
+     all there was, and would have been saved over: each is now known for it, in the game too.
+   - **A password, by default.** The first start makes one up. It is never sent: the host says a number, and the guest
+     answers with that number under the password (HMAC-SHA256), so what is overheard opens nothing. It does not hide the
+     game from whoever sits on the line between, and nothing here claims to know who somebody is.
+   - **Who comes in from the open internet is taken to mean harm**, until the password and as far as can be after it:
+     - at the door: four at once from one address, eight seconds to say something, three minutes to build the world,
+       five wrong passwords and ten minutes of not being listened to; a ban by address, kept in a file;
+     - on the line: so many messages a second and no more read; one who goes on past that, sends what cannot be read, or
+       never says they have heard, is shown out;
+     - in the world: a purse of what may be asked, dear things dearer; nobody believed further than they can have
+       walked; at most 50,000 pieces and 800 in one place, 1,500 things lying, 300 graves; the testing jackhammer does
+       not dig; logs of errors stop growing at a megabyte.
+     - **What is still taken on trust** is what decision 4 leaves with each player: the damage of a blow, the tool it was
+       struck with, what is in their bag, that they paid for what they built. A tester who writes their own client can
+       cheat, and build or tear down what they like; they cannot stop the server or read its files. A password and
+       backups are the answer to that, for testers.
+   - **Orders while it runs** (`who`, `say`, `kick`, `ban`, `save`, `stop`) go by a file in its home, so that whoever may
+     write there may give them and nobody else, and there is no second door on the network.
+   - **Linux is what is supported** (Ubuntu 22.04 on), as an ordinary user under systemd. The same program on Windows is
+     for trying it and for the tests. `server --self-test same` compares the ground a server stands people on with
+     what it is on Windows, which the golden hashes do not see.
+   - **A matching pair is made from one commit** (`tools/package/package.py`): the server's 3 MB, and a zip of the game,
+     453 MB, for a tester to unpack and run: the program, the C++ runtime and shader compiler, its shaders as sources and
+     compiled, the packed textures and models. All of what is in it may be passed on: CC0 scans, models and sounds, OFL
+     fonts, the libraries under MIT, BSD, zlib and FreeType licences, AMD's and Microsoft's as they allow for programs
+     that use them. The notices go with it.
+   - **Found on the way.** Guests had made no sound and stood in the dark, to creatures, in a game somebody hosted, and
+     so were hardly noticed: `Company::senses` now works out both, there too. A thing a guest threw struck with the
+     host's skill and was counted his. Whatever was slow to be answered was asked for twenty times a second; now it is asked for less and
+     less often. The compiled shaders were kept under a key with the folder's full path in it, so a zip that
+     carried them made every tester compile them all again, four minutes: the key leaves it out now (`shader_compile.h`).
+   - **The guards**: `server --self-test dedicated` (strangers, wrong passwords, silence, rubbish and floods, a full
+     server and an empty one, the night, saving, stopping, coming back, files cut short, eight at once), `same`;
+     `engine --server-test [0|150]`, the real program and two real copies of the game; and in CI the server from its own
+     archive on Ubuntu, joined by eight, stopped by SIGTERM and started again.
+     Ten faults put in on purpose are all found by the first: the password not asked for, no purse, guests not told of a
+     save, time going by in an empty world, no senses, a file cut short taken for whole, a ban not kept, the weather not
+     moved on by a night, any number of silent callers, and the bushes left out of a save.
+   - **Measured** (Ryzen 7 5800X3D, Windows, `server --crowd`; a step has 16.7 ms):
+
+     | | A step, mean / worst | Processors used | Memory | Sent out, all together |
+     | --- | --- | --- | --- | --- |
+     | 1 player | 0.18 / 0.8 ms | 0.06 | 39 MB | 0.2 KB/s |
+     | 4 together | 0.24 / 1.2 ms | 0.22 | 39 MB | 9 KB/s |
+     | 8 together | 0.23 / 1.3 ms | 0.24 | 39 MB | 28 KB/s |
+     | 8 together in a played world, 28 creatures | 0.9 / 27 ms | 0.53 | 38 MB | 49 KB/s |
+     | 4 apart, each running their own way | 0.31 / 3.2 ms | 1.3 | 63 MB | 2 KB/s |
+     | 8 apart, the same | 0.46 / 2.6 ms | 2.2 | 73 MB | 4 to 10 KB/s |
+     | 8 apart, held to two processors | 1.2 / 78 ms | 2.0 | 63 MB | the same |
+     | 8 apart, held to one | 4.2 / 140 ms | 1.0 | 60 MB | the same |
+
+     The last two are what a small VPS is like, and were before the work that can wait was made to give way there
+     (`background.h`, Linux only). Two processors and 2 GB is what [server.md](server.md) asks for. In the window, at 4K, by
+     turns: 13.87, 13.93 and 13.90 ms a frame in the median before, 13.93, 13.88 and 13.91 now, turning on a copy of a played save.
+7. **Steam**, when there is a page on it. It would add invites from the friends list, friends' names in place of typed
+   ones, relays (nobody opens a port, no address is seen, and two people behind strict routers can meet), and a sure
+   answer to who somebody is, which bans and passwords here cannot give. A server on a VPS has a public address and needs
+   none of it. The line is already Valve's library (`transport.*`), so it is the Steam version of the same calls behind
+   the same class. **What it needs from the user**: a Steamworks account with its fee paid, an app id, the SDK
+   downloaded under that account, and for a server on Steam's own list a second app id for the server.
 
 ## Phase 0, as measured
 

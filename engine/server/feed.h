@@ -72,6 +72,10 @@ const float kSeen = 96.0f;               // people, and vessels, for whoever may
 const float kHurtEvery = 0.2f;           // seconds between one word of a creature and the next: it may be burning
 const float kRound = 96.0f;              // told of all within this, they can begin to play
 
+// What a player says he has wrong is looked into this many times at once, and a quarter as many each second
+// after: each is a thing sent again, and he may have made it up.
+const float kComplaints = 4000.0f;
+
 class Feed {
 public:
     // All of them outlive this.
@@ -151,6 +155,7 @@ private:
         std::map<Which, Said> said;                          // places
         std::unordered_map<uint64_t, double> hurt;           // creatures: when last told of
         float breath = 0.0f;                                 // bytes of places they may be sent now
+        float complaints = kComplaints;                      // of things they have wrong that are still listened to
     };
     void owe(Seat& t, What w, uint64_t key, bool force = false);
     void owe_all(Seat& t, What w);

@@ -157,7 +157,7 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     const float m2 = tune_.merge_m * tune_.merge_m;
     for (Drop& d : d_) {
         if (shape != Shape::Bundle) break;   // a branch is one stick, never a pile
-        if (d.going || d.pulled || d.item != item || d.shape != Shape::Bundle) continue;
+        if (d.going || d.pulled || d.item != item || d.shape != Shape::Bundle || d.count > kMostInPile - count) continue;
         const float dx = d.pos[0] - pos[0], dy = d.pos[1] - pos[1], dz = d.pos[2] - pos[2];
         if (dx * dx + dy * dy + dz * dz > m2) continue;
         d.count += count;
@@ -607,7 +607,7 @@ void Drops::settle(size_t i) {
         for (size_t j = 0; j < d_.size(); ++j) {
             if (j == i) continue;
             Drop& o = d_[j];
-            if (o.going || o.flying || o.pulled || o.gib || o.item != d.item || o.shape != d.shape) continue;
+            if (o.going || o.flying || o.pulled || o.gib || o.item != d.item || o.shape != d.shape || o.count > kMostInPile - d.count) continue;
             const float dx = o.pos[0] - d.pos[0], dy = o.pos[1] - d.pos[1], dz = o.pos[2] - d.pos[2];
             if (dx * dx + dy * dy + dz * dz > m2) continue;
             o.count += d.count;
@@ -1148,6 +1148,7 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         return false;
     }
     clear();
+    uint32_t whole = 0;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t len = 0;
         if (std::fread(&len, 4, 1, f) != 1 || len > 128) break;
@@ -1169,7 +1170,7 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
         if (magic[7] >= '5' && std::fread(&d.wear, 4, 1, f) != 1) break;
         if (d.shape == Shape::Grave) {
-            if (magic[7] < '4') continue;   // cannot be: graves began with 004
+            if (magic[7] < '4') { ++whole; continue; }   // cannot be: graves began with 004
             uint32_t olen = 0, nc = 0;
             if (std::fread(&olen, 4, 1, f) != 1 || olen > 128) break;
             d.owner.assign(olen, '\0');
@@ -1193,8 +1194,10 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
             d.tint[1] = srgb_to_linear(0.46f);
             d.tint[2] = srgb_to_linear(0.44f);
         }
+        ++whole;
         d.id = next_id_++;
         d.item = item;
+        if (d.shape != Shape::Grave && c <= 0) continue;
         d.count = c;
         for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
         if (d.shape == Shape::Held) {
@@ -1216,7 +1219,8 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         d_.push_back(d);
     }
     std::fclose(f);
-    return true;
+    if (whole < n) error = std::string(path) + " is truncated: " + std::to_string(whole) + " things of " + std::to_string(n);
+    return whole == n;
 }
 
 }  // namespace engine

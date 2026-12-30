@@ -69,6 +69,10 @@ public:
     std::function<void(int player, const Event&)> on_event;
     // Bytes of events a player has been sent and not said they have had.
     size_t backlog(int player) const;
+    // Seconds the oldest of them has been waited for: somebody who never says so is not playing.
+    float overdue(int player) const;
+    // Messages of theirs it had no time to read, less what goes by: many, and they mean it harm.
+    float over(int player) const { const auto e = ends_.find(player); return e == ends_.end() ? 0.0f : e->second.over; }
     // What a player has of these is not what the host's marks say (mirror.h). Not
     // made good if it is lost: the next round of marks finds it again.
     void amiss(int player, What what, const std::vector<uint64_t>& keys);
@@ -101,12 +105,15 @@ public:
 
     // `down`: what the host sent, kWrap a message included; `places` as much of that as
     // was places, and `stale` how many came after a newer.
-    struct Tally { uint64_t sent = 0, lost = 0, twice = 0, bad = 0, asked = 0, bytes = 0, down = 0, events = 0, again = 0, places = 0, stale = 0; } tally;
+    struct Tally { uint64_t sent = 0, lost = 0, twice = 0, bad = 0, asked = 0, bytes = 0, down = 0, events = 0, again = 0, places = 0, stale = 0, unread = 0; } tally;
+    // From another machine: so many messages at once, and as many again each second; of places
+    // fewer. What is over is not read.
+    static constexpr float kWords = 600.0f, kCasts = 200.0f;
     static const size_t kWrap = 28 + 20;     // IP and UDP, and about what a sockets library adds
 
 private:
-    struct Wait { Request q; Then then; float since = 0.0f; };   // since it was last sent
-    struct Untold { std::vector<uint8_t> bytes; uint32_t last = 0; float since = 0.0f; };
+    struct Wait { Request q; Then then; float since = 0.0f; int times = 0; };   // since it was last sent, and how often again
+    struct Untold { std::vector<uint8_t> bytes; uint32_t last = 0; float since = 0.0f, age = 0.0f; int times = 0; };
     struct End {                           // one player's
         uint32_t next = 1;                 // their next request
         std::map<uint32_t, Wait> waits;
@@ -123,6 +130,8 @@ private:
         std::function<void(const std::vector<uint8_t>&)> wire;   // set: they are at the other end of it
         std::function<float()> wire_ping;
         bool up = false;                                 // ... or this is their end
+        float words = kWords, casts = kCasts;            // messages of theirs that are still listened to
+        float over = 0.0f;
     };
     struct Parcel { float at = 0.0f; int player = 0; bool up = false; std::vector<uint8_t> bytes; };
     void send(int player, bool up, const Message& m);

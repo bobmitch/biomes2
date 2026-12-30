@@ -349,18 +349,22 @@ void Bodies::take(Seat& s, const Place& q, double when, double here, const Rule&
     float at[3];
     if (!world(q, at)) { ++tally.absurd; return; }             // on no vessel there is
     // As long as they say it took, but no longer than it has.
-    const double took = s.any ? (std::min)(said - s.said, here - s.came + 0.5) : 0.0;
+    // Both of what is allowed on top are spent: said over and over, they are no way to go far.
+    const double gone_by = (std::max)(0.0, here - s.came), may = (std::min)(s.spare, 0.5) + gone_by;
+    const double took = s.any ? (std::min)(said - s.said, may) : 0.0;
+    float shoved = (std::max)(0.0f, s.shoved - rule.slack * float(gone_by)), stepped = (std::max)(0.0f, s.stepped - kDeckSlack * float(gone_by));
     const bool there = !s.to_known || (std::hypot(at[0] - s.to[0], at[2] - s.to[2]) < 12.0f && std::fabs(at[1] - s.to[1]) < 12.0f);
     const bool jumps = !s.any || (s.jump && there);
     if (s.any && !jumps) {
         // On one deck, by where they were on it. On or off one, by where that is, give or
         // take how much sooner they have her than we do, and the step ashore (leave_m).
         const bool same = q.on == s.last.on;
-        const float slack = rule.slack + (same ? 0.0f : kDeckSlack);
         const float* from = same && q.on != 0 ? s.last.pos : s.at;
         const float* to = same && q.on != 0 ? q.pos : at;
-        if (std::hypot(to[0] - from[0], to[2] - from[2]) > slack + rule.fastest * float(took) ||
-            std::fabs(to[1] - from[1]) > slack + rule.falling * float(took)) { ++tally.absurd; return; }
+        const float over = (std::max)(0.0f, (std::max)(std::hypot(to[0] - from[0], to[2] - from[2]) - rule.fastest * float(took), std::fabs(to[1] - from[1]) - rule.falling * float(took)));
+        const float by_shove = (std::min)(over, (std::max)(0.0f, rule.slack - shoved)), by_step = over - by_shove;
+        if (by_step > (same ? 0.0f : (std::max)(0.0f, kDeckSlack - stepped))) { ++tally.absurd; return; }
+        if (!rule.could) { shoved += by_shove; stepped += by_step; }          // a log's is asked in another way
     }
     if (rule.could && !rule.could(said)) { ++tally.absurd; return; }
     if (s.any && jumps) s.cuts = (s.cuts + 1) % kCuts;
@@ -371,6 +375,9 @@ void Bodies::take(Seat& s, const Place& q, double when, double here, const Rule&
     for (int k = 0; k < 3; ++k) s.at[k] = at[k];
     s.said = said;
     s.came = here;
+    s.spare = s.any ? may - took : 0.5;
+    s.shoved = shoved;
+    s.stepped = stepped;
     // On our clock, and never before the one before it.
     s.when = (std::max)(s.any ? s.when + 1.0e-3 : 0.0, ours(s, said, here));
     s.any = true;

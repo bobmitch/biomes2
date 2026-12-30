@@ -4130,6 +4130,34 @@ seconds, so nobody has seen it.
 - **Ground under a friend far off is worked out by the server's own tiles** beside the host's frame: with three
   friends each far from the others the cost has not been measured.
 
+## Multiplayer: the dedicated server (ADR-036 phase 6, 2026-12-30)
+
+- **Never run on a real Linux machine yet.** There is none here, nor a compiler for one: CI is the first to build it
+  and run it, and a Windows game joined to a Linux server has not been seen. `server --self-test same` says whether
+  the ground is the same there.
+- **Only tried with two real games at once**, and with eight callers that have no game behind them. Eight people drawn
+  together in one place has been tried by nobody: hair is for eight heads at once, bodies for 31.
+- **What a guest says of their own blows, tools, bag and payments is believed** (decision 4). Somebody with the password
+  and a client of their own could take down what others built, or build for nothing.
+- **A ban is of an address.** There is nothing else to know a person by until there is Steam.
+- **The line is encrypted but nobody's name on it is proved**: a server that passed itself off as yours at the same
+  address could not learn the password, but could be played on.
+- **Characters are not kept by the server** (decision 8 has it as a setting for later): somebody who loses their PC
+  loses theirs.
+- **Bushes broken by guests come back**: the bushes are each picture's own, and the server keeps what a world came with.
+- **Grass hides no guest from a creature**: how high it stands is worked out by the renderer. Nor does it hide them in a
+  game somebody hosts.
+- **An address must be numbers**: the game looks up no names, so a server cannot be given out as `play.somewhere.com`.
+- **Sun and wind lose their smoothness after days without a pause**: they are worked out from the seconds there have been
+  somebody in, in single precision. It begins again whenever the world has been empty and has gone on over four hours.
+- **The clean-up of a crowded world is a refusal**: at 1,500 things lying, nothing more is set down until some go (they do
+  after their days), and what a full bag cannot hold may be lost.
+- **A tester's zip is 453 MB**, nearly all of it surface scans, uncompressed on the card and in the file. Block
+  compression would make it perhaps a quarter.
+- **`--join-test 0` counted one blow "judged too late" in one fight of six.** Probably the satyr had died with its blow
+  still being judged, which is no fault, but it has not been caught at it.
+- **What a chest or a home would need** (who may open what) is not here, as there are no chests.
+
 ## Multiplayer: to discuss, nothing decided (2026-12-28)
 
 Two ideas of the user's, for around phase 4, when two machines show what the lag is really like.

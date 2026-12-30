@@ -1,5 +1,7 @@
 #include "engine/progress/progression.h"
 
+#include "engine/save/saves.h"
+
 #include "lauxlib.h"
 #include "lua.h"
 #include "lualib.h"
@@ -13,7 +15,7 @@ namespace progress {
 
 namespace {
 
-const char* kLogPath = "build/progression_log.txt";
+const char* kLogName = "progression_log.txt";
 const char* kHooks = "biomes.progression";
 
 int traceback(lua_State* L) {
@@ -596,10 +598,7 @@ void Progression::shutdown() {
 }
 
 void Progression::log(const std::string& s) {
-    if (FILE* f = std::fopen(kLogPath, "a")) {
-        std::fprintf(f, "%s\n", s.c_str());
-        std::fclose(f);
-    }
+    saves::log_line(kLogName, s);
 }
 
 bool Progression::init(const std::string& script_path, const SiteMeanings* meanings,
@@ -612,7 +611,7 @@ bool Progression::init(const std::string& script_path, const SiteMeanings* meani
     verbs_ = verbs;
     events_ = errors_ = 0;
     last_error_.clear();
-    std::remove(kLogPath);
+    std::remove(saves::log_path(kLogName).c_str());
     L_ = luaL_newstate();
     luaL_openlibs(L_);
     lua_pushstring(L_, "game/scripts/?.lua");

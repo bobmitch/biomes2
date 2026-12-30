@@ -211,6 +211,7 @@ if(BIOMES2_SERVER)
     engine/world/seed_ground.cpp
     engine/world/game_world.cpp
     engine/world/weather.cpp
+    engine/world/sun.cpp
     engine/svdag/brick_store.cpp
     engine/world/prop_shapes.cpp
     engine/trees/tree_field.cpp
@@ -241,6 +242,11 @@ if(BIOMES2_SERVER)
     engine/server/messages.cpp
     engine/server/host.cpp
     engine/server/story.cpp
+    engine/server/company.cpp
+    engine/server/keep.cpp
+    engine/server/deeds.cpp
+    engine/server/night.cpp
+    engine/server/dedicated.cpp
     engine/server/link.cpp
     engine/server/transport.cpp
     engine/server/party.cpp
@@ -272,6 +278,14 @@ if(BIOMES2_SERVER)
     engine/progress/progression.cpp
     engine/build/raft.cpp
     engine/player/recipes.cpp
+    engine/player/inventory.cpp
+    engine/player/journal.cpp
+    engine/player/skills.cpp
+    engine/player/survival.cpp
+    engine/player/stealth.cpp
+    engine/map/explored.cpp
+    engine/build/prefabs.cpp
+    engine/character/held_item.cpp
     engine/character/character_model.cpp
     engine/character/moves.cpp
     engine/character/quadruped.cpp)
@@ -284,7 +298,7 @@ if(BIOMES2_SERVER)
 
   # The windowless server, which will be the dedicated one. Today it opens a
   # world's save and keeps it running; `server --self-test` is CI's.
-  add_executable(server tools/server/server.cpp)
+  add_executable(server tools/server/server.cpp tools/server/serve.cpp)
   target_link_libraries(server PRIVATE game_server)
   if(MSVC)
     target_compile_options(server PRIVATE /W3 /D_CRT_SECURE_NO_WARNINGS)
@@ -430,7 +444,6 @@ if(BIOMES2_ENGINE)
     engine/render/forest_map.cpp
     engine/map/map_paint.cpp
     engine/map/map_renderer.cpp
-    engine/map/explored.cpp
     engine/render/foam_pattern.cpp
     engine/particles/spray_cards.cpp
     engine/rocks/rock_renderer.cpp
@@ -439,16 +452,10 @@ if(BIOMES2_ENGINE)
     engine/props/forage_renderer.cpp
     engine/render/splats.cpp
     engine/render/fsr.cpp
-    engine/build/prefabs.cpp
     engine/build/placement.cpp
     engine/build/bow_spray.cpp
     engine/build/build_renderer.cpp
     engine/build/build_lightmap.cpp
-    engine/player/inventory.cpp
-    engine/player/journal.cpp
-    engine/player/skills.cpp
-    engine/player/survival.cpp
-    engine/player/stealth.cpp
     engine/audio/audio_table.cpp
     engine/audio/audio.cpp
     engine/audio/synth.cpp
@@ -461,7 +468,6 @@ if(BIOMES2_ENGINE)
     engine/player/icons.cpp
     engine/character/satyr.cpp
     engine/character/garment.cpp
-    engine/character/held_item.cpp
     engine/character/bird.cpp
     engine/guide/guide.cpp
     engine/character/ragdoll.cpp

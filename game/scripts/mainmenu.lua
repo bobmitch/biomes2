@@ -197,6 +197,7 @@ function mainmenu.show(name)
 	if name == "join" then
 		saves = engine.saves()
 		if field("address").value == "" then field("address").value = saves.join_address end
+		if field("password").value == "" then field("password").value = saves.join_password end
 		if have_char(saves.join_character) then sel_char = saves.join_character end
 	end
 	rebuild()
@@ -344,7 +345,7 @@ end
 -- JOINING: called from here, and gone into once they are welcome.
 function mainmenu.join()
 	if calling or pending or not sel_char then return end
-	local err = engine.join(field("address").value, sel_char)
+	local err = engine.join(field("address").value, sel_char, field("password").value)
 	say(err)
 	calling = err == ""
 	dirty = true

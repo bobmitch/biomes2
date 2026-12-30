@@ -21,7 +21,8 @@ namespace server {
 namespace {
 
 const size_t kMostNotes = 1000;            // of one person, of one world
-const size_t kMostLots = 4096;             // owed to one: nobody plays that long without a save
+const size_t kMostLots = 1024;             // owed to one: nobody plays that long without a save
+const size_t kMostShelves = 4096;          // characters there is anything kept for
 
 float flat(const float a[3], const float b[3]) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2])); }
 bool of_the_moment(const Tale& t) { return t.deed == Deed::Talk || t.deed == Deed::Visit; }
@@ -46,7 +47,14 @@ std::map<int, int> counted(const std::vector<Stack>& all) {
 }  // namespace
 
 void Story::come(int player) { people_[player] = Person(); }
-void Story::gone(int player) { people_.erase(player); }
+void Story::gone(int player) {
+    const auto p = people_.find(player);
+    if (p == people_.end()) return;
+    // Nothing is owed them: their own number says where to go on from (kept), so nothing is to be remembered.
+    const auto s = shelves_.find(p->second.who);
+    if (s != shelves_.end() && s->second.lots.empty()) shelves_.erase(s);
+    people_.erase(p);
+}
 
 const progress::SiteInfo* Story::site(uint32_t id) const {
     if (world_.sites) for (const progress::SiteInfo& s : *world_.sites) if (s.id == id) return &s;
@@ -161,6 +169,14 @@ void Story::begin(int player, Person& p) {
 
 void Story::kept(uint64_t who, uint32_t upto) {
     if (!who) return;
+    // A character's number costs nothing to make up.
+    if (shelves_.size() >= kMostShelves && !shelves_.count(who))
+        for (auto it = shelves_.begin(); it != shelves_.end(); ++it) {
+            const uint64_t whose = it->first;
+            if (std::any_of(people_.begin(), people_.end(), [whose](const std::pair<const int, Person>& q) { return q.second.who == whose; })) continue;
+            shelves_.erase(it);
+            break;
+        }
     Shelf& s = shelves_[who];
     while (!s.lots.empty() && s.lots.front().number <= upto) s.lots.pop_front();
     // This world has gone back to a save, and they have not: no number is given twice.
@@ -338,7 +354,7 @@ void Story::send(int player, uint32_t number, const std::vector<Tale>& tales) {
 bool Story::save(const char* path, uint32_t field_id, std::string& error) const {
     FILE* f = std::fopen(path, "w");
     if (!f) { error = std::string("cannot write ") + path; return false; }
-    std::fprintf(f, "owed 1 %08x\nbook %016llx\n", field_id, static_cast<unsigned long long>(book_));
+    std::fprintf(f, "owed 2 %08x\nbook %016llx\n", field_id, static_cast<unsigned long long>(book_));
     for (const auto& kv : shelves_) {
         std::fprintf(f, "for %016llx %u\n", static_cast<unsigned long long>(kv.first), kv.second.next);
         for (const Lot& l : kv.second.lots) {
@@ -363,6 +379,7 @@ bool Story::save(const char* path, uint32_t field_id, std::string& error) const 
             }
         }
     }
+    std::fprintf(f, "end\n");
     const bool wrote = std::ferror(f) == 0;
     std::fclose(f);
     if (!wrote) error = std::string("could not finish writing ") + path;
@@ -372,14 +389,16 @@ bool Story::save(const char* path, uint32_t field_id, std::string& error) const 
 bool Story::load(const char* path, uint32_t field_id, uint64_t fresh, std::string& error, bool& mismatch) {
     FILE* f = std::fopen(path, "r");
     char line[1024];
+    bool whole = true;
     if (f) {
-        unsigned fid = 0;
-        if (!std::fgets(line, sizeof line, f) || std::sscanf(line, "owed 1 %x", &fid) != 1 || fid != field_id) {
+        unsigned fid = 0, form = 0;
+        if (!std::fgets(line, sizeof line, f) || std::sscanf(line, "owed %u %x", &form, &fid) != 2 || form < 1 || form > 2 || fid != field_id) {
             std::fclose(f);
             mismatch = true;
             error = std::string(path) + " is another world's";
             return false;
         }
+        whole = form == 1;                                   // which said no more when it was done
     }
     shelves_.clear();
     book_ = fresh ? fresh : 1;
@@ -394,6 +413,7 @@ bool Story::load(const char* path, uint32_t field_id, uint64_t fresh, std::strin
         int b = 0, used = 0;
         if (std::sscanf(line, "%15s", word) != 1) continue;
         const std::string w = word;
+        if (w == "end") { whole = true; continue; }
         if (w == "book") { if (std::sscanf(line, "%*s %llx", &big) == 1 && big) book_ = big; continue; }
         if (w == "for") {
             shelf = std::sscanf(line, "%*s %llx %u", &big, &a) == 2 && big ? &shelves_[big] : nullptr;
@@ -436,7 +456,8 @@ bool Story::load(const char* path, uint32_t field_id, uint64_t fresh, std::strin
         shelf->lots.back().tales.push_back(t);
     }
     std::fclose(f);
-    return true;
+    if (!whole) error = std::string(path) + " is truncated";
+    return whole;
 }
 
 // --- their own end ---------------------------------------------------------------------------
