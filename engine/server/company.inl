@@ -24,12 +24,11 @@ std::string g_host_at;                       // --host
 bool g_host_want = false;                    // ... or "Let friends join" among the tunables
 std::string g_join_at, g_join_as;            // --join; --join-as: a test's, to be somebody he is not
 bool g_guest_named = false;                  // a character of his own, which is saved
-sv::Party g_party;
+sv::Party& g_party = g_company.party;
 sv::Guest g_host_line;                       // a guest's
-std::vector<std::unique_ptr<engine::player::Player> > g_joined;
+std::vector<std::unique_ptr<engine::player::Player> >& g_joined = g_company.joined;
 sv::GroundWorld g_far_ground;                // under friends too far off for the mesher's to be there
 bool g_far_ground_up = false;
-uint64_t g_host_run = 0;                     // Welcome::run, 0 not made up yet
 std::string g_host_why;                      // friends cannot join, and why
 int g_guest_saves = 0;                       // this session's, by the host's word
 
@@ -52,101 +51,32 @@ void company_note(const std::string& s) {
 
 // --- hosting -----------------------------------------------------------------------------
 
-uint64_t host_run() {
-    if (!g_host_run) g_host_run = any_number();
-    return g_host_run;
-}
 // The world has gone back to a save: what somebody set aside is not of it any more.
-void company_rewound() {
-    g_host_run = 0;
-    g_party.set_run(host_run(), g_story.book());
-}
+void company_rewound() { g_company.rewound(); }
 // The world has just been saved, as it is now.
-void company_saved() {
-    if (g_guest) return;
-    for (const auto& p : g_joined) {
-        sv::Event e;
-        e.tell = sv::Tell::Save;
-        e.upto = g_server.done(p->id);
-        g_link.tell(p->id, e);
-    }
-}
-// What they have been told has to reach them before the line goes: a second and a half at most.
-void company_drain() {
-    for (int i = 0; i < 150; ++i) {
-        size_t left = 0;
-        for (const auto& p : g_joined) left += g_link.backlog(p->id);
-        if (!left) return;
-        g_party.update(0.01f);
-        g_link.update(0.01f);
-        Sleep(10);
-    }
-}
+void company_saved() { if (!g_guest) g_company.saved(); }
 
 // What the host lets them ask that only this half of it can answer.
 void host_rules() {
     for (int k = 0; k < 3; ++k) g_server.start[k] = k == 0 ? g_spawn.x : k == 1 ? g_spawn.ground : g_spawn.z;
-    g_server.woke = [](int id, const float at[3]) { if (id != g_me.id) g_feed.let_jump(id, at); };
-    g_server.can_sleep = [](uint32_t bed) { return sleep_refusal(bed).empty(); };
-    g_server.pinged = [](int id, const float at[3]) {
-        // One of each at a time, however fast they come.
-        static std::map<int, double> last;
-        if (last.count(id) && wall_s() - last[id] < 0.2) return;
-        last[id] = wall_s();
-        for (const auto& p : g_joined) {
-            if (p->id == id) continue;
-            sv::Event e;
-            e.tell = sv::Tell::Ping;
-            e.player = id;
-            for (int k = 0; k < 3; ++k) e.at[k] = at[k];
-            g_link.post(p->id, e);
-        }
-        if (id != g_me.id) ping_seen(id, at);
-    };
+    g_company.can_sleep = [](uint32_t bed) { return sleep_refusal(bed).empty(); };
+    g_company.pinged = ping_seen;
 }
 void host_open() {
     std::remove("build/host.txt");
     host_rules();
-    g_party.came = [](int id, const std::string& name, const float at[3]) {
-        g_joined.emplace_back(new engine::player::Player);
-        engine::player::Player& p = *g_joined.back();
-        p.id = id;
-        p.name = name;
-        p.elsewhere = true;
-        for (int k = 0; k < 3; ++k) p.feet[k] = at[k];
-        join_world(p);
-        g_story.come(id);
-        g_feed.join(id);
-        g_feed.let_jump(id, at);
-        hud_say(name + " is coming into your world");
-        company_note("came: " + name + " as " + std::to_string(id));
-    };
-    g_party.went = [](int id, const std::string& name, bool lost) {
-        for (size_t i = 0; i < g_joined.size(); ++i) {
-            if (g_joined[i]->id != id) continue;
-            leave_world(*g_joined[i]);
-            g_story.gone(id);
-            g_joined.erase(g_joined.begin() + std::ptrdiff_t(i));
-            break;
-        }
-        hud_say(lost ? "The line to " + name + " was lost" : name + " has left your world");
-        // They have kept what they left with: so has the world, then.
-        if (!lost && g_session.active && g_session.autosave_s > 0.0) g_session.since_save = g_session.autosave_s;
-        company_note(std::string(lost ? "lost: " : "left: ") + name);
-    };
-    g_party.turned_away = [](const std::string& whose, const std::string& why) {
-        company_note("turned away: " + whose + ": " + why);
-        hud_say("Somebody could not join: " + why);
-    };
+    g_company.enter = join_world;
+    g_company.leave = leave_world;
+    g_company.say = hud_say;
+    g_company.note = company_note;
+    g_company.left = [] { if (g_session.active && g_session.autosave_s > 0.0) g_session.since_save = g_session.autosave_s; };
     sv::Welcome w;
     w.seed = engine::SeedGround::world_seed;
     w.field = g_world.ground().field_id();
     w.world = sv::sendable(world_name());
     w.host = sv::sendable(g_char_name);
-    w.run = host_run();
-    w.book = g_story.book();
     std::string err;
-    if (!g_party.open(g_host_at, g_link, our_terms(), w, err)) {
+    if (!g_company.open(g_host_at, our_terms(), w, err)) {
         g_host_want = false;
         g_host_why = err;
         hud_say("Friends cannot join: " + err);
@@ -156,55 +86,8 @@ void host_open() {
     hud_say("Friends can join your world, at port " + std::to_string(g_party.port()));
     company_note("listening on port " + std::to_string(g_party.port()));
 }
-// What there is to tell those at another machine (`tell`): a line to read.
-void said_frame() {
-    for (const auto& p : g_joined) {
-        if (!asks_for_himself(*p)) continue;
-        for (const std::string& s : p->said) {
-            sv::Event e;
-            e.tell = sv::Tell::Said;
-            e.text = sv::sendable(s, sv::kMaxSaid);
-            g_link.post(p->id, e);
-        }
-        p->said.clear();
-    }
-}
 // Those come from another machine: what they ask is theirs to ask, not the host's for them.
-bool asks_for_himself(const engine::player::Player& p) { return &p != &g_me && g_link.wired(p.id); }
-
-// THE NIGHT (server/night.h): who is in bed, told to everybody, and gone with half of them.
-void night_frame(float dt) {
-    sv::Night& N = g_server.night;
-    static int was[3] = {0, 0, 0};
-    static std::set<int> lay;
-    int people = g_walk && !g_surv.dead() ? 1 : 0;
-    for (const auto& p : g_joined) people += p->on_foot ? 1 : 0;
-    std::vector<int> slept;
-    for (const auto& p : g_joined) if (N.lies(p->id) && g_story.in(p->id)) slept.push_back(p->id);
-    const bool goes = N.update(dt, people, morning_already());
-    if (goes) night_goes();
-    // What a first night earns is the script's (docs/adr-022); the host's own is told of in `rested`.
-    if (goes && g_progress_ok) for (int id : slept) g_progress.slept(id);
-    // Whoever has just lain down, by name, to those who are up.
-    for (engine::player::Player* p : g_players) {
-        if (!N.lies(p->id)) { lay.erase(p->id); continue; }
-        if (!lay.insert(p->id).second) continue;
-        const std::string who = p == &g_me ? g_char_name : p->name;
-        for (engine::player::Player* o : g_players) if (o != p && !N.lies(o->id)) tell(*o, who + " is in bed");
-    }
-    const int now[3] = {N.abed(), sv::Night::wanted(people), N.passing() ? 1 : 0};
-    if (now[0] == was[0] && now[1] == was[1] && now[2] == was[2]) return;
-    for (int k = 0; k < 3; ++k) was[k] = now[k];
-    for (const auto& p : g_joined) {
-        sv::Event e;
-        e.tell = sv::Tell::Night;
-        e.abed = now[0];
-        e.wanted = now[1];
-        e.passing = now[2] != 0;
-        g_link.post(p->id, e);
-    }
-    night_told(now[0], now[1], now[2] != 0);
-}
+bool asks_for_himself(const engine::player::Player& p) { return &p != &g_me && g_company.asks_for_himself(p); }
 
 void far_ground_frame() {
     sv::GroundWorld::Points at;
@@ -225,13 +108,7 @@ bool far_ground_at(float x, float z) { return g_far_ground_up && g_far_ground.ha
 // Lightning the story calls down: one bolt, seen by all.
 void bolt_falls(float x, float z) {
     g_renderer.summon_strike(x, z, 3.0f);
-    for (const auto& p : g_joined) {
-        sv::Event e;
-        e.tell = sv::Tell::Strike;
-        e.at[0] = x;
-        e.at[2] = z;
-        g_link.post(p->id, e);
-    }
+    g_company.bolt(x, z);
 }
 
 // --- a guest -----------------------------------------------------------------------------
@@ -434,12 +311,20 @@ void story_kept() {
     g_my.out.push_back(q);
 }
 
+// The password for whoever is joined, handed over by the menu that called them or by a test.
+const char kPasswordVar[] = "BIOMES_JOIN_PASSWORD";
+std::string password_given() {
+    char b[128] = "";
+    const DWORD n = GetEnvironmentVariableA(kPasswordVar, b, sizeof b);
+    return n > 0 && n < sizeof b ? std::string(b) : std::string();
+}
+
 // Calls, and waits to be let in: before the world is built, since whose it is says its seed.
 // False: he was not, and `why`.
 bool guest_call(std::string& why) {
     g_guest = true;
     std::remove("build/join.txt");
-    if (g_host_line.call(g_join_at, our_terms(), g_guest_named ? g_char_name : std::string("A friend"), why)) {
+    if (g_host_line.call(g_join_at, our_terms(), g_guest_named ? g_char_name : std::string("A friend"), why, password_given())) {
         const double t0 = engine::startup_now_ms();
         while (g_host_line.is() == sv::Guest::Is::Calling && engine::startup_now_ms() - t0 < 20000.0) {
             g_host_line.update(0.01f);
@@ -681,7 +566,7 @@ void guest_frame(float dt) {
 // in: the world is his, and is built in a program of its own (Session), which calls again.
 struct Knock {
     std::unique_ptr<sv::Guest> line;
-    std::string at, character, said;         // `said`: what came of it, for the menu to read once
+    std::string at, character, password, said;// `said`: what came of it, for the menu to read once
     float waited = 0.0f;
     bool welcome = false;
 } g_knock;
@@ -692,7 +577,7 @@ std::string join_flags(const std::string& at, const std::string& character) {
     return a;
 }
 void join_stop() { if (g_knock.line) g_knock.line->leave(); g_knock = Knock(); }
-std::string join_call(const std::string& address, const std::string& character) {
+std::string join_call(const std::string& address, const std::string& character, const std::string& password) {
     if (g_session.active || g_guest) return "a game is already running";
     if (character.empty() || engine::saves::clean_name(character) != character) return "a character's name is letters, digits, '_' and '-'";
     std::string at = address;
@@ -705,9 +590,10 @@ std::string join_call(const std::string& address, const std::string& character) 
     std::string why;
     // What it takes for an address has nothing in it but figures, dots and colons, so it
     // can be handed on as a flag.
-    if (!g_knock.line->call(at, our_terms(), character, why)) { g_knock.line.reset(); return why; }
+    if (!g_knock.line->call(at, our_terms(), character, why, password)) { g_knock.line.reset(); return why; }
     g_knock.at = at;
     g_knock.character = character;
+    g_knock.password = password;
     return "";
 }
 void join_frame(float wall) {
@@ -739,6 +625,9 @@ void join_enter() {
     engine::saves::LastJoin j;
     j.address = g_knock.at;
     j.character = g_knock.character;
+    j.password = g_knock.password;
+    // Not on its command line, where whoever looks at what runs would read it.
+    SetEnvironmentVariableA(kPasswordVar, j.password.empty() ? nullptr : j.password.c_str());
     engine::saves::write_last_join(j);
     g_session.relaunch = join_flags(j.address, j.character);
     PostQuitMessage(0);
@@ -766,6 +655,8 @@ engine::ui::CompanyView company_view() {
             if (o.host) o.ping_ms = ping(g_host_line.quality());
             v.people.push_back(o);
         }
+        // A server with nobody at it: how far off it is, by his own name.
+        if (!g_looks.all.count(1)) v.people[0].ping_ms = ping(g_host_line.quality());
         return v;
     }
     v.wanted = g_host_want;
@@ -801,22 +692,17 @@ void company_frame(float wall) {
     if (!g_host_want && g_party.is_open()) {
         std::string err;
         if (g_party.here() > 0 && g_session.active && !save_session(err)) hud_say("Save FAILED: " + err);
-        company_drain();
-        g_party.close();
+        g_company.close();
         hud_say("Friends can no longer join");
     }
-    night_frame(wall);
-    if (!g_party.is_open()) return;
-    g_party.update(wall);
-    said_frame();
-    far_ground_frame();
+    g_company.frame(wall);
+    if (g_party.is_open()) far_ground_frame();
 }
 void company_end() {
     if (g_guest) { guest_leave(); return; }
     join_stop();
     if (!g_party.is_open()) return;
-    company_drain();
-    g_party.close();
+    g_company.close();
     Sleep(150);
 }
 // What only the host may do, or only with nobody else there. True: it is not to be done.

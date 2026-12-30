@@ -32,7 +32,9 @@
 #include "engine/server/story.h"
 #include "engine/rocks/mining.h"
 #include "engine/save/saves.h"
+#include "engine/server/dedicated.h"
 #include "engine/server/feed.h"
+#include "engine/server/ground_tile.h"
 #include "engine/server/ground_world.h"
 #include "engine/server/helm.h"
 #include "engine/server/logs.h"
@@ -44,6 +46,7 @@
 #include "engine/server/watch.h"
 #include "engine/world/game_world.h"
 #include "engine/world/prop_shapes.h"
+#include "tools/server/caller.h"
 #include "worldgen/generator_version.h"
 
 #include <algorithm>
@@ -52,6 +55,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -5668,6 +5673,9 @@ int join_it(Server& s) {
     return n ? 1 : 0;
 }
 
+#include "dedicated_test.inl"
+#include "same_test.inl"
+
 int self_test(const std::string& only) {
     int fails = 0;
     const std::function<void(bool, const char*)> check = [&](bool ok, const char* what) {
@@ -5679,7 +5687,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}};
+        {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}, {"dedicated", dedicated_test}, {"same", same_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;
@@ -5693,7 +5701,12 @@ int self_test(const std::string& only) {
 
 }  // namespace
 
+int serve(int argc, char** argv);        // serve.cpp
+
 int main(int argc, char** argv) {
+    // The server itself, and what is said to one that runs.
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--home" || std::string(argv[i]) == "--tell" || std::string(argv[i]) == "--crowd") return serve(argc, argv);
     std::string dir;
     double seconds = 0.0;
     bool join = false;
@@ -5706,7 +5719,7 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "what is %s?\n", a.c_str()); return 2; }
     }
     if (dir.empty()) {
-        std::fprintf(stderr, "server <world folder> [--seconds <n>] [--join]\nserver --self-test [part]\n");
+        std::fprintf(stderr, "server --home <folder> [--set key=value]    the server: docs/server.md\nserver --tell <folder> \"<order>\"\nserver <world folder> [--seconds <n>] [--join]\nserver --self-test [part]\n");
         return 2;
     }
     return run(dir, seconds, join);

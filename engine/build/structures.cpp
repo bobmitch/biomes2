@@ -161,6 +161,7 @@ void Structures::insert(Placed q) {
     // decision 11 reserves. Cheap here, a save migration later.
     q.contacts.clear();
     touching(int(q.type), q.pos, q.rot, q.contacts);
+    if (q.contacts.size() > 64) q.contacts.resize(64);      // piled into one place, every one would hold every other
     float lo[3], hi[3];
     box_world(q, lo, hi);
     touched_.note(q.id);
@@ -1246,6 +1247,7 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         return false;
     }
     clear();
+    uint32_t whole = 0;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t len = 0;
         if (std::fread(&len, 4, 1, f) != 1 || len > 128) break;
@@ -1278,6 +1280,7 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         if (v4 && std::fread(&flags, 1, 1, f) != 1) break;
         double doused_at = 0.0;
         if (v5 && std::fread(&doused_at, 8, 1, f) != 1) break;
+        ++whole;
         const int type = table_->find(pid);
         if (type < 0) continue;      // a piece the table no longer has
         const uint32_t made = place(type, pos, rot, placed);
@@ -1304,7 +1307,9 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         }
     }
     std::fclose(f);
-    return true;
+    // What there was of it stands; but it is not to be taken for all there was.
+    if (whole < n) error = std::string(path) + " is truncated: " + std::to_string(whole) + " pieces of " + std::to_string(n);
+    return whole == n;
 }
 
 }  // namespace build

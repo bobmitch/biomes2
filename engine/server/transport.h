@@ -52,7 +52,10 @@ public:
 
     struct Quality { float ping_s = 0.1f; float lost = 0.0f; float out = 0.0f, in = 0.0f; };   // bytes a second, all of it counted
     Quality quality(uint32_t peer) const;
-    std::string whose(uint32_t peer) const;                                 // their address
+    std::string whose(uint32_t peer) const;
+    // Who they are to be counted as: the address alone, and of the new long ones the half that is
+    // a household's (a /64), since anybody has as many of the rest as they like.
+    std::string address(uint32_t peer) const;                                 // their address
     size_t peers() const;
 
     // THE DEBUG SWITCH, for every one in this program from now on: half the ping each way,

@@ -1,6 +1,7 @@
 #include "engine/player/skills.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>

@@ -47,6 +47,8 @@ void Feed::restart() {
 void Feed::amiss(int player, What w, uint64_t key) {
     const auto it = seats_.find(player);
     if (it == seats_.end() || w >= What::kCount || it->second.owed[int(w)].count(key)) return;
+    if (it->second.complaints < 1.0f) return;
+    it->second.complaints -= 1.0f;
     ++tally.amiss;
     owe(it->second, w, key, true);
 }
@@ -532,6 +534,7 @@ void Feed::update(float dt, float play, bool at_once) {
     if (seats_.empty()) return;
     bodies.run(time_);
     since_ += dt;
+    for (auto& s : seats_) s.second.complaints = (std::min)(kComplaints, s.second.complaints + 0.25f * kComplaints * dt);
     if (since_ < kEvery && !at_once) return;
     const float t = since_;
     since_ = 0.0f;

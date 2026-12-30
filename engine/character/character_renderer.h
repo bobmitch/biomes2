@@ -23,6 +23,7 @@
 #ifndef ENGINE_CHARACTER_RENDERER_H
 #define ENGINE_CHARACTER_RENDERER_H
 
+#include "engine/character/bones.h"
 #include "engine/character/character_model.h"
 #include "engine/hair/hair_system.h"
 
@@ -39,7 +40,7 @@ namespace engine {
 class CharacterRenderer {
 public:
     static const UINT kFrames = 2;
-    static const UINT kMaxJoints = 255;   // the last record of a block is the body's tint
+    static const UINT kMaxJoints = bones::kMaxJoints;   // the last record of a block is the body's tint
     // A body's block is TWO poses: this frame's joints (and the tint record)
     // in its first kMaxJoints records, LAST frame's joints in the next
     // kMaxJoints -- what character.hlsl skins a second time for the body's
@@ -51,10 +52,10 @@ public:
     // item's mesh weights every vertex to it, drawn with its body's block
     // bound, so it is skinned, shadowed, lit and given motion vectors exactly
     // as the body is. A model may have at most kHeldBone joints.
-    static const UINT kHeldBone = kMaxJoints - 2;
-    static const UINT kOffBone = kMaxJoints - 3;    // ... and a shield's, the same way
-    static const UINT kBowBone = kMaxJoints - 4;    // ... a bow's in the left hand
-    static const UINT kNockBone = kMaxJoints - 5;   // ... and the middle of its string, which bends the mesh
+    static const UINT kHeldBone = bones::kHeld;
+    static const UINT kOffBone = bones::kOff;    // ... and a shield's, the same way
+    static const UINT kBowBone = bones::kBow;    // ... a bow's in the left hand
+    static const UINT kNockBone = bones::kNock;   // ... and the middle of its string, which bends the mesh
     // Heap slots of the two texture arrays: t49..t50, a range of the
     // terrain's table (Renderer::create_mesh_pipeline).
     static const UINT kSrvA = 110, kSrvB = 111;

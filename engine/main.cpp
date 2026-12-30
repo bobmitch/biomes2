@@ -87,6 +87,10 @@
 #include "engine/mobs/locomotion.h"
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
+#include "engine/server/company.h"
+#include "engine/server/dedicated.h"
+#include "engine/server/deeds.h"
+#include "engine/server/keep.h"
 #include "engine/server/feed.h"
 #include "engine/server/helm.h"
 #include "engine/server/logs.h"
@@ -223,7 +227,7 @@ extern std::string g_host_at, g_join_at;
 std::string as_flag(const std::string& words);
 std::string from_flag(const std::string& flag);
 void script_relaunch(const std::string& flags);   // join_test.inl
-std::string join_call(const std::string& address, const std::string& character);
+std::string join_call(const std::string& address, const std::string& character, const std::string& password = std::string());
 std::string join_state();
 void join_stop();
 void join_enter();
@@ -1829,9 +1833,6 @@ std::string g_site_err, g_progress_err;
 // across. --char-name / --world-name to pick others.
 std::string g_char_name = "player";
 std::string g_world_name;               // "seed<N>" unless named
-// A crater planned before it is needed (decision 7): what prepare_crater
-// was asked for, so commit can dig afresh if the plan went stale.
-struct PreparedCrater { bool have = false; float x = 0, z = 0, diam = 0, depth = 0; } g_prepared;
 bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err);
 bool load_dialogue(engine::progress::DialogueTable& into, std::string& err);
 engine::progress::Verbs progression_verbs();
@@ -3243,15 +3244,10 @@ const float kDeckKg = 70.0f;
 // pose every frame -- what the player walks into, stands on and shoves. A
 // SHIP's is several (its floor, decks, bulwarks, cargo and mast:
 // PieceDef::vessel_boxes); the first is its first box.
-std::unordered_map<uint32_t, std::vector<uint32_t>> g_raft_body;
+sv::Hulls g_hulls;
+std::unordered_map<uint32_t, std::vector<uint32_t> >& g_raft_body = g_hulls.bodies;
 // Which vessel a body belongs to, 0 for none.
-uint32_t raft_of_body(uint32_t body) {
-    if (!body) return 0;
-    for (const auto& kv : g_raft_body)
-        for (uint32_t h : kv.second)
-            if (h == body) return kv.first;
-    return 0;
-}
+uint32_t raft_of_body(uint32_t body) { return g_hulls.vessel_of(body); }
 
 float raft_sea_level() { return g_world.ground().params().sea_level; }
 
@@ -3277,15 +3273,10 @@ bool wake_wave_at(float x, float z, uint64_t self, float& h, float& dx, float& d
 // same clock (physics was handed both this frame by sync_sea) and the same
 // rule: the generated column's depth weights the waves, so dug water is calm.
 float raft_water_y(float x, float z) {
-    const float lvl = raft_sea_level();
-    const engine::SeaParams& sp = g_physics.sea();
-    if (!sp.on) return lvl;
-    const float ground = g_world.ground().height(x, z);
-    const float depth = lvl - ground;
-    const float bottom = lvl - 0.16f;
+    if (!g_physics.sea().on) return raft_sea_level();
     float wh = 0.0f, wx, wz;
     wake_wave_at(x, z, engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveRaft, 0xFFFFFFFFu), wh, wx, wz);
-    return lvl + ww_sea_at(x, z, sp.time, sp.sea, sp.swash, depth, ground - bottom) + wh;
+    return sv::sea_under(g_world, g_physics, x, z) + wh;
 }
 
 void rafts_setup() {
@@ -3297,19 +3288,7 @@ void rafts_setup() {
         return h;
     });
     g_placement.set_sea_level(raft_sea_level());
-    g_rafts.set_world(
-        raft_water_y,
-        [](float x, float z, float out[2]) {
-            // The weather's wind times the GUST FIELD at the raft: the
-            // function the grass bends in and the smoke drifts on.
-            const engine::WeatherState& w = g_world.weather_state();
-            const float g = wind_gust_at(x, z, w.wind_dir[0], w.wind_dir[1], w.gust, w.drift[0],
-                                         w.drift[1], float(g_world.weather_time()));
-            out[0] = w.wind_dir[0] * w.wind_speed * g;
-            out[1] = w.wind_dir[1] * w.wind_speed * g;
-        },
-        [](float x, float y, float z) { return g_world.edited_density(x, y, z) > 0.0f; },
-        [](float x, float z, float from_y) { return g_world.ground_below(x, z, from_y); });
+    sv::vessel_world(g_rafts, g_world, g_physics, raft_water_y);
 }
 
 // The recipe that makes a raft of this type, for the hammer's refund.
@@ -3541,66 +3520,7 @@ void raft_tack_frame(float dt);   // with the wind panel's view, below
 // THE HULL'S COLLIDER, kept on the raft: made when one appears, moved to
 // its pose (with the move's velocity, so what stands on it rides), taken
 // away when it sinks or is gone.
-void raft_bodies(float dt) {
-    for (const engine::build::Raft& r : g_rafts.list()) {
-        auto it = g_raft_body.find(r.id);
-        if (r.sinking) {
-            if (it != g_raft_body.end()) {
-                for (uint32_t h : it->second) g_physics.remove_body(h);
-                g_raft_body.erase(it);
-            }
-            continue;
-        }
-        // The boxes in the vessel's own frame: a ship's list, or the raft's
-        // one hull box.
-        std::vector<engine::build::VesselBox> boxes = g_rafts.def(r).vessel_boxes;
-        if (boxes.empty()) {
-            float lo[3], hi[3];
-            g_rafts.hull_box(r, lo, hi);
-            engine::build::VesselBox b;
-            b.c[1] = 0.5f * (lo[1] + hi[1]);
-            for (int k = 0; k < 3; ++k) b.h[k] = 0.5f * (hi[k] - lo[k]);
-            boxes.push_back(b);
-        }
-        const bool ship = !g_rafts.def(r).vessel_boxes.empty();
-        float q[4];
-        g_rafts.rotation(r, q);
-        if (it == g_raft_body.end()) it = g_raft_body.emplace(r.id, std::vector<uint32_t>()).first;
-        std::vector<uint32_t>& hs = it->second;
-        for (size_t i = 0; i < boxes.size(); ++i) {
-            const engine::build::VesselBox& b = boxes[i];
-            float c[3], qb[4];
-            g_rafts.to_world(r, b.c, c);
-            // The box's own turn about the hull's vertical, then the hull's pose.
-            const float qy[4] = {0.0f, std::sin(0.5f * b.yaw), 0.0f, std::cos(0.5f * b.yaw)};
-            qb[0] = q[3] * qy[0] + q[0] * qy[3] + q[1] * qy[2] - q[2] * qy[1];
-            qb[1] = q[3] * qy[1] - q[0] * qy[2] + q[1] * qy[3] + q[2] * qy[0];
-            qb[2] = q[3] * qy[2] + q[0] * qy[1] - q[1] * qy[0] + q[2] * qy[3];
-            qb[3] = q[3] * qy[3] - q[0] * qy[0] - q[1] * qy[1] - q[2] * qy[2];
-            if (i >= hs.size()) {
-                const uint32_t h = g_physics.add_kinematic_box(b.h, c, qb);
-                hs.push_back(h);
-            } else if (hs[i]) {
-                // A SHIP's colliders are PUT at her pose, with no velocity of
-                // their own: the body on her deck is carried with her
-                // explicitly (raft_frame), and the character is stepped
-                // against the colliders before the physics system integrates
-                // them -- moved there by a velocity, they would be a frame
-                // behind it, and a riser running away at her speed is one a
-                // walker never meets, so it never steps up onto a deck.
-                g_physics.move_kinematic(hs[i], c, qb, ship ? 0.0f : dt);
-            }
-        }
-    }
-    for (auto it = g_raft_body.begin(); it != g_raft_body.end();) {
-        if (!g_rafts.find(it->first)) {
-            for (uint32_t h : it->second) g_physics.remove_body(h);
-            it = g_raft_body.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
+void raft_bodies(float dt) { g_hulls.follow(g_rafts, g_physics, dt); }
 
 // A SHOVE: the player walking or swimming into a raft they are not aboard
 // and not standing on. The hull's box stops the body; what moves the raft is
@@ -4166,15 +4086,7 @@ bool aim_fire(uint32_t& id, const engine::build::PieceDef** def) {
 const engine::build::Cover& cover_of(const engine::build::Placed& q) { return g_sim.cover_of(q); }
 
 // What a piece still wants to be under cover, or "" when it is.
-std::string cover_wants(const engine::build::Placed& q) {
-    const engine::build::Cover& c = cover_of(q);
-    if (c.ok()) return "";
-    if (!c.roofed) return c.walled ? "needs a roof over it" : "needs a roof over it and walls round it";
-    char b[96];
-    std::snprintf(b, sizeof b, "needs more wall round it (%d%% closed, %d%% needed)", int(c.walls * 100.0f + 0.5f),
-                  int(g_pieces.cover().walls * 100.0f + 0.5f));
-    return b;
-}
+std::string cover_wants(const engine::build::Placed& q) { return sv::cover_wants(g_sim, g_pieces, q); }
 
 // What a station still wants before it can be used, or "" when it is ready.
 std::string station_wants(uint32_t id, const engine::build::PieceDef& d) {
@@ -4406,14 +4318,7 @@ void cook_spill_at(uint32_t id) { g_sim.spill(id); }
 
 // ADR-017 decision 6: a spit's foods name items, and the tables load
 // apart. "" when every one is known.
-std::string piece_cook_unknown(const engine::build::PieceTable& t, const engine::player::ItemTable& items) {
-    for (int i = 0; i < t.size(); ++i)
-        for (const engine::build::PieceDef::CookRule& r : t[i].cook)
-            for (const std::string* id : {&r.raw, &r.cooked, &r.burnt})
-                if (!id->empty() && items.find(*id) < 0)
-                    return "pieces.json: " + t[i].id + " cooks with '" + *id + "', which items.json does not list";
-    return "";
-}
+std::string piece_cook_unknown(const engine::build::PieceTable& t, const engine::player::ItemTable& items) { return sv::foods_unknown(t, items); }
 
 void take_grave(uint32_t id);
 bool aim_bed(uint32_t& id);
@@ -4793,6 +4698,18 @@ engine::AnimLibrary g_man_lib;   // the clips on the male pack, when the player 
 std::vector<std::unique_ptr<engine::CharacterModel> > g_kind_quad;   // a quadruped's, or a satyr's
 std::vector<engine::QuadRig> g_kind_rig;
 std::unordered_map<uint32_t, engine::QuadAnimator> g_mob_quad;
+// What has been thrown, and what becomes of it (server/keep.h; thrown_step).
+sv::Files world_files();
+void night_goes();
+sv::Thrown g_thrown = [] {
+    sv::Thrown t;
+    t.items = &g_items;
+    t.world = &g_world;
+    t.physics = &g_physics;
+    t.sim = &g_sim;
+    t.pose = [](uint32_t id) -> const engine::QuadAnimator* { const auto q = g_mob_quad.find(id); return q == g_mob_quad.end() ? nullptr : &q->second; };
+    return t;
+}();
 // A BODY (docs/adr-018 decision 5): a RAGDOLL, posed from the animator's
 // last frame and skinned rigidly from its parts (engine/character/
 // ragdoll.h), for every kind -- the quadrupeds and the humanoids. It falls,
@@ -6213,58 +6130,12 @@ const char* held_hold_anim(float& weight) {
 void build_thrown_models() {
     g_thrown_models.assign(size_t(g_items.size()), -1);
     g_thrown_mid.assign(size_t(g_items.size()) * 3, 0.0f);
-    for (int i = 0; i < g_items.size(); ++i) {
-        const engine::player::ItemDef& d = g_items[i];
-        if (!d.thrown.has || !d.held.has) continue;
-        engine::CharacterModel m;
-        engine::build_held(d.held, m);
-        if (m.vertices.empty()) continue;
-        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
-        for (const engine::CharacterVertex& v : m.vertices)
-            for (int k = 0; k < 3; ++k) { lo[k] = (std::min)(lo[k], v.pos[k]); hi[k] = (std::max)(hi[k], v.pos[k]); }
-        // THE BODY is the thing's own shape: the haft, a six-sided stick (a
-        // round one never stops rolling: felling.h's logs), and the head, the
-        // hull of what stands out of it, each as heavy as what it is made of.
-        // So it lands on its head or its butt, turns about where its weight
-        // is, and lies as it would. One hull round the lot was a smooth cone.
-        const engine::player::HeldShape& H = d.held;
-        auto density = [](int mat) {
-            switch (mat) {
-                case engine::player::kMatStone: return 2600.0f;
-                case engine::player::kMatCopper: case engine::player::kMatMetal: return 8500.0f;
-                case engine::player::kMatHorn: return 1300.0f;
-                case engine::player::kMatLeather: case engine::player::kMatEmbers: return 900.0f;   // bound, pitch-soaked
-                default: return 650.0f;
-            }
-        };
-        std::vector<engine::PhysicsWorld::HullPart> hulls(2);
-        hulls[0].density = density(H.haft.material);
-        for (int n = 0; n < 12; ++n) {
-            const float a = float(n % 6) * 1.0471976f, r = n < 6 ? H.radius_m : H.radius_m * H.taper;
-            hulls[0].pts.insert(hulls[0].pts.end(), {r * std::cos(a), n < 6 ? -H.butt_m : H.length_m, r * std::sin(a)});
-        }
-        hulls[1].density = density(H.head_part.material);
-        for (const engine::CharacterVertex& v : m.vertices)
-            if (v.pos[1] > H.length_m + 0.001f || std::hypot(v.pos[0], v.pos[2]) > 1.6f * H.radius_m)
-                hulls[1].pts.insert(hulls[1].pts.end(), v.pos, v.pos + 3);
-        if (hulls[1].pts.size() < 12) hulls.pop_back();
-        // The drop's pose is of its centre of mass, which is what flies the arc.
-        float* mid = &g_thrown_mid[size_t(i) * 3];
-        if (!engine::PhysicsWorld::compound_middle(hulls, mid))
-            for (int k = 0; k < 3; ++k) mid[k] = 0.5f * (lo[k] + hi[k]);
-        for (engine::PhysicsWorld::HullPart& p : hulls)
-            for (size_t n = 0; n < p.pts.size(); ++n) p.pts[n] -= mid[n % 3];
-        for (engine::CharacterVertex& v : m.vertices) {
-            for (int k = 0; k < 3; ++k) v.pos[k] -= mid[k];
-            for (int k = 0; k < 4; ++k) { v.joints[k] = 0; v.weights[k] = k == 0 ? 255 : 0; }
-        }
-        g_world.drops().set_held_body(d.id, hulls, d.thrown.mass_kg, d.thrown.float_kg_m3, hi[1] - mid[1],
-                                         d.thrown.friction, d.thrown.bounce);
-        g_world.drops().set_held_stays(d.id, d.thrown.stays_s);
-        if (!g_renderer.character().can_draw()) continue;
+    sv::held_bodies(g_items, g_world.drops(), [](int i, engine::CharacterModel& m, const float mid[3]) {
+        for (int k = 0; k < 3; ++k) g_thrown_mid[size_t(i) * 3 + size_t(k)] = mid[k];
+        if (!g_renderer.character().can_draw()) return;
         std::string err;
         g_thrown_models[size_t(i)] = g_renderer.character().add_model(m, err);
-    }
+    });
 }
 
 // Every item's `held` block made into a mesh (ADR-025 phase 2). A model is
@@ -6679,15 +6550,7 @@ bool strike_bush(uint64_t id, const float point[3], const float dir[3], float da
 
 // ADR-017 decision 2: a kind's drops name items.json ids, and a typo would
 // be a kind that silently drops nothing. "" when every one is known.
-std::string creature_drops_unknown(const engine::mobs::CreatureTable& t, const engine::player::ItemTable& items) {
-    for (const engine::mobs::CreatureKind& k : t.kinds) {
-        if (!k.holds.empty() && (items.find(k.holds) < 0 || !items[items.find(k.holds)].held.has)) return k.id + " holds '" + k.holds + "', which has no `held` mesh";
-        for (const engine::mobs::CreatureKind::Drop& d : k.drops)
-            if (items.find(d.item) < 0)
-                return "creatures.json: " + k.id + " drops '" + d.item + "', which items.json does not list";
-    }
-    return "";
-}
+std::string creature_drops_unknown(const engine::mobs::CreatureTable& t, const engine::player::ItemTable& items) { return sv::drops_unknown(t, items); }
 
 // Every item's colour on the ground (items.json drop_colour), and wood's
 // as it always was.
@@ -7406,44 +7269,24 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
     return !*refused;
 }
 
-// SOMEONE COMING TO LIVE SOMEWHERE (ADR-028, progression.lua's `arrive`):
-// put down beside a place -- the furnace -- the first moment the player could
-// not see him appear there. Session state; the script asks again.
-struct Arrival { std::string kind; float at[3]; };
-std::vector<Arrival> g_arrivals;
+// WHAT THE STORY DOES TO THE WORLD (server/deeds.h): the craters, the breach, what it builds
+// and who comes to live somewhere, shared with the server that has nobody at it.
+sv::Deeds g_deeds;
+std::vector<sv::Deeds::Arrival>& g_arrivals = g_deeds.arrivals;
+sv::Deeds::Bore& g_bore = g_deeds.bore;
+int& g_bores_started = g_deeds.bores;              // for --boss-test: a breach is once a world
+uint64_t& g_prefab_pieces = g_deeds.prefab_pieces; // world-owned pieces placed this session, for the tests
+using Breach = sv::Deeds::Breach;
 
-void arrivals_frame() {
-    if (g_arrivals.empty() || !g_creatures_ok) return;
+// Would anybody notice somebody appearing there?
+bool anybody_sees(const float feet[3], const float head[3]) {
     const float h = float(g_renderer.height());
-    const float aspect = h > 0.0f ? float(g_renderer.width()) / h : 1.0f;
-    for (size_t i = 0; i < g_arrivals.size(); ++i) {
-        const Arrival a = g_arrivals[i];
-        const int k = g_creature_table.find(a.kind);
-        if (k < 0) { g_arrivals.erase(g_arrivals.begin() + std::ptrdiff_t(i)); return; }
-        const float top[3] = {a.at[0], a.at[1] + 1.6f, a.at[2]};
-        for (int d = 0; d < 16; ++d) {
-            const float ang = float(d) * 0.39269908f, r = 2.4f;
-            const float feet[3] = {a.at[0] + r * std::cos(ang), a.at[1] + 0.05f, a.at[2] + r * std::sin(ang)};
-            const float head[3] = {feet[0], feet[1] + 1.7f, feet[2]};
-            const float g = g_world.ground_below(feet[0], feet[2], a.at[1] + 6.0f);
-            // On the place's own level: not in a bank, not off an edge, not
-            // through a wall, and not under the sea.
-            if (g > feet[1] + 0.3f || g < feet[1] - 0.8f || g < g_world.ground().table().sea_level) continue;
-            const float chest[3] = {feet[0], feet[1] + 1.6f, feet[2]};
-            if (!minds_clear(top, chest)) continue;
-            bool seen = player_could_see(g_camera, aspect, feet, head);
-            for (const engine::player::Player* p : g_players) {
-                const float dx = feet[0] - p->feet[0], dz = feet[2] - p->feet[2];
-                seen = seen || dx * dx + dz * dz < 4.0f || (p != &g_me && p->on_foot && other_could_see(*p, head));
-            }
-            if (seen) continue;
-            const float face = std::atan2(a.at[0] - feet[0], a.at[2] - feet[2]);
-            const uint32_t id = g_creatures.spawn_at(k, feet, face, g_surv_ok ? g_clock.seconds() : 0.0);
-            g_arrivals.erase(g_arrivals.begin() + std::ptrdiff_t(i));
-            if (id && g_progress_ok) g_progress.creature_arrived(a.kind, id, feet);
-            return;
-        }
+    bool seen = player_could_see(g_camera, h > 0.0f ? float(g_renderer.width()) / h : 1.0f, feet, head);
+    for (const engine::player::Player* p : g_players) {
+        const float dx = feet[0] - p->feet[0], dz = feet[2] - p->feet[2];
+        seen = seen || dx * dx + dz * dz < 4.0f || (p != &g_me && p->on_foot && other_could_see(*p, head));
     }
+    return seen;
 }
 
 // The nameplates' data (ADR-017 decision 3): every live creature within
@@ -7600,74 +7443,6 @@ float fire_fuel_left(uint32_t id) { return g_sim.fuel_left(id); }
 engine::build::PrefabTable g_prefabs;
 bool g_prefabs_ok = false;
 std::string g_prefabs_err;
-uint64_t g_prefab_pieces = 0;   // world-owned pieces placed this session, for the tests
-
-// Put up prefab `id` with its frame at `pos` turned `yaw_deg` about y: every
-// piece the world's. The deck is laid at the highest ground under every
-// piece that does not stand on the ground itself, so no terrain comes
-// through the floor; a `ground` piece stands on the ground under its own
-// (x, z). Marks come back on the ground. False and `why` on anything that
-// would leave it half built: the pieces table, the prefab, a refused piece.
-bool build_prefab(const std::string& id, const float pos[3], float yaw_deg,
-                  engine::progress::Verbs::PrefabBuilt& out, std::string& why) {
-    out = engine::progress::Verbs::PrefabBuilt();
-    if (!g_build_ok) { why = "pieces.json did not load"; return false; }
-    if (!g_prefabs_ok) { why = "prefabs.json did not load: " + g_prefabs_err; return false; }
-    const engine::build::Prefab* pf = g_prefabs.find(id);
-    if (!pf) { why = "prefabs.json has no prefab '" + id + "'"; return false; }
-    const float r = yaw_deg * 3.14159265f / 180.0f, c = std::cos(r), s = std::sin(r);
-    // The prefab's frame to the world's: x' = x c + z s, z' = -x s + z c,
-    // which is what the quaternion (0, sin r/2, 0, cos r/2) does.
-    auto to_world = [&](float x, float z, float& wx, float& wz) {
-        wx = pos[0] + x * c + z * s;
-        wz = pos[2] - x * s + z * c;
-    };
-    const float probe = pos[1] + 30.0f;
-    float deck = -1e30f;
-    for (const engine::build::PrefabPiece& pp : pf->pieces) {
-        if (pp.ground) continue;
-        const engine::build::PieceDef& d = g_pieces[pp.type];
-        const float pr = pp.yaw_deg * 3.14159265f / 180.0f, pc = std::cos(pr), ps = std::sin(pr);
-        for (int k = 0; k < 5; ++k) {
-            // Its middle and the four corners of its footprint, in its frame.
-            const float lx = k == 0 ? 0.0f : ((k & 1) ? d.lo[0] : d.hi[0]);
-            const float lz = k == 0 ? 0.0f : ((k & 2) ? d.lo[2] : d.hi[2]);
-            const float fx = pp.at[0] + lx * pc + lz * ps, fz = pp.at[2] - lx * ps + lz * pc;
-            float wx, wz;
-            to_world(fx, fz, wx, wz);
-            deck = (std::max)(deck, g_world.ground_below(wx, wz, probe));
-        }
-    }
-    if (deck < -1e29f) deck = g_world.ground_below(pos[0], pos[2], probe);
-    std::vector<uint32_t> made;
-    for (const engine::build::PrefabPiece& pp : pf->pieces) {
-        float p[3];
-        to_world(pp.at[0], pp.at[2], p[0], p[2]);
-        p[1] = pp.ground ? g_world.ground_below(p[0], p[2], probe) + pp.at[1] : deck + pp.at[1];
-        const float h = (yaw_deg + pp.yaw_deg) * 3.14159265f / 360.0f;
-        const float q[4] = {0.0f, std::sin(h), 0.0f, std::cos(h)};
-        const uint32_t pid = g_structures.place(pp.type, p, q, g_surv_ok ? g_clock.seconds() : 0.0,
-                                                pp.ground || std::fabs(pp.at[1]) < 0.01f);
-        if (!pid) {
-            for (uint32_t m : made) g_structures.remove(m);
-            why = id + ": the world refused its " + pp.piece;
-            build_world_changed();
-            return false;
-        }
-        g_structures.set_world_owned(pid);
-        made.push_back(pid);
-    }
-    build_world_changed();
-    g_prefab_pieces += made.size();
-    out.placed = int(made.size());
-    out.deck = deck;
-    for (const auto& m : pf->marks) {
-        float wx, wz;
-        to_world(m.second[0], m.second[2], wx, wz);
-        out.marks.push_back(std::make_pair(m.first, std::vector<float>{wx, g_world.ground_below(wx, wz, probe), wz}));
-    }
-    return true;
-}
 
 // Spend a blow on a piece. THE RETURN SAYS WHETHER IT CAME DOWN, not
 // whether it took the blow: a caller asking that wants the health.
@@ -8244,18 +8019,7 @@ void hammer_dig(bool fill, float radius) {
 int land_swing_now(float t, engine::TreeFelling::Blow* out);
 // WHAT A SOLID THING IS that a point has met at `p`, for what it costs the
 // point: a trunk or a log, a rock, or else something built.
-engine::player::Contact solid_at(const float p[3]) {
-    for (const worldgen::RockInstance& r : g_world.rock_field().rocks()) {
-        const float dx = p[0] - r.x, dy = p[1] - (r.y + 0.3f * r.size), dz = p[2] - r.z;
-        const float reach = 0.75f * r.size + 0.2f;
-        if (dx * dx + dy * dy + dz * dz < reach * reach) return engine::player::kTouchOreHard;
-    }
-    std::vector<engine::TreeFelling::WoodShape> ws;
-    g_felling.wood_near(p, 0.5f, ws);
-    for (const engine::TreeFelling::WoodShape& w : ws)
-        if (engine::Drops::path_distance(p, p, w.a, w.b) < w.r + 0.25f) return engine::player::kTouchWoodHard;
-    return engine::player::kTouchPiece;
-}
+engine::player::Contact solid_at(const float p[3]) { return g_thrown.solid_at(p); }
 // Said when one blow takes a good part of what a thing has.
 void hard_on(int item, float points) {
     const engine::player::ItemDef& d = g_items[item];
@@ -8957,29 +8721,6 @@ void people_frame(float dt) {
     }
     g_people.end();
 }
-// Those another machine moves, where it last said they are: what the world does to them, and
-// what they can reach, goes by that.
-void elsewhere_frame() {
-    for (engine::player::Player* p : g_players) {
-        sv::Place b;
-        double when = 0.0;
-        if (!p->elsewhere || !g_feed.bodies.at(p->id, b, when)) continue;
-        float at[3];
-        if (!g_feed.bodies.world(b, at)) continue;      // she is gone, and they have yet to say where that leaves them
-        const engine::build::Raft* on = g_rafts.find(b.on);
-        for (int k = 0; k < 3; ++k) { p->feet[k] = at[k]; p->deck_at[k] = b.pos[k]; }
-        p->deck = b.on;
-        p->deck_yaw = b.yaw;
-        p->yaw = b.yaw + (on ? on->yaw : 0.0f);
-        p->pitch = b.pitch;
-        p->speed = b.speed;
-        p->crouch = b.crouched;
-        p->grounded = b.grounded;
-        p->swimming = b.swimming;
-        const auto l = g_looks.all.find(p->id);
-        p->on_foot = l != g_looks.all.end() && l->second.is.there;
-    }
-}
 // WHAT FRIENDS POINT OUT, until the map's script has taken it (engine.pings).
 std::vector<engine::ui::PingView> g_pings;
 engine::ui::PingView g_ping_last;            // for the tests, and how many there have been
@@ -9029,31 +8770,32 @@ void people_on_decks(float dt) { (g_copy_shown ? g_mirror->picture.people : g_pe
 
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
 void story_told(const sv::Event& e);
+// Those who have joined, and all a host does for them (server/company.h).
+sv::Company g_company;
+void bolt_falls(float x, float z);
 void server_setup() {
-    g_server.init(g_world, g_sim, g_structures, g_mining);
-    g_server.set_vessels(g_rafts);
-    g_lent.init(g_felling, g_physics, g_feed.bodies, g_world.ground().params().sea_level);
-    g_lent.bed = [](float x, float z) { return g_world.ground().height(x, z); };
-    g_lent.where = [](int id, float feet[3]) {
-        const engine::player::Player* p = player_of(id);
-        if (!p || !p->on_foot) return false;
-        for (int k = 0; k < 3; ++k) feet[k] = p->feet[k];
-        return true;
-    };
-    g_lent.tell = [](int id, const sv::Event& e) { g_link.post(id, e); };
-    g_server.set_logs(g_lent);
-    g_server.helmed = [](uint32_t id, int player) {
-        const engine::build::Raft* r = g_rafts.find(id);
-        if (!r || player == 0 || player == g_me.id) { g_feed.bodies.leave_helm(id); return; }
-        g_feed.bodies.take_helm(id, sv::Helm::there(*r), g_feed.time());
-    };
+    {
+        sv::Deeds::World w;
+        w.world = &g_world; w.sim = &g_sim; w.builds = &g_structures; w.prefabs = &g_prefabs;
+        w.mining = &g_mining; w.items = &g_items; w.clock = &g_clock;
+        g_deeds.init(w);
+        g_deeds.bolt = bolt_falls;
+        g_deeds.built = [] { build_world_changed(); };
+        g_deeds.seen = anybody_sees;
+        g_deeds.arrived = [](const std::string& kind, uint32_t id, const float at[3]) { if (g_progress_ok) g_progress.creature_arrived(kind, id, at); };
+    }
+    {
+        sv::Company::World w;
+        w.world = &g_world; w.physics = &g_physics; w.sim = &g_sim; w.builds = &g_structures; w.mining = &g_mining; w.vessels = &g_rafts;
+        w.items = &g_items; w.clock = &g_clock; w.host = &g_server; w.link = &g_link; w.feed = &g_feed; w.looks = &g_looks; w.lent = &g_lent;
+        w.story = &g_story; w.script = &g_progress; w.script_on = &g_progress_ok; w.sites = &g_site_info; w.players = &g_players; w.me = g_me.id;
+        g_company.wire(w);
+        g_company.my_name = &g_char_name;
+        g_company.tell = [](engine::player::Player& p, const std::string& s) { tell(p, s); };
+        g_company.night_told = night_told;
+        g_company.night_passes = night_goes;
+    }
     g_server.rammed = [](uint32_t, const float at[3], float) { raft_splinters(at); };
-    g_server.crewed = [](uint32_t id, int but) {
-        for (const engine::player::Player* p : g_players) if (p->id != but && p->deck == id) return true;
-        return false;
-    };
-    g_feed.bodies.steers = [](int player, uint32_t id) { const engine::build::Raft* r = g_rafts.find(id); return r && r->helm == player; };
-    g_feed.bodies.deck = [](uint32_t id, const float on[3], float at[3]) { return g_rafts.deck(id, on, at); };
     g_server.body = [](int id, sv::Host::Body& b) {
         const engine::player::Player* p = player_of(id);
         if (!p) return false;
@@ -9065,12 +8807,6 @@ void server_setup() {
         return true;
     };
     g_server.frame_time = [] { return g_frame_t; };
-    g_server.set_story(g_story);
-    g_server.placed = [](int player, int type, const float at[3]) {
-        if (g_progress_ok && (!g_story.with(player) || g_story.in(player))) g_progress.piece_placed(g_pieces[type].id, at, player);
-    };
-    g_story.tell = [](int id, const sv::Event& e) { g_link.post(id, e); };
-    g_link.init(g_server);
     g_link.on_event = [](int id, const sv::Event& e) {
         if (e.tell == sv::Tell::Night) { if (g_guest) night_told(e.abed, e.wanted, e.passing); }
         else if (e.tell == sv::Tell::Ping) { if (g_guest) ping_seen(e.player, e.at); }
@@ -9088,7 +8824,6 @@ void server_setup() {
         if (p) { at[0] = p->feet[0]; at[1] = p->feet[2]; }
         return p != nullptr;
     };
-    g_link.on_amiss = [](int id, sv::What w, uint64_t key) { g_feed.amiss(id, w, key); };
     g_link.on_places = [](int id, bool up, const sv::Places& p) {
         if (up) g_feed.bodies.take(id, p, g_feed.time());
         else if (g_mirror && id == (g_guest ? g_me.id : kMirrorId)) g_mirror->mirror.hear(p);
@@ -9100,7 +8835,6 @@ void server_setup() {
             g_looks.set(p->id, person_state(*p), g_feed.time());
         }
     };
-    g_server.look = [](int id, const sv::PersonState& s, double when) { g_looks.set(id, s, g_feed.bodies.look(id, s, when, g_feed.time())); };
     if (!g_guest && std::string(GetCommandLineA()).find("--mirror") != std::string::npos) {
         g_mirror_checked = true;
         std::remove("build/mirror.txt");
@@ -9127,7 +8861,8 @@ void link_frame(float t, float dt) {
     if (catching) dt = 1.0f / 60.0f;
     g_link.update(dt);
     g_feed.update(dt, world_stopped() || world_held() || catching ? 0.0f : g_clock.rate());
-    elsewhere_frame();
+    g_company.elsewhere();
+    g_company.senses(dt);
     if (g_mirror) mirror_step(dt);
     copy_switch();
     g_mirror_fed = true;
@@ -9375,7 +9110,7 @@ void creatures_frame(float dt, bool paused, float aspect) {
         f.env = creature_env(g_camera, aspect);
         g_sim.step(f, combat_frame);
     }
-    if (steps > 0 && !g_guest) arrivals_frame();
+    if (steps > 0 && !g_guest) g_deeds.run_arrivals();
     if (drawing_copy() && dt > 0.0f && g_surv_ok) creature_conditions_shown(dt);
     publish_creatures(dt, player);
 }
@@ -9452,34 +9187,12 @@ void throw_launch(const engine::player::ThrowStats& t, float charge, float from[
     }
     engine::player::throw_velocity(t, fwd, charge, vel);
 }
-const float kThrownR = 0.18f;   // half a metre of torch, turning end over end
-const float kPointR = 0.1f;     // a spear's point
+const float kThrownR = sv::Thrown::kWide, kPointR = sv::Thrown::kPoint;
 
 // The first creature a thing going from a to b meets, and where: asked of
 // the arc while aiming and of the throw as it flies, so they agree.
 bool thrown_meets(const float a[3], const float b[3], float pad, uint32_t& id, float at[3]) {
-    if (!g_creatures_ok) return false;
-    float best = 1e9f;
-    for (const engine::mobs::Mob& m : g_creatures.live()) {
-        if (m.kind < 0 || size_t(m.kind) >= g_creature_table.kinds.size()) continue;
-        const float dx = m.pos[0] - a[0], dy = m.pos[1] - a[1], dz = m.pos[2] - a[2];
-        const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > 36.0f || d2 >= best) continue;
-        const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
-        const auto q = g_mob_quad.find(m.id);
-        engine::QuadHitCapsule c[3];
-        const int n = engine::mobs::creature_hit_shapes(K, m, K.scale * g_creature_table.level(m.stars).scale,
-                                                        q == g_mob_quad.end() ? nullptr : &q->second, c);
-        for (int i = 0; i < n; ++i)
-            if (engine::Drops::path_distance(a, b, c[i].a, c[i].b) <= c[i].r + pad) {
-                best = d2;
-                id = m.id;
-                break;
-            }
-    }
-    if (best > 1e8f) return false;
-    for (int k = 0; k < 3; ++k) at[k] = b[k];
-    return true;
+    return g_creatures_ok && g_thrown.meet(a, b, pad, id, at);
 }
 
 // THE ARC of a throw from `from` at `vel`: where it goes until it first meets
@@ -10306,124 +10019,55 @@ void trails_frame(float dt) {
 // A STEP of what has been thrown, after the drops' own: what it hits, the knock of
 // it landing, the water putting a torch out.
 void thrown_step(float dt) {
-    engine::Drops& D = g_world.drops();
-    if (!D.ready() || !g_surv_ok) return;
-    // What landing costs it, as a swing's would: it comes back so worn.
-    auto wear = [&](const engine::Drops::Drop& d, int it, engine::player::Contact met, float times) {
-        const engine::player::ItemDef& def = g_items[it];
-        const float cost = def.contact_cost(g_items.wear, met) * times;
-        if (def.durability <= 0.0f || cost <= 0.0f || g_surv.broken(it, d.wear)) return;
-        const float now = (std::min)(1.0f, d.wear + cost / def.durability);
-        D.set_wear(d.id, now);
-        if (!g_surv.broken(it, now)) { hard_on(it, cost); return; }
-        sound("item_break", d.pos);
-        hud_say("Your " + lower_case(def.name) + " is broken");
-    };
-    static float look_t = 0.0f;
-    look_t += dt;
-    const bool look = look_t >= 0.5f;
-    if (look) look_t = 0.0f;
-    // Copied out first: a blow can kill, and a kill adds drops to the list.
-    static std::vector<engine::Drops::Drop> held;
-    held.clear();
-    for (const engine::Drops::Drop& d : D.drops())
-        if (d.shape == engine::Drops::Shape::Held && !d.going && !d.pulled) held.push_back(d);
-    for (const engine::Drops::Drop& d : held) {
-        const int it = g_items.find(d.item);
-        if (it < 0) continue;
-        if (d.stuck && !d.swept) {
-            // STUCK IN SOMETHING, while it is there: ground at its point, or
-            // anything physics holds. Two seconds of looks, since after a load
-            // the colliders come in a little later than it does. One too high to
-            // reach works loose by itself: a weapon must not be lost up a tree.
-            const float dx = d.pos[0] - g_feet[0], dz = d.pos[2] - g_feet[2];
-            if (!look || !g_walk || dx * dx + dz * dz > 25.0f * 25.0f) continue;
-            const float y[3] = {0.0f, 1.0f, 0.0f};
-            float dir[3], n[3], a[3], b[3], tip[3];
-            engine::build::piece_dir(d.rot, y, dir);
-            const float reach = D.held_reach(d.item);
-            for (int k = 0; k < 3; ++k) { tip[k] = d.pos[k] + dir[k] * reach; a[k] = tip[k] - dir[k] * 0.4f; b[k] = tip[k] + dir[k] * 0.3f; }
-            const bool held_up = g_world.ground_below(tip[0], tip[2], tip[1] + 0.3f) > tip[1] - 0.15f ||
-                                 g_physics.point_ray(a, b, n) >= 0.0f;
-            D.note_look(d.id, held_up);
-            const bool high = d.pos[1] - g_world.ground_below(d.pos[0], d.pos[2], d.pos[1]) > 2.6f;
-            if ((!held_up && d.unheld >= 3) || (high && d.still_t > 3.0f && d.stays_s <= 0.0f)) D.wake_held(d.id);
-            continue;
-        }
-        if (!d.flying && !d.swept) {
-            // WHAT IT LAY ON HAS GONE -- dug away, taken down, sailed off --
-            // so it falls. Only near the player: physics holds no ground
-            // elsewhere for it to land on.
-            const float dx = d.pos[0] - g_feet[0], dz = d.pos[2] - g_feet[2];
-            if (look && g_walk && dx * dx + dz * dz < 25.0f * 25.0f &&
-                g_world.ground_below(d.pos[0], d.pos[2], d.pos[1] + 0.5f) < d.pos[1] - 0.6f) {
-                const float down[3] = {0.0f, -1.0f, 0.0f};
-                int prop = 0;
-                if (g_physics.probe_ray(d.pos, down, 0.6f, prop) < 0.0f) D.wake_held(d.id);
-            }
-            continue;
-        }
-        float lin[3] = {d.fly_v[0], d.fly_v[1], d.fly_v[2]}, ang[3] = {0, 0, 0};
-        if (!d.swept) g_physics.body_velocity(d.body, lin, ang);
-        const float speed = std::sqrt(lin[0] * lin[0] + lin[1] * lin[1] + lin[2] * lin[2]);
-        // ITS BLOW, once, and only on the flight it was thrown on.
-        uint32_t who = 0;
-        float at[3];
-        // A spear's point, even on the frame it stuck in what is behind them.
-        const bool armed = !d.struck && speed > 0.5f && (d.swept || engine::Drops::untouched(d));
-        if (armed && (d.swept ? thrown_meets(d.tip0, d.tip, kPointR, who, at) : thrown_meets(d.prev, d.pos, kThrownR, who, at))) {
-            const engine::player::ThrowStats& t = g_items[it].thrown;
-            engine::player::ToolStats blow;
-            blow.sneak_mult = g_items[it].tool.sneak_mult;
-            blow.types = g_items[it].tool.types;
-            for (int c = 0; c < engine::kConditions; ++c)
-                blow.builds[c] = c == engine::kBurning && !d.lit ? 0.0f
-                               : g_items[it].tool.builds[c] * (t.damage > 0.0f ? (std::min)(1.0f, engine::player::throw_damage(t, speed) / t.damage) : 1.0f);
-            blow.poise = engine::player::throw_poise(t, speed);
-            const float hide = creature_hide(who);
-            blow.damage = engine::player::throw_damage(t, speed) * g_items.wear.strength(g_surv.condition(it, d.wear)) *
-                          named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult);
-            const float dir[3] = {lin[0] / speed, lin[1] / speed, lin[2] / speed};
-            trail_to(d.id, at, true);
-            // An arrow stays in it, and goes where it goes (before the blow: a kill
-            // makes a body of it, which keeps its id).
-            if (t.stays_s > 0.0f && body_arrow_in(who, it, d)) D.take(d.id, 0);
-            else D.spend_blow(d.id);
-            if (strike_creature(who, at, dir, blow, true)) {
-                wear(d, it, engine::player::kTouchFlesh, hide);
-                ++g_thrown_hits;
-                sound("hit_creature", at, 0.7f);
-                if (g_skills_ok) {
-                    train_named(t.use_skill, g_skills.xp_hit);
-                    train_named(g_items[it].tool.skill, g_skills.xp_hit);
-                }
-            }
+    if (!g_surv_ok) return;
+    sv::Thrown& T = g_thrown;
+    static bool joined = false;
+    if (!joined) {
+        joined = true;
+        // One thrown by nobody in particular, or by somebody gone, is this player's.
+        const auto mine = [](const engine::Drops::Drop& d) { return !d.thrower || d.thrower == g_me.id || !player_of(d.thrower); };
+        T.skill = [mine](const engine::Drops::Drop& d, int it) {
+            return mine(d) ? named_skill_effect(g_items[it].tool.skill, engine::player::Effect::DamageMult) : 1.0f;
+        };
+        T.met = [](const engine::Drops::Drop& d, const float at[3]) { trail_to(d.id, at, true); };
+        T.stays = body_arrow_in;
+        T.strikes = [mine](const engine::Drops::Drop& d, int it, uint32_t who, const float at[3], const float dir[3], const engine::player::ToolStats& blow) {
             if (d.lit) g_renderer.emit_particles("spark", at, dir);
-            continue;
-        }
-        if (d.swept) {
-            if (d.stuck) {
-                // The ground, or a thing with a body of its own under the point.
-                const float s[3] = {d.tip[0] - d.tip0[0], d.tip[1] - d.tip0[1], d.tip[2] - d.tip0[2]};
-                const float l = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-                int prop = 0;
-                if (l > 1e-4f) {
-                    const float way[3] = {s[0] / l, s[1] / l, s[2] / l};
-                    g_physics.probe_ray(d.tip0, way, l + 0.05f, prop);
-                }
-                wear(d, it, prop ? solid_at(d.tip) : engine::player::kTouchGround, 1.0f);
-                sound("throw_land", d.tip, 1.0f);
-                const float back[3] = {-lin[0] / speed, -lin[1] / speed + 0.6f, -lin[2] / speed};
-                g_renderer.emit_particles("grit", d.tip, back);
+            if (!mine(d)) {
+                g_last_blow[who] = LastBlow{{at[0], at[1], at[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
+                const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
+                g_renderer.emit_particles("blood", at, back);
+                if (!g_thrown.strike(d, who, at, dir, blow)) return false;
+            } else if (!strike_creature(who, at, dir, blow, true)) return false;
+            ++g_thrown_hits;
+            sound("hit_creature", at, 0.7f);
+            if (g_skills_ok && mine(d)) {
+                train_named(g_items[it].thrown.use_skill, g_skills.xp_hit);
+                train_named(g_items[it].tool.skill, g_skills.xp_hit);
             }
-            continue;
-        }
-        if (d.free_t == 0.0f && speed > 0.4f) sound("throw_land", d.pos, (std::min)(1.0f, 0.2f + speed * 0.1f));
-        if (d.lit && g_physics.in_water(d.body)) {
-            D.douse(d.id);
-            hud_say("The water puts the " + lower_case(g_items[it].name) + " out");
-        }
+            return true;
+        };
+        T.wore = [mine](const engine::Drops::Drop& d, int it, float cost) { if (mine(d)) hard_on(it, cost); };
+        T.broke = [](const engine::Drops::Drop& d, int it) {
+            sound("item_break", d.pos);
+            engine::player::Player* p = d.thrower ? player_of(d.thrower) : nullptr;
+            tell(p ? *p : g_me, "Your " + lower_case(g_items[it].name) + " is broken");
+        };
+        T.landed = [](const engine::Drops::Drop&, const float at[3], const float back[3], float speed, bool stuck) {
+            sound("throw_land", at, stuck ? 1.0f : (std::min)(1.0f, 0.2f + speed * 0.1f));
+            if (stuck) g_renderer.emit_particles("grit", at, back);
+        };
+        T.doused = [](const engine::Drops::Drop& d, int it) {
+            engine::player::Player* p = d.thrower ? player_of(d.thrower) : nullptr;
+            tell(p ? *p : g_me, "The water puts the " + lower_case(g_items[it].name) + " out");
+        };
     }
+    static std::vector<std::array<float, 3> > near_now;
+    near_now.clear();
+    for (const engine::player::Player* p : g_players)
+        if (p->on_foot && (p == &g_me || std::hypot(p->feet[0] - g_feet[0], p->feet[2] - g_feet[2]) < kGroundReach || far_ground_at(p->feet[0], p->feet[2])))
+            near_now.push_back({{p->feet[0], p->feet[1], p->feet[2]}});
+    T.step(dt, near_now);
 }
 // ... and a FRAME: whose it is to take back, its light and its streak.
 void thrown_frame(float dt) {
@@ -10442,7 +10086,7 @@ void look_about(engine::player::Player& p);
 void others_frame(float dt) {
     for (engine::player::Player* p : g_players) {
         if (p == &g_me) continue;
-        if (p->elsewhere) { if (p->on_foot) look_about(*p); continue; }      // the rest is their own machine's
+        if (p->elsewhere) continue;          // the rest is their own machine's (Company::senses)
         engine::player::Motion m;
         m.body = m.grounded = p->on_foot;
         m.moving = p->speed > 0.3f;
@@ -10890,44 +10534,18 @@ std::string world_name() {
 }
 
 // A number nobody else has had: a character's own, a world's book.
-uint64_t any_number() {
-    static uint64_t n = 0;
-    LARGE_INTEGER q;
-    QueryPerformanceCounter(&q);
-    uint64_t r = 0;
-    while (!r) r = worldgen::hash64(uint64_t(q.QuadPart) ^ uint64_t(std::chrono::system_clock::now().time_since_epoch().count()) ^ GetCurrentProcessId() ^ (++n << 40));
-    return r;
-}
+using sv::any_number;
 
 // Every file the WORLD owns, into `dir`, with world.txt naming the world and
 // holding its clock. False at the first that fails.
 bool save_world(const std::string& dir, std::string& err) {
     g_link.settle();        // nothing half done: not in the bag and still in the world
     if (!engine::saves::make_dirs(dir)) { err = "cannot make " + dir; return false; }
-    const uint32_t fid = g_world.ground().field_id();
-    engine::saves::WorldMeta m;
-    m.name = world_name();
-    m.seed = engine::SeedGround::world_seed;
-    m.generator = worldgen::kGeneratorVersion;
-    m.field_id = fid;
-    m.clock = g_surv_ok ? g_clock.seconds() : double(g_world.game_time());
-    m.has_clock = true;
     // Bodies are not saved: loot one still owes comes out now, so a save
     // between a kill and its burst does not lose it (thrown drops save
     // mid-flight, DROPS003).
     corpses_pay_all();
-    return engine::saves::write_world_meta(dir, m, err) &&
-           g_world.save_edits((dir + "/edits.bin").c_str(), err) &&
-           g_felling.save((dir + "/trees.bin").c_str(), fid, err) &&
-           g_world.forage().save((dir + "/forage.bin").c_str(), fid, err) &&
-           g_renderer.undergrowth().save((dir + "/bushes.bin").c_str(), fid, err) &&
-           g_world.drops().save((dir + "/drops.bin").c_str(), fid, err) &&
-           (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
-           (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
-           g_world_state.save((dir + "/world_state.txt").c_str(), fid, err) &&
-           g_story.save((dir + "/owed.txt").c_str(), fid, err) &&
-           g_mining.save((dir + "/mined.bin").c_str(), fid, err) &&
-           (!g_build_ok || g_rafts.save(dir + "/rafts.txt", fid, err));
+    return sv::save_files(world_files(), dir, world_name(), err);
 }
 
 // What has been mined, onto the rock field: every node part broken or gone.
@@ -10938,98 +10556,40 @@ void apply_mined() {
     rf.commit_drops();
 }
 
-struct WorldLoad {
-    bool any = false;          // something was read
-    bool mismatch = false;     // a file (or world.txt) belongs to another world
-    bool meta = false;         // world.txt was there
-    std::string err;
-};
-
-// Every file the WORLD owns, out of `dir`. A file that is not there is left
-// alone (an older snapshot holds three of the eight); a world.txt naming
-// ANOTHER field id refuses the whole folder, because each file would refuse
-// itself anyway and the one honest message is "that is another world".
-WorldLoad load_world(const std::string& dir) {
-    WorldLoad r;
-    g_link.clear();         // it was asked of the world that is going
+using WorldLoad = sv::Loaded;
+sv::Files world_files() {
+    sv::Files f;
+    f.world = &g_world;
+    f.sim = &g_sim;
+    if (g_build_ok) { f.builds = &g_structures; f.vessels = &g_rafts; }
+    f.mining = &g_mining;
+    f.story = &g_story;
+    f.state = &g_world_state;
+    if (g_surv_ok) f.clock = &g_clock;
     const uint32_t fid = g_world.ground().field_id();
-    engine::saves::WorldMeta m;
-    std::string merr;
-    if (engine::saves::read_world_meta(dir, m, merr)) {
-        r.meta = true;
-        if (m.field_id != fid) {
-            char buf[160];
-            std::snprintf(buf, sizeof buf, "%s is world %08x (seed %llu, generator %d), this is %08x",
-                          dir.c_str(), m.field_id, static_cast<unsigned long long>(m.seed), m.generator, fid);
-            r.err = buf;
-            r.mismatch = true;
-            return r;
-        }
-        if (m.has_clock) {
-            if (g_surv_ok) g_clock.set(m.clock);
-            g_world.set_game_time(m.clock);
-            r.any = true;
-        }
-    }
-    std::string err;
-    bool mis = false;
-    const bool ok1 = g_world.load_edits((dir + "/edits.bin").c_str(), err, mis);
-    r.mismatch = r.mismatch || mis;
-    mis = false;
-    const bool ok2 = g_felling.load((dir + "/trees.bin").c_str(), fid, err, mis);
-    r.mismatch = r.mismatch || mis;
-    if (ok2) felling_draw();   // drawn now, not on the first update a still never runs
-    const bool ok3 = g_world.forage().load((dir + "/forage.bin").c_str(), fid, err);
+    f.save_more = [fid](const std::string& dir, std::string& err) { return g_renderer.undergrowth().save((dir + "/bushes.bin").c_str(), fid, err); };
     // The bushes broken. A world with no bushes.bin is one where none has been
     // (Undergrowth::load clears and says true).
-    {
-        std::string berr;
-        if (!g_renderer.undergrowth().load((dir + "/bushes.bin").c_str(), fid, berr) && r.err.empty()) r.err = berr;
-    }
-    mis = false;
-    const bool ok4 = g_world.drops().load((dir + "/drops.bin").c_str(), fid, err, mis);
-    r.mismatch = r.mismatch || mis;
-    mis = false;
-    const bool ok5 = g_build_ok && g_structures.load((dir + "/structures.bin").c_str(), fid, err, mis);
-    r.mismatch = r.mismatch || mis;
-    g_arrivals.clear();   // whoever was on his way was on his way in the other state
-    const bool ok6 = g_creatures_ok && g_creatures.load((dir + "/mobs.bin").c_str(), err);
-    if (ok6) { g_mob_anim.clear(); g_loco.clear(); g_minds.clear(); g_combat.clear(); }
-    mis = false;
-    // A world with no world_state.txt is a world where nothing has happened
-    // yet: WorldState::load clears and says true, which is what keeps the
-    // state of the world LEFT from leaking into the one arrived in.
-    const bool ok7 = g_world_state.load((dir + "/world_state.txt").c_str(), fid, err, mis);
-    r.mismatch = r.mismatch || mis;
-    // What friends are owed of its story (server/story.h). None: nobody has been told anything.
-    mis = false;
-    std::string oerr;
-    if (!g_story.load((dir + "/owed.txt").c_str(), fid, any_number(), oerr, mis) && r.err.empty()) r.err = oerr;
-    r.mismatch = r.mismatch || mis;
-    // What was mined. A world with no mined.bin is one where nothing has
-    // been (Mining::load clears and says true), so a node mined in the world
-    // LEFT is whole in the one arrived in.
-    mis = false;
-    const bool ok8 = g_mining.load((dir + "/mined.bin").c_str(), fid, err, mis);
-    r.mismatch = r.mismatch || mis;
-    apply_mined();
-    (void)ok8;
-    // The rafts (ADR-023): where they were left, and whether the player
-    // was aboard one. A world with no rafts.txt has none.
+    f.load_more = [fid](const std::string& dir, std::string& err) { return g_renderer.undergrowth().load((dir + "/bushes.bin").c_str(), fid, err); };
+    return f;
+}
+
+// Every file the WORLD owns, out of `dir` (server/keep.h).
+WorldLoad load_world(const std::string& dir) {
+    g_link.clear();         // it was asked of the world that is going
+    const WorldLoad r = sv::load_files(world_files(), dir);
+    if (r.meta && r.mismatch && !r.any) return r;
+    felling_draw();         // drawn now, not on the first update a still never runs
+    g_deeds.clear();        // whoever was on his way was on his way in the other state
+    g_mob_anim.clear();
     if (g_build_ok) {
-        std::string rerr;
-        if (!g_rafts.load(dir + "/rafts.txt", fid, rerr) && r.err.empty()) r.err = rerr;
         if (raft_aboard()) raft_hold_passenger();
         else g_physics.set_character_held(false);
     }
     if (g_nav_ok) g_nav.invalidate_all();
-    r.any = r.any || ok1 || ok2 || ok3 || ok4 || ok5 || ok6 ||
-            engine::saves::file_exists(dir + "/world_state.txt");
-    (void)ok7;
     thrown_lights();     // a torch left burning is burning now, a still included
     g_feed.restart();    // it is another world, and what was on its way of the last is gone
     copy_told_anew();
-    if (r.err.empty()) r.err = err;
     return r;
 }
 
@@ -11418,61 +10978,12 @@ constexpr float kSleepFall = sv::kNightFalls, kSleepHold = 1.6f, kSleepWake = 1.
 // `t`, so a jump forward is the same weather as having played through it.
 double g_clock_skip = 0.0;
 
-// Is the sun down at `hour`? From the sky's own sun, so "sundown" follows
-// the sky rather than a typed hour.
-bool sun_down(float hour) {
-    float sun[3], moon[3];
-    engine::Sky::light_dirs(hour, sun, moon);
-    return sun[1] <= 0.0f;
-}
-
-// An ENEMY near the bed: a live creature whose kind can strike the player
-// (an `attack` with damage) and is not a person, within the zones'
-// clear_of_build_m (20 m) of it. Its id, or 0.
-uint32_t enemy_near_bed(uint32_t bed) {
-    const engine::build::Placed* q = g_structures.find(bed);
-    if (!q || !g_creatures_ok || !g_creatures.table()) return 0;
-    const engine::mobs::CreatureTable& t = *g_creatures.table();
-    const float r = t.zones.clear_of_build_m;
-    for (const engine::mobs::Mob& m : g_creatures.live()) {
-        if (m.kind < 0 || m.kind >= int(t.kinds.size())) continue;
-        const engine::mobs::CreatureKind& k = t.kinds[size_t(m.kind)];
-        if (k.npc || k.attack.damage <= 0.0f) continue;
-        const float dx = m.pos[0] - q->pos[0], dy = m.pos[1] - q->pos[1], dz = m.pos[2] - q->pos[2];
-        if (dx * dx + dy * dy + dz * dz < r * r) return m.id;
-    }
-    return 0;
-}
-
-// Why a sleep in `bed` cannot happen now, or empty when it can.
+// Why a sleep in `bed` cannot happen now, or empty when it can (server/night.h).
 std::string sleep_refusal(uint32_t bed) {
     if (!g_surv_ok) return "No one to sleep";
-    const float h = g_clock.hour();
-    const bool night = h < g_items.sleep_latest_hour ||            // after midnight, before 03:00
-                       (h >= 12.0f && sun_down(h));                // after sundown
-    if (!night) {
-        if (h < g_items.sleep_wake_hour) return "It is too close to morning to sleep";
-        return "You can only sleep after sundown";
-    }
-    // UNDER COVER, by the workbench's own rule, then a SOURCE OF HEAT in reach
-    // of the bed, burning (pieces.json `heat_m`).
-    const engine::build::Placed* q = g_structures.find(bed);
-    if (q) {
-        const std::string wants = cover_wants(*q);
-        if (!wants.empty()) return "The bed " + wants;
-    }
-    if (q && !g_structures.warm_at(q->pos)) return "It is too cold to sleep -- the bed needs a fire burning near it";
-    if (enemy_near_bed(bed)) return "There is an enemy nearby -- you cannot sleep";
-    return std::string();
+    return sv::sleep_refusal(g_sim, g_structures, g_clock, g_items, bed);
 }
-
-// The game second they wake: the next sleep_wake_hour.
-double sleep_wake_seconds() {
-    const double now = g_clock.seconds();
-    double wake = std::floor(now / 86400.0) * 86400.0 + double(g_items.sleep_wake_hour) * 3600.0;
-    if (wake <= now) wake += 86400.0;
-    return wake;
-}
+double sleep_wake_seconds() { return sv::wakes_at(g_clock, g_items); }
 
 bool sleeping() { return g_sleep.phase != 0; }
 
@@ -11581,7 +11092,7 @@ void abed_keys(bool moving) {
     if (g_archer.on) g_archer.down();
     if (any && !sleeping()) get_up();
 }
-bool morning_already() { return g_clock.hour() > g_items.sleep_wake_hour - 0.01f && g_clock.hour() < 12.0f; }
+bool morning_already() { return sv::morning(g_clock, g_items); }
 void night_told(int in_bed, int wanted, bool passing) {
     g_abed.in_bed = in_bed;
     g_abed.wanted = wanted;
@@ -11596,11 +11107,7 @@ void sleep_now() {
     rested();
 }
 void night_goes() {
-    const double before = g_clock.seconds();
-    const double wake = sleep_wake_seconds();
-    if (wake > g_clock.seconds()) g_clock.set(wake);
-    const float rate = g_clock.rate();
-    if (rate > 0.0f) g_clock_skip += (g_clock.seconds() - before) / double(rate);
+    g_clock_skip += sv::night_goes(g_clock, g_items);
     g_renderer.set_time_of_day(g_clock.hour());
     g_world.set_game_time(g_clock.seconds());
 }
@@ -11898,6 +11405,7 @@ engine::ui::SavesView saves_view() {
     const engine::saves::LastJoin lj = engine::saves::read_last_join();
     // One just refused is still there to be put right.
     v.join_address = g_session.join_refused ? g_join_at : lj.address;
+    v.join_password = lj.password;
     v.join_character = g_session.join_refused ? g_char_name : lj.character;
     return v;
 }
@@ -12777,15 +12285,9 @@ void ensure_explored() {
 // foot or swimming, never flying: the debug camera is not anybody.
 void discover_near(engine::player::Player& p) {
     if (!g_surv_ok || g_guest) return;           // a guest's are the host's to see (look_about)
-    const uint32_t fid = g_world.ground().field_id();
-    const float r = g_map_tuning.discover_m;
-    for (const engine::progress::SiteInfo& si : g_site_info) {
-        const float dx = si.x - p.feet[0], dz = si.z - p.feet[2];
-        if (dx * dx + dz * dz > r * r) continue;
-        if (!(g_story.with(p.id) ? g_story.found(p.id, si.id) : p.surv.discover(fid, si.id))) continue;
-        if (g_progress_ok) g_progress.site_discovered(si, p.id);
-        g_story.flush();
-    }
+    g_company.discover_m = g_map_tuning.discover_m;
+    g_company.look_step_m = g_map_tuning.explore_step_m;
+    g_company.come_upon(p);
 }
 // ... once every few steps, for somebody at another machine.
 void look_about(engine::player::Player& p) {
@@ -13059,7 +12561,7 @@ void setup_ui(HWND hwnd) {
     g_host.delete_save = [](const std::string& kind, const std::string& name) { return delete_save(kind, name); };
     g_host.regenerate = [](const std::string& name) { return regenerate_world(name); };
     g_host.save_and_quit = [](bool to_menu) { return save_and_quit(to_menu); };
-    g_host.join = [](const std::string& address, const std::string& character) { return join_call(address, character); };
+    g_host.join = [](const std::string& address, const std::string& character, const std::string& password) { return join_call(address, character, password); };
     g_host.joining = [] { return join_state(); };
     g_host.join_stop = [] { join_stop(); };
     g_host.join_enter = [] { join_enter(); };
@@ -13905,175 +13407,9 @@ float seg_dist(const float p[3], const float q[3], const float a[3], const float
 // the trees that settle into it, and a save and a load. It asserts nothing:
 // a spike's job is the numbers. build/crater_test.txt, crater_before.bmp,
 // crater_after.bmp.
-// ZEUS' BOLT (ADR-015 decision 7, the breach), as the game makes it: on
-// one frame, the strike summoned at (x, z) (three times a natural stroke),
-// the BLAST -- every tree within the rim torn out whole and thrown up and
-// out, every one out to 1.6 x the rim knocked over outward -- and a crater
-// `diam` across and `depth` deep, worked out on a worker and written when
-// it lands (GameWorld::dig_async; the window's frame and --crater-test both
-// call finish_async_dig and tell the navmesh). `sync` digs on the main
-// thread instead, the A/B. The crater is one dig sphere whose cap is the
-// bowl: radius (R^2 + D^2) / 2D, centred D under its own radius above the
-// ground. Returns false if a crater is already in flight.
-struct Breach {
-    bool started = false;
-    engine::TreeFelling::BlastResult blast;
-    double blast_ms = 0.0, dig_ms = 0.0;
-};
+// ZEUS' BOLT, as the game makes it (server/deeds.h).
 Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool bolt = true, bool trees = true) {
-    Breach b;
-    if (g_world.dig_in_flight()) return b;
-    const engine::SeedGround& wg = g_world.ground();
-    const float Rc = 0.5f * diam;
-    const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
-    const float ground = wg.height(x, z);
-    LARGE_INTEGER fq, q0, q1, q2;
-    QueryPerformanceFrequency(&fq);
-    QueryPerformanceCounter(&q0);
-    if (bolt) bolt_falls(x, z);
-    const float centre[3] = {x, ground, z};
-    if (trees) b.blast = g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
-    QueryPerformanceCounter(&q1);
-    if (sync) {
-        b.started = g_world.dig(x, ground - depth + r, z, r, -4.0f, 1);
-        if (b.started && g_nav_ok) {
-            float lo[3], hi[3];
-            g_world.last_dig_box(lo, hi);
-            g_nav.invalidate_box(lo, hi);
-        }
-    } else {
-        b.started = g_world.dig_async(x, ground - depth + r, z, r, -4.0f, 1);
-    }
-    QueryPerformanceCounter(&q2);
-    b.blast_ms = double(q1.QuadPart - q0.QuadPart) * 1000.0 / double(fq.QuadPart);
-    b.dig_ms = double(q2.QuadPart - q1.QuadPart) * 1000.0 / double(fq.QuadPart);
-    return b;
-}
-
-// DECISION 7'S PREPARED BREACH: the crater planned when the boss is
-// SUMMONED (its 130-170 ms on the worker while the fight is on) and landed
-// at the kill, which then pays only the write under the flash. The plan is
-// a cache (GameWorld::prepare_dig): anything that writes the store meanwhile
-// discards it and commit digs afresh, so the crater always lands and is
-// only sometimes slow. One prepared at a time; a crater in flight refuses.
-bool prepare_crater(float x, float z, float diam, float depth) {
-    if (g_world.dig_in_flight()) return false;
-    const float Rc = 0.5f * diam;
-    const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
-    const float ground = g_world.ground().height(x, z);
-    if (!g_world.prepare_dig(x, ground - depth + r, z, r, -4.0f, 1)) return false;
-    g_prepared.have = true;
-    g_prepared.x = x; g_prepared.z = z; g_prepared.diam = diam; g_prepared.depth = depth;
-    return true;
-}
-
-bool commit_crater(bool bolt, bool blast) {
-    if (!g_prepared.have) return false;
-    g_prepared.have = false;
-    if (g_world.commit_prepared_dig()) {
-        // The plan lands on the next breach_frame; the bolt and the blast
-        // are this frame's, exactly as breach_strike does them.
-        const float Rc = 0.5f * g_prepared.diam;
-        if (bolt) bolt_falls(g_prepared.x, g_prepared.z);
-        const float centre[3] = {g_prepared.x, g_world.ground().height(g_prepared.x, g_prepared.z), g_prepared.z};
-        if (blast) g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
-        return true;
-    }
-    // Stale: a write since threw the plan away. Dig it now, the slow way.
-    return breach_strike(g_prepared.x, g_prepared.z, g_prepared.diam, g_prepared.depth, false, bolt, blast).started;
-}
-
-// --- ADR-015 phase 6: THE BREACH, a passage BORED through the ring --------
-// Decided 2026-12-10: the wall is 300 m wide with a 314 m crest and the edit
-// overlay holds about 2,000 bricks of 8 m, so a cleft of the whole height --
-// about 6,000 bricks of solid rock -- does not fit it, where a passage
-// through the wall's ROOT does: a crater where the bolt lands at the ring's
-// outer foot, a tunnel about 10 m across along the radial, walkable, and a
-// smaller crater where it comes out inside. Decision 7's "on the wall at the
-// point nearest the killing shrine" is the radial through that point.
-//
-// A QUEUE OF DIGS, one in flight at a time, landed by breach_frame: the
-// outer crater with the bolt and the blast, then a sphere every kBoreStep
-// metres inward, then the inner crater. So the tunnel bores itself in over a
-// couple of seconds after the strike rather than costing one frame its whole
-// write, and each dig is the ordinary async dig the crater spike measured.
-struct BoreDig { float x, y, z, r; };
-struct Bore {
-    std::vector<BoreDig> queue;
-    size_t next = 0;
-    float outer[3] = {0, 0, 0}, inner[3] = {0, 0, 0};
-    bool active() const { return next < queue.size(); }
-} g_bore;
-int g_bores_started = 0;   // for --boss-test: a breach is once a world
-const float kBoreRadius = 5.0f;     // the passage, metres
-const float kBoreStep = 3.0f;       // between its digs
-const float kBoreOuterDiam = 60.0f, kBoreOuterDepth = 10.0f;
-const float kBoreInnerDiam = 30.0f, kBoreInnerDepth = 6.0f;
-
-// The ring at the point nearest (x, z): its two feet along the radial, past
-// the apron, where the passage starts and ends. False with no ring.
-bool ring_feet_near(float x, float z, float outer[3], float inner[3]) {
-    const engine::SeedGround& wg = g_world.ground();
-    const worldgen::SeedWorld& w = wg.world();
-    if (w.r_wall_m <= 0.0f) return false;
-    const float r = std::sqrt(x * x + z * z);
-    if (r < 1.0f) return false;
-    const float ux = x / r, uz = z / r;
-    const WallParams wp = worldgen::wall_params(w, wg.table());   // field.h: global namespace
-    const float rr = wall_ring_radius(ux * w.r_wall_m, uz * w.r_wall_m, w.r_wall_m, wp);
-    const float out = rr + worldgen::wall_clearance(w, wg.table()) + 8.0f;
-    const float in = rr - worldgen::wall_clearance(w, wg.table()) - 8.0f;
-    const float sea = wg.table().sea_level;
-    outer[0] = ux * out; outer[2] = uz * out;
-    inner[0] = ux * in;  inner[2] = uz * in;
-    // A floor that stays DRY where it can: never under sea level by more
-    // than a little where the ground the feet stand on is.
-    outer[1] = (std::max)(wg.height(outer[0], outer[2]), sea + 0.5f);
-    inner[1] = (std::max)(wg.height(inner[0], inner[2]), sea + 0.5f);
-    return true;
-}
-
-// Queue the whole breach. The first dig (the outer crater) starts now, with
-// the bolt and the blast; breach_frame starts the rest as each lands.
-bool bore_breach(float x, float z, bool bolt, bool blast) {
-    if (g_bore.active() || g_world.dig_in_flight()) return false;
-    float o[3], in[3];
-    if (!ring_feet_near(x, z, o, in)) return false;
-    g_bore = Bore();
-    ++g_bores_started;
-    for (int k = 0; k < 3; ++k) { g_bore.outer[k] = o[k]; g_bore.inner[k] = in[k]; }
-    auto crater = [&](const float at[3], float diam, float depth) {
-        const float Rc = 0.5f * diam;
-        const float r = (Rc * Rc + depth * depth) / (2.0f * depth);
-        g_bore.queue.push_back({at[0], at[1] - depth + r, at[2], r});
-    };
-    crater(o, kBoreOuterDiam, kBoreOuterDepth);
-    // The passage: its FLOOR runs straight from one foot to the other, a
-    // sphere's bottom a metre under it so the floor is cut flat enough to
-    // walk, through the apron, the skirt and the wall's root.
-    const float dx = in[0] - o[0], dz = in[2] - o[2];
-    const float len = std::sqrt(dx * dx + dz * dz);
-    const int n = (std::max)(1, int(len / kBoreStep));
-    for (int k = 0; k <= n; ++k) {
-        const float t = float(k) / float(n);
-        const float floor_y = o[1] + (in[1] - o[1]) * t;
-        g_bore.queue.push_back({o[0] + dx * t, floor_y + kBoreRadius - 1.0f, o[2] + dz * t, kBoreRadius});
-    }
-    crater(in, kBoreInnerDiam, kBoreInnerDepth);
-    // The first, with the strike: breach_strike's own bolt and blast.
-    if (bolt) bolt_falls(o[0], o[2]);
-    if (blast) {
-        const float Rc = 0.5f * kBoreOuterDiam;
-        const float centre[3] = {o[0], o[1], o[2]};
-        g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
-    }
-    const BoreDig& d = g_bore.queue[0];
-    if (!g_world.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) {
-        g_bore = Bore();
-        return false;
-    }
-    g_bore.next = 1;
-    return true;
+    return g_deeds.strike(x, z, diam, depth, sync, bolt, trees);
 }
 
 // --- ADR-015 phase 5: the sites as the script sees them, sites.json, and
@@ -14094,57 +13430,9 @@ bool load_site_meanings(engine::progress::SiteMeanings& into, std::string& err) 
     return into.load("game/data/sites.json", names, g_surv_ok ? &g_items : nullptr, err);
 }
 
-// rocks.nearest (ADR-022): the `n` rocks of a layer 9 kind nearest `from`,
-// anywhere in the world -- asked of the placement itself, square rings of
-// cells outward, as validate asks it, so it answers far beyond what is
-// streamed. A node mined out (mined.bin) is skipped. Nearest first.
 bool rocks_nearest(const std::string& kind, const float from[3], int n, float max_m,
                    std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
-    out.clear();
-    const engine::SeedGround& W = g_world.ground();
-    const auto& kinds = W.table().rocks.kinds;
-    int k = -1;
-    for (size_t i = 0; i < kinds.size(); ++i)
-        if (kinds[i].name == kind) k = int(i);
-    if (k < 0) { why = "archetypes.json has no rock kind '" + kind + "'"; return false; }
-    const float cell = kinds[size_t(k)].cell;
-    const int ci = int(std::floor(from[0] / cell)), cj = int(std::floor(from[2] / cell));
-    const int rings = int(max_m / cell) + 2;
-    struct Hit { float d2; worldgen::RockInstance r; };
-    std::vector<Hit> hits;
-    std::vector<worldgen::RockInstance> got;
-    for (int ring = 0; ring <= rings; ++ring) {
-        // Every rock in ring r is at least (r - 1) cells away: once n are in
-        // hand nearer than that, nothing further out can displace them.
-        if (int(hits.size()) >= n) {
-            std::nth_element(hits.begin(), hits.begin() + (n - 1), hits.end(),
-                             [](const Hit& a, const Hit& b) { return a.d2 < b.d2; });
-            const float edge = float(ring - 1) * cell;
-            if (edge > 0.0f && hits[size_t(n - 1)].d2 <= edge * edge) break;
-        }
-        got.clear();
-        for (int j = cj - ring; j <= cj + ring; ++j)
-            for (int i = ci - ring; i <= ci + ring; ++i) {
-                if (std::abs(i - ci) != ring && std::abs(j - cj) != ring) continue;
-                worldgen::rocks_in_cells(W.world(), W.params(), W.table(), k, i, j, i + 1, j + 1, got);
-            }
-        for (const worldgen::RockInstance& r : got) {
-            if (g_mining.left(r.id) <= 0.0f) continue;   // mined out
-            const float dx = r.x - from[0], dz = r.z - from[2], d2 = dx * dx + dz * dz;
-            if (d2 <= max_m * max_m) hits.push_back({d2, r});
-        }
-    }
-    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.d2 < b.d2; });
-    for (size_t i = 0; i < hits.size() && int(i) < n; ++i) {
-        engine::progress::Verbs::RockSpot sp;
-        sp.x = hits[i].r.x;
-        sp.y = hits[i].r.ground;
-        sp.z = hits[i].r.z;
-        sp.size = hits[i].r.size;
-        sp.id = hits[i].r.id;
-        out.push_back(sp);
-    }
-    return true;
+    return g_deeds.rocks_nearest(kind, from, n, max_m, out, why);
 }
 
 // Where a player is, for the story: the local one's camera when they are flying.
@@ -14165,6 +13453,7 @@ engine::player::Survival* bag_of(int who) {
 // them; there the same verbs do it to them (company.inl).
 engine::progress::Verbs progression_verbs() {
     engine::progress::Verbs v;
+    g_deeds.verbs(v);
     v.players_within = [](const float pos[3], float r) {
         std::vector<int> out;
         for (const engine::player::Player* p : g_players) {
@@ -14195,24 +13484,6 @@ engine::progress::Verbs progression_verbs() {
         }
         return count - left;
     };
-    v.spawn_creature = [](const std::string& kind, const float pos[3]) -> uint32_t {
-        if (!g_creatures_ok) return 0;
-        const int k = g_creature_table.find(kind);
-        if (k < 0) return 0;
-        return g_creatures.spawn_at(k, pos, 0.0f, g_surv_ok ? g_clock.seconds() : 0.0);
-    };
-    v.crater = [](const float pos[3], float radius, float depth, bool bolt, bool blast) {
-        return breach_strike(pos[0], pos[2], 2.0f * radius, depth, false, bolt, blast).started;
-    };
-    v.prepare_crater = [](const float pos[3], float radius, float depth) {
-        return prepare_crater(pos[0], pos[2], 2.0f * radius, depth);
-    };
-    v.commit_crater = [](bool bolt, bool blast) { return commit_crater(bolt, blast); };
-    v.breach = [](const float pos[3], bool bolt, bool blast, float out[3]) {
-        if (!bore_breach(pos[0], pos[2], bolt, blast)) return false;
-        for (int k = 0; k < 3; ++k) out[k] = g_bore.outer[k];
-        return true;
-    };
     // On the CHARACTER, keyed by this world (decision 10's fourth row).
     v.mark = [](int who, const float pos[3], const std::string& label, const std::string& kind, uint32_t site,
                 bool own) {
@@ -14233,15 +13504,6 @@ engine::progress::Verbs progression_verbs() {
         const engine::player::Survival* S = bag_of(who);
         return S && S->site_marked(g_world.ground().field_id(), site);
     };
-    v.field_id = []() { return g_world.ground().field_id(); };
-    v.item_clue = [](const std::string& item, std::string& kind, std::string& pick) {
-        if (!g_surv_ok) return false;
-        const int i = g_items.find(item);
-        if (i < 0 || g_items[i].clue_kind.empty()) return false;
-        kind = g_items[i].clue_kind;
-        pick = g_items[i].clue_pick;
-        return true;
-    };
     v.say = [](int who, const std::string& text) { if (engine::player::Player* p = player_of(who)) tell(*p, text); };
     v.journal = [](int who, const std::string& text) {
         if (g_story.with(who)) { g_story.journal(who, text); return; }
@@ -14249,7 +13511,6 @@ engine::progress::Verbs progression_verbs() {
         if (S) S->journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone, text, std::string(),
                              true);
     };
-    v.clock = []() { return g_surv_ok ? g_clock.seconds() : double(g_world.game_time()); };
     // ADR-022: what this character keeps about THIS world.
     v.player_wrote = [](int who, const std::string& key) { if (g_story.with(who)) g_story.noted(who, key); };
     v.after = [] { g_story.flush(); };
@@ -14260,10 +13521,6 @@ engine::progress::Verbs progression_verbs() {
         return &S->player_state(g_world.ground().field_id());
     };
     v.held = [](int who, const std::string& item) { if (g_story.with(who)) return g_story.held(who, g_items.find(item)); const engine::player::Survival* S = bag_of(who); return S && S->held(item); };
-    v.rocks_nearest = [](const std::string& kind, const float from[3], int n, float max_m,
-                         std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
-        return rocks_nearest(kind, from, n, max_m, out, why);
-    };
     v.dialogue_start = [](int who, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
         if (!g_story.with(who)) return talk_start(who, id, creature, at, why);
         if (!g_dialogue_ok || !g_dialogue.find(id)) { why = "dialogue.json has no conversation '" + id + "'"; return false; }
@@ -14301,33 +13558,6 @@ engine::progress::Verbs progression_verbs() {
         if (g_story.with(who)) return g_story.explored(who, pos);
         return who == g_me.id && g_explored.size() > 0 && g_explored.at(pos[0], pos[2]) > 0.05f;
     };
-    v.remove_creature = [](uint32_t id) { return g_creatures_ok && g_creatures.remove(id); };
-    v.arrive = [](const std::string& kind, const float pos[3]) {
-        if (!g_creatures_ok || g_creature_table.find(kind) < 0) return false;
-        for (const Arrival& a : g_arrivals) if (a.kind == kind) return true;   // already on his way
-        g_arrivals.push_back({kind, {pos[0], pos[1], pos[2]}});
-        return true;
-    };
-    v.remove_pieces = [](const std::string& piece, const float pos[3], float r) {
-        std::vector<uint32_t> ids;
-        for (const engine::build::Placed& q : g_structures.pieces()) {
-            const float dx = q.pos[0] - pos[0], dy = q.pos[1] - pos[1], dz = q.pos[2] - pos[2];
-            if (q.world && g_pieces[q.type].id == piece && dx * dx + dy * dy + dz * dz <= r * r) ids.push_back(q.id);
-        }
-        for (uint32_t id : ids) g_structures.remove(id);
-        if (!ids.empty()) build_world_changed();
-        return int(ids.size());
-    };
-    v.find_pieces = [](const std::string& piece) {
-        std::vector<std::vector<float> > out;
-        for (const engine::build::Placed& q : g_structures.pieces())
-            if (!q.world && g_pieces[q.type].id == piece) out.push_back({q.pos[0], q.pos[1], q.pos[2]});
-        return out;
-    };
-    v.prefab = [](const std::string& id, const float pos[3], float yaw_deg,
-                  engine::progress::Verbs::PrefabBuilt& out, std::string& why) {
-        return build_prefab(id, pos, yaw_deg, out, why);
-    };
     return v;
 }
 
@@ -14352,40 +13582,20 @@ void join_world(engine::player::Player& p) {
 }
 void leave_world(engine::player::Player& p) {
     g_link.settle();
-    g_feed.leave(p.id);
-    g_link.forget(p.id);
-    if (g_world.drops().ready()) g_world.drops().let_all_fall(p.id);
     clear_player_afflictions(p);
-    g_players.erase(std::remove(g_players.begin(), g_players.end(), &p), g_players.end());
+    g_company.drop(p);
 }
 
 #include "engine/server/friends.inl"
 #include "engine/server/company.inl"
 #include "engine/server/join_test.inl"
+#include "engine/server/server_test.inl"
 
 void init_progression() {
     // Anything that enters the bag -- found, made, a Gift, a drop -- is an
     // event, which is how a CLUE item reveals (ADR-016 decision 3).
     if (g_surv_ok) hear_gives(g_me);
-    const engine::SeedGround& wg = g_world.ground();
-    const worldgen::SiteTable& st = wg.table().sites;
-    g_site_info.clear();
-    std::vector<int> comp;
-    int comp_n = 0;
-    worldgen::land_components(wg.world(), comp, comp_n);
-    const int home = worldgen::landmass_at(wg.world(), comp, g_spawn.x, g_spawn.z);
-    for (const worldgen::SeedWorld::Site& s : wg.world().sites) {
-        engine::progress::SiteInfo si;
-        si.id = s.id;
-        si.kind = s.kind;
-        si.kind_name = st.kinds[size_t(s.kind)].name;
-        si.x = s.x;
-        si.z = s.z;
-        si.y = s.floor_y;
-        si.radius = st.kinds[size_t(s.kind)].radius_m;
-        si.home = home >= 0 && worldgen::landmass_at(wg.world(), comp, s.x, s.z) == home;
-        g_site_info.push_back(si);
-    }
+    g_site_info = sv::sites_of(g_world, g_spawn.x, g_spawn.z);
     g_site_err.clear();
     g_sites_ok = load_site_meanings(g_site_meanings, g_site_err);
     g_dialogue_err.clear();
@@ -14454,20 +13664,7 @@ void init_progression() {
 
 // A crater worked out on a worker lands on the frame it is ready; whatever
 // lives outside the renderer is told then. Every frame, beside the dig.
-void breach_frame() {
-    if (g_world.finish_async_dig(false)) {
-        if (g_nav_ok) {
-            float lo[3], hi[3];
-            g_world.last_dig_box(lo, hi);
-            g_nav.invalidate_box(lo, hi);
-        }
-    }
-    // The bore's next dig, the moment the last one has landed.
-    if (g_bore.active() && !g_world.dig_in_flight()) {
-        const BoreDig& d = g_bore.queue[g_bore.next];
-        if (g_world.dig_async(d.x, d.y, d.z, d.r, -4.0f, 1)) ++g_bore.next;
-    }
-}
+void breach_frame() { g_deeds.run_digs(); }
 
 int run_crater_test(const char* cmdline) {
     std::remove("build/crater_test.txt");
@@ -23175,14 +22372,14 @@ int run_progress_test(const char* cmdline) {
         // C6. A STALE plan is thrown away by a write, and commit digs afresh.
         {
             const float cx = shrine->x + 60.0f, cz = shrine->z;
-            check(prepare_crater(cx, cz, 10.0f, 3.0f), "a crater prepared from C++");
+            check(g_deeds.prepare(cx, cz, 10.0f, 3.0f), "a crater prepared from C++");
             const uint64_t s0 = g_world.dig_serial(), d0 = g_world.prepared_discarded();
             const float gx = shrine->x - 60.0f, gz = shrine->z;
             g_world.dig(gx, g_world.ground().height(gx, gz), gz, 1.5f, -4.0f, 1);
             check(g_world.prepared_discarded() == d0 + 1 && !g_world.dig_prepared() &&
                       g_world.dig_serial() == s0 + 1,
                   "a dig meanwhile DISCARDS the held plan rather than landing it");
-            check(commit_crater(false, false), "commit still succeeds ...");
+            check(g_deeds.commit(false, false), "commit still succeeds ...");
             g_world.finish_async_dig(true);
             check(g_world.dig_serial() == s0 + 2 && dug_at(cx, cz, 1.0f),
                   "... by digging afresh: the crater is there");
@@ -23750,7 +22947,7 @@ int run_session_test(HWND hwnd) {
                 engine::player::Player& two = *g_joined[0];
                 auto go = [&](float s) {
                     for (float x = 0.0f; x < s; x += 1.0f / 30.0f) {
-                        night_frame(1.0f / 30.0f);
+                        g_company.frame(1.0f / 30.0f);
                         sleep_frame(1.0f / 30.0f);
                         update_character(1.0f / 30.0f, x, 0.0f, 0.0f);
                     }
@@ -23810,7 +23007,7 @@ int run_session_test(HWND hwnd) {
                 g_structures.remove(second);
                 for (const auto& p : g_joined) leave_world(*p);
                 g_joined.clear();
-                night_frame(0.0f);
+                g_company.frame(0.0f);
                 check(!in_company(), "and they go home");
                 at(23.0);
                 check(try_sleep(bed_id) && g_paused, "alone again, the game stops for a sleep as it did");
@@ -24068,9 +23265,9 @@ int run_session_test(HWND hwnd) {
         check(!take_aside(s, cp, 0x1111ull) && s.inventory().count_of(stone) == had, "the world has been loaded since: they are gone, as they are from it");
         check(take_aside(s, cp, 0xABCDEF0123456789ull) && s.inventory().count_of(stone) == had + 4, "it has gone on without a break: they are his");
         check(keep_character(s, cp, err) && !take_aside(s, cp, 0xABCDEF0123456789ull), "and once he is saved they are not kept twice");
-        const uint64_t run = host_run();
+        const uint64_t run = g_company.run();
         company_rewound();
-        check(run != 0 && run == run && host_run() != run, "a world that is loaded again is another to them");
+        check(run != 0 && run == run && g_company.run() != run, "a world that is loaded again is another to them");
         std::string terr;
         delete_save("character", "lost_one");
         g_session.active = true;
@@ -27810,7 +27007,7 @@ int run_smith_test() {
     // Looking straight at it from 5 m: he may only appear out of view.
     face(fp[0], fp[2]);
     g_camera.x = g_feet[0]; g_camera.y = g_feet[1] + 1.6f; g_camera.z = g_feet[2];
-    arrivals_frame();
+    g_deeds.run_arrivals();
     if (g_arrivals.empty()) {
         const engine::mobs::Mob* m = g_creatures.find_live(ws_id("smith.id"));
         const float hd[3] = {m ? m->pos[0] : 0, m ? m->pos[1] + 1.7f : 0, m ? m->pos[2] : 0};
@@ -27818,7 +27015,7 @@ int run_smith_test() {
     } else {
         check(true, "while they look at it he does not appear");
         face(2.0f * g_feet[0] - fp[0], fp[2]);
-        arrivals_frame();
+        g_deeds.run_arrivals();
     }
     const uint32_t now_id = ws_id("smith.id");
     const engine::mobs::Mob* hm = g_creatures.find_live(now_id);
@@ -32967,6 +32164,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // that is built, so it runs on a machine with no GPU at all.
     if (craft_mode) return run_craft_test();
     // Two and more copies of the game, and no world here.
+    if (hl.find("--server-test") != std::string::npos) return run_server_test();
     if (hl.find("--join-test") != std::string::npos) return run_join_test();
     if (skills_mode) return run_skills_test();
     if (audio_mode) return run_audio_test();

@@ -2,6 +2,7 @@
 
 #include "engine/mobs/locomotion.h"
 #include "engine/nav/nav_world.h"
+#include "engine/save/saves.h"
 
 #include "lauxlib.h"
 #include "lua.h"
@@ -18,7 +19,7 @@ namespace mobs {
 namespace {
 
 const char* kMeta = "biomes.creature";
-const char* kLogPath = "build/creature_log.txt";
+const char* kLogName = "creature_log.txt";
 
 uint64_t mix(uint64_t x) {
     x += 0x9E3779B97F4A7C15ull;
@@ -333,10 +334,7 @@ void Minds::shutdown() {
 }
 
 void Minds::log(const std::string& s) {
-    if (FILE* f = std::fopen(kLogPath, "a")) {
-        std::fprintf(f, "%s\n", s.c_str());
-        std::fclose(f);
-    }
+    saves::log_line(kLogName, s);
 }
 
 bool Minds::init(const CreatureTable* t, Creatures* c, Locomotion* loco, nav::NavWorld* nav, Combat* combat,
@@ -348,7 +346,7 @@ bool Minds::init(const CreatureTable* t, Creatures* c, Locomotion* loco, nav::Na
     nav_ = nav;
     combat_ = combat;
     if (combat_) combat_->set_table(t);
-    std::remove(kLogPath);
+    std::remove(saves::log_path(kLogName).c_str());
     L_ = luaL_newstate();
     luaL_openlibs(L_);
     lua_pushstring(L_, "game/scripts/?.lua;game/scripts/creatures/?.lua");

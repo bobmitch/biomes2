@@ -953,6 +953,7 @@ int l_saves(lua_State* L) {
     set_bool(L, "friends", v.friends);
     set_str(L, "join_address", v.join_address);
     set_str(L, "join_character", v.join_character);
+    set_str(L, "join_password", v.join_password);
     return 1;
 }
 
@@ -1004,8 +1005,8 @@ int l_save_and_quit(lua_State* L) {
 
 int l_join(lua_State* L) {
     Host* h = host_of(L);
-    const std::string address = luaL_checkstring(L, 1), character = luaL_checkstring(L, 2);
-    lua_pushstring(L, h && h->join ? h->join(address, character).c_str() : "no session host");
+    const std::string address = luaL_checkstring(L, 1), character = luaL_checkstring(L, 2), password = luaL_optstring(L, 3, "");
+    lua_pushstring(L, h && h->join ? h->join(address, character, password).c_str() : "no session host");
     return 1;
 }
 int l_joining(lua_State* L) {

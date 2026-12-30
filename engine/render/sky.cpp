@@ -1,6 +1,7 @@
 #include "engine/render/sky.h"
 #include "engine/render/lighting_units.h"
 #include "engine/render/atmosphere.h"
+#include "engine/world/sun.h"
 
 #include <chrono>
 #include <cstdio>
@@ -107,61 +108,16 @@ void Sky::build() {
     g_ms = ms_.data();
 }
 
-namespace {
-float g_golden_stretch = 4.0f;
-const float kLat = 40.0f * kDeg, kDec = 15.0f * kDeg;
-}  // namespace
-
-void Sky::set_golden_stretch(float k) { g_golden_stretch = k < 1.0f ? 1.0f : (k > 8.0f ? 8.0f : k); }
-float Sky::golden_stretch() { return g_golden_stretch; }
-
-float Sky::solar_hour(float clock_hours) {
-    float h = std::fmod(clock_hours, 24.0f);
-    if (h < 0.0f) h += 24.0f;
-    if (h > 12.0f) return 24.0f - solar_hour(24.0f - h);   // the evening is the morning's mirror
-    // Either side of sunrise, out to midnight and to noon: the rate climbs from
-    // 1 / stretch at the horizon to a constant over the first kRamp of the way,
-    // the constant being whatever makes the ends meet. So nothing jumps, and
-    // the fastest the sun ever goes is under 1.5 times its true rate.
-    static const float rise = 12.0f - std::acos(-std::tan(kLat) * std::tan(kDec)) / (15.0f * kDeg);
-    const float kRamp = 0.6f;
-    const float side = h < rise ? -1.0f : 1.0f;
-    const float span = h < rise ? rise : 12.0f - rise;
-    const float y = (h - rise) * side / span;
-    const float slow = 1.0f / g_golden_stretch;
-    const float extra = (1.0f - slow) / (1.0f - 0.5f * kRamp);
-    const float t = y / kRamp;
-    const float g = y < kRamp ? kRamp * t * t * t * (1.0f - 0.5f * t) : y - 0.5f * kRamp;
-    return rise + side * span * (slow * y + extra * g);
-}
+void Sky::set_golden_stretch(float k) { sun::set_golden_stretch(k); }
+float Sky::golden_stretch() { return sun::golden_stretch(); }
+float Sky::solar_hour(float clock_hours) { return sun::solar_hour(clock_hours); }
 
 float Sky::golden(float e) {
     auto ease = [](float x) { x = atm_saturate(x); return x * x * (3.0f - 2.0f * x); };
     return ease((e + 14.0f) / 9.0f) * ease((18.0f - e) / 12.0f);
 }
 
-void Sky::light_dirs(float hours, float sun[3], float moon[3]) {
-    // A sun at latitude 40 N on a day of declination +15. World +x is EAST and
-    // +z SOUTH -- the handedness the VIEW has (Camera::basis puts +x on the
-    // screen's right facing -z), so the sun rises on the player's right as
-    // they face north, and on the map's east side (ADR-016).
-    //
-    // IT WAS THE MIRROR IMAGE until 2026-12-10: "+x is west", chosen so that
-    // 14:00's sun matched the fixed pre-L2 sun (0.466, 0.807, 0.362). In
-    // play the sun rose on the LEFT of a player facing north, and nothing
-    // noticed until the map had to pick a handedness. 14:00's sun is now
-    // (-0.466, 0.807, 0.362), so every measured view in CLAUDE.md that names
-    // an hour was lit from the other side of south.
-    const float lat = kLat, dec = kDec;
-    const float h = (solar_hour(hours) - 12.0f) * 15.0f * kDeg;
-    const float east = -std::cos(dec) * std::sin(h);
-    const float north = std::sin(dec) * std::cos(lat) - std::cos(dec) * std::sin(lat) * std::cos(h);
-    const float up = std::sin(lat) * std::sin(dec) + std::cos(lat) * std::cos(dec) * std::cos(h);
-    const float l = std::sqrt(east * east + north * north + up * up);
-    sun[0] = east / l; sun[1] = up / l; sun[2] = -north / l;
-    // A full moon, opposite the sun: the simplest moon that lights the night.
-    for (int k = 0; k < 3; ++k) moon[k] = -sun[k];
-}
+void Sky::light_dirs(float hours, float sun[3], float moon[3]) { sun::dirs(hours, sun, moon); }
 
 void Sky::radiance(const SkyFrame& f, float alt_km, const float dir[3], float out[3], int steps) const {
     const atm_f3 o = ATM3(0.0f, kAtmGround + alt_km, 0.0f);

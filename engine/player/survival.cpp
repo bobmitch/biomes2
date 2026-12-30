@@ -272,8 +272,7 @@ float Survival::hit(float dmg, const DamageMix& types) {
 }
 
 float Survival::condition(int item, float wear) const {
-    if (!table_->valid(item) || (*table_)[item].durability <= 0.0f) return 1.0f;
-    return wear >= 0.9999f ? 0.0f : 1.0f - std::max(0.0f, wear);
+    return table_->valid(item) ? condition_of((*table_)[item], wear) : 1.0f;
 }
 
 std::string Survival::needs_mending(int item) const {

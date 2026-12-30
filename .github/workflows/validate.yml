@@ -113,6 +113,31 @@ jobs:
       - name: A world made, saved and opened again
         run: ./build/server --self-test
 
+      # As it is run (docs/server.md): from its own archive, by an ordinary user, with people who
+      # are not there joined to it; stopped by SIGTERM, as systemd does, and started again.
+      - name: The server from its archive, joined, stopped and started again
+        run: |
+          python3 -I tools/package/package.py server
+          mkdir -p /tmp/run && tar -xzf build/package/*-server.tar.gz -C /tmp/run --strip-components=1
+          cd /tmp/run
+          printf 'name = CI\nworld = crete\nseed = 0\npassword = labyrinth\naddress = 127.0.0.1\n' > /tmp/server.cfg
+          mkdir -p /tmp/home && cp /tmp/server.cfg /tmp/home/
+          up() { for i in $(seq 120); do grep -c listening /tmp/out.txt | grep -qx "$1" && return 0; sleep 0.5; done; cat /tmp/out.txt; return 1; }
+          ./server --home /tmp/home >> /tmp/out.txt & pid=$!
+          up 1
+          BIOMES_JOIN_PASSWORD=wrong ./server --crowd 127.0.0.1 1 together 1 && exit 1
+          BIOMES_JOIN_PASSWORD=labyrinth ./server --crowd 127.0.0.1 8 apart 40 & crowd=$!
+          sleep 35
+          ./server --tell /tmp/home who
+          wait $crowd
+          kill -TERM $pid; wait $pid
+          ./server --home /tmp/home >> /tmp/out.txt & pid=$!
+          up 2
+          ./server --tell /tmp/home stop; wait $pid
+          cat /tmp/out.txt
+          grep -q "opened /tmp/home/worlds/crete" /tmp/out.txt
+          ! grep -E "NOT SAVED|THE STORY IS OFF|CANNOT" /tmp/out.txt
+
   # Track B. Compile only: the runners have no GPU, so nothing here can run
   # the engine -- but nothing was checking that engine/ even builds anywhere
   # except one developer's machine, which is the same hole the gate above was

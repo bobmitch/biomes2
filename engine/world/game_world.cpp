@@ -1,4 +1,5 @@
 #include "engine/world/game_world.h"
+#include "engine/world/background.h"
 
 #include <algorithm>
 #include <chrono>
@@ -210,6 +211,7 @@ bool GameWorld::dig_async(float x, float y, float z, float radius, float strengt
     async_ms_ = 0.0;
     async_op_ = DigOp{{x, y, z}, radius, strength, material};
     async_dig_ = std::thread([this, x, y, z, radius, strength, material]() {
+        background::begin();
         const auto t0 = std::chrono::steady_clock::now();
         // Reads only: the main thread writes nothing while this runs (dig()
         // and load_edits() wait for it), and the flood's worker only reads.

@@ -99,7 +99,7 @@ LastSession read_last_session();
 void write_last_session(const LastSession& s);
 
 // Whose world was last joined, as it was typed, and with whom.
-struct LastJoin { std::string address, character; };
+struct LastJoin { std::string address, character, password; };
 LastJoin read_last_join();
 void write_last_join(const LastJoin& s);
 
@@ -115,6 +115,12 @@ bool trash_path(const std::string& path, std::string& error);
 // Renames a file or a folder; refuses if `to` is there already.
 bool rename_path(const std::string& from, const std::string& to, std::string& error);
 bool path_exists(const std::string& path);
+// WHERE PROGRAMS WRITE DOWN what went wrong, "build" unless told otherwise, and a line in
+// one of those files. Past a megabyte it is begun again, the last one kept as <name>.old:
+// what is written may be a stranger's doing.
+void set_log_dir(const std::string& dir);
+std::string log_path(const std::string& name);
+void log_line(const std::string& name, const std::string& line);
 // "2026-12-13 14:05", local time.
 std::string format_time(int64_t t);
 

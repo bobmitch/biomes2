@@ -1,9 +1,7 @@
 #include "engine/character/held_item.h"
 
-// proc_body.h before anything that pulls in <windows.h>, whose min / max
-// macros break its std::min.
+#include "engine/character/bones.h"
 #include "engine/character/proc_body.h"
-#include "engine/character/character_renderer.h"
 
 namespace engine {
 
@@ -38,7 +36,7 @@ struct Section {
 // binding's turns); `lump` pushes the surface about by value noise (a knob's
 // grain, a torch's bundle).
 void loft(Builder& b, const std::vector<Section>& ss, int sides, const HeldPart& part, float u_scale, float lump,
-          bool cap0 = true, bool cap1 = true, int hb = int(CharacterRenderer::kHeldBone)) {
+          bool cap0 = true, bool cap1 = true, int hb = int(bones::kHeld)) {
     std::vector<Builder::Ring> rings;
     std::vector<float> along;
     float s = 0.0f;
@@ -299,7 +297,7 @@ void build_shield(const player::ShieldShape& s, CharacterModel& m) {
     std::memcpy(j.inv_bind, ib, sizeof ib);
     m.joints.push_back(j);
     Builder b(m);
-    const int bone = int(CharacterRenderer::kOffBone);
+    const int bone = int(bones::kOff);
     const float R = s.radius_m, T = s.thick_m;
     auto part = [](const float c[3], int mat, float k) {
         HeldPart p;
@@ -380,7 +378,7 @@ void build_bow(const player::BowStats& w, CharacterModel& m) {
     std::memcpy(j.inv_bind, ib, sizeof ib);
     m.joints.push_back(j);
     Builder b(m);
-    const int bone = int(CharacterRenderer::kBowBone), nock = int(CharacterRenderer::kNockBone);
+    const int bone = int(bones::kBow), nock = int(bones::kNock);
     const float H = w.half_m, B = w.brace_m, kTip = 0.13f;     // the share of the draw a limb's end gives
     auto along = [&](const std::vector<Builder::Ring>& r, int sides, const float c[3], int mat, float u_scale) {
         const uint32_t cls = held_material_class(mat);

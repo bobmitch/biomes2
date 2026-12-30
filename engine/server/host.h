@@ -34,6 +34,9 @@ class LentLogs;
 // for have both moved since they asked.
 const float kBehind = 4.0f;
 const size_t kAhead = 64;                 // requests one player may have waiting for an answer
+// A player at another machine may have this much done for him at once, and kEarns more each
+// second; most things asked cost one, and what is dear to do some more (host.cpp).
+const float kPurse = 150.0f, kEarns = 60.0f;
 
 class Host {
 public:
@@ -72,8 +75,19 @@ public:
     float start[3] = {0, 0, 0};                            // where somebody with no bed wakes
     std::function<void(const Answer&)> answered;           // every answer as it is given (a test's to look at)
 
-    // One has arrived. Answers now ready, this one's and any it was holding up.
-    void receive(const Request& q, std::vector<Answer>& out);
+    // One has arrived. Answers now ready, this one's and any it was holding up. `far_off`: from
+    // another machine, which may be anybody's: it is served no more of them than it can afford
+    // (kPurse). What it cannot is not answered, so it is asked again.
+    void receive(const Request& q, std::vector<Answer>& out, bool far_off = false);
+    void tick(float dt);                   // seconds go by, for those purses
+    // WHAT ONE WORLD CAN HOLD, for a server strangers may come to. 0: no limit.
+    struct Limits {
+        bool tools = true;                 // the jackhammer, a testing tool, digs
+        int  pieces = 0, pieces_near = 0;  // built in all, and within 8 m
+        int  lying = 0, graves = 0;        // drops, thrown things and graves
+    } limits;
+    // What a player was let in as: they are not to go by another name. Not set, whatever they say.
+    std::function<std::string(int player)> named;
     // Do it and say what came of it, with no thought for order or for twice.
     Answer answer(const Request& q);
     void forget(int player);               // they have left
@@ -85,13 +99,14 @@ public:
     // The last request of theirs that has been done, 0 none: they are done in their order.
     uint32_t done(int player) const { const auto s = seats_.find(player); return s == seats_.end() ? 0 : s->second.next - 1; }
 
-    struct Tally { uint64_t done = 0, refused = 0, again = 0, early = 0; } tally;
+    struct Tally { uint64_t done = 0, refused = 0, again = 0, early = 0, unpaid = 0; } tally;
 
 private:
     struct Seat {
         uint32_t next = 1;                 // the request to do next
         std::map<uint32_t, Request> early; // ... and those that came before it did
         std::map<uint32_t, Answer> given;  // the last ones, for one asked again
+        float purse = kPurse, buried = 0.0f;   // ... and seconds until they may lay another grave
     };
     std::map<int, Seat> seats_;
     GameWorld* world_ = nullptr;
@@ -103,6 +118,7 @@ private:
     LentLogs* logs_ = nullptr;
 
     bool reaches(const Request& q, const float at[3], float reach) const;
+    bool crowded(size_t more) const;       // there is no room on the ground for so many
     float longest() const;                 // the longest reach of anything swung
     Why strike_creature(const Request& q, const Body& b, Answer& r);
     Why strike_wood(const Request& q, const Body& b, Answer& r);

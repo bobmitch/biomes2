@@ -355,6 +355,11 @@ struct ItemDef {
     std::string repair_item, repair_station;
     int repair_units = 0;
 };
+// How whole one worn so far is (Slot::wear): 1 as made, 0 broken. 1 always for what does not wear.
+inline float condition_of(const ItemDef& d, float wear) {
+    if (d.durability <= 0.0f) return 1.0f;
+    return wear >= 0.9999f ? 0.0f : 1.0f - (wear > 0.0f ? wear : 0.0f);
+}
 
 // One icon shape from its JSON ({"c": "#rrggbb", "e"|"r"|"p": [...]}), for
 // anything else painted the items' way -- the map's icons (ADR-016).

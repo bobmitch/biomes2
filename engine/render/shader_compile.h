@@ -215,25 +215,41 @@ inline bool compile_shader(const char* path, const char* entry, const char* targ
         return false;
     }
 
-    unsigned long long h = 1469598103934665603ull;
-    h = fnv1a64(pre->GetBufferPointer(), pre->GetBufferSize(), h);
-    h = fnv1a64(entry, std::strlen(entry), h);
-    h = fnv1a64(target, std::strlen(target), h);
-    h = fnv1a64(&flags, sizeof(flags), h);
-    const bool sm6 = is_sm6(target);
-    if (sm6) {
-        // A DXC blob is keyed by DXC's own version, never FXC's.
-        h = fnv1a64("dxc", 3, h);
-        h = fnv1a64(&dxc().version, sizeof(dxc().version), h);
-    } else {
-        const UINT compiler = D3D_COMPILER_VERSION;
-        h = fnv1a64(&compiler, sizeof(compiler), h);
+    // `#line` says where the text came from, by its full path: left in, a game moved to another
+    // folder, or sent to somebody with its shaders compiled, would compile every one again.
+    // `whole` is the hash with them, by which blobs from before 2026-12-30 are found and kept.
+    unsigned long long h = 1469598103934665603ull, whole = h;
+    const char* text = static_cast<const char*>(pre->GetBufferPointer());
+    const size_t size = pre->GetBufferSize();
+    whole = fnv1a64(text, size, whole);
+    for (size_t i = 0; i < size;) {
+        const char* nl = static_cast<const char*>(std::memchr(text + i, '\n', size - i));
+        const size_t n = nl ? size_t(nl - (text + i)) + 1 : size - i;
+        if (n < 5 || std::memcmp(text + i, "#line", 5) != 0) h = fnv1a64(text + i, n, h);
+        i += n;
     }
-    char cache_path[96];
-    std::snprintf(cache_path, sizeof(cache_path), "build/shader_cache/%016llx.cso", h);
+    const bool sm6 = is_sm6(target);
+    const auto with_rest = [&](unsigned long long h) {
+        h = fnv1a64(entry, std::strlen(entry), h);
+        h = fnv1a64(target, std::strlen(target), h);
+        h = fnv1a64(&flags, sizeof(flags), h);
+        if (sm6) {
+            // A DXC blob is keyed by DXC's own version, never FXC's.
+            h = fnv1a64("dxc", 3, h);
+            h = fnv1a64(&dxc().version, sizeof(dxc().version), h);
+        } else {
+            const UINT compiler = D3D_COMPILER_VERSION;
+            h = fnv1a64(&compiler, sizeof(compiler), h);
+        }
+        return h;
+    };
+    char cache_path[96], cache_was[96];
+    std::snprintf(cache_path, sizeof(cache_path), "build/shader_cache/%016llx.cso", with_rest(h));
+    std::snprintf(cache_was, sizeof(cache_was), "build/shader_cache/%016llx.cso", with_rest(whole));
 
     if (shader_cache_enabled()) {
         std::string blob;
+        if (!read_whole_file(cache_path, blob) || blob.empty()) CopyFileA(cache_was, cache_path, TRUE);
         if (read_whole_file(cache_path, blob) && !blob.empty() &&
             SUCCEEDED(D3DCreateBlob(blob.size(), &out))) {
             std::memcpy(out->GetBufferPointer(), blob.data(), blob.size());

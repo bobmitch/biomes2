@@ -1,0 +1,40 @@
+# The Biomes server under systemd (docs/server.md). Copy to /etc/systemd/system/biomes2.service.
+[Unit]
+Description=Biomes dedicated server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=biomes
+Group=biomes
+WorkingDirectory=/opt/biomes2
+ExecStart=/opt/biomes2/server --home /var/lib/biomes2
+# It saves and tells everybody before it goes.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+# Started wrongly it says why and does not go on trying.
+RestartPreventExitStatus=1 2 3
+
+# /var/lib/biomes2, the service's own: the only place it can write.
+StateDirectory=biomes2
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+# A server that runs away is stopped before it takes the machine with it.
+MemoryMax=1500M
+
+[Install]
+WantedBy=multi-user.target

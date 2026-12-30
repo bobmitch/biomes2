@@ -1,4 +1,5 @@
 #include "engine/nav/nav_world.h"
+#include "engine/world/background.h"
 
 #include "worldgen/world.h"
 
@@ -63,6 +64,7 @@ void NavWorld::shutdown() {
 }
 
 void NavWorld::worker() {
+    background::begin();
     for (;;) {
         Job job;
         {

@@ -21,6 +21,7 @@
 #include "engine/server/link.h"
 #include "engine/server/transport.h"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -30,7 +31,19 @@
 namespace engine {
 namespace server {
 
-const int kGuests = 3;                   // four with the host
+const int kGuests = 3;                   // four with the host, where somebody plays who hosts
+const int kMostGuests = 8;               // ... and on a server with nobody at it
+
+// WHOM A HOST LETS IN, besides those whose game is the same.
+struct Door {
+    int guests = kGuests;
+    std::string password;                                          // "": anybody
+    std::function<std::string(const std::string& address)> shut;   // why nobody from there is, "" if they are
+    int waiting_each = 4;                                          // from one address, not yet in
+    // So many wrong passwords from one address, and it is not listened to for so long.
+    int wrong = 5;
+    float shut_s = 600.0f;
+};
 
 // What two copies of the game have to have alike.
 struct Terms {
@@ -52,13 +65,18 @@ struct Begin { float at[3] = {0, 0, 0}; };
 
 // What is said before the game, one to a message.
 struct Word {
-    enum class Is : uint8_t { Hello = 1, Welcome, No, Begin, kCount };
+    // LOCKED: the host wants a password, and says a number nobody has had before; KEY: what
+    // that number comes to with the password (HMAC-SHA256). So it is never said, and what is
+    // overheard once opens nothing twice.
+    enum class Is : uint8_t { Hello = 1, Welcome, No, Begin, Locked, Key, kCount };
     Is is = Is::Hello;
     Hello hello;
     Welcome welcome;
     std::string no;
     Begin begin;
+    std::array<uint8_t, 32> lock{};            // Locked, Key
 };
+std::array<uint8_t, 32> key_for(const std::string& password, const std::array<uint8_t, 32>& lock);
 void write(const Word& w, std::vector<uint8_t>& out);
 bool read(const uint8_t* bytes, size_t n, Word& w);            // false for anything not wholly one
 
@@ -67,6 +85,7 @@ class Party {
 public:
     // `link` outlives this. False, and why, if it cannot listen.
     bool open(const std::string& at, Link& link, const Terms& ours, const Welcome& world, std::string& err);
+    Door door;                                                 // to be set before that
     void close();
     bool is_open() const { return line_ != nullptr; }
     uint16_t port() const { return line_ ? line_->port() : 0; }
@@ -83,11 +102,23 @@ public:
     void update(float dt);                                     // seconds of the wall's clock
     size_t here() const;                                       // those in
     size_t coming() const { return guests_.size() - here(); }
+    std::string address(int player) const;                     // "" for nobody
+    const std::string& name(int player) const;
     void send_away(int player, const std::string& why);
     Transport::Quality quality(int player) const;
 
 private:
-    struct Guest { int player = 0; bool in = false; std::string name; float silent = 0.0f; int bad = 0; };
+    struct Guest {
+        int player = 0;
+        bool in = false, asked = false;                        // asked for the password
+        std::string name, address;
+        std::array<uint8_t, 32> lock{};
+        float silent = 0.0f;
+        float bad = 0.0f;                                      // messages that were none, and forgotten in time
+    };
+    struct Tries { int wrong = 0; float for_s = 0.0f; };
+    void seat(uint32_t peer, Guest& g);
+    void hang_up(uint32_t peer, const std::string& why);
     void hear(uint32_t peer, const uint8_t* bytes, size_t n);
     void say(uint32_t peer, const Word& w);
     void no(uint32_t peer, const std::string& why);
@@ -96,6 +127,7 @@ private:
     Terms ours_;
     Welcome world_;
     std::map<uint32_t, Guest> guests_;                         // by peer
+    std::map<std::string, Tries> tries_;                       // by address
 };
 
 // THE END OF ONE WHO JOINS.
@@ -103,7 +135,9 @@ class Guest {
 public:
     enum class Is { Nothing, Calling, Welcome, In, Over };
     // Calls. What comes of it is seen in `is`, by updating.
-    bool call(const std::string& at, const Terms& ours, const std::string& name, std::string& err);
+    bool call(const std::string& at, const Terms& ours, const std::string& name, std::string& err, const std::string& password = std::string());
+    // He was asked for a password, whether or not he had one.
+    bool locked() const { return locked_; }
     Is is() const { return is_; }
     const Welcome& welcome() const { return welcome_; }
     // Over: why, in words for whoever plays; and whether the line just went, with no word of the host's.
@@ -113,6 +147,8 @@ public:
     void begin(Link& link, const float at[3]);
     void update(float dt);
     void leave();
+    // A test's: bytes as they are, in place of a message of the game's.
+    void utter(const std::vector<uint8_t>& bytes);
     Transport::Quality quality() const { return line_ && peer_ ? line_->quality(peer_) : Transport::Quality(); }
 
 private:
@@ -123,7 +159,8 @@ private:
     uint32_t peer_ = 0;
     Welcome welcome_;
     std::string why_;
-    bool lost_ = false;
+    bool lost_ = false, locked_ = false;
+    std::string password_;
 };
 
 }  // namespace server
