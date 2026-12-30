@@ -1,5 +1,6 @@
 #include "engine/server/things.h"
 
+#include "engine/build/raft.h"
 #include "engine/build/structures.h"
 #include "engine/player/items.h"
 #include "engine/rocks/mining.h"
@@ -105,6 +106,25 @@ bool read_creature(const Stores& s, const mobs::Mob& m, CreatureState& c) {
     return true;
 }
 
+bool read_vessel(const Stores& s, uint64_t key, VesselState& v) {
+    const build::Raft* r = s.vessels && key <= 0xFFFFFFFFull ? s.vessels->find(uint32_t(key)) : nullptr;
+    if (!r) return false;
+    v.type = r->type;
+    v.health = (std::max)(0.0f, r->health);
+    v.helm = r->helm;
+    v.sinking = r->sinking;
+    v.sink_s = r->sinking ? r->sink_t : 0.0f;
+    v.moving = r->moving;
+    float at[3];
+    build::Rafts::place(*r, at);
+    if (!r->moving) copy(r->lay, at, 3);
+    v.at[0] = at[0];
+    v.at[1] = at[1];
+    v.yaw = std::remainder(at[2], 6.2831853f);
+    v.ladder = r->moving ? r->ladder : r->lay_ladder;
+    return true;
+}
+
 }  // namespace
 
 static_assert(kWorn == player::kWearSlots, "what a person wears, as it is sent");
@@ -142,6 +162,7 @@ void things(const Stores& s, What w, std::vector<uint64_t>& out) {
     case What::Drop: for (const Drops::Drop& d : s.world->drops().drops()) if (Drops::lasting(d)) out.push_back(d.id); break;
     case What::Creature: if (s.creatures) for (const mobs::Mob& m : s.creatures->live()) out.push_back(m.serial); break;
     case What::Person: if (s.looks) for (const auto& p : s.looks->all) out.push_back(uint64_t(p.first)); break;
+    case What::Vessel: if (s.vessels) for (const build::Raft& r : s.vessels->list()) out.push_back(r.id); break;
     case What::kCount: break;
     }
 }
@@ -212,6 +233,7 @@ bool read(const Stores& s, What w, uint64_t key, Event& e) {
         e.person = it->second.is;
         return true;
     }
+    case What::Vessel: return read_vessel(s, key, e.vessel);
     case What::Brick: case What::kCount: break;
     }
     return false;
@@ -411,6 +433,24 @@ bool put(const Stores& s, const Event& e) {
         s.looks->set(int(e.key), e.person, e.when);
         return true;
     }
+    case What::Vessel: {
+        if (!s.vessels) return false;
+        const VesselState& v = e.vessel;
+        build::Raft r;
+        r.id = uint32_t(e.key);
+        r.type = v.type;
+        r.health = v.health;
+        r.helm = v.helm;
+        r.sinking = v.sinking;
+        r.sink_t = v.sink_s;
+        r.moving = v.moving;
+        r.pos[1] = s.world->ground().params().sea_level;
+        r.lay[0] = v.at[0];
+        r.lay[1] = v.at[1];
+        r.lay[2] = v.yaw;
+        r.lay_ladder = v.ladder;
+        return s.vessels->put(r);
+    }
     case What::Brick: case What::kCount: break;
     }
     return false;
@@ -437,6 +477,7 @@ void take(const Stores& s, What w, uint64_t key) {
         break;
     }
     case What::Person: if (s.looks) s.looks->all.erase(int(key)); break;
+    case What::Vessel: if (s.vessels) s.vessels->remove(uint32_t(key)); break;
     case What::kCount: break;
     }
 }
@@ -474,6 +515,8 @@ uint32_t mark(Event e) {
         e.lying.rot[3] = 1.0f;
     }
     if (e.creature.moving) { std::memset(e.creature.pos, 0, sizeof e.creature.pos); e.creature.yaw = 0.0f; }
+    if (e.vessel.moving) { e.vessel.at[0] = e.vessel.at[1] = e.vessel.yaw = 0.0f; e.vessel.ladder = 0; }
+    e.vessel.sink_s = 0.0f;
     e.when = 0.0;
     e.cuts = 0;
     static thread_local std::vector<uint8_t> b;
@@ -517,6 +560,11 @@ bool place_of(const Stores& s, What w, uint64_t key, float at[2]) {
         if (m) { at[0] = m->pos[0]; at[1] = m->pos[2]; }
         return m != nullptr;
     }
+    case What::Vessel: {
+        const build::Raft* r = s.vessels ? s.vessels->find(uint32_t(key)) : nullptr;
+        if (r) { at[0] = r->pos[0]; at[1] = r->pos[2]; }
+        return r != nullptr;
+    }
     // Wherever they are: there are not many of them.
     case What::Person: case What::kCount: break;
     }
@@ -532,7 +580,8 @@ bool wearable(const PersonState& p, const player::ItemTable& items) {
 // --- what moves --------------------------------------------------------------------
 
 Place::Of place_of_kind(What w) {
-    return w == What::Log ? Place::Of::Log : w == What::Drop ? Place::Of::Drop : w == What::Person ? Place::Of::Person : Place::Of::Creature;
+    return w == What::Log ? Place::Of::Log : w == What::Drop ? Place::Of::Drop : w == What::Person ? Place::Of::Person : w == What::Vessel ? Place::Of::Vessel
+                                                                                                                                             : Place::Of::Creature;
 }
 
 bool place_now(const Stores& s, What w, uint64_t key, Place& p, bool& moving) {
@@ -570,6 +619,13 @@ bool place_told(const Event& e, Place& p, bool& moving) {
         copy(e.lying.pos, p.pos, 3);
         copy(e.lying.rot, p.rot, 4);
         moving = e.lying.flying || e.lying.pulled;
+        break;
+    case What::Vessel:
+        p.pos[0] = e.vessel.at[0];
+        p.pos[2] = e.vessel.at[1];
+        p.yaw = e.vessel.yaw;
+        p.with = e.vessel.ladder;
+        moving = e.vessel.moving;
         break;
     default: return false;
     }
@@ -783,6 +839,18 @@ size_t compare(const Stores& a, const Stores& b, const float near_to[2], float r
         l.is("bleeding", p.bleeding, q.bleeding);
         l.is("burning", p.burning, q.burning);
         l.is("off the map", p.hidden, q.hidden);
+    });
+    each(What::Vessel, [&](uint64_t key, Look& l) {
+        const build::Raft &p = *a.vessels->find(uint32_t(key)), &q = *b.vessels->find(uint32_t(key));
+        l.is("type", p.type, q.type);
+        l.is("health", p.health, q.health);
+        l.is("at the helm", p.helm, q.helm);
+        l.is("sinking", p.sinking, q.sinking);
+        l.is("moving", p.moving, q.moving);
+        if (p.moving) return;
+        l.are("place", p.lay, q.lay, 2);
+        l.about("heading", std::remainder(p.lay[2], 6.2831853f), std::remainder(p.lay[2], 6.2831853f) + std::remainder(q.lay[2] - p.lay[2], 6.2831853f), 1.0e-4f);
+        l.is("sail", p.lay_ladder, q.lay_ladder);
     });
     return n;
 }

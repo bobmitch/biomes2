@@ -1,5 +1,6 @@
 #include "engine/server/feed.h"
 
+#include "engine/build/raft.h"
 #include "engine/build/structures.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/link.h"
@@ -98,9 +99,9 @@ void Feed::notice(std::vector<std::pair<What, uint64_t> >& changed, bool all[kKi
     taken(What::Tree, s_.felling->touched());
     taken(What::Ore, s_.mining->touched());
     taken(What::Plant, s_.world->forage().touched());
-    // Logs, drops, creatures and people, against how they looked.
-    for (int i = 0; i < 4; ++i) {
-        const What w = i == 0 ? What::Log : i == 1 ? What::Drop : i == 2 ? What::Creature : What::Person;
+    // Logs, drops, creatures, people and vessels, against how they looked.
+    for (int i = 0; i < 5; ++i) {
+        const What w = i == 0 ? What::Log : i == 1 ? What::Drop : i == 2 ? What::Creature : i == 3 ? What::Person : What::Vessel;
         std::unordered_map<uint64_t, uint32_t> now;
         if (w == What::Log) {
             s_.felling->logs(ids);
@@ -108,7 +109,7 @@ void Feed::notice(std::vector<std::pair<What, uint64_t> >& changed, bool all[kKi
         } else if (w == What::Creature) {
             Event e;
             if (s_.creatures) for (const mobs::Mob& m : s_.creatures->live()) if (read(s_, m, e)) now[m.serial] = mark(e);
-        } else if (w == What::Person) {
+        } else if (w == What::Person || w == What::Vessel) {
             things(s_, w, ids);
             for (uint64_t k : ids) now[k] = mark(s_, w, k);
         } else {
@@ -247,6 +248,16 @@ bool Feed::send_one(int player, Seat& t, What w, uint64_t key) {
         es[0].when = w == What::Person && there ? s_.looks->all[int(key)].when : stamp(w);
         const auto k = walkers_.find(Which(int(place_of_kind(w)), key));
         es[0].cuts = uint8_t((era_ + (k != walkers_.end() ? k->second.cuts : 0)) % kCuts);
+        // One of a line of moments like the rest, so of the machine's that has them.
+        Place p;
+        double t = 0.0;
+        if (w == What::Vessel && there && steered(key, p, t)) {
+            es[0].vessel.at[0] = p.pos[0];
+            es[0].vessel.at[1] = p.pos[2];
+            es[0].vessel.yaw = p.yaw;
+            es[0].vessel.ladder = p.with;
+            es[0].when = t;
+        }
     }
     for (const Event& e : es) {
         t.purse -= float(event_bytes(e));
@@ -344,6 +355,7 @@ void Feed::marks(int player, Seat& t, float dt) {
 // --- places -----------------------------------------------------------------------
 
 double Feed::stamp(What w) const {
+    if (w == What::Vessel && s_.vessels) return s_.vessels->stepped + beats_[2].off;
     if (!s_.sim || w == What::Person) return time_;
     return w == What::Creature ? s_.sim->stepped + beats_[0].off : s_.sim->bodies_stepped + beats_[1].off;
 }
@@ -353,13 +365,28 @@ double Feed::stamp(What w) const {
 // is not when anything in it was where it is. Found again where they have come apart,
 // time having been dropped or one of them having stood.
 void Feed::beat() {
-    if (!s_.sim) return;
-    const double now[2] = {s_.sim->stepped, s_.sim->bodies_stepped};
-    for (int i = 0; i < 2; ++i) {
+    const double now[3] = {s_.sim ? s_.sim->stepped : 0.0, s_.sim ? s_.sim->bodies_stepped : 0.0, s_.vessels ? s_.vessels->stepped : 0.0};
+    for (int i = 0; i < 3; ++i) {
         Beat& b = beats_[i];
         if (now[i] == b.was || std::fabs(time_ - now[i] - b.off) > 0.1) b.off = time_ - now[i];
         b.was = now[i];
     }
+}
+
+bool Feed::steered(uint64_t key, Place& p, double& t) const {
+    const build::Raft* r = s_.vessels ? s_.vessels->find(uint32_t(key)) : nullptr;
+    return r && r->helm != 0 && bodies.vessel_at(r->id, p, t);
+}
+
+void Feed::mover(const Place& p, double t) {
+    Mover m;
+    m.p = p;
+    m.t = t;
+    float at[3] = {p.pos[0], p.pos[1], p.pos[2]};
+    bodies.world(p, at);
+    m.at[0] = at[0];
+    m.at[1] = at[2];
+    movers_.push_back(m);
 }
 
 // Everything that is on the move or has only just stopped, and whether it got where it
@@ -367,14 +394,16 @@ void Feed::beat() {
 void Feed::walk(float dt) {
     movers_.clear();
     for (auto& w : walkers_) w.second.here = false;
-    auto step = [&](Place p, double t, bool moving, float over, float up) {
+    auto step = [&](Place p, double t, bool moving, float over, float up, float give = 0.5f) {
         const auto had = walkers_.find(Which(int(p.of), p.key));
         const bool fresh = had == walkers_.end();
         Walker& w = fresh ? walkers_[Which(int(p.of), p.key)] : had->second;
         t = fresh ? t : (std::max)(t, w.t);
         const float took = float(t - w.t);
-        if (!fresh && (std::hypot(p.pos[0] - w.pos[0], p.pos[2] - w.pos[2]) > 0.5f + over * took || std::fabs(p.pos[1] - w.pos[1]) > 0.5f + up * took))
+        // Onto a vessel or off her is no way that can be measured, and is no jump.
+        if (!fresh && p.on == w.on && (std::hypot(p.pos[0] - w.pos[0], p.pos[2] - w.pos[2]) > give + over * took || std::fabs(p.pos[1] - w.pos[1]) > give + up * took))
             w.cuts = (w.cuts + 1) % kCuts;
+        w.on = p.on;
         w.quiet = moving ? 0.0f : fresh ? kTail : w.quiet + dt;
         w.t = t;
         w.here = true;
@@ -382,7 +411,7 @@ void Feed::walk(float dt) {
         if (!moving && w.quiet >= kTail) return;
         p.cuts = (p.cuts + w.cuts + era_) % kCuts;
         p.still = !moving;
-        movers_.push_back({p, t});
+        mover(p, t);
     };
     Place p;
     bool moving = false;
@@ -394,6 +423,23 @@ void Feed::walk(float dt) {
         if (!Drops::lasting(d) || (!d.flying && !d.pulled && !walkers_.count(Which(int(Place::Of::Drop), d.id)))) continue;
         if (place_now(s_, What::Drop, d.id, p, moving)) step(p, stamp(What::Drop), moving, 40.0f, 60.0f);
     }
+    // Vessels: those another machine moves where it says they are, the rest where they are here.
+    // Changing hands one may come a few metres off where it was, and is still going there.
+    if (s_.vessels)
+        for (const build::Raft& r : s_.vessels->list()) {
+            double t = 0.0;
+            if (r.helm != 0 && bodies.vessel_at(r.id, p, t)) {
+                p.of = Place::Of::Vessel;
+                p.key = r.id;
+                p.cuts = 0;
+                const bool still = p.still;
+                step(p, t, true, 40.0f, 1.0e3f, 6.0f);
+                movers_.back().p.still = still;
+            } else if (place_now(s_, What::Vessel, r.id, p, moving)) {
+                p.speed = std::hypot(r.vel[0], r.vel[1]);
+                step(p, stamp(What::Vessel), moving, 40.0f, 1.0e3f, 6.0f);
+            }
+        }
     // People: those here say it as those elsewhere do.
     std::vector<Place> here;
     if (people) people(here);
@@ -403,6 +449,7 @@ void Feed::walk(float dt) {
             Walker& w = walkers_[Which(int(q.of), q.key)];
             w.cuts = (w.cuts + 1) % kCuts;
             for (int k = 0; k < 3; ++k) w.pos[k] = q.pos[k];   // or it would be counted twice
+            w.on = q.on;
             saying_[int(q.key)] = Saying();                     // said now, whenever it was last
         }
         const double t = time_ - double(q.ago);
@@ -411,7 +458,7 @@ void Feed::walk(float dt) {
     }
     for (const auto& s : seats_) {
         double t = 0.0;
-        if (bodies.at(s.first, p, t)) movers_.push_back({p, t});
+        if (bodies.at(s.first, p, t)) mover(p, t);
     }
     for (auto it = walkers_.begin(); it != walkers_.end();) it = it->second.here ? std::next(it) : walkers_.erase(it);
 }
@@ -422,19 +469,22 @@ void Feed::places(int player, Seat& t, float dt) {
     std::vector<Turn> go;
     for (const Mover& m : movers_) {
         const Place& p = m.p;
-        const bool person = p.of == Place::Of::Person;
+        const bool person = p.of == Place::Of::Person, vessel = p.of == Place::Of::Vessel;
         if (person && p.key == uint64_t(player)) continue;
-        const What w = p.of == Place::Of::Log ? What::Log : p.of == Place::Of::Drop ? What::Drop : What::Creature;
+        // Nor of the vessel they steer, which is where they say it is.
+        const build::Raft* r = vessel ? s_.vessels->find(uint32_t(p.key)) : nullptr;
+        if (r && r->helm == player) continue;
+        const What w = vessel ? What::Vessel : p.of == Place::Of::Log ? What::Log : p.of == Place::Of::Drop ? What::Drop : What::Creature;
         if (!person && !t.known[int(w)].count(p.key)) continue;
-        const float at[2] = {p.pos[0], p.pos[2]}, far_off = apart(at, t.at);
+        const float far_off = apart(m.at, t.at);
         const bool blow = p.blow && p.at == player;
-        const int pace = person ? (far_off <= kSeen ? 0 : far_off <= 2.0f * kSeen ? 1 : 3) : far_off <= kClose || blow ? 0 : far_off <= 2.0f * kClose ? 1 : 2;
+        const int pace = person || vessel ? (far_off <= kSeen ? 0 : far_off <= 2.0f * kSeen ? 1 : 3) : far_off <= kClose || blow ? 0 : far_off <= 2.0f * kClose ? 1 : 2;
         const auto s = t.said.find(Which(int(p.of), p.key));
         if (s != t.said.end() && m.t <= s->second.of + 1.0e-4) continue;             // nothing new of it
         const float since = s == t.said.end() ? 10.0f * kPace[pace] : float(t.now - s->second.at);
         if (since < kPace[pace] - 0.5f * kEvery) continue;
         // In fifths: what has waited about as long goes by who is nearest.
-        go.push_back({int(5.0f * since / kPace[pace] * (blow ? 4.0f : person ? 2.0f : 1.0f) + 0.5f), far_off, &m, pace});
+        go.push_back({int(5.0f * since / kPace[pace] * (blow ? 4.0f : person || vessel ? 2.0f : 1.0f) + 0.5f), far_off, &m, pace});
     }
     if (go.empty()) return;
     std::sort(go.begin(), go.end(), [](const Turn& a, const Turn& b) { return a.urge != b.urge ? a.urge > b.urge : a.far_off < b.far_off; });

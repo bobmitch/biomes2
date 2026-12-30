@@ -335,6 +335,7 @@ void guest_leave() {
     if (!g_guest || gone) return;
     gone = true;
     std::string err;
+    raft_let_go();                           // with a word of where she is, if there is still anybody to hear it
     if (g_guest_named && g_surv_ok && g_host_line.is() == sv::Guest::Is::In) {
         note_place();
         if (!save_character_atomic(engine::saves::character_path(g_char_name), err)) company_note("the character was NOT saved: " + err);
@@ -381,13 +382,20 @@ void guest_struck() {
         float d = 0.0f, parry = 0.0f;
         const bool there = g_walk && !g_surv.dead() &&
                            engine::mobs::Combat::finds(K, m.pos, m.yaw, b.from, b.yaw0, g_feet, engine::mobs::Combat::Target().chest, d);
-        if (there && dodge_safe(g_me)) ++g_judged_dodged;
+        // From the water nothing reaches over the side: it is the hull's, which the host does to it.
+        const engine::build::Raft* hull = raft_aboard();
+        const float hand[3] = {m.pos[0], m.pos[1] + engine::mobs::strike_height(K.size), m.pos[2]};
+        const bool below = hull && hand[1] < hull->pos[1] + 0.6f && g_rafts.hull_distance(*hull, hand) <= K.attack.reach_m;
+        if (below) {}
+        else if (there && dodge_safe(g_me)) ++g_judged_dodged;
         else if (there && !sleeping()) {
             // Something built and nearer takes it, which the host does to it.
             const float from[3] = {m.pos[0], m.pos[1] + engine::mobs::strike_height(K.size), m.pos[2]}, dir[3] = {std::sin(m.yaw), 0.0f, std::cos(m.yaw)};
             uint32_t piece = 0;
             float off = 0.0f;
-            if (!g_build_ok || !g_structures.aim(from, dir, from, K.attack.reach_m, piece, off) || off >= d) {
+            float side = 0.0f;
+            const bool her = g_rafts.ready() && g_rafts.ray(from, dir, K.attack.reach_m, side) != 0 && side < d;
+            if (!her && (!g_build_ok || !g_structures.aim(from, dir, from, K.attack.reach_m, piece, off) || off >= d)) {
                 engine::mobs::Combat::Blow blow = engine::mobs::Combat::blow_of(g_creature_table, m);
                 blow.player = g_me.id;
                 met = take_blow(g_me, blow, parry);
@@ -412,6 +420,9 @@ void guest_frame(float dt) {
     if (g_walk && !loading_world()) {
         m.mirror.voice.me(body_place(g_me));
         m.mirror.voice.look(person_state(g_me));
+        sv::Place hers;
+        if (sv::Helm::place(g_rafts, hers)) m.mirror.voice.vessel(hers);
+        else m.mirror.voice.no_vessel();
     }
     m.mirror.update(dt);
     m.whole_s = m.mirror.whole() ? m.whole_s + dt : 0.0f;

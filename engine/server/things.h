@@ -33,7 +33,7 @@ class Mining;
 class TreeFelling;
 struct Brick;
 struct BrickKey;
-namespace build { class Structures; }
+namespace build { class Structures; class Rafts; }
 namespace player { class ItemTable; }
 namespace server {
 class Simulation;
@@ -62,6 +62,7 @@ struct Stores {
     mobs::Sufferings* suffering = nullptr;    // ... and which bleed or burn
     Simulation* sim = nullptr;                // the host's alone: what moves them
     Looks* looks = nullptr;                   // none, and there is nobody to see
+    build::Rafts* vessels = nullptr;          // none, and there are none
 };
 
 uint64_t brick_number(const BrickKey& k);

@@ -50,6 +50,10 @@ struct Person {
     bool  began = false;                   // ... that act, if it is one that runs
     bool  staggered = false;
     uint32_t cuts = 0;                     // goes up whenever they were put somewhere with nothing between
+    // ON A VESSEL, her id, and where on her and which way from her bow: `at` and `yaw` are
+    // the world's once `decks` has been asked, and hers till then.
+    uint32_t on = 0;
+    float on_at[3] = {0, 0, 0}, on_yaw = 0.0f;
 };
 class People {
 public:
@@ -58,6 +62,12 @@ public:
     void begin();
     void see(int id, const Place& at, double when, bool cut, const PersonState& is, const player::ItemTable& items, float dt);
     void end();
+    // WHERE THOSE ON A VESSEL ARE, every time she is drawn somewhere else: after she has been
+    // moved, and before they are drawn. `deck` as Bodies has it, with her heading; one she has no
+    // place for is not there to be seen. Whoever goes aboard or ashore is where the two ends say, which
+    // are not quite one place here: it is made up over a moment (`dt` seconds have passed).
+    using Deck = std::function<bool(uint32_t vessel, const float on[3], float world[3], float& yaw)>;
+    void decks(const Deck& deck, float dt);
     const std::vector<Person>& all() const { return all_; }
     void clear() { *this = People(); }
 private:
@@ -67,6 +77,13 @@ private:
         double began = -1.0e9;             // when the act last seen began
         bool staggers = false, seen = false;
         uint32_t cuts = 0;
+        uint32_t on = 0;                   // `at` is on this one
+        // By decks: what they stood on when last drawn, where in the world, and what they are
+        // still drawn away from where they are.
+        uint32_t stood = 0;
+        float world[3] = {0, 0, 0}, off[3] = {0, 0, 0};
+        bool placed = false;
+        uint32_t placed_cuts = 0;
     };
     std::map<int, Shown> shown_;
     std::map<int, uint32_t> gone_;         // the number the next body of each is to have

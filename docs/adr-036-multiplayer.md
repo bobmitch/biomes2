@@ -8,7 +8,8 @@ a message the host answers, and what becomes of the world is told to whoever has
 that a second world built from the seed is the same one, with the creatures, logs, thrown things and
 people in it moving as they do in the first; and a player's copy of the world can be drawn, with
 everybody else in it. Phase 4 is built and played on two real computers: two copies join by address, and
-a guest can fight and be hurt. Phase 5 is begun: hosting and joining from the menus, and everybody saving together.
+a guest can fight and be hurt. Phase 5 is begun: hosting and joining from the menus, everybody saving
+together, sleep, the map, and vessels that anybody can sail with everybody aboard.
 
 ## Goal
 
@@ -277,11 +278,11 @@ Each phase leaves the game playable and every existing test passing.
      old and 11.85 new, flying 10.07 and 10.05. Every test mode gives what it gave, through memory and at
      150 ms and 2% loss.
    - Still stepped by the frame, in the game alone: the player's body (it stays so, decision
-     3) and what they bleed and burn, rafts, a corpse's swelling and bursting, the story.
+     3) and what they bleed and burn, vessels, a corpse's swelling and bursting, the story.
    - Not in the server yet: those, and players who can join. The bushes a swing breaks and
      the caves' mushrooms are still the renderer's.
    - Not asked of the host yet, done straight to the world as before: throwing and loosing an arrow,
-     bushes and cave mushrooms, vessels, offerings, crafting, sleeping, laying a grave.
+     bushes and cave mushrooms, offerings, crafting, sleeping, laying a grave.
    - **Built:** the world's changes, sent out by the same queue (`engine/server/feed.*` the host's end,
      `mirror.*` a player's own copy of the world, `things.*` what a world is made of past its seed): dug
      ground, what is built and burning and cooking, trees struck and felled, logs, ore, plants, what lies
@@ -597,6 +598,38 @@ Each phase leaves the game playable and every existing test passing.
        two, 26.6 with three, 22.4 with four. `--join-test` at no delay and at 150 ms has a guest sleep a night away while
        the host walks through it: 22 h to 6, the guest whole again and up where it stood. Alone at 4K on a copy of a
        played save, by turns, three runs each, the median of a frame turning: 12.92 to 12.97 ms before, 12.85 to 13.01 now.
+   - **Built and played: vessels** (`kProtocol` 10; decision 1). Anybody can launch, board, steer, leave, shove
+     and take back a raft or a ship, and several can be aboard one.
+     - **Hers and theirs.** The host has every vessel: that she is there, her kind, health, sinking, and who is at her
+       tiller (`What::Vessel`; `Raft::helm`). The tiller is asked for and given back (`Ask::Helm`), and between the two
+       she goes where that player's machine has her, sent like their own body: a point on the map, a heading and the
+       rung of the ladder (`Place::Of::Vessel`). The host believes it of that player alone and no faster than a vessel
+       goes. With nobody at the tiller he sails her himself. The rule held up: she answers the tiller at once at any ping.
+     - **How she rides the waves is not sent.** Heave, pitch, roll, the set of the yard, her wake and her spray come of
+       the sea and the clock, which every machine has, and are each machine's own.
+     - **Aboard, a place is on her** (`Place::on`, with where they stand and face measured from her). It is put in the
+       world as it is drawn (`People::decks`), from wherever this machine has her, so nobody slides on a deck.
+       Stepping on or off is eased over a tenth of a second.
+     - **Changing hands.** Whoever moves her next has her up to a ping behind or ahead. The difference is made up over two
+       or three seconds, starting from nothing (`Raft::owed`): made up at once she leapt, and in a third of a second she
+       lurched by 2 m/s under everybody's feet. Whoever gives her back goes on moving her until the host's word of her is
+       younger than his answer (`engine/server/helm.h`, the game's and the self-test's).
+     - **Harm.** She strikes land where the one who steers sees it, and the host works out what it costs, from no more
+       speed than she can have (`Ask::Ram`). A creature's blow from below on a guest at the tiller hits the hull. She is
+       sunk by the host alone, and taken out of the water only with nobody else aboard, for what she cost, once.
+     - **Lost at the tiller**, she is the host's again and glides on to a stop: one vessel, where they left her. She is
+       saved with the world, whoever steers.
+     - E on a vessel somebody else is steering climbs aboard, out of the water too: a ship's side is too high to swim onto.
+     - **Found with it: a host whose game stood still for a moment made everything stutter for his friends, for
+       minutes.** His clock was behind from then on, and a friend's guess at it only came down by 2 ms a second, so what
+       moves was asked for before it had come. It goes by the last couple of seconds now (`ClockGuess`):
+       `--self-test moving` has 278 uneven frames without that and none with it.
+     - **Measured** (`server --self-test vessels`, through memory, at 150 ms and 2% loss and at 20%): the host has a ship
+       steered by a guest within 5 mm of where she was, 0.18, 0.23 and 0.30 s after, and a third player 0.15, 0.33 and
+       0.45 s after; those aboard are within 2 mm of their place on her. `--join-test` sails her with two real copies, the
+       guest at the tiller and then the host, both keep their place on her, and the guest's program is ended as it
+       steers. Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 15.54
+       to 15.68 ms before, 15.52 to 15.57 now.
 6. **Steam**, then the **dedicated server for 8**.
 
 ## Phase 0, as measured

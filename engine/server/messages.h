@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 9;            // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 10;           // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -84,6 +84,13 @@ enum class Ask : uint8_t {
                       // they saw it land; item what they held up in its way, -1 nothing
     Sleep,            // target the bed they lie down in, 0 they get up; point where that puts them
     Ping,             // point: look here
+    // Vessels (docs/adr-023, 036 phase 5). One is launched by Place, whose type says it is one.
+    Helm,             // target; count 1 they take the tiller. 0 they give it back, and by their own
+                      // machine, which has moved her till now, she is at point, by turn, going vel
+                      // with her sail at tier
+    Shove,            // target, dir, damage: they lean on her with so many newtons, for a moment
+    Ram,              // target, the one they steer; point, damage: she has struck land, at so many m/s
+    Haul,             // target: taken out of the water, for what she cost
     kCount
 };
 const char* ask_name(Ask a);
@@ -110,7 +117,7 @@ struct Request {
     // The rest.
     float radius = 0.0f;
     bool  fill = false;
-    int   type = -1;                     // a piece, in the piece table
+    int   type = -1;                     // a piece or a vessel, in the piece table
     float turn[2] = {0.0f, 1.0f};        // y and w of its rotation: every pose is a yaw
     int   item = -1;                     // Take: the asker's own note, not sent
     int   count = 0;
@@ -158,10 +165,10 @@ enum FireDid { kFireFed = 0, kFireCaught = 1, kFireRelit = 2 };   // fed, fed an
 //
 // THE KINDS OF THING IT IS MADE OF, past the seed. Each goes by a number of its own
 // (things.h), and is sent whole, as it is now: told of twice, it is the same thing.
-enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, Creature, Person, kCount };
+enum class What : uint8_t { Brick, Piece, Tree, Log, Ore, Plant, Drop, Creature, Person, Vessel, kCount };
 const char* what_name(What w);
 // Those that move about: what is said of one says when it was so (Event::when).
-inline bool moves(What w) { return w == What::Log || w == What::Drop || w == What::Creature || w == What::Person; }
+inline bool moves(What w) { return w == What::Log || w == What::Drop || w == What::Creature || w == What::Person || w == What::Vessel; }
 
 struct ClockState {
     double game_s = 0.0, play_s = 0.0;   // the world's clock, and the seconds of play the weather runs on
@@ -228,6 +235,17 @@ struct CreatureState {
     bool   bleeding = false, burning = false, moving = false;
     float  pos[3] = {0, 0, 0}, yaw = 0.0f;
 };
+// A vessel. How she rides the sea is each machine's own to work out (build/raft.h), so
+// this is a point on the map. `moving`: she is steered or on her way, and it goes as places.
+struct VesselState {
+    int    type = -1;
+    float  health = 0.0f;
+    int    helm = 0;                     // who steers her: a player, 0 nobody
+    bool   sinking = false, moving = false;
+    float  sink_s = 0.0f;                // ... for so long
+    float  at[2] = {0, 0}, yaw = 0.0f;   // x and z
+    int    ladder = 0;                   // Raft::ladder
+};
 const size_t kMaxMarks = 80;
 
 enum class Tell : uint8_t {
@@ -273,6 +291,7 @@ struct Event {
     DropState lying;
     CreatureState creature;
     PersonState person;                  // by their number (player::Player::id)
+    VesselState vessel;
     std::string text;                    // at most kMaxSaid, and nothing unprintable
     uint32_t upto = 0;                   // Save: the last of their requests done by then, 0 none
     int  abed = 0, wanted = 0;           // Night
@@ -307,16 +326,20 @@ const float kActMost = 60.0f;            // seconds one is counted for
 // WHERE SOMETHING IS, one moment of it. What it is, the events have said; a person is
 // known by their number alone.
 struct Place {
-    enum class Of : uint8_t { Creature, Log, Drop, Person, kCount };
+    enum class Of : uint8_t { Creature, Log, Drop, Person, Vessel, kCount };
     Of       of = Of::Creature;
     uint64_t key = 0;                    // as its events have it; a person's id
     float    ago = 0.0f;                 // seconds before Places::when that it was there
     int      pace = 0;                   // how often it is sent (places.h, kPace)
     int      cuts = 0;                   // 0..7, one more each time it was PUT somewhere: no way between
     bool     still = false;              // it has stopped, and this is where
-    float    pos[3] = {0, 0, 0};
+    float    pos[3] = {0, 0, 0};         // a vessel's: x and z, and no height
     float    rot[4] = {0, 0, 0, 1};      // a log, a drop
-    float    yaw = 0.0f, speed = 0.0f;   // a creature, a person: facing, and m/s over the ground
+    float    yaw = 0.0f, speed = 0.0f;   // a creature, a person, a vessel: facing, and m/s over the ground
+    // A PERSON ON A VESSEL is told of as they are ON HER, by her id: `pos` is a point of
+    // hers and `yaw` is from her bow. Everybody has her somewhere else, a moment sooner or
+    // later and on their own waves, and her deck under their feet all the same.
+    uint32_t on = 0;
     // What the body is doing.
     bool     grounded = true, swimming = false;
     int      anim = 0;                   // a creature's
@@ -329,7 +352,7 @@ struct Place {
     float    pitch = 0.0f;               // ... and where they look, up positive
     Act      act = Act::None;            // ... what they are at,
     float    act_t = 0.0f;               // ... its clock, and what with
-    int      with = -1;
+    int      with = -1;                  // a vessel's: Raft::ladder
 };
 const int kCuts = 8;
 struct Places {

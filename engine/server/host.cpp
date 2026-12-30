@@ -1,6 +1,7 @@
 #include "engine/server/host.h"
 
 #include "engine/build/placement.h"
+#include "engine/build/raft.h"
 #include "engine/build/structures.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/simulation.h"
@@ -69,7 +70,17 @@ void Host::receive(const Request& q, std::vector<Answer>& out) {
     }
 }
 
-void Host::forget(int player) { seats_.erase(player); names_.erase(player); night.rise(player); }
+void Host::forget(int player) {
+    seats_.erase(player);
+    names_.erase(player);
+    night.rise(player);
+    // Gone from the tiller, however they went: she lies where they were last seen to have her.
+    const build::Raft* r = vessels_ ? vessels_->steered_by(player) : nullptr;
+    if (!r || r->id == vessels_->aboard()) return;       // this machine's own player goes nowhere
+    const uint32_t id = r->id;
+    vessels_->let_go(player);
+    if (helmed) helmed(id, 0);
+}
 
 Answer Host::answer(const Request& q) {
     Answer r;
@@ -82,6 +93,8 @@ Answer Host::answer(const Request& q) {
     else if (q.ask == Ask::Wake) r.why = wake(q);
     else if (q.ask == Ask::Judge) r.why = judge(q, b);
     else if (q.ask == Ask::Ping) { if (pinged) pinged(q.player, q.point); else r.why = Why::NotReady; }
+    else if (q.ask == Ask::Helm) r.why = helm(q, b);        // to let go of it, from wherever
+    else if (q.ask == Ask::Ram) r.why = ram(q, r);
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
     else switch (q.ask) {
@@ -104,7 +117,9 @@ Answer Host::answer(const Request& q) {
         case Ask::Grave:          r.why = grave(q, b, r); break;
         case Ask::Throw:          r.why = throws(q, b, r); break;
         case Ask::Sleep:          r.why = sleep(q, b); break;
-        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::kCount: r.why = Why::Malformed; break;
+        case Ask::Shove:          r.why = shove(q, b); break;
+        case Ask::Haul:           r.why = haul(q, b, r); break;
+        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::Helm: case Ask::Ram: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
@@ -330,7 +345,8 @@ Why Host::dig(const Request& q, const Body&, Answer& r) {
 
 Why Host::place(const Request& q, const Body& b, Answer& r) {
     const build::PieceTable* t = builds_->table();
-    if (!t || q.type >= t->size() || (*t)[q.type].is_vessel()) return Why::Refused;
+    if (!t || q.type >= t->size()) return Why::Refused;
+    if ((*t)[q.type].is_vessel()) return launch(q, b, r);
     const int recipe = sim_->recipe_of(q.type);
     if (recipe < 0) return Why::Refused;
     if (!reaches(q, q.point, kBuildReach + kPieceSpan)) return Why::OutOfReach;
@@ -352,19 +368,126 @@ Why Host::take_down(const Request& q, const Body&, Answer& r) {
     if (!p) return Why::NotThere;
     if (!reaches(q, p->pos, kBuildReach + kPieceSpan)) return Why::OutOfReach;
     if (p->world) return Why::NotYours;
-    // By what it is, not by who put it up or when: a save does not say. A fire
-    // gives back what is left of its fuel, not what it cost.
-    const int recipe = sim_->recipe_of(int(p->type));
-    if (recipe >= 0 && sim_->items) {
-        const player::RecipeDef& d = (*sim_->recipes)[recipe];
-        const float fuel = sim_->fuel_left(id);
-        for (size_t c = 0; c < d.cost.size(); ++c) {
-            const int n = sim_->returned(d, c, fuel), item = sim_->items->find(d.cost[c].item);
-            if (n > 0 && item >= 0) r.gives.push_back({item, n, 0.0f});
-        }
-    }
+    cost_of(int(p->type), sim_->fuel_left(id), r);
     sim_->spill(id);                           // what was on a spit goes down beside it
     builds_->remove(id);
+    return Why::None;
+}
+
+// By what it is, not by who put it up or when: a save does not say. A fire gives back what
+// is left of its fuel, not what it cost.
+void Host::cost_of(int type, float fuel, Answer& r) const {
+    const int recipe = sim_->recipe_of(type);
+    if (recipe < 0 || !sim_->items) return;
+    const player::RecipeDef& d = (*sim_->recipes)[recipe];
+    for (size_t c = 0; c < d.cost.size(); ++c) {
+        const int n = sim_->returned(d, c, fuel), item = sim_->items->find(d.cost[c].item);
+        if (n > 0 && item >= 0) r.gives.push_back({item, n, 0.0f});
+    }
+}
+
+// --- vessels ------------------------------------------------------------------------------
+
+// LAUNCHED where a ghost of her was green (Placement::solve_water): on the water, with
+// enough of it under her and a bench in reach, and not on top of another.
+Why Host::launch(const Request& q, const Body& b, Answer& r) {
+    const build::PieceDef& d = (*builds_->table())[q.type];
+    const int recipe = sim_->recipe_of(q.type);
+    if (!vessels_ || recipe < 0) return Why::Refused;
+    const float sea = world_->ground().params().sea_level;
+    if (!reaches(q, q.point, kBuildReach + 4.0f + kPieceSpan)) return Why::OutOfReach;
+    if (std::fabs(q.point[1] - sea) > 0.1f) return Why::NoSupport;
+    const float at[3] = {q.point[0], sea, q.point[2]}, yaw = 2.0f * std::atan2(q.turn[0], q.turn[1]);
+    const float s = std::sin(yaw), c = std::cos(yaw), w = 0.5f * d.w, l = 0.5f * d.h;
+    const float under[5][2] = {{0, 0}, {-w, -l}, {w, -l}, {-w, l}, {w, l}};
+    for (const auto& p : under) {
+        const float x = at[0] + p[0] * c + p[1] * s, z = at[2] - p[0] * s + p[1] * c;
+        if (world_->ground_below(x, z, sea + 2.0f) > sea - d.vessel.min_depth_m + 0.01f) return Why::NoSupport;
+    }
+    int level = 0;
+    const std::string& station = (*sim_->recipes)[recipe].station;
+    if (!station.empty() && !builds_->station_for(station, b.at, at, level)) return Why::NoStation;
+    for (const build::Raft& o : vessels_->list()) if (!o.sinking && vessels_->hull_distance(o, at) < 0.3f) return Why::Taken;
+    r.target = vessels_->add(q.type, at, yaw);
+    return r.target ? Why::None : Why::Refused;
+}
+
+// THE TILLER, taken and given back. While it is theirs she goes where their machine says
+// (decision 1); before and after, where this one does.
+Why Host::helm(const Request& q, const Body& b) {
+    const build::Raft* v = vessels_ && q.target <= 0xFFFFFFFFull ? vessels_->find(uint32_t(q.target)) : nullptr;
+    if (!v) return Why::NotThere;
+    const uint32_t id = v->id;
+    if (q.count == 0) {
+        if (v->helm != q.player) return Why::NotYours;
+        // Believed, if it is somewhere near where they last had her.
+        float at[3];
+        build::Rafts::place(*v, at);
+        const float yaw = 2.0f * std::atan2(q.turn[0], q.turn[1]), vel[2] = {q.vel[0], q.vel[2]}, none[2] = {0.0f, 0.0f};
+        const bool near_it = std::hypot(q.point[0] - at[0], q.point[2] - at[1]) < 20.0f;
+        const float to[3] = {q.point[0], q.point[2], yaw};
+        vessels_->release(id, q.player, near_it ? to : at, near_it ? vel : none, q.tier);
+        if (helmed) helmed(id, 0);
+        return Why::None;
+    }
+    if (v->sinking) return Why::NotThere;
+    if (v->helm != 0 && v->helm != q.player) return Why::Taken;
+    if (off(q.from, b.at) > kBehind + 2.0f || vessels_->hull_distance(*v, q.from) > (*builds_->table())[v->type].vessel.board_m + kBehind) return Why::OutOfReach;
+    if (const build::Raft* other = vessels_->steered_by(q.player))
+        if (other->id != id) {
+            const uint32_t left = other->id;
+            vessels_->let_go(q.player);
+            if (helmed) helmed(left, 0);
+        }
+    if (!vessels_->take_helm(id, q.player)) return Why::Refused;
+    if (helmed) helmed(id, q.player);
+    return Why::None;
+}
+
+// THEY LEAN ON HER, for a moment: it is asked again for as long as they do. No harder than
+// anybody can, and not at all while she is steered.
+Why Host::shove(const Request& q, const Body& b) {
+    const build::Raft* v = vessels_ && q.target <= 0xFFFFFFFFull ? vessels_->find(uint32_t(q.target)) : nullptr;
+    if (!v || v->sinking) return Why::NotThere;
+    if (v->helm != 0) return Why::Taken;
+    if (vessels_->hull_distance(*v, b.at) > 1.0f + kMoved) return Why::OutOfReach;
+    const float n = (std::min)(q.damage, (*builds_->table())[v->type].vessel.push_n);
+    const float f[2] = {q.dir[0] * n, q.dir[2] * n};
+    vessels_->shove(v->id, q.player, f, 0.2f);
+    return Why::None;
+}
+
+// SHE HAS STRUCK LAND, as they saw at the tiller: what it does to her is worked out here,
+// from no more speed than she can have.
+Why Host::ram(const Request& q, Answer& r) {
+    const build::Raft* v = vessels_ && q.target <= 0xFFFFFFFFull ? vessels_->find(uint32_t(q.target)) : nullptr;
+    if (!v || v->sinking) return Why::NotThere;
+    if (v->helm != q.player) return Why::NotYours;
+    const uint32_t id = v->id;
+    const build::PieceDef& d = (*builds_->table())[v->type];
+    const build::VesselDef& V = d.vessel;
+    // Her corners go faster than she does while she turns.
+    const float speed = (std::min)(q.damage, 1.1f * V.max_speed + 0.5f * d.h * V.turn_max);
+    if (vessels_->hull_distance(*v, q.point) > kBehind + V.max_speed) return Why::OutOfReach;
+    if (speed <= V.ram_safe_ms || v->ram_cd > 0.0f) return Why::NotReady;
+    const float damage = (speed - V.ram_safe_ms) * V.ram_damage;
+    // A little under her own, which has let this one be told of.
+    vessels_->find(id)->ram_cd = 0.7f * V.ram_cooldown_s;
+    r.whole = d.health;
+    r.left = (std::max)(0.0f, v->health - damage);
+    if (vessels_->damage(id, damage) && helmed) helmed(id, 0);
+    if (rammed) rammed(id, q.point, damage);
+    return Why::None;
+}
+
+// TAKEN OUT OF THE WATER, for all she cost, but not from under anybody.
+Why Host::haul(const Request& q, const Body&, Answer& r) {
+    const build::Raft* v = vessels_ && q.target <= 0xFFFFFFFFull ? vessels_->find(uint32_t(q.target)) : nullptr;
+    if (!v || v->sinking) return Why::NotThere;
+    if (vessels_->hull_distance(*v, q.from) > kBuildReach + kBehind) return Why::OutOfReach;
+    if (v->helm != 0 || (crewed && crewed(v->id, q.player))) return Why::Taken;
+    cost_of(v->type, -1.0f, r);
+    vessels_->remove(v->id);
     return Why::None;
 }
 

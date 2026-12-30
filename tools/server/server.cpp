@@ -30,6 +30,7 @@
 #include "engine/save/saves.h"
 #include "engine/server/feed.h"
 #include "engine/server/ground_world.h"
+#include "engine/server/helm.h"
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
 #include "engine/server/party.h"
@@ -86,7 +87,18 @@ struct Person {
     float act_t = 0.0f, stagger = 0.0f, pitch = 0.0f;
     int   with = -1;
     bool  crouched = false, swimming = false;
+    uint32_t on = 0;                                         // a vessel, and where on her
+    float on_at[3] = {0.0f, 0.0f, 0.0f}, on_yaw = 0.0f;
 };
+// The sea and the ground a vessel is stepped by, with nobody's eyes on them.
+void vessel_world(engine::build::Rafts& R, const GameWorld& w, const engine::build::PieceTable& t, int me, bool copy) {
+    const float sea = w.ground().params().sea_level;
+    R.init(&t);
+    R.set_me(me, copy);
+    engine::build::Rafts::set_wind_range(0.5f, 24.0f);
+    R.set_world([sea](float x, float z) { return sea + 0.15f * std::sin(0.4f * x) * std::cos(0.3f * z); }, [](float, float, float out[2]) { out[0] = 6.0f; out[1] = 0.0f; },
+                [&w](float x, float y, float z) { return w.edited_density(x, y, z) > 0.0f; }, [&w](float x, float z, float y) { return w.ground_below(x, z, y); });
+}
 
 struct Server {
     // In this order: what is built on something is declared after it.
@@ -105,6 +117,8 @@ struct Server {
     engine::server::Link link;
     engine::server::Feed feed;               // ... and what they are told (decision 5)
     engine::server::Looks looks;
+    engine::build::Rafts vessels;
+    engine::server::Helm helm;
     double t = 0.0;                      // seconds of play since it started
     float felled_on = 0.0f;              // what falling wood has done to those who judge for themselves
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
@@ -154,6 +168,19 @@ struct Server {
             sim.nav.invalidate_box(lo, hi);
         });
         host.init(world, sim, builds, mining);
+        vessel_world(vessels, world, pieces, 1, false);
+        host.set_vessels(vessels);
+        host.helmed = [this](uint32_t id, int player) {
+            const engine::build::Raft* r = vessels.find(id);
+            if (r && player > 1) feed.bodies.take_helm(id, engine::server::Helm::there(*r), feed.time());
+            else feed.bodies.leave_helm(id);
+        };
+        host.crewed = [this](uint32_t id, int but) {
+            for (const Person& p : people) if (p.id != but && p.on == id) return true;
+            return false;
+        };
+        feed.bodies.steers = [this](int player, uint32_t id) { const engine::build::Raft* r = vessels.find(id); return r && r->helm == player; };
+        feed.bodies.deck = [this](uint32_t id, const float on[3], float at[3]) { return vessels.deck(id, on, at); };
         host.body = [this](int id, engine::server::Host::Body& b) {
             for (const Person& p : people) {
                 if (p.id != id) continue;
@@ -203,6 +230,7 @@ struct Server {
         q.suffering = &me.sim.afflicted;
         q.sim = &me.sim;
         q.looks = &me.looks;
+        q.vessels = &me.vessels;
         return q;
     }
 
@@ -212,6 +240,8 @@ struct Server {
         b.key = uint64_t(p.id);
         for (int k = 0; k < 3; ++k) b.pos[k] = p.feet[k];
         b.yaw = p.yaw;
+        b.on = p.on;
+        if (p.on) { for (int k = 0; k < 3; ++k) b.pos[k] = p.on_at[k]; b.yaw = p.on_yaw; }
         b.speed = p.speed;
         b.pitch = p.pitch;
         b.crouched = p.crouched;
@@ -341,6 +371,8 @@ struct Server {
         if (!read(dir + "/mobs.bin", err, [&](std::string& e) {
                 return sim.creatures.load((dir + "/mobs.bin").c_str(), e);
             })) return false;
+        if (!read(dir + "/rafts.txt", err, [&](std::string& e) { return vessels.load(dir + "/rafts.txt", fid, e); })) return false;
+        vessels.let_go(1);                       // whoever steered as it was saved is not here
         for (const auto& kv : mining.all()) world.rock_field().set_mined(kv.first, kv.second.left);
         world.rock_field().commit_drops();
         return true;
@@ -372,10 +404,18 @@ struct Server {
             engine::server::Place b;
             double when = 0.0;
             if (!p.elsewhere || !feed.bodies.at(p.id, b, when)) continue;
-            for (int k = 0; k < 3; ++k) p.feet[k] = b.pos[k];
-            p.yaw = b.yaw;
+            float to[3];
+            if (!feed.bodies.world(b, to)) continue;
+            for (int k = 0; k < 3; ++k) { p.feet[k] = to[k]; p.on_at[k] = b.pos[k]; }
+            p.on = b.on;
+            p.on_yaw = p.yaw = b.yaw;
             p.speed = b.speed;
         }
+        helm.follow(vessels, 1, [this](uint32_t id, engine::server::Tracks::Seen& to) { return feed.bodies.vessel_drawn(id, to); }, float(dt));
+        vessels.step(float(dt));
+        vessels.sunk().clear();
+        vessels.rams().clear();
+        vessels.thrown().clear();
         stream(false);
         sim.step_fires(float(dt));
         builds_changed();
@@ -1109,6 +1149,9 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::Wake: case Ask::Sleep: return to && at;
     case Ask::Ping: return at;
     case Ask::Judge: return to && a.serial == b.serial && a.by == b.by && a.item == b.item;
+    case Ask::Helm: return to && a.count == b.count && (a.count == 1 || (at && a.turn[0] == b.turn[0] && a.turn[1] == b.turn[1] && v3(a.vel, b.vel) && a.tier == b.tier));
+    case Ask::Shove: return to && way && hard;
+    case Ask::Ram: return to && at && hard;
     case Ask::Grave: return at && stacks();
     case Ask::Throw: {
         bool turn = true;
@@ -1136,7 +1179,8 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::Take: return a.held == b.held && a.by == b.by && gives;
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: return true;
+    case Ask::Ram: return health;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: return true;
     default: return gives;
     }
 }
@@ -1181,6 +1225,9 @@ bool all_of_it(const Event& a, const Event& b) {
           x.wear == y.wear && x.flying == y.flying && x.lit == y.lit && x.stuck == y.stuck && x.pulled == y.pulled && x.thrower == y.thrower &&
           x.puller == y.puller && x.by == y.by && x.owner == y.owner && x.contents.size() == y.contents.size())) return false;
     if (!(a.person == b.person)) return false;
+    const auto &v = a.vessel, &w = b.vessel;
+    if (!(v.type == w.type && v.health == w.health && v.helm == w.helm && v.sinking == w.sinking && v.moving == w.moving && v.sink_s == w.sink_s &&
+          are(v.at, w.at, 2) && v.yaw == w.yaw && v.ladder == w.ladder)) return false;
     for (size_t i = 0; i < x.contents.size(); ++i)
         if (x.contents[i].item != y.contents[i].item || x.contents[i].count != y.contents[i].count || x.contents[i].wear != y.contents[i].wear) return false;
     return true;
@@ -1192,7 +1239,7 @@ bool all_of_it(const engine::server::Place& a, const engine::server::Place& b) {
     return a.of == b.of && a.key == b.key && a.ago == b.ago && a.pace == b.pace && a.cuts == b.cuts && a.still == b.still && a.yaw == b.yaw &&
            a.speed == b.speed && a.grounded == b.grounded && a.swimming == b.swimming && a.anim == b.anim && a.blow == b.blow && a.lands == b.lands &&
            a.at == b.at && a.stagger == b.stagger && a.fore == b.fore && a.crouched == b.crouched && a.act == b.act &&
-           a.act_t == b.act_t && a.with == b.with && a.pitch == b.pitch;
+           a.act_t == b.act_t && a.with == b.with && a.pitch == b.pitch && a.on == b.on;
 }
 // One of each, with something in every field.
 // `kept`: whether what is sent of each is what was put in it, as near as it is sent.
@@ -1208,7 +1255,8 @@ std::vector<engine::server::Place> one_of_each_place(bool* kept = nullptr) {
         p.rot[0] = 0.5f; p.rot[1] = -0.1f; p.rot[2] = 0.7f; p.rot[3] = 0.5f;
         p.yaw = -2.5f; p.speed = 5.04f; p.grounded = false; p.swimming = true;
         p.anim = 2; p.blow = true; p.lands = -0.2504f; p.at = 3; p.stagger = 0.613f; p.fore = true;
-        p.crouched = true; p.act = engine::server::Act::Throw; p.act_t = -0.8125f; p.with = 300; p.pitch = -0.7f;
+        p.crouched = true; p.act = engine::server::Act::Throw; p.act_t = -0.8125f; p.with = 300; p.pitch = -0.7f; p.on = 70001u;
+        if (p.of == engine::server::Place::Of::Vessel) p.with = 4;
         const engine::server::Place q = p;
         engine::server::as_sent(p);
         all.push_back(p);
@@ -1217,7 +1265,10 @@ std::vector<engine::server::Place> one_of_each_place(bool* kept = nullptr) {
         bool ok = p.of == q.of && p.key == q.key && p.pace == q.pace && p.cuts == q.cuts && p.still == q.still && near_to(p.ago, q.ago, 1.0e-4f);
         for (int c = 0; c < 3; ++c) ok = ok && near_to(p.pos[c], q.pos[c], 0.0025f);
         const bool person = p.of == engine::server::Place::Of::Person;
-        if (person || p.of == engine::server::Place::Of::Creature)
+        if (person) ok = ok && p.on == q.on;
+        if (p.of == engine::server::Place::Of::Vessel)
+            ok = ok && near_to(std::remainder(p.yaw - q.yaw, 6.2831853f), 0.0f, 1.0e-3f) && near_to(p.speed, q.speed, 0.06f) && p.with == q.with;
+        else if (person || p.of == engine::server::Place::Of::Creature)
             ok = ok && near_to(std::remainder(p.yaw - q.yaw, 6.2831853f), 0.0f, 1.0e-3f) && near_to(p.speed, q.speed, 0.06f) && p.grounded == q.grounded &&
                  p.swimming == q.swimming && near_to(p.stagger, q.stagger, 0.02f) && p.fore == q.fore &&
                  (person ? p.crouched && p.act == q.act && p.with == q.with && near_to(p.act_t, q.act_t, 1.0e-3f) && near_to(p.pitch, q.pitch, 0.01f)
@@ -1294,6 +1345,11 @@ std::vector<Event> one_of_each() {
         e.creature.bleeding = e.creature.burning = e.creature.moving = true;
     }
     add(Tell::Thing, What::Person).person = one_look();
+    {
+        Event& e = add(Tell::Thing, What::Vessel);
+        e.vessel.type = 12; e.vessel.health = 133.5f; e.vessel.helm = 3; e.vessel.sinking = e.vessel.moving = true; e.vessel.sink_s = 1.25f;
+        e.vessel.at[0] = -812.5f; e.vessel.at[1] = 77.0f; e.vessel.yaw = -2.5f; e.vessel.ladder = 4;
+    }
     for (int k = 0; k < int(What::kCount); ++k) add(Tell::Gone, What(k));
     { Event& e = add(Tell::Marks, What::Piece); e.key = 5; e.last = 900; e.marks = {{5, 0u}, {6, 0xDEADBEEFu}, {900, 1u}}; }
     add(Tell::Ready).whole = true;
@@ -1316,6 +1372,8 @@ struct Friend {
     engine::mobs::Creatures creatures;
     engine::mobs::Sufferings suffering;
     engine::server::Looks looks;
+    engine::build::Rafts vessels;
+    engine::server::Helm helm;
     engine::server::Stores stores;
     engine::server::Mirror mirror;
     engine::server::Watch watch;
@@ -1335,6 +1393,8 @@ struct Friend {
         stores.creatures = &creatures;
         stores.suffering = &suffering;
         stores.looks = &looks;
+        vessel_world(vessels, world, s.pieces, player, true);
+        stores.vessels = &vessels;
         mirror.init(stores);
         mirror.voice.say = [&s, this](const engine::server::Places& p) { s.link.cast(id, true, p); };
         mirror.voice.tell = [&s, this](const engine::server::PersonState& p, double when) {
@@ -2058,6 +2118,38 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
         }
         std::snprintf(line, sizeof line, "a death heard of a second and a half late is seen to be one (%zu frames of it, %zu still there), and then forgotten", dead, still_there);
         check(dead > 30 && dead < 90 && still_there == 0 && t.all().empty(), line);
+    }
+
+    // A host whose game stands for half a second, and whose clock is that far behind ever
+    // after: two seconds later what moves is drawn as evenly as it was before.
+    {
+        Tracks t;
+        Place p;
+        p.of = Place::Of::Person;
+        p.key = 9;
+        size_t before = 0, after = 0;
+        double now = 0.0, theirs = 0.0;
+        float was_x = 0.0f;
+        for (int i = 0; i < 60 * 16; ++i) {
+            now += kStep;
+            const bool stands = now > 4.0 && now < 4.5;
+            if (!stands) theirs += kStep;
+            p.pos[0] = float(4.0 * theirs);
+            if (i % 4 == 0 && !stands) {
+                Places all;
+                all.when = theirs;
+                all.all.push_back(p);
+                t.hear(all);
+            }
+            t.update(float(kStep));
+            Tracks::Seen q;
+            if (!t.drawn(Place::Of::Person, 9, q)) continue;
+            const float v = (q.p.pos[0] - was_x) / float(kStep);
+            was_x = q.p.pos[0];
+            if (now > 1.0 && (now < 4.0 || now > 7.5) && std::fabs(v - 4.0f) > 2.0f) ++(now < 4.0 ? before : after);
+        }
+        std::snprintf(line, sizeof line, "half a second in which the host's game stands is over three seconds later: %zu uneven frames before it, %zu after", before, after);
+        check(before == 0 && after == 0, line);
     }
 
     // --- the same quarter of a minute over each line ---
@@ -4498,6 +4590,31 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         const Answer up = act(q);
         const Answer look_here = act(asking(Ask::Ping));
         check(up.ok && look_here.ok, "getting up and pointing are always done");
+        // A raft where they stand, for want of water: every way there is to have to do with her.
+        const uint32_t her = s->vessels.add(s->pieces.find("raft"), me().feet, 0.0f);
+        Request h = asking(Ask::Helm);
+        h.target = her;
+        h.count = 1;
+        const Answer taken = act(h);
+        Request ram = asking(Ask::Ram);
+        ram.target = her;
+        for (int k = 0; k < 3; ++k) ram.point[k] = me().feet[k];
+        ram.damage = 3.0f;
+        const Answer struck = act(ram), again = act(ram);
+        h.count = 0;
+        for (int k = 0; k < 3; ++k) h.point[k] = me().feet[k];
+        h.vel[0] = h.vel[1] = h.vel[2] = 0.0f;
+        const Answer given = act(h), twice = act(h);
+        Request lean = asking(Ask::Shove);
+        lean.target = her;
+        lean.dir[0] = 1.0f; lean.dir[1] = lean.dir[2] = 0.0f;
+        lean.damage = 500.0f;
+        const Answer leant = act(lean);
+        Request haul = asking(Ask::Haul);
+        haul.target = her;
+        const Answer hauled = act(haul), gone = act(haul);
+        check(taken.ok && struck.ok && struck.left < struck.whole && !again.ok && given.ok && !twice.ok && leant.ok && hauled.ok && !hauled.gives.empty() && !gone.ok,
+              "a raft is steered, run ashore once, given back once, leant on and hauled out once");
         s->builds.remove(bed);
         s->builds.remove(wall);
         Request g = asking(Ask::Grave);
@@ -4999,6 +5116,429 @@ void plants_test(const std::function<void(bool, const char*)>& check) {
 }
 
 // Somebody joins the world that is open.
+// VESSELS (docs/adr-036 phase 5): launched, steered and given back by somebody at another
+// machine, with somebody else on her deck, through memory, over a bad line and over a worse.
+void vessels_test(const std::function<void(bool, const char*)>& check) {
+    using namespace engine::server;
+    using engine::build::Raft;
+    using engine::build::Rafts;
+    char line[600];
+    std::string err;
+    std::unique_ptr<Server> s(new Server);
+    if (!s->open(0, err)) { check(false, err.c_str()); return; }
+    s->clock.set(12.0 * 3600.0);
+    s->world.set_game_time(s->clock.seconds());
+    s->world.set_rain(0.0f);
+    s->sim.table.spawns.clear();
+    // Open water, and as near as there is any.
+    const float sea = s->world.ground().params().sea_level;
+    float home[2] = {0, 0};
+    bool found = false;
+    for (float r = 60.0f; r < 6000.0f && !found; r += 40.0f)
+        for (int i = 0; i < 24 && !found; ++i) {
+            const float a = 0.2618f * float(i), x = s->at[0] + r * std::cos(a), z = s->at[1] + r * std::sin(a);
+            bool open = true;
+            for (float q = 0.0f; q <= 160.0f && open; q += 20.0f)
+                for (int k = 0; k < 12 && open; ++k) open = s->world.ground().height(x + q * std::cos(0.5236f * float(k)), z + q * std::sin(0.5236f * float(k))) < sea - 3.0f;
+            if (open) { home[0] = x; home[1] = z; found = true; }
+        }
+    check(found, "there is open water");
+    const int raft = s->pieces.find("raft"), holkas = s->pieces.find("holkas"), bench = s->pieces.find("workbench");
+    check(raft >= 0 && holkas >= 0 && bench >= 0, "there is a raft, a ship and a bench");
+    if (!found || raft < 0 || holkas < 0 || bench < 0) return;
+    s->people[0].feet[0] = home[0]; s->people[0].feet[1] = sea; s->people[0].feet[2] = home[1];
+    for (int id = 2; id <= 3; ++id) {
+        Person p;
+        p.id = id;
+        p.elsewhere = true;
+        for (int k = 0; k < 3; ++k) p.feet[k] = s->people[0].feet[k];
+        s->people.push_back(p);
+    }
+    const float none[4] = {0, 0, 0, 1}, by[3] = {home[0], sea - 1.0f, home[1]};
+    s->builds.place(bench, by, none, 0.0, true);
+    s->settle();
+    for (Person& p : s->people) { p.feet[0] = home[0]; p.feet[1] = sea; p.feet[2] = home[1]; }
+
+    std::map<int, std::unique_ptr<Friend> > friends;
+    std::map<int, std::unique_ptr<Picture> > pics;
+    const auto arrives = s->link.on_event;
+    s->link.on_event = [&](int id, const Event& e) { if (e.tell == Tell::Arrived || !friends.count(id)) arrives(id, e); else friends[id]->mirror.hear(e); };
+    const auto up = s->link.on_places;
+    s->link.on_places = [&](int id, bool theirs, const Places& p) { if (theirs) up(id, theirs, p); else if (friends.count(id)) friends[id]->mirror.hear(p); };
+    auto comes = [&](int id) {
+        friends[id].reset(new Friend);
+        pics[id].reset(new Picture);
+        if (!friends[id]->open(*s, id, err)) { check(false, err.c_str()); return; }
+        pics[id]->init(friends[id]->stores, friends[id]->mirror);
+        s->feed.join(id);
+    };
+    comes(2);
+    comes(3);
+    // Each of them on his own machine: where he is, and what he has of the vessels.
+    std::map<int, Person> own;
+    for (const Person& p : s->people) { own[p.id] = p; own[p.id].look.there = true; own[p.id].look.name = "One"; }
+    People host;
+    std::function<void()> each;
+    float went = 0.0f;                       // seconds run
+    auto run = [&](float secs) {
+        for (float t = 0.0f; t < secs; t += float(kStep)) {
+            went += float(kStep);
+            for (auto& f : friends) {
+                Friend& F = *f.second;
+                Person& p = own[f.first];
+                if (const Raft* r = F.vessels.find(p.on)) F.vessels.to_world(*r, p.on_at, p.feet);
+                F.mirror.voice.me(Server::body(p));
+                F.mirror.voice.look(p.look);
+                Place hers;
+                if (Helm::place(F.vessels, hers)) F.mirror.voice.vessel(hers); else F.mirror.voice.no_vessel();
+            }
+            s->step(kStep);
+            for (auto& f : friends) {
+                Friend& F = *f.second;
+                F.mirror.update(float(kStep));
+                pics[f.first]->update(float(kStep), float(s->t));
+                F.helm.follow(F.vessels, f.first, [&F](uint32_t id, Tracks::Seen& at) { return F.mirror.tracks.drawn(Place::Of::Vessel, id, at); }, float(kStep));
+                if (F.helm.lost(F.vessels, f.first)) { F.vessels.leave(); own[f.first].on = 0; }
+                F.vessels.step(float(kStep));
+                F.vessels.rams().clear();
+                pics[f.first]->people.decks([&F](uint32_t id, const float m[3], float w[3], float& yaw) { return F.vessels.deck(id, m, w, &yaw); }, float(kStep));
+            }
+            host.begin();
+            for (int id = 2; id <= 3; ++id) {
+                Tracks::Seen at;
+                PersonState is;
+                if (s->feed.bodies.drawn(id, at, is)) host.see(id, at.p, at.at, at.cut, is, s->items, float(kStep));
+            }
+            host.end();
+            host.decks([&](uint32_t id, const float m[3], float w[3], float& yaw) { return s->vessels.deck(id, m, w, &yaw); }, float(kStep));
+            if (each) each();
+        }
+    };
+    // Asked by one of them, and waited for.
+    struct Got { bool any = false; Answer a; };
+    auto asked = [&](int id, Request q) {
+        auto g = std::make_shared<Got>();
+        for (int k = 0; k < 3; ++k) q.from[k] = own[id].feet[k];
+        s->link.ask(id, q, [g](const Answer& a) { g->any = true; g->a = a; });
+        return g;
+    };
+    auto wait = [&](const std::shared_ptr<Got>& g) { for (int i = 0; i < 200 && !g->any; ++i) run(0.05f); return g->a; };
+    auto make = [&](Ask a, uint64_t target) { Request q; q.ask = a; q.target = target; return q; };
+    auto launch = [&](int type, float dx, float dz) {
+        Request q = make(Ask::Place, 0);
+        q.type = type;
+        q.point[0] = home[0] + dx; q.point[1] = sea; q.point[2] = home[1] + dz;
+        q.turn[0] = 0.0f; q.turn[1] = 1.0f;
+        return q;
+    };
+    auto helm = [&](uint32_t id) { Request q = make(Ask::Helm, id); q.count = 1; return q; };
+    auto give = [&](int who) {
+        Friend& F = *friends[who];
+        const Raft* r = F.vessels.find(F.vessels.aboard());
+        Request q;
+        if (!r) return;
+        const uint32_t id = r->id;
+        Helm::word(*r, q);
+        F.helm.left(id);
+        for (int k = 0; k < 3; ++k) q.from[k] = own[who].feet[k];
+        s->link.ask(who, q, [&F, id](const Answer&) { F.helm.heard(id, F.mirror.tracks.now()); });
+        F.vessels.leave();
+    };
+    auto stands = [&](int who, uint32_t id, float x, float y, float z) { Person& p = own[who]; p.on = id; p.on_at[0] = x; p.on_at[1] = y; p.on_at[2] = z; p.on_yaw = 0.7f; };
+    auto swims = [&](int who) { Person& p = own[who]; p.on = 0; p.yaw = 0.0f; };
+    // All three worlds against each other, when all has come to rest and been told.
+    auto same = [&](std::string& how) {
+        size_t n = 0;
+        const float at[2] = {home[0], home[1]};
+        for (auto& f : friends) {
+            std::vector<std::string> d;
+            n += differences(s->stores(), f.second->stores, at, 400.0f, 3, d);
+            for (const std::string& w : d) how += " " + std::to_string(f.first) + ": " + w + ";";
+        }
+        return n;
+    };
+
+    const struct { const char* name; float ping, loss, late; } lines[] = {
+        {"through memory", 0.0f, 0.0f, 0.35f}, {"at 150 ms and 2% loss", 0.15f, 0.02f, 0.75f}, {"at 150 ms and 20% loss", 0.15f, 0.20f, 1.3f}};
+    for (const auto& L : lines) {
+        std::printf("  vessels %s\n", L.name);
+        s->link.rough(L.ping, L.loss);
+        for (int id = 2; id <= 3; ++id) {
+            swims(id);
+            for (int k = 0; k < 3; ++k) own[id].feet[k] = k == 0 ? home[0] : k == 1 ? sea : home[1];
+            s->feed.let_jump(id);
+        }
+        run(2.0f);
+
+        // LAUNCHED: once however often it is sent, where there is water and a bench, and not
+        // on top of another.
+        Request far_off = launch(raft, 60.0f, 0.0f);
+        const Why no_reach = wait(asked(2, far_off)).why;
+        const Answer up_there = wait(asked(2, launch(holkas, 8.0f, 0.0f)));
+        const Why on_top = wait(asked(3, launch(raft, 8.0f, 1.0f))).why;
+        const uint32_t ship = uint32_t(up_there.target);
+        run(1.5f + L.late);
+        size_t have = s->vessels.list().size();
+        for (auto& f : friends) have += f.second->vessels.list().size();
+        std::snprintf(line, sizeof line, "a guest launches a ship: %s, and there is one here and one with each of them (%zu); 60 m off is %s, on top of her %s", up_there.ok ? "she floats" : why_text(up_there.why), have,
+                      why_text(no_reach), why_text(on_top));
+        check(up_there.ok && have == 3 && no_reach == Why::OutOfReach && on_top == Why::Taken, line);
+        if (!up_there.ok) return;
+
+        // ONE TILLER. Both ask at once.
+        const auto a2 = asked(2, helm(ship)), a3 = asked(3, helm(ship));
+        wait(a2);
+        wait(a3);
+        const int pilot = a2->a.ok ? 2 : 3, mate = 5 - pilot;
+        std::snprintf(line, sizeof line, "two take the tiller at once: one has it, the other is told %s", why_text((a2->a.ok ? a3 : a2)->a.why));
+        check(a2->a.ok != a3->a.ok && (a2->a.ok ? a3 : a2)->a.why == Why::Taken && s->vessels.find(ship)->helm == pilot, line);
+        Friend &P = *friends[pilot], &M = *friends[mate];
+        P.vessels.board(ship);
+        const engine::build::VesselDef& V = P.vessels.def(*P.vessels.find(ship)).vessel;
+        stands(pilot, ship, V.seat[0], V.seat[1], V.seat[2]);
+        const float spot[3] = {0.4f, 0.9f, 2.0f};
+        stands(mate, ship, spot[0], spot[1], spot[2]);
+        run(1.0f + L.late);
+
+        // SHE SAILS, turning, with the mate on her deck. Wherever anybody has her, there she was.
+        std::vector<std::array<float, 4> > trail;
+        struct Eye { float off = 0.0f, late = 0.0f, step = 0.0f, deck = 0.0f; size_t looks = 0, blind = 0; float was[2] = {0, 0}; bool any = false; } eyes[2];
+        P.vessels.find(ship)->ladder = 4;
+        const float from[2] = {P.vessels.find(ship)->pos[0], P.vessels.find(ship)->pos[2]};
+        float fastest = 0.0f;
+        const float t0 = went;
+        each = [&] {
+            const Raft& r = *P.vessels.find(ship);
+            P.vessels.steer(went - t0 > 6.0f ? 0.6f : 0.0f);
+            trail.push_back({{went, r.pos[0], r.pos[2], r.yaw}});
+            fastest = (std::max)(fastest, std::hypot(r.vel[0], r.vel[1]));
+            if (went - t0 < 1.0f + L.late) return;
+            const Rafts* of[2] = {&s->vessels, &M.vessels};
+            const People* folk[2] = {&host, &pics[mate]->people};
+            for (int e = 0; e < 2; ++e) {
+                Eye& E = eyes[e];
+                const Raft* v = of[e]->find(ship);
+                if (!v) { ++E.blind; continue; }
+                float best = 1.0e9f, then = 0.0f;
+                for (size_t i = 0; i + 1 < trail.size(); ++i) {
+                    // Off the way between two steps of hers.
+                    const float dx = trail[i + 1][1] - trail[i][1], dz = trail[i + 1][2] - trail[i][2], l2 = dx * dx + dz * dz;
+                    const float u = l2 > 0.0f ? (std::max)(0.0f, (std::min)(1.0f, ((v->pos[0] - trail[i][1]) * dx + (v->pos[2] - trail[i][2]) * dz) / l2)) : 0.0f;
+                    const float d = std::hypot(v->pos[0] - trail[i][1] - u * dx, v->pos[2] - trail[i][2] - u * dz);
+                    if (d < best) { best = d; then = trail[i][0]; }
+                }
+                E.off = (std::max)(E.off, best);
+                E.late = (std::max)(E.late, went - then);
+                if (E.any) E.step = (std::max)(E.step, std::hypot(v->pos[0] - E.was[0], v->pos[2] - E.was[1]) / float(kStep));
+                E.was[0] = v->pos[0]; E.was[1] = v->pos[2];
+                E.any = true;
+                ++E.looks;
+                // Whoever is on her is on the same plank of her, in everybody's eyes.
+                int seen = 0;
+                for (const engine::server::Person& p : folk[e]->all()) {
+                    if (p.id != pilot && !(e == 0 && p.id == mate)) continue;
+                    float m[3];
+                    of[e]->to_local(*v, p.at, m);
+                    const float* want = p.id == pilot ? V.seat : spot;
+                    E.deck = (std::max)(E.deck, std::sqrt((m[0] - want[0]) * (m[0] - want[0]) + (m[1] - want[1]) * (m[1] - want[1]) + (m[2] - want[2]) * (m[2] - want[2])));
+                    ++seen;
+                }
+                E.blind += seen == (e == 0 ? 2 : 1) ? 0 : 1;
+            }
+        };
+        run(14.0f);
+        // A SATYR IN THE WATER hits her meanwhile, which is the host's to say.
+        s->vessels.damage(ship, 25.0f);
+        run(1.0f + L.late);
+        const float health = s->vessels.find(ship)->health;
+        const float sailed = std::hypot(P.vessels.find(ship)->pos[0] - from[0], P.vessels.find(ship)->pos[2] - from[1]);
+        for (int e = 0; e < 2; ++e) {
+            const Eye& E = eyes[e];
+            std::snprintf(line, sizeof line, "she sails %.0f m at up to %.1f m/s; %s has her within %.3f m of where she was, %.2f s after at most, never faster than %.1f m/s, and those aboard within %.3f m of their place on her (%zu looks, %zu blind)",
+                          double(sailed), double(fastest), e == 0 ? "the host" : "the one aboard", double(E.off), double(E.late), double(E.step), double(E.deck), E.looks, E.blind);
+            check(sailed > 25.0f && fastest > 4.0f && E.looks > 500 && E.blind == 0 && E.off < (L.loss > 0.1f ? 0.25f : 0.06f) && E.late < L.late && E.step < 1.6f * fastest && E.deck < 0.02f, line);
+        }
+        check(P.vessels.find(ship)->health == health && M.vessels.find(ship)->health == health && health < V.mass_kg, "what a creature does to her everybody has");
+        check(P.vessels.aboard() == ship, "and she is the same one's to steer throughout");
+        // Where the mate is, the host has him: there his blows are struck from.
+        {
+            const Person& p = *s->person(mate);
+            const Raft& r = *s->vessels.find(ship);
+            float w[3];
+            s->vessels.to_world(r, spot, w);
+            const float d = std::hypot(p.feet[0] - w[0], p.feet[2] - w[2]);
+            std::snprintf(line, sizeof line, "the host has him %.2f m from there", double(d));
+            check(p.on == ship && d < 0.3f, line);
+        }
+        // Not to be shoved, nor hauled out, nor steered by anybody else.
+        Request push = make(Ask::Shove, ship);
+        push.dir[0] = 1.0f; push.dir[2] = 0.0f;
+        push.damage = 1.0e4f;
+        const Why shoved = wait(asked(mate, push)).why, hauled = wait(asked(mate, make(Ask::Haul, ship))).why, rammed = wait(asked(mate, make(Ask::Ram, ship))).why;
+        check(shoved == Why::Taken && hauled == Why::Taken && rammed == Why::NotYours, "steered, she is not to be shoved or hauled out, nor run ashore by another");
+        // What somebody who does not steer her says of her is nothing; nor what is absurd.
+        {
+            const uint64_t was = s->feed.bodies.tally.absurd;
+            const Raft r = *s->vessels.find(ship);
+            Places lie;
+            lie.when = 1.0e6;
+            lie.tick = 1;
+            Place p = Helm::there(r);
+            p.pos[0] += 0.5f;
+            lie.all.assign(1, p);
+            s->feed.bodies.take(mate, lie, s->feed.time());
+            Place q;
+            q.of = Place::Of::Person;
+            q.key = uint64_t(mate);
+            q.on = 4711;
+            lie.all.assign(1, q);
+            s->feed.bodies.take(mate, lie, s->feed.time());
+            q.on = ship;
+            q.pos[0] = 300.0f;
+            lie.all.assign(1, q);
+            s->feed.bodies.take(mate, lie, s->feed.time());
+            check(s->feed.bodies.tally.absurd == was + 3, "a vessel that is not theirs, a deck that is none and a place far off it are not believed");
+        }
+        // SHE STRIKES LAND, once: at no more than she can do.
+        {
+            Request ram = make(Ask::Ram, ship);
+            const Raft& r = *P.vessels.find(ship);
+            for (int k = 0; k < 3; ++k) ram.point[k] = r.pos[k];
+            ram.damage = V.ram_safe_ms + 0.5f;
+            const Answer hit = wait(asked(pilot, ram));
+            const float want = health - 0.5f * V.ram_damage;
+            std::snprintf(line, sizeof line, "she strikes land half a metre a second too fast: %.1f health to %.1f", double(health), double(hit.left));
+            check(hit.ok && std::fabs(hit.left - want) < 0.01f && std::fabs(s->vessels.find(ship)->health - want) < 0.01f, line);
+        }
+        // GIVEN BACK, under way: she glides on from there and lies still, the same for all.
+        // Well after the last word there was of her, which had her where she struck.
+        run(4.0f);
+        each = nullptr;
+        const Raft last = *P.vessels.find(ship);
+        give(pilot);
+        swims(pilot);
+        own[pilot].feet[0] += 3.0f;
+        float jerk = 0.0f, was[2][2] = {{0, 0}, {0, 0}};
+        bool any = false;
+        each = [&] {
+            const Raft* of[2] = {P.vessels.find(ship), M.vessels.find(ship)};
+            for (int e = 0; e < 2; ++e) {
+                if (any) jerk = (std::max)(jerk, std::hypot(of[e]->pos[0] - was[e][0], of[e]->pos[2] - was[e][1]) / float(kStep));
+                was[e][0] = of[e]->pos[0]; was[e][1] = of[e]->pos[2];
+            }
+            any = true;
+        };
+        run(25.0f);
+        each = nullptr;
+        {
+            const Raft& r = *s->vessels.find(ship);
+            const float on = std::hypot(r.pos[0] - last.pos[0], r.pos[2] - last.pos[2]), v0 = std::hypot(last.vel[0], last.vel[1]);
+            std::string how;
+            const size_t n = same(how);
+            std::snprintf(line, sizeof line, "given back at %.1f m/s she glides %.1f m and lies still, nobody seeing her go faster than %.1f m/s; %zu differences%s", double(v0), double(on), double(jerk), n, how.c_str());
+            check(r.helm == 0 && !r.moving && on < v0 * V.moored_tau_s + 1.0f && jerk < 1.3f * v0 + 0.5f && n == 0, line);
+        }
+        // SHOVED by the one in the water.
+        {
+            swims(mate);
+            const Raft r = *s->vessels.find(ship);
+            for (int id = 2; id <= 3; ++id) { own[id].feet[0] = r.pos[0] - 0.5f * s->pieces[holkas].w - 0.3f; own[id].feet[1] = sea - 0.8f; own[id].feet[2] = r.pos[2]; s->feed.let_jump(id); }
+            run(1.0f + L.late);
+            Answer got;
+            for (int i = 0; i < 20; ++i) { asked(mate, push); run(0.1f); }
+            run(0.5f + L.late);
+            const Raft& now = *s->vessels.find(ship);
+            const float moved = std::hypot(now.pos[0] - r.pos[0], now.pos[2] - r.pos[2]);
+            own[mate].feet[0] -= 20.0f;
+            s->feed.let_jump(mate);
+            run(1.0f + L.late);
+            const Why far_away = wait(asked(mate, push)).why;
+            std::snprintf(line, sizeof line, "leant on for two seconds she goes %.2f m, no harder than anybody can push; from 20 m off it is %s", double(moved), why_text(far_away));
+            check(moved > 0.05f && moved < 4.0f && far_away == Why::OutOfReach, line);
+        }
+        // WHO STEERS IS GONE, with no word: she lies where he was last seen to have her.
+        {
+            const Raft r = *s->vessels.find(ship);
+            own[pilot].feet[0] = r.pos[0]; own[pilot].feet[2] = r.pos[2];
+            s->feed.let_jump(pilot);
+            run(0.5f + L.late);
+            const Answer again = wait(asked(pilot, helm(ship)));
+            P.vessels.board(ship);
+            stands(pilot, ship, V.seat[0], V.seat[1], V.seat[2]);
+            P.vessels.find(ship)->ladder = 1;            // by the oars, whatever way she lies
+            run(6.0f);
+            const Raft& seen = *s->vessels.find(ship);
+            const float x = seen.pos[0], z = seen.pos[2];
+            s->host.forget(pilot);
+            s->feed.leave(pilot);
+            s->link.forget(pilot);
+            const int whose = seen.helm;
+            friends.erase(pilot);
+            pics.erase(pilot);
+            run(20.0f);
+            const Raft* r2 = s->vessels.find(ship);
+            const float on = r2 ? std::hypot(r2->pos[0] - x, r2->pos[2] - z) : 1.0e9f;
+            std::string how;
+            const size_t n = same(how);
+            std::snprintf(line, sizeof line, "the one at the tiller drops out: nobody has it (%d), she goes %.1f m on and lies there, %zu vessels in all, %zu differences%s", whose, double(on), s->vessels.list().size(), n, how.c_str());
+            check(again.ok && whose == 0 && s->vessels.list().size() == 1 && on > 2.0f && on < 40.0f && n == 0, line);
+            // AND COMES AGAIN, as anybody does who joins late.
+            swims(pilot);
+            own[pilot].feet[0] = x; own[pilot].feet[1] = sea; own[pilot].feet[2] = z;
+            comes(pilot);
+            run(4.0f + 2.0f * L.late);
+            how.clear();
+            const size_t m = same(how);
+            std::snprintf(line, sizeof line, "and coming again finds her there: %zu differences%s", m, how.c_str());
+            check(m == 0 && friends[pilot]->vessels.find(ship) != nullptr, line);
+        }
+        Friend& P2 = *friends[pilot];
+        // SHE SINKS under him, by the host's word.
+        {
+            const Raft r = *s->vessels.find(ship);
+            for (int id = 2; id <= 3; ++id) { own[id].feet[0] = r.pos[0] - 3.0f; own[id].feet[2] = r.pos[2]; s->feed.let_jump(id); }
+            run(0.5f + L.late);
+            const Answer third = wait(asked(pilot, helm(ship)));
+            P2.vessels.board(ship);
+            stands(pilot, ship, V.seat[0], V.seat[1], V.seat[2]);
+            run(2.0f);
+            s->vessels.damage(ship, 1.0e6f);
+            run(1.0f + L.late);
+            const bool thrown = P2.vessels.aboard() == 0 && own[pilot].on == 0, sinks = M.vessels.find(ship) && M.vessels.find(ship)->sinking;
+            run(V.sink_s + 1.0f + L.late);
+            size_t left = s->vessels.list().size();
+            for (auto& f : friends) left += f.second->vessels.list().size();
+            std::snprintf(line, sizeof line, "sunk by the host she is taken from under him%s, seen to go down%s, and is gone from everywhere (%zu left)", thrown ? "" : " NOT", sinks ? "" : " NOT", left);
+            check(third.ok && thrown && sinks && left == 0, line);
+        }
+        // TAKEN BACK, not from under anybody, once, for what she cost.
+        {
+            for (int id = 2; id <= 3; ++id) { swims(id); own[id].feet[0] = home[0]; own[id].feet[1] = sea; own[id].feet[2] = home[1]; s->feed.let_jump(id); }
+            run(1.0f + L.late);
+            const Answer r = wait(asked(2, launch(raft, 5.0f, 0.0f)));
+            run(1.0f + L.late);
+            stands(3, uint32_t(r.target), 0.0f, 0.3f, 0.0f);
+            run(1.0f + L.late);
+            const Why under = wait(asked(2, make(Ask::Haul, r.target))).why;
+            swims(3);
+            own[3].feet[0] = home[0];
+            run(1.0f + L.late);
+            const auto one = asked(2, make(Ask::Haul, r.target)), two = asked(3, make(Ask::Haul, r.target));
+            wait(one);
+            wait(two);
+            int wood = 0;
+            for (const auto& g : {one, two}) for (const Stack& k : g->a.gives) wood += k.item == s->items.find("wood") ? k.count : 0;
+            run(1.0f + L.late);
+            size_t left = s->vessels.list().size();
+            for (auto& f : friends) left += f.second->vessels.list().size();
+            std::snprintf(line, sizeof line, "a raft is not taken from under a friend (%s); two take her at once and one has her, for %d wood; %zu left", why_text(under), wood, left);
+            check(r.ok && under == Why::Taken && one->a.ok != two->a.ok && wood == 50 && left == 0, line);
+        }
+    }
+    s->link.rough(0.0f, 0.0f);
+    for (auto& f : friends) if (f.second->mirror.tally.refused) check(false, "they had to refuse something they were told");
+}
+
 int join_it(Server& s) {
     std::string err;
     Person p = s.people[0];
@@ -5047,7 +5587,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"bandwidth", bandwidth_test}};
+        {"vessels", vessels_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

@@ -4000,7 +4000,7 @@ seconds, so nobody has seen it.
 - **An answer and the event of what it did travel apart**: a player told "placed" has the wall itself up to
   a twentieth of a second and a ping's wobble before or after.
 - **A log lapped by the sea is told of again and again**, about twice a second at most, as it stirs and lies.
-- **Not sent**: bushes and the caves' mushrooms (the renderer's), arrows standing where they hit, vessels,
+- **Not sent**: bushes and the caves' mushrooms (the renderer's), arrows standing where they hit,
   the story, which piece was built against which (`Placed::contacts`, read by nobody yet).
 - **A tree torn out by a blast stands again after a load** (from the code, not tried): `trees.bin` holds
   stumps, and it left none.
@@ -4010,7 +4010,6 @@ seconds, so nobody has seen it.
 - **The host uses a friend's last place as it came**, twenty times a second and half a ping old, so a
   creature aims a little behind somebody running on a bad line, and it moves in steps. They could be run on
   from their speed. Phase 4 will show whether it matters.
-- **Somebody aboard a vessel is not sent relative to it** (decision 1): vessels are not sent at all.
 - **A player on the host's own machine is told twenty times a second too**, and would draw 0.15 s late,
   where decision 2 gives them every step.
 - **A thing that bounces cuts the corner** by up to 0.3 m, between two places a twentieth of a second apart.
@@ -4028,8 +4027,8 @@ seconds, so nobody has seen it.
 - **Aiming at wood, plants, drops and pieces, the ghost and a spit's food ask the host's world.** Only a dig and
   a creature are aimed at where they are drawn. A thing THROWN is judged where the host has a creature.
 - **A crown comes apart more simply** in a copy: its clumps fall and slide with no physics.
-- **Arrows standing where they hit** are this machine's own; vessels, bushes and cave mushrooms are the host's in
-  both worlds.
+- **Arrows standing where they hit** are this machine's own; bushes and cave mushrooms are the host's in
+  both worlds, and so are vessels while a copy is drawn on the host's own machine.
 - **A body bursts when it is told to**, so one still rolling down a hill at 3.6 s bursts as it rolls.
 - **Switching it on stops the game about four seconds**, and costs a second world's memory.
 - **While the copy is drawn the host keeps trees and rocks only 192 m round people**, so switching back streams
@@ -4049,7 +4048,6 @@ seconds, so nobody has seen it.
 - **What they look like and where they are come on two lines.** Each is held to its moment, but a look that had
   to be sent again (2% of them, on a bad line) can come after its moment has been drawn, and for that fifth of a
   second they hold what they held before.
-- **One seated in a vessel** is drawn crouched where they are; the vessel is not sent.
 - **`--friends` people walk through trees and rocks**: they have no body in physics.
 
 ## Multiplayer: what a hit does (ADR-036 phase 3, step 2, 2026-12-27)
@@ -4074,11 +4072,11 @@ seconds, so nobody has seen it.
 - **A blow met by one guest's guard is heard and seen by them and the host**, not by a third player.
 - **A log that rolls on after its guest has judged it stays judged by its peak**, as the host's does, but its speed is
   worked out from how it was drawn: 49 against 50 damage with no delay, 59 against 68 at 150 ms.
-- **Only the host can**: launch a vessel, talk to the hermit, use a shrine or a tablet, dig with
+- **Only the host can**: talk to the hermit, use a shrine or a tablet, dig with
   Zeus' bolt, move the clock. A guest is told so. A Gift for a guest goes into the host's idea of his bag, and is lost.
 - **A guest cannot kick a log**: his physics has it standing still where the host last had it.
 - **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
-  machine has its own, so both can take the same one), vessels, and leaves shaken from a tree.
+  machine has its own, so both can take the same one), and leaves shaken from a tree.
 - **What a guest carries is his word.** The host checks reach, speed and what an item can do, not that he has it.
 - **The host's F9 and F12 are refused while a friend is there**: a joined copy cannot be told of another world yet.
 - **A guest whose own game crashes goes back to the host's last save, and the world does not**: what he put down
@@ -4094,6 +4092,15 @@ seconds, so nobody has seen it.
 - **"Friends do not see you" is kept by the friends' own machines.** The host must know where everybody is, and what
   he sends to draw a body is what a changed program could put on a map.
 - **A creature's poise is not tougher in company**: four players stagger one as fast as four single ones would.
+- **Vessels** (2026-12-29):
+  - A guest who leaves while aboard comes back where they were on the map, which may by then be open sea.
+  - A vessel that is steered cannot be shoved or taken back by anybody, the one steering included until they let go.
+  - The host's save has a ship a guest is steering where he last heard of her, a ping behind.
+  - A swell lifts each machine's own copy of her, so on a very bad line two people see her a little higher or lower
+    than each other at one moment.
+  - A guest's wake reaches a friend's sea as that friend's own machine makes it, from where she is drawn there.
+  - Nobody can be pushed off a deck by a friend: people do not collide with each other.
+  - Whether a friend aboard is in the way of the tiller is not asked: two can stand in one place.
 - **Nothing finds a game on the LAN**, and no name can be typed for an address.
 - **The pause menu knows only this machine's addresses on its own network.** For a friend elsewhere the host has to
   find his router's, and send UDP port 7636 on to this machine. It lists three at most, those with a way out first;

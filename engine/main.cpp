@@ -88,6 +88,7 @@
 #include "engine/mobs/minds.h"
 #include "engine/nav/nav_world.h"
 #include "engine/server/feed.h"
+#include "engine/server/helm.h"
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
@@ -178,6 +179,7 @@ const std::vector<engine::mobs::Mob>& drawn_mobs();
 const engine::mobs::Mob* drawn_mob(uint32_t id);
 const engine::mobs::Sufferings& drawn_suffering();
 const std::vector<sv::Person>& drawn_people();   // everybody there is to see, this machine's own among them or not
+void people_on_decks(float dt);                  // ... put where the vessels they are on are now
 float drawn_time(float t);                    // the frame's clock as that world has it: wind, waves
 void copy_wood();                             // its felled wood, handed to the renderer
 uint32_t copy_guess(const sv::Request& q);    // this player's own dig, seen at once (0: not guessed)
@@ -3094,6 +3096,8 @@ void build_frame(float dt) {
     g_renderer.set_ghost(&g_ghost);
 }
 
+uint32_t g_raft_launched = 0;      // the last vessel this player did
+
 // Left click with the hammer: pay for it and put it there.
 void build_place() {
     const int r = build_recipe_in_hand();
@@ -3102,29 +3106,12 @@ void build_place() {
         hud_say(g_ghost.why.empty() ? std::string("Cannot build there") : g_ghost.why);
         return;
     }
-    // A RAFT IS LAUNCHED, not placed (ADR-023): the vessels own it, and are not
-    // asked of the host yet.
+    // A RAFT IS LAUNCHED, not placed (ADR-023), but it is asked for alike.
     const bool vessel = g_pieces[g_ghost.type].is_vessel();
-    if (vessel && g_guest) { hud_say("Only the host can launch a vessel yet"); return; }
     engine::player::Survival::Holding cost;
-    const engine::player::CraftResult c = vessel ? g_surv.take_for_build(r) : g_surv.hold_for_build(r, cost);
+    const engine::player::CraftResult c = g_surv.hold_for_build(r, cost);
     if (c != engine::player::CraftResult::Ok) {
         hud_say(engine::player::Survival::craft_message(c));
-        return;
-    }
-    if (vessel) {
-        const float yaw = 2.0f * std::atan2(g_ghost.rot[1], g_ghost.rot[3]);
-        const uint32_t rid = g_rafts.add(g_ghost.type, g_ghost.pos, yaw);
-        if (!rid) {
-            g_surv.refund(r);
-            hud_say("Cannot launch it there");
-            return;
-        }
-        g_build_turn = 0;
-        g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Build,
-                             "Launched a raft.", std::string(), true);
-        hud_say("Launched the raft");
-        sound("build_place", g_ghost.pos);
         return;
     }
     // What it costs stays in the bag, spoken for, until the host has put it there.
@@ -3139,6 +3126,19 @@ void build_place() {
                           std::fabs(w.point[1] - q.point[1]) < 0.05f && std::fabs(w.point[2] - q.point[2]) < 0.05f);
     });
     if (twice) { g_surv.settle(cost, false); return; }
+    if (vessel) {
+        g_build_turn = 0;
+        sound("build_place", g_ghost.pos);
+        ask(q, [cost, q](const sv::Answer& a) {
+            g_surv.settle(cost, a.ok);
+            const std::string name = lower_case(g_pieces[q.type].name);
+            if (!a.ok) { hud_say("Cannot launch it there"); return; }
+            g_raft_launched = uint32_t(a.target);
+            g_surv.journal().add(g_clock.seconds(), engine::player::JournalCat::Build, "Launched a " + name + ".", std::string(), true);
+            hud_say("Launched the " + name);
+        });
+        return;
+    }
     // THE FACING CARRIES OVER to the next piece, and the wheel is FOLDED
     // INTO IT and reset: the pose just placed already holds the turn, so
     // leaving the dial where it was would apply it twice and every piece
@@ -3264,6 +3264,7 @@ float raft_water_y(float x, float z) {
 
 void rafts_setup() {
     g_rafts.init(&g_pieces);
+    g_rafts.set_me(g_me.id, g_guest);
     g_rafts.set_wake([](float x, float z) {
         float h = 0.0f, dx, dz;
         wake_wave_at(x, z, engine::PhysicsWorld::wave_key(engine::PhysicsWorld::kWaveRaft, 0xFFFFFFFFu), h, dx, dz);
@@ -3334,7 +3335,71 @@ void raft_hold_passenger() {
     for (int k = 0; k < 3; ++k) g_feet[k] = seat[k];
 }
 
+// --- with others (docs/adr-036 phase 5) -----------------------------------------------
+// The tiller is asked of the host and given back to it. While this machine's player has it
+// she is moved HERE, as on one's own, and the host is told where she goes (`Voice::vessel`);
+// every other vessel is where it is told she is (`vessels_follow`).
+sv::Helm g_helm;
+double host_moment();
+bool vessel_told(uint32_t id, sv::Tracks::Seen& at);
+
+// Off the tiller, whatever for.
+void raft_let_go() {
+    const engine::build::Raft* r = raft_aboard();
+    if (r && g_guest && !r->sinking) {
+        const uint32_t id = r->id;
+        sv::Request q = asking(sv::Ask::Helm, id);
+        sv::Helm::word(*r, q);
+        g_helm.left(id);
+        ask(q, [id](const sv::Answer&) { g_helm.heard(id, host_moment()); });
+    }
+    g_rafts.leave();
+}
+// UP ONTO HER DECK out of the water or off the shore, with somebody else at the tiller:
+// beside them on a ship, whose sides are too high to swim onto, and amidships on a raft.
+bool raft_climb(uint32_t id) {
+    const engine::build::Raft* r = g_rafts.find(id);
+    if (!r || r->sinking || g_me.deck == id) return false;
+    float lo[3], hi[3];
+    g_rafts.hull_box(*r, lo, hi);
+    const engine::build::PieceDef& d = g_rafts.def(*r);
+    const float* seat = d.vessel.seat;
+    const bool ship = !d.vessel_boxes.empty();
+    const float spots[4][3] = {{0.75f, seat[1] + 0.1f, seat[2] + 0.3f}, {-0.75f, seat[1] + 0.1f, seat[2] + 0.3f}, {0.0f, hi[1] + 0.06f, 0.3f * hi[2]}, {0.0f, hi[1] + 0.06f, 0.75f * hi[2]}};
+    for (int i = ship ? 0 : 2; i < (ship ? 2 : 4); ++i) {
+        float p[3];
+        g_rafts.to_world(*r, spots[i], p);
+        bool taken = false;
+        for (const sv::Person& o : drawn_people()) taken = taken || (o.id != g_me.id && std::hypot(o.at[0] - p[0], o.at[2] - p[2]) < 0.5f && std::fabs(o.at[1] - p[1]) < 1.5f);
+        if (taken) continue;
+        g_physics.place_character(p[0], p[1], p[2]);
+        for (int k = 0; k < 3; ++k) g_feet[k] = p[k];
+        g_have_prev_feet = false;
+        g_me.deck = id;                  // hers from now, before there is a plank under them
+        sound("footstep_wood", g_feet);
+        return true;
+    }
+    hud_say("There is no room aboard");
+    return true;
+}
+void raft_board(uint32_t id);
+// E at one: nobody else may have it, and the host says so.
+void raft_take_helm(uint32_t id) {
+    if (g_link.waiting(g_me.id, sv::Ask::Helm, id)) return;
+    sv::Request q = asking(sv::Ask::Helm, id);
+    q.count = 1;
+    ask(q, [id](const sv::Answer& a) {
+        if (!a.ok) { hud_say(a.why == sv::Why::Taken ? "Somebody has the tiller" : "It is out of reach"); return; }
+        // Gone in the meantime, or its player dead or off elsewhere: it is given straight back.
+        const engine::build::Raft* r = g_rafts.find(id);
+        const bool can = r && !r->sinking && g_walk && !(g_surv_run && g_surv.dead()) && !abed() && !g_rafts.aboard();
+        if (r) raft_board(id);
+        if (r && !can) { raft_let_go(); g_physics.set_character_held(false); }
+    });
+}
+
 void raft_board(uint32_t id) {
+    g_helm.took(id);
     g_rafts.board(id);
     g_crouch = false;
     raft_hold_passenger();
@@ -3384,7 +3449,7 @@ bool raft_leave() {
     const bool dry = g_rafts.step_off_point(*r, p);
     if (dry) p[1] = (std::max)(p[1], raft_water_y(p[0], p[2])) + 0.1f;
     else raft_over_side(*r, p);
-    g_rafts.leave();
+    raft_let_go();
     g_physics.set_character_held(false);
     g_physics.place_character(p[0], p[1], p[2]);
     for (int k = 0; k < 3; ++k) g_feet[k] = p[k];
@@ -3405,7 +3470,7 @@ void raft_stand() {
     const float at[3] = {V.seat[0], ship ? V.seat[1] + 0.08f : hi[1] + 0.06f, V.seat[2]};
     float p[3];
     g_rafts.to_world(*r, at, p);
-    g_rafts.leave();
+    raft_let_go();
     g_physics.set_character_held(false);
     g_physics.place_character(p[0], p[1], p[2]);
     for (int k = 0; k < 3; ++k) g_feet[k] = p[k];
@@ -3430,15 +3495,18 @@ void raft_controls(bool keys) {
     g_rafts.steer((d ? 1.0f : 0.0f) - (a ? 1.0f : 0.0f));
 }
 
+void raft_splinters(const float at[3]) {
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    g_renderer.emit_particles("wood_chip", at, up);
+    sound("hit_piece", at);
+}
 // A blow on a raft (a creature's, decision 12).
 void raft_take_blow(uint32_t id, float dmg) {
     const engine::build::Raft* r = g_rafts.find(id);
     if (!r) return;
     ++g_raft_struck;
     const float at[3] = {r->pos[0], r->pos[1] + 0.1f, r->pos[2]};
-    const float up[3] = {0.0f, 1.0f, 0.0f};
-    g_renderer.emit_particles("wood_chip", at, up);
-    sound("hit_piece", at);
+    raft_splinters(at);
     g_rafts.damage(id, dmg);
 }
 
@@ -3511,7 +3579,9 @@ void raft_bodies(float dt) {
 // A SHOVE: the player walking or swimming into a raft they are not aboard
 // and not standing on. The hull's box stops the body; what moves the raft is
 // the walk they ask for, along the line to it, at the vessel's push_n.
-void raft_shove() {
+void raft_shove(float dt) {
+    static float since = 1.0f;         // ... he last asked it of the host
+    since += dt;
     if (!g_walk || g_rafts.aboard() || g_physics.character_held()) return;
     const float wl = std::sqrt(g_raft_wish[0] * g_raft_wish[0] + g_raft_wish[1] * g_raft_wish[1]);
     if (wl < 0.1f) return;
@@ -3519,7 +3589,7 @@ void raft_shove() {
     const float rad = g_physics.character_radius();
     const uint32_t on = raft_of_body(g_physics.character_ground_body());
     for (const engine::build::Raft& r : g_rafts.list()) {
-        if (r.sinking) continue;
+        if (r.sinking || (r.helm != 0 && r.helm != g_me.id)) continue;   // steered, she is not to be shoved
         // Standing on it -- or anywhere in a ship, among its colliders -- is
         // not shoving it.
         if (on == r.id) continue;
@@ -3545,22 +3615,77 @@ void raft_shove() {
         if (into < 0.3f) continue;
         const float n = g_rafts.def(r).vessel.push_n * into;
         const float f[2] = {wd[0] * n, wd[1] * n};
-        g_rafts.push(r.id, f);
         ++g_raft_shoves;
+        if (!g_guest) { g_rafts.push(r.id, f); continue; }
+        if (since < 0.1f) continue;
+        since = 0.0f;
+        sv::Request q = asking(sv::Ask::Shove, r.id);
+        q.dir[0] = wd[0];
+        q.dir[1] = 0.0f;
+        q.dir[2] = wd[1];
+        q.damage = n;
+        ask(q, nullptr);
     }
+}
+
+// Every vessel that is not this machine's to move, where it is said to be.
+void vessels_follow(float dt) {
+    g_helm.follow(g_rafts, g_me.id, vessel_told, dt);
+    if (!g_guest) return;
+    if (g_helm.lost(g_rafts, g_me.id)) {
+        const uint32_t id = g_rafts.aboard();
+        g_rafts.leave();
+        g_rafts.thrown().push_back(id);
+    }
+    // What has hurt one is seen by its splinters; what he did himself, he has seen.
+    static std::unordered_map<uint32_t, float> was;
+    for (const engine::build::Raft& v : g_rafts.list()) {
+        const auto it = was.find(v.id);
+        if (it != was.end() && v.health < it->second - 0.5f && !(v.id == g_rafts.aboard() && v.ram_cd > 0.0f)) {
+            const float p[3] = {v.pos[0], v.pos[1] + 0.1f, v.pos[2]};
+            raft_splinters(p);
+        }
+        was[v.id] = v.health;
+    }
+}
+
+// Which vessel this player is on, and where on her: she carries them while they stand on
+// her or sit at her tiller, and still while they jump, until they are out over her side.
+uint32_t raft_underfoot() {
+    if (!g_walk) return 0;
+    if (g_rafts.aboard()) return g_rafts.aboard();
+    if (g_physics.character_held()) return 0;
+    if (const uint32_t id = raft_of_body(g_physics.character_ground_body())) return g_rafts.find(id) ? id : 0;
+    const engine::build::Raft* r = g_me.deck ? g_rafts.find(g_me.deck) : nullptr;
+    if (!r || r->sinking || g_physics.character_supported() || g_physics.medium() == engine::Medium::Swimming) return 0;
+    float m[3];
+    g_rafts.to_local(*r, g_feet, m);
+    return g_rafts.over_deck(*r, m, 0.3f, 3.0f) ? r->id : 0;
+}
+void raft_deck_note() {
+    const engine::build::Raft* r = g_rafts.find(raft_underfoot());
+    g_me.deck = r ? r->id : 0;
+    if (!r) return;
+    g_rafts.to_local(*r, g_feet, g_me.deck_at);
+    g_me.deck_yaw = g_char_yaw - r->yaw;
+}
+// ... and the friends on one weigh on her too, as they are seen to stand.
+void raft_friends_weigh() {
+    for (const sv::Person& p : drawn_people()) if (p.on != 0 && p.id != g_me.id) g_rafts.load(p.on, p.at, kDeckKg);
 }
 
 // A frame of every raft: the step, what it rammed, who was thrown off, what
 // went under; the passenger to the seat; the draw.
 void raft_frame(float dt) {
     if (!g_rafts.ready()) return;
+    if (dt > 0.0f) vessels_follow(dt);
     // The speed map's range of wind is the weather's own.
     engine::build::Rafts::set_wind_range(g_world.weather().settings().wind_min, g_world.weather().settings().wind_max);
     {
         const engine::SeaParams& sp = g_physics.sea();
         g_rafts.set_dry_level(raft_sea_level() + (sp.on ? sp.swash.runup : 0.0f));
     }
-    raft_shove();
+    raft_shove(dt);
     // STANDING ON ONE: the raft under the feet (its box is the character's
     // ground body) carries them -- its move and its turn this frame, about
     // its own middle -- where Jolt's character, put on a kinematic box,
@@ -3571,8 +3696,10 @@ void raft_frame(float dt) {
     // The feet's fall, frame to frame: what a landing brings down on a deck.
     static float s_feet_y = 0.0f, s_feet_vy = 0.0f;
     static uint32_t s_under = 0;
+    bool aloft = false;                // in a jump off her deck, which she still carries on with her
     if (g_walk && !g_physics.character_held()) {
-        under = raft_of_body(g_physics.character_ground_body());
+        under = raft_underfoot();
+        aloft = under != 0 && raft_of_body(g_physics.character_ground_body()) != under;
         if (const engine::build::Raft* r = under ? g_rafts.find(under) : nullptr) {
             for (int k = 0; k < 3; ++k) was_pos[k] = r->pos[k];
             was_yaw = r->yaw;
@@ -3597,8 +3724,8 @@ void raft_frame(float dt) {
         // IT -- the feet were falling and the deck is new under them -- the
         // fall's momentum goes into the hull, which heaves and rocks, and the
         // water under it is pressed down at once (a ring of ripples).
-        g_rafts.load(under, g_feet, kDeckKg);
-        if (s_under != under && s_feet_vy < -1.0f) {
+        if (!aloft) g_rafts.load(under, g_feet, kDeckKg);
+        if (!aloft && s_under != under && s_feet_vy < -1.0f) {
             const float J = kDeckKg * -s_feet_vy;
             g_rafts.kick(under, g_feet, J);
             ++g_raft_landings;
@@ -3625,6 +3752,7 @@ void raft_frame(float dt) {
     }
     // ... and the pilot at the seat trims it too (by the stern).
     if (g_rafts.aboard() && g_physics.character_held()) g_rafts.load(g_rafts.aboard(), g_feet, kDeckKg);
+    raft_friends_weigh();
     g_rafts.step(dt);
     if (const engine::build::Raft* r = under ? g_rafts.find(under) : nullptr) {
         const float dyaw = r->yaw - was_yaw;
@@ -3640,25 +3768,34 @@ void raft_frame(float dt) {
             g_rafts.to_world(*r, was_local, now);
             for (int k = 0; k < 3; ++k) d[k] = now[k] - g_feet[k];
         }
+        if (aloft) d[1] = 0.0f;
         g_physics.carry_character(d);
-        for (int k = 0; k < 3; ++k) g_feet[k] += d[k];
+        // Her way is no stride of theirs.
+        for (int k = 0; k < 3; ++k) { g_feet[k] += d[k]; g_prev_feet[k] += d[k]; }
         g_char_yaw += dyaw;
         ++g_raft_carried;
     }
     if (dt > 1e-4f) s_feet_vy = (g_feet[1] - s_feet_y) / dt;
     s_feet_y = g_feet[1];
-    s_under = under;
+    s_under = aloft ? 0 : under;
     for (const engine::build::Rafts::Ram& rm : g_rafts.rams()) {
         ++g_raft_rams;
         g_raft_rammed += rm.damage;
-        const float up[3] = {0.0f, 1.0f, 0.0f};
-        g_renderer.emit_particles("wood_chip", rm.at, up);
-        sound("hit_piece", rm.at);
+        raft_splinters(rm.at);
         const engine::build::Raft* r = g_rafts.find(rm.id);
-        char b[96];
-        std::snprintf(b, sizeof b, "The raft strikes the shore (%.0f/%.0f)", r ? double(r->health) : 0.0,
-                      r ? double(g_rafts.def(*r).health) : 0.0);
-        if (r && rm.id == g_rafts.aboard()) hud_say(b);
+        auto strikes = [](const std::string& name, float left, float whole) {
+            char b[120];
+            std::snprintf(b, sizeof b, "The %s strikes the shore (%.0f/%.0f)", lower_case(name).c_str(), double(left), double(whole));
+            hud_say(b);
+        };
+        if (!r || rm.id != g_rafts.aboard()) continue;
+        const std::string name = g_rafts.def(*r).name;
+        if (!g_guest) { strikes(name, r->health, g_rafts.def(*r).health); continue; }
+        // It is his to have seen, and the host's to say what it did to her.
+        sv::Request q = asking(sv::Ask::Ram, rm.id);
+        for (int k = 0; k < 3; ++k) q.point[k] = rm.at[k];
+        q.damage = rm.speed;
+        ask(q, [strikes, name](const sv::Answer& a) { if (a.ok) strikes(name, a.left, a.whole); });
     }
     g_rafts.rams().clear();
     for (uint32_t id : g_rafts.thrown()) {
@@ -3671,7 +3808,9 @@ void raft_frame(float dt) {
             g_physics.place_character(p[0], p[1], p[2]);
             for (int k = 0; k < 3; ++k) g_feet[k] = p[k];
         }
-        hud_say("The raft breaks up under you");
+        const engine::build::Raft* r = g_rafts.find(id);
+        if (r && !r->sinking) { hud_say("You have lost the tiller"); continue; }
+        hud_say("The " + (r ? lower_case(g_rafts.def(*r).name) : std::string("raft")) + " breaks up under you");
         sound("log_land", g_feet);
     }
     g_rafts.thrown().clear();
@@ -3682,6 +3821,7 @@ void raft_frame(float dt) {
     g_rafts.sunk().clear();
     raft_hold_passenger();
     raft_bodies(dt);
+    raft_deck_note();
     // THE SEA STAYS OUT OF A SHIP: every planked hull near the camera, its
     // pose and its lines, for the water shader (Renderer::HullMask).
     {
@@ -3849,6 +3989,7 @@ std::string raft_prompt() {
     if (const uint32_t id = aim_raft()) {
         const engine::build::Raft* r = g_rafts.find(id);
         char b[160];
+        if (r->helm != 0 && r->helm != g_me.id) return g_me.deck == id ? std::string() : "[E] Climb aboard -- " + g_rafts.def(*r).name;
         std::snprintf(b, sizeof b, "[E] Take the tiller -- %s   (hull %.0f/%.0f)", g_rafts.def(*r).name.c_str(), double(r->health),
                       double(g_rafts.def(*r).health));
         return b;
@@ -3871,12 +4012,16 @@ bool raft_remove() {
     const uint32_t id = g_rafts.ray(eye, fwd, std::sqrt(back) + kBuildReach, t);
     if (!id) return false;
     if (g_rafts.aboard() == id) { hud_say("Step off it first"); return true; }
+    if (g_link.waiting(g_me.id, sv::Ask::Haul, id)) return true;
     const engine::build::Raft* r = g_rafts.find(id);
-    const int rec = raft_recipe(r->type);
-    if (rec >= 0 && g_surv_ok) g_surv.refund(rec);
-    sound("build_remove", r->pos);
-    g_rafts.remove(id);
-    hud_say("Took back the raft");
+    const std::string name = lower_case(g_rafts.def(*r).name);
+    const float at[3] = {r->pos[0], r->pos[1], r->pos[2]};
+    ask(asking(sv::Ask::Haul, id), [name, at](const sv::Answer& a) {
+        if (!a.ok) { hud_say(a.why == sv::Why::Taken ? "Somebody is on it" : "It is out of reach"); return; }
+        if (!g_surv.free_materials()) pocket(g_me, a.gives);
+        sound("build_remove", at);
+        hud_say("Took back the " + name);
+    });
     return true;
 }
 
@@ -4309,7 +4454,11 @@ void pick_up() {
     }
     // THE RAFT (ADR-023): aboard, E steps off; beside one, E boards it.
     if (raft_aboard()) { raft_leave(); return; }
-    if (const uint32_t raft = aim_raft()) { raft_board(raft); return; }
+    if (const uint32_t raft = aim_raft()) {
+        const int whose = g_rafts.find(raft)->helm;
+        if (whose == 0 || whose == g_me.id) { raft_take_helm(raft); return; }
+        if (raft_climb(raft)) return;
+    }
     float fwd[3], right[3], up[3];
     g_camera.basis(fwd, right, up);
     const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
@@ -6308,6 +6457,8 @@ void publish_people(float dt, std::vector<float>& bones, std::vector<float>& tin
                     std::vector<engine::CharacterRenderer::Dress>& dress) {
     dress.clear();
     for (engine::player::Player* p : g_players) p->flinched += dt;
+    // Those on a vessel, on her deck as she is drawn this time.
+    people_on_decks(dt);
     engine::CharacterRenderer& cr = g_renderer.character();
     for (auto& f : g_fellows) f.second.seen = false;
     static std::vector<float> one;
@@ -8393,7 +8544,7 @@ void sim_effects() {
     // reach over the hull, so a blow at someone aboard from below the deck lands
     // on the raft.
     g_sim.vessels = [](const float from[3], const float dir[3], float reach, float damage, float player_d, int player) {
-        const engine::build::Raft* raft = player == 0 || player == g_me.id ? raft_aboard() : nullptr;
+        const engine::build::Raft* raft = g_rafts.steered_by(player == 0 ? g_me.id : player);
         if (raft && from[1] < raft->pos[1] + 0.6f && g_rafts.hull_distance(*raft, from) <= reach) {
             raft_take_blow(raft->id, damage);
             return true;
@@ -8419,6 +8570,7 @@ struct MirrorOwn {                           // the second world itself
     engine::mobs::Creatures creatures;
     engine::mobs::Sufferings suffering;
     sv::Looks looks;
+    engine::build::Rafts vessels;
 };
 extern sv::Looks g_looks;
 struct MirrorWorld {
@@ -8430,10 +8582,11 @@ struct MirrorWorld {
     engine::mobs::Creatures& creatures;
     engine::mobs::Sufferings& suffering;
     sv::Looks& looks;
+    engine::build::Rafts& vessels;
     explicit MirrorWorld(MirrorOwn* o)
         : own(o), world(o ? o->world : g_world), builds(o ? o->builds : g_structures), mining(o ? o->mining : g_mining),
           felling(o ? o->felling : g_felling), creatures(o ? o->creatures : g_creatures), suffering(o ? o->suffering : g_afflicted),
-          looks(o ? o->looks : g_looks) {}
+          looks(o ? o->looks : g_looks), vessels(o ? o->vessels : g_rafts) {}
     sv::Mirror mirror;
     sv::Stores stores;
     sv::Watch watch;                         // how well it has what moves
@@ -8458,6 +8611,7 @@ sv::Stores world_stores() {
     s.suffering = &g_afflicted;
     s.sim = &g_sim;
     s.looks = &g_looks;
+    s.vessels = &g_rafts;
     return s;
 }
 void mirror_report() {
@@ -8505,6 +8659,8 @@ void mirror_open() {
         m->felling.init(&m->world, &g_sim.props, nullptr);
         m->felling.set_tuning(g_items.logs);
         m->creatures.set_table(&g_creature_table);
+        m->vessels.init(&g_pieces);
+        m->vessels.set_me(kMirrorId, true);
     }
     m->stores.world = &m->world;
     m->stores.builds = &m->builds;
@@ -8514,6 +8670,7 @@ void mirror_open() {
     m->stores.creatures = &m->creatures;
     m->stores.suffering = &m->suffering;
     m->stores.looks = &m->looks;
+    m->stores.vessels = &m->vessels;
     m->mirror.init(m->stores);
     m->mirror.amiss = [](sv::What w, const std::vector<uint64_t>& keys) { g_link.amiss(g_guest ? g_me.id : kMirrorId, w, keys); };
     if (g_guest) {
@@ -8722,6 +8879,11 @@ sv::Place body_place(const engine::player::Player& p) {
         if (p.abed) { b.grounded = true; b.swimming = b.crouched = false; b.speed = 0.0f; }
         if (raft_aboard()) { b.grounded = b.crouched = true; b.swimming = false; }      // seated at the helm
     }
+    if (p.deck != 0) {
+        b.on = p.deck;
+        for (int k = 0; k < 3; ++k) b.pos[k] = p.deck_at[k];
+        b.yaw = p.deck_yaw;
+    }
     if (p.swing.aimed()) b.pitch = p.swing.aim_pitch();
     b.stagger = p.poise.left;
     b.fore = p.poise.fore;
@@ -8766,8 +8928,13 @@ void elsewhere_frame() {
         sv::Place b;
         double when = 0.0;
         if (!p->elsewhere || !g_feed.bodies.at(p->id, b, when)) continue;
-        for (int k = 0; k < 3; ++k) p->feet[k] = b.pos[k];
-        p->yaw = b.yaw;
+        float at[3];
+        if (!g_feed.bodies.world(b, at)) continue;      // she is gone, and they have yet to say where that leaves them
+        const engine::build::Raft* on = g_rafts.find(b.on);
+        for (int k = 0; k < 3; ++k) { p->feet[k] = at[k]; p->deck_at[k] = b.pos[k]; }
+        p->deck = b.on;
+        p->deck_yaw = b.yaw;
+        p->yaw = b.yaw + (on ? on->yaw : 0.0f);
         p->pitch = b.pitch;
         p->speed = b.speed;
         p->crouch = b.crouched;
@@ -8815,9 +8982,31 @@ std::vector<engine::ui::FriendView> friend_views() {
     return out;
 }
 
+// The host's clock, as a guest has it.
+double host_moment() { return g_mirror ? g_mirror->mirror.tracks.now() : 0.0; }
+// Where one that this machine does not move is to be drawn, and as of when.
+bool vessel_told(uint32_t id, sv::Tracks::Seen& at) {
+    return g_guest ? g_mirror && g_mirror->mirror.tracks.drawn(sv::Place::Of::Vessel, id, at) : g_feed.bodies.vessel_drawn(id, at);
+}
+bool deck_place(uint32_t vessel, const float on[3], float at[3], float& yaw) { return g_rafts.deck(vessel, on, at, &yaw); }
+void people_on_decks(float dt) { (g_copy_shown ? g_mirror->picture.people : g_people).decks(deck_place, dt); }
+
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
 void server_setup() {
     g_server.init(g_world, g_sim, g_structures, g_mining);
+    g_server.set_vessels(g_rafts);
+    g_server.helmed = [](uint32_t id, int player) {
+        const engine::build::Raft* r = g_rafts.find(id);
+        if (!r || player == 0 || player == g_me.id) { g_feed.bodies.leave_helm(id); return; }
+        g_feed.bodies.take_helm(id, sv::Helm::there(*r), g_feed.time());
+    };
+    g_server.rammed = [](uint32_t, const float at[3], float) { raft_splinters(at); };
+    g_server.crewed = [](uint32_t id, int but) {
+        for (const engine::player::Player* p : g_players) if (p->id != but && p->deck == id) return true;
+        return false;
+    };
+    g_feed.bodies.steers = [](int player, uint32_t id) { const engine::build::Raft* r = g_rafts.find(id); return r && r->helm == player; };
+    g_feed.bodies.deck = [](uint32_t id, const float on[3], float at[3]) { return g_rafts.deck(id, on, at); };
     g_server.body = [](int id, sv::Host::Body& b) {
         const engine::player::Player* p = player_of(id);
         if (!p) return false;
@@ -11077,7 +11266,8 @@ void die_and_wake() {
         ask(q, nullptr);
     }
     // Off any raft they died on (ADR-023): a passenger is held at the seat.
-    g_rafts.leave();
+    raft_let_go();
+    g_me.deck = 0;
     g_physics.set_character_held(false);
     g_physics.place_character(wake[0], wake[1], wake[2]);
     g_feed.let_jump(g_me.id);

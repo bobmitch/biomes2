@@ -20,7 +20,7 @@
 //   pieces   Structures::write, insert and remove: there is no other way to one
 //   trees    TreeFelling::hurt_tree and fell; ore Mining::strike; plants Forage::pick and
 //            strike (touched.h in each)
-//   logs, drops and creatures are moved by physics and by dozens of rules, and how a person
+//   logs, drops, creatures and vessels are moved by physics and by dozens of rules, and how a person
 //            looks by a dozen more, so they are looked at instead: every one, each time,
 //            against the mark of it as last told
 // What somebody forgets all the same is found by the MARKS: a round of every thing a
@@ -68,7 +68,7 @@ const float kFarWait = 1.0f;             // seconds
 const float kSight = 192.0f;             // drops and creatures are told of from here,
 const float kOutOfSight = 224.0f;        // ... and forgotten past here
 const float kClose = 48.0f;              // places every kPace[0] within this, [1] to twice it, then [2]
-const float kSeen = 96.0f;               // people: [0], [1] to twice it, then [3]
+const float kSeen = 96.0f;               // people, and vessels, for whoever may be on them: [0], [1] to twice it, then [3]
 const float kHurtEvery = 0.2f;           // seconds between one word of a creature and the next: it may be burning
 const float kRound = 96.0f;              // told of all within this, they can begin to play
 
@@ -165,21 +165,24 @@ private:
     void walk(float dt);
     void places(int player, Seat& t, float dt);
     ClockState now(float rate) const;
+    void mover(const Place& p, double t);
+    // A vessel somebody at another machine steers: where that machine last had her, and when.
+    bool steered(uint64_t key, Place& p, double& t) const;
 
     Stores s_;
     Link* link_ = nullptr;
     std::map<int, Seat> seats_;
     std::vector<GameWorld::DigOp> digs_;                     // since last time
-    std::unordered_map<uint64_t, uint32_t> seen_[4];         // logs, drops, creatures and people, as last looked at
+    std::unordered_map<uint64_t, uint32_t> seen_[5];         // logs, drops, creatures, people and vessels, as last looked at
     // What is on the move, or was a moment ago: once for everybody.
-    struct Walker { float pos[3] = {0, 0, 0}; double t = 0.0; int cuts = 0; float quiet = 0.0f; bool here = false; };
-    struct Mover { Place p; double t = 0.0; };
+    struct Walker { float pos[3] = {0, 0, 0}; double t = 0.0; int cuts = 0; float quiet = 0.0f; bool here = false; uint32_t on = 0; };
+    struct Mover { Place p; double t = 0.0; float at[2] = {0, 0}; };   // `at`: in the world, whatever `p` is on
     std::map<Which, Walker> walkers_;
     std::vector<Mover> movers_;
     std::map<int, Saying> saying_;
     std::set<int> jumped_;                                   // of those here, since last time
     int era_ = 0;                                            // of the world: on every Place::cuts, so nothing crosses from one to the next
-    struct Beat { double was = -1.0, off = 0.0; } beats_[2]; // the creatures' steps and the bodies', on time()
+    struct Beat { double was = -1.0, off = 0.0; } beats_[3]; // the creatures' steps, the bodies' and the vessels', on time()
     double time_ = 0.0;
     float since_ = 0.0f;
 };

@@ -24,6 +24,11 @@
 // WHAT A PERSON IS AT (Act) is one of those too, with a clock of its own: seen begun at the
 // moment it began, between two places or not, and going on by itself from there.
 //
+// SOMEBODY ON A VESSEL is told of as they stand ON HER (Place::on), so two moments of them
+// can be gone between only where both are on the same: from her onto the land there is no
+// way that anybody could work out, and none is. What is drawn is put right gently by
+// whoever has both to see (picture.h, People::decks).
+//
 // Two ends here: `Tracks`, what a player's machine keeps of all it hears of, and
 // `Bodies`, what the host keeps of where people say they are, and of what they say they
 // look like. `Voice` is what a person's own machine says it with.
@@ -59,7 +64,9 @@ const float kAway = 8.0f;
 
 // WHAT THE OTHER END'S CLOCK SAYS NOW, from what came with its stamp on it. The one
 // that was least delayed is the nearest to the truth: the clock kept is the other's as
-// of the shortest road, and what took longer is late by that.
+// of the shortest road, and what took longer is late by that. Of the last few seconds: a
+// host whose game stood for half a second (a save) has a clock half a second behind for
+// good, and everything told would come too late to be drawn.
 class ClockGuess {
 public:
     void hear(double when, double here);
@@ -70,6 +77,9 @@ private:
     double best_ = 0.0, shown_ = 0.0, at_ = 0.0;
     bool any_ = false;
     int  low_ = 0;                                 // in a row that were seconds behind it
+    // The best of the last few seconds, in two halves, and since when the later one runs.
+    double half_[2] = {0.0, 0.0}, since_ = 0.0;
+    int    heard_[2] = {0, 0};
 };
 
 class Tracks {
@@ -86,6 +96,7 @@ public:
     struct Seen {
         Place p;                                   // `lands` and `stagger` as of the moment it is drawn at
         double at = 0.0;                           // that moment, on the host's clock
+        double said = 0.0;                         // when the word is from that has it there: at that moment or before
         float gap = 0.0f;                          // seconds between the two moments it is drawn between, 0 at one
         bool cut = false;                          // it was put here since the last update: draw nothing between
     };
@@ -146,6 +157,10 @@ class Voice {
 public:
     void me(const Place& p) { me_ = p; have_me_ = true; }
     void look(const PersonState& s) { look_ = s; have_look_ = true; }
+    // The vessel they steer, as she was when the last frame ended; none, and she is no longer
+    // theirs to speak of.
+    void vessel(const Place& p) { hers_ = p; have_hers_ = true; }
+    void no_vessel() { have_hers_ = false; }
     std::function<void(const Places&)> say;
     // Has to arrive. False: it could not be asked, and is to be said again.
     std::function<bool(const PersonState&, double when)> tell;
@@ -154,8 +169,9 @@ public:
 private:
     Place me_;
     PersonState look_, told_;
-    bool have_me_ = false, have_look_ = false, told_any_ = false;
-    Saying saying_;
+    Place hers_;
+    bool have_me_ = false, have_look_ = false, told_any_ = false, have_hers_ = false;
+    Saying saying_, saying_hers_;
     float since_ = 0.0f;
     double here_ = 0.0;
 };
@@ -170,9 +186,23 @@ public:
     static constexpr float kFastest = 25.0f;       // m/s over the ground: a dodge off a ship is under 20
     static constexpr float kFalling = 90.0f;       // ... and up or down
     static constexpr float kSlack = 2.0f;          // metres on top, for a shove
+    static constexpr float kDeckSlack = 14.0f;     // ... and more, stepping onto a vessel or off her
 
-    // They say so; `here` is the host's clock of play.
+    // They say so; `here` is the host's clock of play. Of themselves, and of the vessel they
+    // steer, which is believed by the same rule.
     void take(int player, const Places& p, double here);
+    // Whose she is, and where a place on her is in the world (build/raft.h, Rafts::deck).
+    // Neither set, there are no vessels.
+    std::function<bool(int player, uint32_t vessel)> steers;
+    std::function<bool(uint32_t vessel, const float on[3], float world[3])> deck;
+    // Somebody has taken her, who is there: and given her back.
+    void take_helm(uint32_t vessel, const Place& there, double here);
+    void leave_helm(uint32_t vessel) { vessels_.erase(vessel); }
+    // As `at` and `drawn` have a person.
+    bool vessel_at(uint32_t vessel, Place& p, double& when) const;
+    bool vessel_drawn(uint32_t vessel, Tracks::Seen& at) const;
+    // A place in the world, x, y and z, wherever it was given. False: on a vessel there is not.
+    bool world(const Place& p, float at[3]) const;
     void run(double here);
     // The host has put them somewhere, or knows they will be (they woke in their bed):
     // the next place they give is believed, and drawn with nothing between.
@@ -193,6 +223,7 @@ private:
     struct Seat {
         ClockGuess clock;
         Place last;
+        float at[3] = {0, 0, 0};                   // ... in the world, as it was then
         double said = 0.0, when = 0.0, came = 0.0; // by their clock, by ours, and when it came
         bool any = false, jump = false, to_known = false;
         float to[3] = {0, 0, 0};                   // where they are to be, if that is known
@@ -202,7 +233,9 @@ private:
         double looked = 0.0;                       // the last of them by the host's
     };
     double ours(const Seat& s, double theirs, double here) const;
+    void take(Seat& s, const Place& q, double when, double here);
     std::map<int, Seat> seats_;
+    std::map<uint32_t, Seat> vessels_;
     double ran_ = -1.0;
 };
 
