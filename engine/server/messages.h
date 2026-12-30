@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 10;           // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 11;           // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -91,9 +91,54 @@ enum class Ask : uint8_t {
     Shove,            // target, dir, damage: they lean on her with so many newtons, for a moment
     Ram,              // target, the one they steer; point, damage: she has struck land, at so many m/s
     Haul,             // target: taken out of the water, for what she cost
+    // The story (story.h). `stacks` is what is in their bag, for the script to look into.
+    Know,             // known: what their character knows of it; upto, once they are in it: kept to there
+    Talk,             // target, serial: E beside somebody who talks; stacks
+    Heard,            // name the conversation, target who spoke it, count 1 heard out, 0 walked off; stacks
+    Visited,          // name: the eagle's visit has been heard out
+    Site,             // target the site, item laid down there, -1: it is read; stacks
+    Got,              // item, count: it has come into their bag
     kCount
 };
 const char* ask_name(Ask a);
+
+// WHAT THE STORY DOES TO ONE PERSON (story.h), one thing at a time. Done on their own
+// machine, to their own character.
+enum class Deed : uint8_t {
+    Give,             // item, count
+    Take,             // item, count: as much of it as is there
+    Note,             // name, is and what it is: their player state (docs/adr-022)
+    Mark,             // text its label, name its icon, at, site, own: on their map
+    Journal,          // text
+    Found,            // site: they have come upon it
+    Talk,             // name the conversation, creature who speaks, at. This and the next are
+    Visit,            // name the eagle's visit.                         of the moment, and not kept
+    kCount
+};
+const size_t kMaxKey = 96;               // WorldState's
+struct Tale {
+    enum Is : uint8_t { Nothing, Number, Text, Yes, kKinds };       // a note's: Nothing takes it away
+    Deed deed = Deed::kCount;
+    int  item = -1, count = 0;
+    std::string name;                    // at most kMaxKey, kMaxSaid of text, and nothing unprintable
+    std::string text;
+    uint8_t is = Nothing;
+    double num = 0.0;                    // Yes: 0 or 1
+    float at[3] = {0, 0, 0};
+    uint32_t site = 0, creature = 0;
+    bool own = false;
+};
+// A character, as far as the story goes: in as many parts as it takes, `last` on the last.
+struct Known {
+    enum : uint8_t { kFound = 1, kMarked = 2, kSeen = 4 };          // of a site: on their map, or its place explored
+    uint64_t who = 0;                    // the character's own number, 0 one that is not kept
+    uint32_t upto = 0;                   // the last lot of this world's they have had (Event::upto)
+    bool last = false;
+    std::vector<int> held;               // items ever held
+    std::vector<std::pair<uint32_t, uint8_t> > sites;
+    std::vector<Tale> notes;             // Deed::Note
+};
+const size_t kKnownItems = 200, kKnownSites = 100, kKnownNotes = 3;      // in one part, by itself
 
 struct Request {
     Ask ask = Ask::kCount;
@@ -127,6 +172,8 @@ struct Request {
     double when = 0.0;                   // Look: since when, on the clock their places are stamped by
     float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};      // Throw
     float wear = 0.0f;
+    std::string name;                    // Heard, Visited
+    Known known;
 };
 
 // Why not.
@@ -264,6 +311,9 @@ enum class Tell : uint8_t {
                 // request up to `upto` answered, and none after it (decision 8)
     Night,      // `abed` of them are in bed, and it takes `wanted`; `passing`: the night goes now
     Ping,       // player: look at `at`
+    Story,      // tale; `whole`: with it the lot is complete, and only then is any of it done. upto: the
+                // lot's number, kept with the character; 0 nothing in it is worth keeping
+    Strike,     // lightning the story calls down, at `at`
     kCount
 };
 struct Event {
@@ -294,10 +344,11 @@ struct Event {
     VesselState vessel;
     std::string text;                    // at most kMaxSaid, and nothing unprintable
     uint32_t upto = 0;                   // Save: the last of their requests done by then, 0 none
+    Tale tale;                           // Story
     int  abed = 0, wanted = 0;           // Night
     bool passing = false;
     int  player = 0;                     // Ping: whose
-    float at[3] = {0, 0, 0};
+    float at[3] = {0, 0, 0};             // ... and Strike
     std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
 

@@ -73,6 +73,7 @@ local function id_of(key) return math.tointeger(world_state.get(key) or nil) end
 -- has already remembered.
 local function ask_copper(player)
   local row = dialogue.npc("hermit") or {}
+  if world_state.get("smith.free") then return end   -- there is nobody left to remember
   if row.ore and held(player, row.ore) and not player_state.get(player, "smith.told") then
     ask_guide(player, "copper")
   end
@@ -358,8 +359,9 @@ end
 -- the character): another character in the same world meets the hermit
 -- afresh.
 
--- Which npc kind each player is talking to: the conversation is a moment and
--- is not saved, so neither is this.
+-- Which npc kind each player is talking to, and the conversation: a moment, and
+-- not saved. One walked away from raises nothing, so what is here may be old:
+-- only the conversation it names is his.
 local talking = {}
 
 -- Has this player ever held one of the items the row is earned by?
@@ -385,6 +387,9 @@ function P.on_npc_talk(kind, id, player, ev)
     convo = row.again
     if player_state.get(player, "smith.told") then
       convo = world_state.get("smith.free") and row.home or row.after
+    elseif world_state.get("smith.free") then
+      -- Somebody else let him out before this one heard of it.
+      convo = row.home
     elseif row.ore and carries(player, row.ore) > 0 then
       convo = row.memory
     elseif row.ore and held(player, row.ore) then
@@ -395,15 +400,18 @@ function P.on_npc_talk(kind, id, player, ev)
   end
   if not convo then return end
   local ok, why = dialogue.start(player, convo, {creature = id})
-  if ok then talking[player] = kind
+  if ok then talking[player] = {kind = kind, convo = convo}
   else log("on_npc_talk " .. kind .. ": " .. tostring(why)) end
 end
 
 function P.on_dialogue_done(convo, player, ev)
-  local kind = talking[player]
+  local was = talking[player]
+  if not was or was.convo ~= convo then return end
   talking[player] = nil
+  local kind = was.kind
   local row = kind and dialogue.npc(kind)
   if row and kind == "hephaestus" then smith_heard(convo, player, ev, row) return end
+  if row and row.name and row.home == convo then player_state.set(player, "name." .. kind, row.name) end
   if row and row.memory == convo then
     if not player_state.get(player, "smith.told") then smith_told(player, row) end
     return

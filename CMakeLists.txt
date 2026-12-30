@@ -240,6 +240,7 @@ if(BIOMES2_SERVER)
     engine/server/hits.cpp
     engine/server/messages.cpp
     engine/server/host.cpp
+    engine/server/story.cpp
     engine/server/link.cpp
     engine/server/transport.cpp
     engine/server/party.cpp
@@ -264,6 +265,10 @@ if(BIOMES2_SERVER)
     engine/build/build_bvh.cpp
     engine/build/structures.cpp
     engine/build/cover.cpp
+    engine/progress/world_state.cpp
+    engine/progress/site_meanings.cpp
+    engine/progress/dialogue.cpp
+    engine/progress/progression.cpp
     engine/build/raft.cpp
     engine/player/recipes.cpp
     engine/character/character_model.cpp
@@ -446,10 +451,6 @@ if(BIOMES2_ENGINE)
     engine/audio/audio_table.cpp
     engine/audio/audio.cpp
     engine/audio/synth.cpp
-    engine/progress/world_state.cpp
-    engine/progress/site_meanings.cpp
-    engine/progress/dialogue.cpp
-    engine/progress/progression.cpp
     engine/particles/env_probe.cpp
     engine/particles/particle_table.cpp
     engine/particles/particles.cpp

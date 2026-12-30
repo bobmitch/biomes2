@@ -4072,8 +4072,7 @@ seconds, so nobody has seen it.
 - **A blow met by one guest's guard is heard and seen by them and the host**, not by a third player.
 - **A log that rolls on after its guest has judged it stays judged by its peak**, as the host's does, but its speed is
   worked out from how it was drawn: 49 against 50 damage with no delay, 59 against 68 at 150 ms.
-- **Only the host can**: talk to the hermit, use a shrine or a tablet, dig with
-  Zeus' bolt, move the clock. A guest is told so. A Gift for a guest goes into the host's idea of his bag, and is lost.
+- **Only the host can** dig with Zeus' bolt and move the clock.
 - **A guest cannot kick a log**: his physics has it standing still where the host last had it.
 - **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
   machine has its own, so both can take the same one), and leaves shaken from a tree.
@@ -4085,8 +4084,18 @@ seconds, so nobody has seen it.
 - **A guest away from the keys holds nobody up, and nobody is put out for idling.**
 - **Leaving goes through starting the program again**, as changing worlds does: 6 to 10 s to the menu.
 - **No world options**: a night that wants everybody in bed, and friendly fire on, are decision 9's and not built.
-- **A guest's night does not count for the story**: the eagle's visit after a first night's sleep is raised for the
-  host alone, as every guest's story is.
+- **The story** (2026-12-29):
+  - What a guest picks up is told to the script as it comes, and a word of it lost with the line is not said again. The
+    first pick and the first ore are made good as they next come in; a map scrap (`shrine_map_scrap`, which nothing in the
+    game gives yet) picked up in that second would show nothing.
+  - What the script knows of a guest's bag is as old as what they last asked: `carries` is right in a conversation and
+    at a shrine, and nowhere else.
+  - On a guest's machine the eagle takes any creature that hunts within 20 m for a fight, noticed or not.
+  - The one Gift a late comer has to earn again is the shrine's: another offering calls the Satyr Lord again.
+  - A copy of a character file has the same number of its own. With both in one world, only the first to come in is written
+    in the book; the other loses what it had not been told of when its line went.
+  - Two worlds made of one seed are one place to a character, marks and notes alike, as they always were.
+  - The story is not in `server` yet, which can only test it.
 - **A sleeper is healed by the hour the night leaves them, not by the hours they lay there**: down a moment before
   the others is as good as all night.
 - **"Friends do not see you" is kept by the friends' own machines.** The host must know where everybody is, and what
@@ -4099,6 +4108,8 @@ seconds, so nobody has seen it.
   - A swell lifts each machine's own copy of her, so on a very bad line two people see her a little higher or lower
     than each other at one moment.
   - A guest's wake reaches a friend's sea as that friend's own machine makes it, from where she is drawn there.
+  - `--join-test 150` has now and then somebody aboard seeing her lurch by more than 1 m/s in one frame: up to 6.0,
+    in three runs of four before the story was built, and up to 1.4 since. Not looked into; at no delay it has not been seen.
   - Nobody can be pushed off a deck by a friend: people do not collide with each other.
   - Whether a friend aboard is in the way of the tiller is not asked: two can stand in one place.
 - **Nothing finds a game on the LAN**, and no name can be typed for an address.

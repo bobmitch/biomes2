@@ -9,7 +9,7 @@ that a second world built from the seed is the same one, with the creatures, log
 people in it moving as they do in the first; and a player's copy of the world can be drawn, with
 everybody else in it. Phase 4 is built and played on two real computers: two copies join by address, and
 a guest can fight and be hurt. Phase 5 is begun: hosting and joining from the menus, everybody saving
-together, sleep, the map, and vessels that anybody can sail with everybody aboard.
+together, sleep, the map, vessels that anybody can sail with everybody aboard, and the story for everybody.
 
 ## Goal
 
@@ -162,8 +162,7 @@ Each phase leaves the game playable and every existing test passing.
      about any player by id: who is near, where, what they hold, keep, are given and told.
      `join_world` / `leave_world` are how one comes and goes; what the game has to say to
      somebody at another machine waits in `Player::said` for phase 3 to send.
-   - Left to phase 5, with one player's answer until then: sleeping, the eagle's visits
-     (seen by the local player alone), rafts, a friend's explored map.
+   - Left to phase 5, and built there: sleeping, the eagle's visits, vessels, what a friend has explored.
    - Known until phase 3: there is no ground for a player over 90 m from the host's, so
      creatures by them go along the mesh with no body, and see through hills.
 2. **Block and the bow**, on that struct and by rule 4 (docs/adr-037). Built.
@@ -630,6 +629,40 @@ Each phase leaves the game playable and every existing test passing.
        guest at the tiller and then the host, both keep their place on her, and the guest's program is ended as it
        steers. Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 15.54
        to 15.68 ms before, 15.52 to 15.57 now.
+   - **Built (2026-12-29, not yet played): THE STORY FOR EVERYBODY** (`kProtocol` 11; decision 9;
+     `engine/server/story.*`). A guest talks to the hermit and the smith, reads a tablet, lays an offering at a shrine
+     and is visited by the eagle, and what comes of it is in their own character's save.
+     - **Where it runs.** `progression.lua` and the world state are the host's. What a person knows is their character's:
+       what they have ever held, their notes (`player_state`), their marks. Their machine says all that once as they come
+       in (`Ask::Know`), and from then on the host has a copy to answer the script from. The script did not change for it.
+     - **What they ask** (`Ask::Talk`, `Heard`, `Visited`, `Site`, `Got`): the host checks that whoever talks is there
+       and near, that the conversation is the one they are in, that the eagle was promised, that the shrine takes what they
+       lay down. What is in their bag is their word, sent with the question.
+     - **What is done to them** (`Tell::Story`): given, taken, noted, marked, written in the journal, a site come upon, a
+       conversation opened, the eagle asked for. **All one event does to one person is one lot**, done as a whole or not
+       at all, so nobody is remembered as having been told of the copper with no mark of it.
+     - **Nothing lost and nothing twice.** A lot has a number, and a character is saved with the number of the last it has
+       had. The host keeps each lot with the world (`owed.txt`) until that character is known to be saved with it.
+       Whoever comes back with an older number, after a lost line or a crash of either program, is told of everything
+       since. It goes by a number of the character's own, made up the first time it joins anybody. A lot that comes while
+       a save is still to be made is held until after it.
+     - **A conversation is each person's own**, and so is the eagle, as Hugin is in Valheim: the lines are turned on
+       their own machine, two can talk to one man at once, and nobody sees another's eagle. Leaving in the middle is
+       walking away: he tells it again.
+     - **The world's part was sent already**: the hut, the camp, the cage and its door, the boss and the smith are pieces
+       and creatures like any others. Lightning that the story calls down is new (`Tell::Strike`).
+     - **Coming late.** The smith teaches whoever has not been taught, as he did. New: once he is free, the hermit
+       no longer sends anybody to find him, nor does the eagle.
+     - **Found with it, alone as well**: a conversation walked away from could be taken for the next one heard, so that the
+       eagle gave away the smith's name.
+     - **Measured.** `server --self-test story` runs the game's own script for two friends at no delay and at 150 ms with a
+       quarter of everything lost: visits, a night, both at the hermit, an offering, the Gifts with one of them cut off as
+       they are given, come back, crashed and come back saved, and what no machine should say. `--join-test` does it with
+       two real copies (`BIOMES_JOIN_STORY=1` that part and the ship's alone): the hut goes up 800 m from the host, both
+       talk at once, the eagle lands beside the guest four times, a shrine is answered, the warden dies, the smith is let out
+       and comes to live by the guest's furnace; after a lost line and a crash it still has one Gift.
+       Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 15.32 to 15.41 ms
+       before, 15.29 to 15.40 now.
 6. **Steam**, then the **dedicated server for 8**.
 
 ## Phase 0, as measured

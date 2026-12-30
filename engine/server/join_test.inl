@@ -15,6 +15,7 @@ std::string g_script, g_script_dir;
 float g_script_ahead = 0.0f;
 bool  g_script_sprint = false;
 bool  g_script_held = false;
+bool  g_script_eagle = false;
 bool company_scripted() { return !g_script.empty(); }
 bool world_held() { return g_script_held; }
 
@@ -706,6 +707,275 @@ void script_sails_host(std::vector<ScriptStep>& s) {
     script_lets_jump_once(s, "_home");
 }
 
+// The ship's part of it alone (`BIOMES_JOIN_SHIP=1`), or with the story's (`BIOMES_JOIN_STORY=1`),
+// for working on those.
+bool script_story_only() { static const bool b = std::getenv("BIOMES_JOIN_STORY") != nullptr; return b; }
+bool script_ship_only() { static const bool b = std::getenv("BIOMES_JOIN_SHIP") != nullptr || script_story_only(); return b; }
+
+// --- the story (story.h) ----------------------------------------------------------------
+// The guest comes on the hermit's hut, far from the host, and it is there; the host joins him,
+// and both talk to the old man at once, each hearing what is for them. The eagle comes to the
+// guest, twice. Then a shrine, an offering and what answers it, which the host puts an end to,
+// far off: the Gift is the guest's alone. In the whole script the host has had a pick by then, and
+// hears of the copper too; in the story's alone he is sent away.
+const engine::progress::SiteInfo* script_site(const char* kind) {
+    const engine::progress::SiteInfo* best = nullptr;
+    for (const engine::progress::SiteInfo& i : g_site_info)
+        if (i.kind_name == kind && (!best || std::hypot(i.x - g_spawn.x, i.z - g_spawn.z) < std::hypot(best->x - g_spawn.x, best->z - g_spawn.z))) best = &i;
+    return best;
+}
+const engine::mobs::Mob* script_mob(const char* kind) {
+    const int k = g_creature_table.find(kind);
+    for (const engine::mobs::Mob& m : g_creatures.live()) if (m.kind == k) return &m;
+    return nullptr;
+}
+int script_marks(const std::string& label) {
+    int n = 0;
+    for (const engine::player::Survival::MapMark& m : g_surv.marks(g_world.ground().field_id())) n += m.label == label ? 1 : 0;
+    return n;
+}
+bool script_noted(const std::string& key) {
+    const engine::progress::WorldState::Value* v = g_surv.player_state(g_world.ground().field_id()).get(key);
+    return v && (v->type != engine::progress::WorldState::Value::Bool || v->b);
+}
+int script_built(const std::string& piece) {
+    int n = 0;
+    for (const engine::build::Placed& p : g_structures.pieces()) n += g_pieces[p.type].id == piece ? 1 : 0;
+    return n;
+}
+int script_has(const char* id) { return g_surv.inventory().count_of(g_items.find(id)); }
+// Beside him, on the side away from his house, or a quarter round from there.
+void script_by_hermit(float round) {
+    const engine::mobs::Mob* m = script_mob("hermit");
+    const engine::progress::SiteInfo* hut = script_site("hermit_hut");
+    if (!m || !hut) return;
+    const float a = std::atan2(m->pos[2] - hut->z, m->pos[0] - hut->x) + round;
+    g_snap_feet[0] = m->pos[0] + 1.6f * std::cos(a);
+    g_snap_feet[1] = m->pos[1] + 0.3f;
+    g_snap_feet[2] = m->pos[2] + 1.6f * std::sin(a);
+}
+void script_faces(const char* kind) { if (const engine::mobs::Mob* m = script_mob(kind)) script_look_at(m->pos[0], m->pos[1] + 1.3f, m->pos[2]); }
+// E, a line at a time, until it has all been said.
+void script_reads(std::vector<ScriptStep>& s) {
+    static double last = 0.0;
+    s.push_back({30.0f, [] { last = 0.0; }, [] { if (wall_s() - last > 0.25) { last = wall_s(); g_want_pick = true; } }, [] { return !talk_open(); }});
+}
+void script_talks(std::vector<ScriptStep>& s, const char* conversation, const char* mine, const char* theirs) {
+    const std::string convo = conversation, me = mine, them = theirs;
+    s.push_back({1.0f, nullptr, [] { script_faces("hermit"); }, nullptr});
+    s.push_back({8.0f, [] {
+        script_faces("hermit");
+        update_prompt();
+        script_check(g_prompt.compare(0, 11, "[E] Talk to") == 0, "beside the hermit: " + g_prompt);
+        g_want_pick = true;
+    }, nullptr, [] { return talk_open(); }});
+    s.push_back({60.0f, [me] { script_mark(me.c_str()); }, nullptr, [them] { return script_there(them.c_str()); }});
+    s.push_back({0.5f, [convo] {
+        script_check(talk_open() && g_talk.id == (g_surv.held("horn_pick") ? "hermit_copper" : convo), "both talk to him at once, and this one hears " + g_talk.id);
+        script_still_ui(g_script + "_talks.bmp");
+    }, nullptr, nullptr});
+    script_reads(s);
+}
+void script_tells(std::vector<ScriptStep>& s) {
+    s.push_back({0.1f, [] {
+        const engine::progress::SiteInfo* hut = script_site("hermit_hut");
+        script_check(hut != nullptr && g_my.said && g_surv.self() != 0, "the host has been told what this character knows");
+        if (!hut) return;
+        g_snap_feet[0] = hut->x + 14.0f; g_snap_feet[2] = hut->z;
+        g_snap_feet[1] = g_world.ground_below(g_snap_feet[0], g_snap_feet[2], hut->y + 30.0f) + 0.3f;
+        script_mark("story");
+    }, nullptr, nullptr});
+    script_jumps(s, "_hut");
+    s.push_back({30.0f, nullptr, nullptr, [] { return script_mob("hermit") && script_marks("Stranger's hut") == 1; }});
+    s.push_back({2.0f, [] {
+        size_t built = 0;
+        const engine::progress::SiteInfo* hut = script_site("hermit_hut");
+        for (const engine::build::Placed& p : g_structures.pieces()) built += p.world && std::hypot(p.pos[0] - hut->x, p.pos[2] - hut->z) < 20.0f ? 1 : 0;
+        char b[200];
+        std::snprintf(b, sizeof b, "it comes on the hermit's hut, %.0f m from the host: %d pieces, himself, and a mark on its map", std::hypot(hut->x - g_spawn.x, hut->z - g_spawn.z), int(built));
+        script_check(built > 10 && script_mob("hermit") && script_marks("Stranger's hut") == 1, b);
+        g_surv.give(g_items.find("horn_pick"), 1);
+        script_mark("hut_up");
+    }, nullptr, nullptr});
+    s.push_back({90.0f, nullptr, nullptr, [] { return script_there("host_at_hut"); }});
+    s.push_back({0.1f, [] { script_by_hermit(0.0f); }, nullptr, nullptr});
+    script_jumps(s, "_him");
+    script_talks(s, "hermit_copper", "guest_talks", "host_talks");
+    s.push_back({10.0f, nullptr, nullptr, [] { return script_noted("told.hermit") && script_marks("Copper") == 3; }});
+    s.push_back({0.1f, [] {
+        script_check(script_noted("told.hermit") && script_marks("Copper") == 3, "heard out, " + std::to_string(script_marks("Copper")) + " seams of copper are on its map, and it is remembered");
+        g_surv.give(g_items.find("copper_ore"), 1);
+    }, nullptr, nullptr});
+    // With ore in hand he remembers, and the smith's camp goes up in the forest.
+    s.push_back({1.0f, nullptr, [] { script_faces("hermit"); }, nullptr});
+    s.push_back({8.0f, [] { g_want_pick = true; }, nullptr, [] { return talk_open(); }});
+    s.push_back({0.1f, [] { script_check(g_talk.id == "hermit_memory", "shown a piece of ore he remembers: " + g_talk.id); }, nullptr, nullptr});
+    script_reads(s);
+    s.push_back({20.0f, nullptr, nullptr, [] { return script_marks("Camp of pale stone") == 1 && script_built("cage_door_bar") > 0; }});
+    s.push_back({0.1f, [] {
+        script_check(script_marks("Camp of pale stone") == 1 && script_built("cage_door_bar") > 0, "a camp is on its map, and a cage stands in it of " + std::to_string(script_built("cage_door_bar")) + " bars at the door");
+        script_mark("guest_talked");
+    }, nullptr, nullptr});
+    // THE EAGLE, who has been waiting.
+    for (const char* visit : {"first_morning", "hermit", "copper", "rested"}) {
+        const std::string v = visit;
+        if (v != "first_morning" && script_story_only()) continue;   // no night has been slept, and one is enough
+        s.push_back({120.0f, [] { g_script_eagle = true; }, [] { g_surv.rest(); }, [] { return guide_can_listen(); }});
+        s.push_back({3.0f, [v] {
+            script_check(g_guide.visit_id() == v, "the eagle is down beside it, with " + g_guide.visit_id());
+            script_look_at(g_guide.pos()[0], g_guide.pos()[1] + 0.6f, g_guide.pos()[2]);
+            script_still_ui("guest_eagle.bmp");
+            g_want_pick = true;
+        }, nullptr, [] { return talk_open(); }});
+        script_reads(s);
+        s.push_back({10.0f, nullptr, nullptr, [v] { return script_noted("guide.done." + v); }});
+        s.push_back({0.1f, [v] {
+            script_check(script_noted("guide.done." + v) && !script_noted("guide.pending." + v) && (v != "rested" || script_marks("Satyr shrine") == 1),
+                         v == "rested" ? "having slept a night, it is shown the shrine" : "and has been heard");
+        }, nullptr, nullptr});
+    }
+    // THE SHRINE.
+    s.push_back({0.1f, [] {
+        g_script_eagle = false;
+        const engine::progress::SiteInfo* at = script_site("satyr_shrine");
+        g_surv.give(g_items.find("satyr_offering"), 1);
+        g_snap_feet[0] = at->x - 3.0f; g_snap_feet[2] = at->z;
+        g_snap_feet[1] = g_world.ground_below(g_snap_feet[0], g_snap_feet[2], at->y + 20.0f) + 0.3f;
+    }, nullptr, nullptr});
+    script_jumps(s, "_shrine");
+    s.push_back({10.0f, [] {
+        g_camera.pitch = 0.3f;
+        update_prompt();
+        script_check(g_prompt.find("Make an offering") != std::string::npos, "at the shrine: " + g_prompt);
+        g_want_pick = true;
+    }, [] { g_surv.rest(); }, [] { return script_mob("satyr_lord") != nullptr; }});
+    s.push_back({1.0f, nullptr, [] { script_faces("satyr_lord"); g_surv.rest(); }, nullptr});
+    s.push_back({0.1f, [] {
+        script_check(script_mob("satyr_lord") && script_has("satyr_offering") == 0, "the offering is gone from its bag, and somebody has answered");
+        script_faces("satyr_lord");
+        script_still("guest_boss.bmp");
+        script_mark("boss_up");
+    }, nullptr, nullptr});
+    s.push_back({30.0f, nullptr, [] { g_surv.rest(); }, [] { return script_has("naiads_breath") > 0 && script_has("satyr_horns") > 0 && !script_mob("satyr_lord"); }});
+    s.push_back({0.1f, [] {
+        script_check(script_has("naiads_breath") == 1 && script_has("satyr_horns") == 1 && g_surv.has_capability("dive") && !script_mob("satyr_lord"),
+                     "he is dead, and it has the Gift and the trophy, one of each");
+        script_mark("gifted");
+        for (const engine::player::Survival::MapMark& m : g_surv.marks(g_world.ground().field_id()))
+            if (m.label == "Camp of pale stone") { g_snap_feet[0] = m.pos[0] + 16.0f; g_snap_feet[2] = m.pos[2]; g_snap_feet[1] = g_world.ground_below(g_snap_feet[0], g_snap_feet[2], m.pos[1] + 30.0f) + 0.3f; }
+    }, nullptr, nullptr});
+    // THE SMITH. The host puts an end to his gaoler; the key is theirs who are by.
+    script_jumps(s, "_camp");
+    s.push_back({30.0f, nullptr, [] { g_surv.rest(); }, [] { return script_mob("hephaestus") && script_mob("cyclops_warden"); }});
+    s.push_back({30.0f, [] { script_check(script_mob("hephaestus") && script_mob("cyclops_warden"), "at the camp, the smith and his warden"); script_mark("at_camp"); }, [] { g_surv.rest(); }, [] { return script_has("cage_key") == 1; }});
+    s.push_back({0.1f, [] {
+        script_check(script_has("cage_key") == 1, "the warden is dead, and it has the key");
+        const engine::mobs::Mob* m = script_mob("hephaestus");
+        float door[3] = {0, 0, 0};
+        int n = 0;
+        for (const engine::build::Placed& p : g_structures.pieces()) if (g_pieces[p.type].id == "cage_door_bar") { ++n; for (int k = 0; k < 3; ++k) door[k] += p.pos[k]; }
+        if (!m || !n) return;
+        const float dx = door[0] / float(n) - m->pos[0], dz = door[2] / float(n) - m->pos[2], l = (std::max)(0.1f, std::hypot(dx, dz)), out = (std::max)(l + 0.7f, 1.6f);
+        g_snap_feet[0] = m->pos[0] + dx / l * out; g_snap_feet[2] = m->pos[2] + dz / l * out; g_snap_feet[1] = m->pos[1] + 0.4f;
+    }, nullptr, nullptr});
+    script_jumps(s, "_cage");
+    s.push_back({1.0f, nullptr, [] { script_faces("hephaestus"); }, nullptr});
+    s.push_back({8.0f, [] { script_faces("hephaestus"); script_still("guest_cage.bmp"); g_want_pick = true; }, nullptr, [] { return talk_open(); }});
+    s.push_back({0.1f, [] { script_check(g_talk.id == "smith_freed", "through the bars: " + g_talk.id); }, nullptr, nullptr});
+    script_reads(s);
+    s.push_back({15.0f, nullptr, nullptr, [] { return script_has("hephaestus_tongs") == 1 && script_built("cage_door_bar") == 0; }});
+    s.push_back({30.0f, [] {
+        script_check(script_has("hephaestus_tongs") == 1 && script_has("cage_key") == 0 && script_built("cage_door_bar") == 0 && g_surv.has_capability("forge"),
+                     "the cage is open, the key is spent, and it has his tongs, and with them the forge");
+        script_mark("freed");
+    }, nullptr, [] { return script_there("bench_at_camp"); }});
+    // A furnace of its own making, and he comes to it when nobody is looking.
+    s.push_back({3.0f, [] {
+        sv::Request q = asking(sv::Ask::Place, 0);
+        q.type = g_pieces.find("furnace");
+        script_placed("bench_at_camp", q.point);
+        q.point[0] += 1.6f;
+        q.point[1] = g_world.ground_below(q.point[0], q.point[2], q.point[1] + 2.0f);
+        for (int k = 0; k < 3; ++k) g_fight.at[k] = q.point[k];
+        ask(q, [](const sv::Answer& a) { script_check(a.ok, std::string("puts up a furnace ") + sv::why_text(a.why)); });
+        g_camera.yaw = std::atan2(g_feet[0] - q.point[0], g_feet[2] - q.point[2]);
+        g_script_ahead = 1.0f;
+    }, nullptr, nullptr});
+    s.push_back({30.0f, [] { g_script_ahead = 0.0f; }, nullptr, [] {
+        const engine::mobs::Mob* m = script_mob("hephaestus");
+        return m && std::hypot(m->pos[0] - g_fight.at[0], m->pos[2] - g_fight.at[2]) < 3.5f;
+    }});
+    s.push_back({0.5f, [] {
+        int n = 0;
+        for (const engine::mobs::Mob& m : g_creatures.live()) n += m.kind == g_creature_table.find("hephaestus") ? 1 : 0;
+        script_check(n == 1, "he has come to live by it, and there is one of him");
+        script_mark("smith_moved");
+        g_snap_feet[0] = g_spawn.x; g_snap_feet[1] = g_spawn.ground + 0.5f; g_snap_feet[2] = g_spawn.z;
+    }, nullptr, nullptr});
+    script_jumps(s, "_told");
+}
+void script_tells_host(std::vector<ScriptStep>& s) {
+    auto puts = [&s] {
+        s.push_back({0.1f, [] { g_snap_walk_frames = 60; g_feed.let_jump(g_me.id); }, nullptr, nullptr});
+        s.push_back({60.0f, nullptr, nullptr, [] { return g_snap_walk_frames < 0 && !loading_blocks() && g_run.t > 1.0f; }});
+        s.push_back({0.1f, [] { g_feed.let_jump(g_me.id); }, nullptr, nullptr});
+    };
+    s.push_back({120.0f, nullptr, nullptr, [] { return script_there("story"); }});
+    script_lets_jump_once(s, "_hut");
+    s.push_back({90.0f, nullptr, nullptr, [] { return script_there("hut_up"); }});
+    s.push_back({0.1f, [] { script_check(script_mob("hermit") && script_marks("Stranger's hut") == 0, "the hermit's hut is up, and not on the host's map"); script_by_hermit(1.5707963f); }, nullptr, nullptr});
+    puts();
+    s.push_back({0.1f, [] { script_mark("host_at_hut"); }, nullptr, nullptr});
+    script_lets_jump_once(s, "_him");
+    script_talks(s, "hermit_rebuke", "host_talks", "guest_talks");
+    s.push_back({0.1f, [] {
+        const bool earned = g_surv.held("horn_pick");
+        script_check(script_marks("Copper") == (earned ? 3 : 0) && script_noted("told.hermit") == earned, earned ? "it is told of the copper as well" : "sent away, it is told of no copper");
+        g_snap_feet[0] = g_spawn.x; g_snap_feet[1] = g_spawn.ground + 0.5f; g_snap_feet[2] = g_spawn.z;
+    }, nullptr, nullptr});
+    puts();
+    s.push_back({400.0f, nullptr, nullptr, [] { return script_there("jump_shrine"); }});
+    script_lets_jump_once(s, "_shrine");
+    s.push_back({90.0f, nullptr, nullptr, [] { return script_there("boss_up"); }});
+    s.push_back({1.0f, [] {
+        const engine::mobs::Mob* m = script_mob("satyr_lord");
+        script_check(m != nullptr, "the offering has called the Satyr Lord");
+        if (m) g_sim.die(m->id, g_me.id);
+    }, nullptr, nullptr});
+    s.push_back({60.0f, nullptr, nullptr, [] { return script_there("gifted"); }});
+    s.push_back({0.1f, [] { script_check(!g_surv.held("naiads_breath") && g_progress.errors() == 0, "far from there, the host is given nothing; and the script has no error " + g_progress.last_error()); }, nullptr, nullptr});
+    script_lets_jump_once(s, "_camp");
+    s.push_back({60.0f, nullptr, nullptr, [] { return script_there("at_camp"); }});
+    s.push_back({0.1f, [] {
+        std::vector<uint32_t> his;
+        const engine::mobs::Mob* smith = script_mob("hephaestus");
+        for (const engine::mobs::Mob& m : g_creatures.live())
+            if (smith && std::hypot(m.pos[0] - smith->pos[0], m.pos[2] - smith->pos[2]) < 60.0f && !g_creature_table.kinds[size_t(m.kind)].npc) his.push_back(m.id);
+        for (uint32_t id : his) g_sim.die(id, g_me.id);
+        script_check(his.size() >= 4, "ends the warden and his guards, " + std::to_string(his.size()) + " of them");
+    }, nullptr, nullptr});
+    script_lets_jump_once(s, "_cage");
+    s.push_back({90.0f, nullptr, nullptr, [] { return script_there("freed"); }});
+    s.push_back({0.1f, [] {
+        script_check(script_built("cage_door_bar") == 0 && !g_surv.held("hephaestus_tongs"), "the cage is open here too, and the host has no tongs");
+        const float* p = g_joined.empty() ? g_feet : g_joined[0]->feet;
+        // Level ground near them, for a bench.
+        float at[3] = {p[0], p[1], p[2]};
+        for (int i = 0; i < 64; ++i) {
+            const float a = 0.3927f * float(i), r = 5.0f + float(i / 16) * 2.0f, x = p[0] + r * std::cos(a), z = p[2] + r * std::sin(a), y = g_world.ground_below(x, z, p[1] + 4.0f);
+            if (std::fabs(y - p[1]) > 1.0f || std::fabs(g_world.ground_below(x + 2.0f, z, y + 3.0f) - y) > 0.3f || std::fabs(g_world.ground_below(x, z + 1.5f, y + 3.0f) - y) > 0.3f || std::fabs(g_world.ground_below(x, z - 1.5f, y + 3.0f) - y) > 0.3f) continue;
+            at[0] = x; at[1] = y; at[2] = z;
+            break;
+        }
+        const float q[4] = {0, 0, 0, 1};
+        g_structures.place(g_pieces.find("workbench"), at, q, g_clock.seconds());
+        build_world_changed();
+        script_place("bench_at_camp", at);
+    }, nullptr, nullptr});
+    s.push_back({90.0f, nullptr, nullptr, [] { return script_there("smith_moved"); }});
+    script_lets_jump_once(s, "_told");
+}
+
 // --- what grows -----------------------------------------------------------------------
 // The guest at a stone, a fallen branch and a sapling, put down beside each in turn: E on the
 // first two, as the window has it, prompt and all, and the axe at the third. `far` is where the
@@ -948,8 +1218,6 @@ void script_plays(std::vector<ScriptStep>& s, float yaw) {
 void script_say_who() {
     script_check(true, "in the world " + std::string(g_guest ? "as " + std::to_string(g_me.id) : "as its host") + ", " + std::to_string(int((engine::startup_now_ms() - g_run.first_ms) * 0.001)) + " s after its first frame");
 }
-// The ship's part of it alone (`BIOMES_JOIN_SHIP=1`), for working on that.
-bool script_ship_only() { static const bool b = std::getenv("BIOMES_JOIN_SHIP") != nullptr; return b; }
 void script_make() {
     std::vector<ScriptStep>& s = g_run.steps;
     auto nothing = std::function<void()>();
@@ -988,6 +1256,7 @@ void script_make() {
             script_company_host(s);
         }
         script_sails_host(s);
+        if (script_story_only() || !script_ship_only()) script_tells_host(s);
         script_lets_jump(s, "guest_done");
         script_saves_host(s, "saved1");
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved1"); }});
@@ -1083,7 +1352,14 @@ void script_make() {
             leave();
         }, nullptr, nullptr});
     } else if (g_script == "last") {
-        s.push_back({0.5f, [] { script_say_who(); script_mark("last_in"); }, nullptr, nullptr});
+        s.push_back({4.0f, [] { script_say_who(); }, nullptr, nullptr});
+        s.push_back({0.5f, [] {
+            // Through a line lost and a crash of its own.
+            if (script_story_only() || !script_ship_only())
+                script_check(script_has("naiads_breath") == 1 && script_has("satyr_horns") == 1 && script_noted("told.hermit") && script_marks("Copper") == 3,
+                             "what the story gave it, it still has, and once: " + std::to_string(script_has("naiads_breath")) + " Gift, " + std::to_string(script_marks("Copper")) + " seams of copper");
+            script_mark("last_in");
+        }, nullptr, nullptr});
         script_saves(s, "saved2");
         s.push_back({60.0f, [] { script_mark("has_saved2"); }, nullptr, nullptr});
     } else {
@@ -1099,6 +1375,7 @@ void script_make() {
         }, nullptr, nullptr});
         if (!again && script_ship_only()) {
             script_sails(s);
+            if (script_story_only()) script_tells(s);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
             script_saves(s, "saved1");
             s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
@@ -1121,6 +1398,7 @@ void script_make() {
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
             script_company(s);
             script_sails(s);
+            script_tells(s);
             script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
             script_saves(s, "saved1");
@@ -1334,7 +1612,7 @@ int run_join_test() {
         {
             Copy guest;
             guest.start((next.empty() ? join : next[0]) + rest + rough + " --script guest");
-            check(wait_for("told1", guest, 480.0f), "the guest played it through");
+            check(wait_for("told1", guest, 900.0f), "the guest played it through");
             const bool over = guest.over(60000);
             check(told("guest") && over && guest.code() == 0, "and left of its own accord");
             compare("1");

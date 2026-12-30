@@ -389,6 +389,13 @@ public:
         auto it = pstate_.find(world);
         return it == pstate_.end() ? nullptr : &it->second;
     }
+    // THIS CHARACTER'S OWN NUMBER, 0 until it has needed one, and the last lot of the story
+    // it has had from each world's book (server/story.h): kept with the bag the lots went
+    // into, so a host can tell what never came, or came and was lost with a crash.
+    uint64_t self() const { return self_; }
+    void set_self(uint64_t n) { self_ = n; }
+    uint32_t told(uint64_t book) const { const auto t = told_.find(book); return t == told_.end() ? 0 : t->second; }
+    void set_told(uint64_t book, uint32_t number) { told_[book] = number; }
     // Something entered the bag through give() -- found, crafted, a Gift
     // or a boss's drop alike -- which is what makes a CLUE item reveal
     // (ADR-016 decision 3). Called with the item and how many went in.
@@ -457,6 +464,8 @@ private:
     std::vector<std::pair<uint32_t, Place> > places_;      // every world's
     std::vector<std::pair<uint32_t, Place> > beds_;        // every world's (yaw unused)
     std::map<uint32_t, progress::WorldState> pstate_;      // every world's (ADR-022)
+    uint64_t self_ = 0;
+    std::map<uint64_t, uint32_t> told_;
     std::function<void(int, int)> on_given_;
     std::vector<std::string> msgs_;
 };

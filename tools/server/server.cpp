@@ -25,7 +25,11 @@
 #include "engine/physics/physics_world.h"
 #include "engine/player/items.h"
 #include "engine/player/recipes.h"
+#include "engine/progress/dialogue.h"
+#include "engine/progress/progression.h"
+#include "engine/progress/site_meanings.h"
 #include "engine/progress/world_clock.h"
+#include "engine/server/story.h"
 #include "engine/rocks/mining.h"
 #include "engine/save/saves.h"
 #include "engine/server/feed.h"
@@ -1116,6 +1120,10 @@ void hits_test(const std::function<void(bool, const char*)>& check) {
 
 // Whether everything a request of its kind is meant to carry came through: said here
 // apart from the list that writes and reads it.
+bool same_tale(const engine::server::Tale& a, const engine::server::Tale& b) {
+    return a.deed == b.deed && a.item == b.item && a.count == b.count && a.name == b.name && a.text == b.text && a.is == b.is && a.num == b.num &&
+           a.at[0] == b.at[0] && a.at[1] == b.at[1] && a.at[2] == b.at[2] && a.site == b.site && a.creature == b.creature && a.own == b.own;
+}
 bool same_request(const engine::server::Request& a, const engine::server::Request& b) {
     using engine::server::Ask;
     auto v3 = [](const float x[3], const float y[3]) { return x[0] == y[0] && x[1] == y[1] && x[2] == y[2]; };
@@ -1153,6 +1161,17 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::Shove: return to && way && hard;
     case Ask::Ram: return to && at && hard;
     case Ask::Grave: return at && stacks();
+    case Ask::Know: {
+        bool ok = a.known.who == b.known.who && a.known.upto == b.known.upto && a.known.last == b.known.last && a.known.held == b.known.held &&
+                  a.known.sites == b.known.sites && a.known.notes.size() == b.known.notes.size();
+        for (size_t i = 0; ok && i < a.known.notes.size(); ++i) ok = same_tale(a.known.notes[i], b.known.notes[i]);
+        return ok;
+    }
+    case Ask::Talk: return to && a.serial == b.serial && stacks();
+    case Ask::Heard: return to && a.name == b.name && a.count == b.count && stacks();
+    case Ask::Visited: return a.name == b.name;
+    case Ask::Site: return to && a.item == b.item && stacks();
+    case Ask::Got: return a.item == b.item && a.count == b.count;
     case Ask::Throw: {
         bool turn = true;
         for (int k = 0; k < 4; ++k) turn = turn && a.rot[k] == b.rot[k];
@@ -1181,6 +1200,7 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::CookPut: return a.lit == b.lit;
     case Ask::Ram: return health;
     case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: return true;
+    case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: return true;
     default: return gives;
     }
 }
@@ -1199,7 +1219,7 @@ bool all_of_it(const Event& a, const Event& b) {
     const auto &c = a.clock, &d = b.clock;
     if (!(a.tell == b.tell && a.drop == b.drop && a.item == b.item && a.count == b.count && a.by == b.by && a.what == b.what && a.key == b.key &&
           a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died && a.text == b.text && a.upto == b.upto &&
-          a.abed == b.abed && a.wanted == b.wanted && a.passing == b.passing && a.player == b.player && are(a.at, b.at, 3))) return false;
+          a.abed == b.abed && a.wanted == b.wanted && a.passing == b.passing && a.player == b.player && are(a.at, b.at, 3) && same_tale(a.tale, b.tale))) return false;
     const auto &g = a.creature, &h = b.creature;
     if (!(g.id == h.id && g.kind == h.kind && g.stars == h.stars && g.health == h.health && g.anim == h.anim && g.bleeding == h.bleeding &&
           g.burning == h.burning && g.moving == h.moving && are(g.pos, h.pos, 3) && g.yaw == h.yaw)) return false;
@@ -1357,6 +1377,23 @@ std::vector<Event> one_of_each() {
     add(Tell::Said).text = "The rain puts out the campfire";
     add(Tell::Save).upto = 4711;
     { Event& e = add(Tell::Night); e.abed = 2; e.wanted = 3; e.passing = true; }
+    for (int k = 0; k < int(engine::server::Deed::kCount); ++k) {
+        using engine::server::Deed;
+        Event& e = add(Tell::Story);
+        engine::server::Tale& t = e.tale;
+        e.upto = 9001u + uint32_t(k);
+        e.whole = (k & 1) != 0;
+        t.deed = Deed(k);
+        if (t.deed == Deed::Give || t.deed == Deed::Take) { t.item = 300; t.count = 7; }
+        if (t.deed == Deed::Note) { t.name = "guide.pending.hermit"; t.is = engine::server::Tale::Number; t.num = -0.125; }
+        if (t.deed == Deed::Mark) { t.name = "shrine"; t.text = "Satyr shrine"; t.site = 4000000000u; t.own = true; }
+        if (t.deed == Deed::Journal) t.text = "The warden is dead. There is a key on his belt.";
+        if (t.deed == Deed::Found) t.site = 77;
+        if (t.deed == Deed::Talk) { t.name = "hermit_copper"; t.creature = 12; }
+        if (t.deed == Deed::Visit) t.name = "rested";
+        if (t.deed == Deed::Mark || t.deed == Deed::Talk) { t.at[0] = -812.5f; t.at[1] = 3.0f; t.at[2] = 77.0f; }
+    }
+    { Event& e = add(Tell::Strike); e.at[0] = -812.5f; e.at[2] = 77.0f; }
     { Event& e = add(Tell::Ping); e.player = 4; e.at[0] = -812.5f; e.at[1] = 3.0f; e.at[2] = 77.0f; }
     return all;
 }
@@ -3888,6 +3925,22 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         q.count = 1;
         q.by = 2;
         q.stacks = {{4, 50, 0.0f}, {7, 1, 0.625f}};
+        q.name = "hermit_copper";
+        q.known.who = 0xFEDCBA9876543210ull;
+        q.known.upto = 41;
+        q.known.last = true;
+        q.known.held = {3, 299, 7};
+        q.known.sites = {{77, uint8_t(5)}, {4000000000u, uint8_t(2)}};
+        for (int i = 1; i < 4; ++i) {
+            Tale t;
+            t.deed = Deed::Note;
+            t.name = "told.hermit" + std::to_string(i);
+            t.is = uint8_t(i);
+            if (i == Tale::Number) t.num = 2550136832.0;
+            if (i == Tale::Text) t.text = "Dionysus";
+            if (i == Tale::Yes) t.num = 1.0;
+            q.known.notes.push_back(t);
+        }
         q.person = one_look();
         q.when = 99.125;
         q.wear = 0.375f;
@@ -4647,6 +4700,18 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         check(thrown.ok && flies && !shot.ok && (!no_throw.ok || s->items[stone].thrown.has) && !from_far.ok, "a spear thrown flies, worn as it was; not faster than an arm can, nor from elsewhere");
         s->world.drops().clear();
     }
+    {
+        int not_ready = 0;
+        for (Ask a : {Ask::Know, Ask::Talk, Ask::Heard, Ask::Visited, Ask::Site, Ask::Got}) {
+            Request q = asking(a, 1);
+            q.serial = 1;
+            q.item = 1;
+            q.count = 1;
+            q.name = "hermit_copper";
+            not_ready += act(q).why == Why::NotReady ? 1 : 0;
+        }
+        check(not_ready == 6, "a world with no story in it answers nothing of one");
+    }
     s->host.answered = nullptr;
     int all = 0;
     std::string lost;
@@ -5012,6 +5077,8 @@ void world_test(const std::function<void(bool, const char*)>& check) {
     if (c->open(1, err)) check(!c->load(dir, err), "a world of another seed refuses it");
     else check(false, err.c_str());
 }
+
+#include "tools/server/story_test.inl"
 
 // WHAT GROWS, FOR SOMEBODY FAR OFF: plants go round everybody (GameWorld::keep_round), so
 // one is there to be picked, and a sapling to be struck, where the first of them has none.
@@ -5587,7 +5654,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"vessels", vessels_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"bandwidth", bandwidth_test}};
+        {"vessels", vessels_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

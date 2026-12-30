@@ -5,6 +5,7 @@
 #include "engine/build/structures.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/simulation.h"
+#include "engine/server/story.h"
 #include "engine/server/things.h"
 #include "engine/world/game_world.h"
 
@@ -95,6 +96,7 @@ Answer Host::answer(const Request& q) {
     else if (q.ask == Ask::Ping) { if (pinged) pinged(q.player, q.point); else r.why = Why::NotReady; }
     else if (q.ask == Ask::Helm) r.why = helm(q, b);        // to let go of it, from wherever
     else if (q.ask == Ask::Ram) r.why = ram(q, r);
+    else if (q.ask >= Ask::Know && q.ask <= Ask::Got) r.why = story_ ? story_->serve(q, b.at) : Why::NotReady;
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
     else switch (q.ask) {
@@ -119,7 +121,8 @@ Answer Host::answer(const Request& q) {
         case Ask::Sleep:          r.why = sleep(q, b); break;
         case Ask::Shove:          r.why = shove(q, b); break;
         case Ask::Haul:           r.why = haul(q, b, r); break;
-        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::Helm: case Ask::Ram: case Ask::kCount: r.why = Why::Malformed; break;
+        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::Helm: case Ask::Ram:
+        case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
@@ -359,6 +362,7 @@ Why Host::place(const Request& q, const Body& b, Answer& r) {
     if (!grounded) builds_->touching(q.type, q.point, turn, touch);
     if (!grounded && touch.empty()) return Why::NoSupport;
     r.target = builds_->place(q.type, q.point, turn, world_->game_time(), grounded);
+    if (r.target && placed) placed(q.player, q.type, q.point);
     return r.target ? Why::None : Why::Refused;
 }
 

@@ -14,7 +14,8 @@ const char* ask_name(Ask a) {
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
         "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow",
-        "go to bed", "point something out", "take or leave the tiller", "shove a vessel", "ram the shore", "take a vessel back"};
+        "go to bed", "point something out", "take or leave the tiller", "shove a vessel", "ram the shore", "take a vessel back",
+        "say what they know", "talk", "have heard", "have been visited", "use a site", "have got"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
@@ -201,6 +202,52 @@ template <class A> void fields(A& a, PersonState& p) {
     num(a, p.hand, -1, 65534);
 }
 
+template <class A> void note(A& a, Tale& t) {
+    named(a, t.name, kMaxKey);
+    if (!a.ok) return;
+    if (t.name.empty()) a.ok = false;
+    byte(a, t.is, Tale::kKinds - 1);
+    if (!a.ok) return;
+    if (t.is == Tale::Number) real64(a, t.num, -1.0e300, 1.0e300);
+    else if (t.is == Tale::Text) named(a, t.text, kMaxSaid);
+    else if (t.is == Tale::Yes) { bool b = t.num != 0.0; flag(a, b); if (A::kReads) t.num = b ? 1.0 : 0.0; }
+}
+template <class A> void fields(A& a, Tale& t) {
+    pick(a, t.deed);
+    if (!a.ok) return;
+    switch (t.deed) {
+    case Deed::Give: case Deed::Take: num(a, t.item, 0, 65535); num(a, t.count, 1, 65535); break;
+    case Deed::Note: note(a, t); break;
+    case Deed::Mark:
+        named(a, t.text, kMaxSaid);
+        if (!a.ok) return;
+        named(a, t.name, kMaxName);
+        if (!a.ok) return;
+        point(a, t.at); u32(a, t.site); flag(a, t.own);
+        break;
+    case Deed::Journal: named(a, t.text, kMaxSaid); break;
+    case Deed::Found: u32(a, t.site, 1); break;
+    case Deed::Talk:
+        named(a, t.name, kMaxName);
+        if (!a.ok) return;
+        u32(a, t.creature); point(a, t.at);
+        break;
+    case Deed::Visit: named(a, t.name, kMaxName); break;
+    case Deed::kCount: a.ok = false; break;
+    }
+}
+template <class A> void fields(A& a, Known& k) {
+    u64(a, k.who);
+    u32(a, k.upto);
+    flag(a, k.last);
+    if (!many(a, k.held, 0, kKnownItems)) return;
+    for (int& i : k.held) num(a, i, 0, 65535);
+    if (!a.ok || !many(a, k.sites, 0, kKnownSites)) return;
+    for (auto& s : k.sites) { u32(a, s.first, 1); byte(a, s.second, 7); }
+    if (!a.ok || !many(a, k.notes, 0, kKnownNotes)) return;
+    for (Tale& t : k.notes) { if (A::kReads) t.deed = Deed::Note; if (t.deed != Deed::Note) a.ok = false; note(a, t); if (!a.ok) return; }
+}
+
 template <class A> void fields(A& a, Request& q) {
     pick(a, q.ask);
     num(a, q.player, 1, kMaxPlayer);
@@ -292,6 +339,22 @@ template <class A> void fields(A& a, Request& q) {
     case Ask::Judge:
         u64(a, q.target, 1); u64(a, q.serial, 1); byte(a, q.by, 3); num(a, q.item, -1, 65534);
         break;
+    case Ask::Know: fields(a, q.known); break;
+    case Ask::Talk:
+        u64(a, q.target, 1); u64(a, q.serial, 1); stacks(a, q.stacks, 0);
+        break;
+    case Ask::Heard:
+        named(a, q.name);
+        if (!a.ok) break;
+        u64(a, q.target); num(a, q.count, 0, 1); stacks(a, q.stacks, 0);
+        break;
+    case Ask::Visited: named(a, q.name); break;
+    case Ask::Site:
+        u64(a, q.target, 1); num(a, q.item, -1, 65534); stacks(a, q.stacks, 0);
+        break;
+    case Ask::Got:
+        num(a, q.item, 0, 65535); num(a, q.count, 1, 65535);
+        break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -329,6 +392,7 @@ template <class A> void fields(A& a, Answer& r) {
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
     case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: break;
+    case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -577,6 +641,8 @@ template <class A> void fields(A& a, Event& e) {
     case Tell::Save: u32(a, e.upto); break;
     case Tell::Night: num(a, e.abed, 0, kMaxPlayer); num(a, e.wanted, 0, kMaxPlayer); flag(a, e.passing); break;
     case Tell::Ping: num(a, e.player, 1, kMaxPlayer); point(a, e.at); break;
+    case Tell::Story: u32(a, e.upto); flag(a, e.whole); fields(a, e.tale); break;
+    case Tell::Strike: point(a, e.at); break;
     case Tell::Marks:
         key(a, e.what, e.last);
         if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;

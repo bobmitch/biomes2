@@ -46,7 +46,8 @@ std::string unlike(const Terms& ours, const Terms& theirs);
 
 struct Hello { Terms terms; std::string name; };
 // `run`: this world since it was last loaded. The same one again, and the host has not gone back to a save.
-struct Welcome { int player = 0; uint64_t seed = 0, run = 0; uint32_t field = 0; std::string world, host; };
+// `book`: the story's (Story::book), which is the same for as long as there is this world.
+struct Welcome { int player = 0; uint64_t seed = 0, run = 0, book = 0; uint32_t field = 0; std::string world, host; };
 struct Begin { float at[3] = {0, 0, 0}; };
 
 // What is said before the game, one to a message.
@@ -75,7 +76,7 @@ public:
     std::function<void(int player, const std::string& name, const float at[3])> came;
     std::function<void(int player, const std::string& name, bool lost)> went;
     // The world has been loaded again: those who come from now on are told so.
-    void set_run(uint64_t run) { world_.run = run; }
+    void set_run(uint64_t run, uint64_t book) { world_.run = run; world_.book = book; }
     // Somebody was turned away.
     std::function<void(const std::string& whose, const std::string& why)> turned_away;
 

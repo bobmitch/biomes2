@@ -27,6 +27,7 @@ class Mining;
 namespace build { class Rafts; class Structures; }
 namespace server {
 class Simulation;
+class Story;
 
 // How far behind its player a request may be, metres: they and what they reached
 // for have both moved since they asked.
@@ -41,6 +42,10 @@ public:
     }
     // THE VESSELS (docs/adr-023; build/raft.h). Without them nobody launches one.
     void set_vessels(build::Rafts& v) { vessels_ = &v; }
+    // THE STORY (story.h). Without it nobody talks and no shrine answers.
+    void set_story(Story& s) { story_ = &s; }
+    // Somebody has put up a piece.
+    std::function<void(int player, int type, const float at[3])> placed;
     // Somebody at another machine has the tiller now, or (`player` 0) nobody has.
     std::function<void(uint32_t vessel, int player)> helmed;
     // She has struck land, for so much: theirs at the tiller to have seen.
@@ -91,6 +96,7 @@ private:
     build::Structures* builds_ = nullptr;
     Mining* mining_ = nullptr;
     build::Rafts* vessels_ = nullptr;
+    Story* story_ = nullptr;
 
     bool reaches(const Request& q, const float at[3], float reach) const;
     float longest() const;                 // the longest reach of anything swung

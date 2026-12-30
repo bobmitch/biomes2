@@ -69,7 +69,8 @@ Terms terms_here(uint32_t generator, const std::string& world_spec) {
     Terms t;
     t.generator = generator;
     // What a message names by its place in a table, and what the world is made from.
-    for (const char* p : {"game/data/items.json", "game/data/pieces.json", "game/data/recipes.json", "game/data/creatures.json", "worldgen/data/archetypes.json"})
+    for (const char* p : {"game/data/items.json", "game/data/pieces.json", "game/data/recipes.json", "game/data/creatures.json", "worldgen/data/archetypes.json",
+                          "game/data/dialogue.json", "game/data/guide.json", "game/data/sites.json"})
         t.tables.push_back(std::make_pair(std::string(p), file_mark(p)));
     uint64_t h = 0xCBF29CE484222325ull;
     for (char c : world_spec) h = (h ^ uint8_t(c)) * 0x100000001B3ull;
@@ -113,6 +114,7 @@ void write(const Word& w, std::vector<uint8_t>& out) {
         o.num(uint64_t(w.welcome.player), 1);
         o.num(w.welcome.seed, 8);
         o.num(w.welcome.run, 8);
+        o.num(w.welcome.book, 8);
         o.num(w.welcome.field, 4);
         o.text(w.welcome.world, kMaxName, 1);
         o.text(w.welcome.host, kMaxName, 1);
@@ -151,6 +153,7 @@ bool read(const uint8_t* bytes, size_t n, Word& w) {
         w.welcome.player = int(in.num(1));
         w.welcome.seed = in.num(8);
         w.welcome.run = in.num(8);
+        w.welcome.book = in.num(8);
         w.welcome.field = uint32_t(in.num(4));
         w.welcome.world = in.text(kMaxName, 1);
         w.welcome.host = in.text(kMaxName, 1);
