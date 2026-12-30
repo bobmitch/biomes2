@@ -8,12 +8,14 @@ namespace server {
 
 namespace {
 
-float flat(const Place& a, const Place& b) { return std::hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]); }
-float apart(const Place& a, const Place& b) { return std::hypot(flat(a, b), a.pos[1] - b.pos[1]); }
+// Of two places on one vessel, or on none; from one to the other there is no telling.
+float flat(const Place& a, const Place& b) { return a.on != b.on ? 0.0f : std::hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]); }
+float apart(const Place& a, const Place& b) { return a.on != b.on ? 0.0f : std::hypot(flat(a, b), a.pos[1] - b.pos[1]); }
 
 // Between two moments of one path, `u` of the way.
 Place between(const Place& a, const Place& b, float u) {
     Place p = u < 0.5f ? a : b;
+    if (a.on != b.on) return p;
     for (int k = 0; k < 3; ++k) p.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * u;
     p.yaw = a.yaw + std::remainder(b.yaw - a.yaw, 6.2831853f) * u;
     p.speed = a.speed + (b.speed - a.speed) * u;
@@ -34,8 +36,22 @@ void ClockGuess::hear(double when, double here) {
     const double off = when - here;
     // Two seconds late is a bad moment; two seconds late twenty times over is another clock.
     low_ = any_ && off < best_ - 2.0 ? low_ + 1 : 0;
-    if (!any_ || off > best_ + 2.0 || low_ >= 20) { best_ = shown_ = off; at_ = here; any_ = true; low_ = 0; return; }
+    if (!any_ || off > best_ + 2.0 || low_ >= 20) {
+        best_ = shown_ = off;
+        at_ = since_ = here;
+        any_ = true;
+        low_ = heard_[0] = heard_[1] = 0;
+        return;
+    }
     best_ = (std::max)(best_, off);
+    if (here - since_ > 1.0 && heard_[1] >= 10) {
+        half_[0] = half_[1]; heard_[0] = heard_[1];
+        heard_[1] = 0;
+        since_ = here;
+    }
+    half_[1] = heard_[1]++ ? (std::max)(half_[1], off) : off;
+    // Not one of them near it any more: it is their clock that has changed.
+    if (heard_[0] && best_ > (std::max)(half_[0], half_[1]) + 0.04) best_ = (std::max)(half_[0], half_[1]);
 }
 
 // Two clocks do not run quite alike: the best there has been is believed less by the
@@ -45,7 +61,7 @@ void ClockGuess::run(double here) {
     at_ = here;
     if (!any_ || dt <= 0.0) return;
     best_ -= 0.002 * dt;
-    const double d = best_ - shown_, most = 0.05 * dt;
+    const double d = best_ - shown_, most = (std::max)(0.05, 0.5 * std::fabs(d)) * dt;
     shown_ += (std::max)(-most, (std::min)(most, d));
 }
 
@@ -96,7 +112,7 @@ void Tracks::add(const Key& k, const Moment& m, bool sure) {
     // Where it lies is as the event has it, to the last figure; a place is within a
     // quarter of a centimetre of that.
     auto lies = [](const Moment& at, Moment& q) {
-        if (!at.p.still || !q.p.still || at.end || q.end || apart(at.p, q.p) > 0.02f) return false;
+        if (!at.p.still || !q.p.still || at.end || q.end || at.p.on != q.p.on || apart(at.p, q.p) > 0.02f) return false;
         // One put where they stood is told of it then, not when they next set out.
         if (at.p.of == Place::Of::Person && at.p.cuts != q.p.cuts) return false;
         // Where they are and no more: standing there they may have aimed, crouched or lain down since.
@@ -165,7 +181,8 @@ void Tracks::update(float dt) {
             t.set = true;
         }
         const size_t was = before(t);
-        const double behind = goal - t.at;
+        // Past what this frame takes: with that in it a long frame ran faster than a short one.
+        const double behind = goal - double(dt) - t.at;
         const bool lost = std::fabs(behind) > double(kLost);
         if (lost) {
             t.at = goal;
@@ -210,6 +227,7 @@ bool Tracks::drawn(Place::Of of, uint64_t key, Seen& out) const {
     if (t.at < a.t || a.end) return false;                    // not yet, or no longer
     out = Seen();
     out.at = t.at;
+    out.said = a.t;
     out.cut = t.cut;
     out.p = a.p;
     const size_t i = before(t);
@@ -298,34 +316,82 @@ void Bodies::let_jump(int player, const float at[3]) {
 
 void Bodies::take(int player, const Places& p, double here) {
     for (const Place& q : p.all) {
-        if (q.of != Place::Of::Person || q.key != uint64_t(player)) { ++tally.absurd; continue; }   // of themselves alone
-        Seat& s = seats_[player];
-        s.clock.hear(p.when, here);
-        const double said = p.when - double(q.ago);
-        if (s.any && said <= s.said) continue;
-        // As long as they say it took, but no longer than it has.
-        const double took = s.any ? (std::min)(said - s.said, here - s.came + 0.5) : 0.0;
-        const bool there = !s.to_known || (std::hypot(q.pos[0] - s.to[0], q.pos[2] - s.to[2]) < 12.0f && std::fabs(q.pos[1] - s.to[1]) < 12.0f);
-        const bool jumps = !s.any || (s.jump && there);
-        if (!jumps && (flat(q, s.last) > kSlack + kFastest * float(took) ||
-                       std::fabs(q.pos[1] - s.last.pos[1]) > kSlack + kFalling * float(took))) { ++tally.absurd; continue; }
-        if (s.any && jumps) s.cuts = (s.cuts + 1) % kCuts;
-        if (there) s.jump = s.to_known = false;
-        s.last = q;
-        s.last.ago = 0.0f;
-        s.last.cuts = s.cuts;
-        s.said = said;
-        s.came = here;
-        // On our clock, and never before the one before it.
-        s.when = (std::max)(s.any ? s.when + 1.0e-3 : 0.0, ours(s, said, here));
-        s.any = true;
-        Places one;
-        one.when = p.when;
-        one.all.assign(1, q);
-        one.all[0].cuts = s.cuts;
-        s.seen.hear(one);
-        ++tally.taken;
+        if (q.of == Place::Of::Person && q.key == uint64_t(player)) { take(seats_[player], q, p.when, here); continue; }
+        const auto v = q.of == Place::Of::Vessel && q.key <= 0xFFFFFFFFull ? vessels_.find(uint32_t(q.key)) : vessels_.end();
+        // Of themselves alone, and of what is theirs to steer.
+        if (v == vessels_.end() || !steers || !steers(player, v->first)) { ++tally.absurd; continue; }
+        take(v->second, q, p.when, here);
     }
+}
+
+bool Bodies::world(const Place& p, float at[3]) const {
+    if (p.on != 0) return deck && deck(p.on, p.pos, at);
+    for (int k = 0; k < 3; ++k) at[k] = p.pos[k];
+    return true;
+}
+
+void Bodies::take(Seat& s, const Place& q, double when, double here) {
+    s.clock.hear(when, here);
+    const double said = when - double(q.ago);
+    if (s.any && said <= s.said) return;
+    float at[3];
+    if (!world(q, at)) { ++tally.absurd; return; }             // on no vessel there is
+    // As long as they say it took, but no longer than it has.
+    const double took = s.any ? (std::min)(said - s.said, here - s.came + 0.5) : 0.0;
+    const bool there = !s.to_known || (std::hypot(at[0] - s.to[0], at[2] - s.to[2]) < 12.0f && std::fabs(at[1] - s.to[1]) < 12.0f);
+    const bool jumps = !s.any || (s.jump && there);
+    if (s.any && !jumps) {
+        // On one deck, by where they were on it. On or off one, by where that is, give or
+        // take how much sooner they have her than we do, and the step ashore (leave_m).
+        const bool same = q.on == s.last.on;
+        const float slack = kSlack + (same ? 0.0f : kDeckSlack);
+        const float* from = same && q.on != 0 ? s.last.pos : s.at;
+        const float* to = same && q.on != 0 ? q.pos : at;
+        if (std::hypot(to[0] - from[0], to[2] - from[2]) > slack + kFastest * float(took) ||
+            std::fabs(to[1] - from[1]) > slack + kFalling * float(took)) { ++tally.absurd; return; }
+    }
+    if (s.any && jumps) s.cuts = (s.cuts + 1) % kCuts;
+    if (there) s.jump = s.to_known = false;
+    s.last = q;
+    s.last.ago = 0.0f;
+    s.last.cuts = s.cuts;
+    for (int k = 0; k < 3; ++k) s.at[k] = at[k];
+    s.said = said;
+    s.came = here;
+    // On our clock, and never before the one before it.
+    s.when = (std::max)(s.any ? s.when + 1.0e-3 : 0.0, ours(s, said, here));
+    s.any = true;
+    Places one;
+    one.when = when;
+    one.all.assign(1, q);
+    one.all[0].cuts = s.cuts;
+    s.seen.hear(one);
+    ++tally.taken;
+}
+
+// What was said of her when she was last theirs is not of now, and is past by its stamp:
+// so her seat is new, and the first place given has to be near where she is.
+void Bodies::take_helm(uint32_t vessel, const Place& there, double here) {
+    Seat& s = vessels_[vessel];
+    s = Seat();
+    s.last = there;
+    for (int k = 0; k < 3; ++k) s.at[k] = there.pos[k];
+    s.said = -1.0e12;
+    s.came = s.when = here;
+    s.any = true;
+}
+
+bool Bodies::vessel_at(uint32_t vessel, Place& p, double& when) const {
+    const auto it = vessels_.find(vessel);
+    if (it == vessels_.end()) return false;
+    p = it->second.last;
+    when = it->second.when;
+    return true;
+}
+
+bool Bodies::vessel_drawn(uint32_t vessel, Tracks::Seen& at) const {
+    const auto it = vessels_.find(vessel);
+    return it != vessels_.end() && it->second.seen.drawn(Place::Of::Vessel, vessel, at);
 }
 
 double Bodies::ours(const Seat& s, double theirs, double here) const {
@@ -336,6 +402,10 @@ void Bodies::run(double here) {
     const float dt = ran_ < 0.0 ? 0.0f : float(here - ran_);
     ran_ = here;
     for (auto& s : seats_) {
+        s.second.clock.run(here);
+        s.second.seen.update(dt);
+    }
+    for (auto& s : vessels_) {
         s.second.clock.run(here);
         s.second.seen.update(dt);
     }
@@ -373,7 +443,7 @@ bool Saying::due(Place& p, float dt) {
     // At nothing, or holding something that stands as it did.
     const bool holds = p.act == last_.act && p.with == last_.with &&
                        (p.act == Act::None || (p.act == Act::Guard && p.act_t > 1.0f) || (!runs(p.act) && std::fabs(p.act_t - last_.act_t) < 0.005f));
-    const bool same = apart(p, last_) < 0.01f && std::fabs(std::remainder(p.yaw - last_.yaw, 6.2831853f)) < 0.01f &&
+    const bool same = p.on == last_.on && apart(p, last_) < 0.01f && std::fabs(std::remainder(p.yaw - last_.yaw, 6.2831853f)) < 0.01f &&
                       std::fabs(p.pitch - last_.pitch) < 0.02f && p.crouched == last_.crouched && holds &&
                       p.swimming == last_.swimming && p.grounded == last_.grounded && p.stagger <= 0.0f;
     still_ = same ? still_ + dt : 0.0f;
@@ -394,15 +464,17 @@ void Voice::update(float dt) {
         told_ = look_;
         told_any_ = true;
     }
-    Place p = me_;
-    p.of = Place::Of::Person;
-    if (have_me_ && say && saying_.due(p, since_)) {
-        Places out;
-        out.when = here_;
+    Places out;
+    out.when = here_;
+    auto add = [&](Place p, Saying& saying) {
+        if (!saying.due(p, since_)) return;
         as_sent(p);
         out.all.push_back(p);
-        say(out);
-    }
+    };
+    if (have_me_) { Place p = me_; p.of = Place::Of::Person; add(p, saying_); }
+    // She was there when the frame began, which is this much ago.
+    if (have_hers_) { Place p = hers_; p.of = Place::Of::Vessel; p.ago = dt; add(p, saying_hers_); }
+    if (say && !out.all.empty()) say(out);
     since_ = 0.0f;
 }
 

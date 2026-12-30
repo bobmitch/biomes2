@@ -93,6 +93,7 @@ uint32_t Rafts::add(int type, const float pos[3], float yaw) {
     r.yaw = yaw;
     r.health = d.health;
     r.water_y = pos[1];
+    r.lay[0] = pos[0]; r.lay[1] = pos[2]; r.lay[2] = yaw;
     rafts_.push_back(r);
     return r.id;
 }
@@ -150,9 +151,207 @@ void Rafts::rig_pose(const Raft& r, float pos[3], float rot[4]) const {
 void Rafts::board(uint32_t id) {
     Raft* r = find(id);
     if (!r || r->sinking) return;
+    if (aboard_ != id) leave();
     aboard_ = id;
+    own(id);
     r->ladder = 0;
     r->tiller = 0.0f;
+    if (!copy_) r->helm = me_;
+}
+
+void Rafts::leave() {
+    Raft* r = find(aboard_);
+    aboard_ = 0;
+    if (r && !copy_ && r->helm == me_) r->helm = 0;
+}
+
+// --- with others -------------------------------------------------------------------
+
+bool Rafts::take_helm(uint32_t id, int player) {
+    Raft* r = find(id);
+    if (!r || r->sinking || player <= 0 || (r->helm != 0 && r->helm != player)) return false;
+    if (r->helm == player) return true;
+    let_go(player);
+    r->helm = player;
+    r->ladder = 0;
+    r->tiller = 0.0f;
+    r->shoves.clear();
+    if (player != me_) {
+        float at[3];
+        place(*r, at);
+        put_at(id, at, 0, false);        // she stands till they have said where she goes
+    }
+    return true;
+}
+
+void Rafts::release(uint32_t id, int player, const float at[3], const float vel[2], int ladder) {
+    Raft* r = find(id);
+    if (!r || r->helm != player) return;
+    put_at(id, at, ladder, false);
+    own(id);
+    r->vel[0] = vel[0];
+    r->vel[1] = vel[1];
+    r->yaw_rate = 0.0f;
+    r->helm = 0;
+}
+
+void Rafts::let_go(int player) {
+    for (Raft& r : rafts_) {
+        if (r.helm != player || player == 0) continue;
+        if (r.id == aboard_) aboard_ = 0;
+        own(r.id);
+        r.helm = 0;
+    }
+}
+
+const Raft* Rafts::steered_by(int player) const {
+    for (const Raft& r : rafts_)
+        if (player != 0 && !r.sinking && (r.helm == player || (player == me_ && r.id == aboard_))) return &r;
+    return nullptr;
+}
+
+void Rafts::put_at(uint32_t id, const float at[3], int ladder, bool cut, float dt) {
+    Raft* r = find(id);
+    if (!r) return;
+    // Where she would be by now, going on as she was: she does not stand for a frame.
+    const float is[3] = {r->pos[0] + r->vel[0] * dt, r->pos[2] + r->vel[1] * dt, r->yaw + r->yaw_rate * dt};
+    if (!r->told) {
+        for (int k = 0; k < 3; ++k) r->owed[k] = at[k] - is[k];
+        r->owed[2] = std::remainder(r->owed[2], 2.0f * kPi);
+        for (float& v : r->paid) v = 0.0f;
+        r->told = true;
+    }
+    if (cut || std::hypot(r->owed[0], r->owed[1]) > 12.0f) {
+        for (int k = 0; k < 3; ++k) r->owed[k] = r->paid[k] = 0.0f;
+        r->pos[0] = at[0]; r->pos[2] = at[1]; r->yaw = at[2];
+        r->vel[0] = r->vel[1] = r->yaw_rate = 0.0f;
+    }
+    for (int k = 0; k < 3; ++k) r->told_at[k] = at[k];
+    r->ladder = (std::max)(kLadderMin, (std::min)(kLadderMax, ladder));
+}
+
+void Rafts::own(uint32_t id) {
+    Raft* r = find(id);
+    if (!r || !r->told) return;
+    float at[3];
+    place(*r, at);
+    r->told = false;
+    r->owed[0] = at[0] - r->pos[0];
+    r->owed[1] = at[1] - r->pos[2];
+    r->owed[2] = std::remainder(at[2] - r->yaw, 2.0f * kPi);
+    for (float& v : r->paid) v = 0.0f;
+}
+
+void Rafts::shove(uint32_t id, int player, const float force[2], float secs) {
+    Raft* r = find(id);
+    if (!r || r->sinking || r->helm != 0) return;
+    Raft::Shove s;
+    s.player = player;
+    s.f[0] = force[0];
+    s.f[1] = force[1];
+    s.left = secs;
+    for (Raft::Shove& o : r->shoves) if (o.player == player) { o = s; return; }
+    if (r->shoves.size() < 8) r->shoves.push_back(s);
+}
+
+bool Rafts::put(const Raft& as) {
+    if (!table_ || as.id == 0 || !table_->valid(as.type) || !(*table_)[as.type].is_vessel() ||
+        ((*table_)[as.type].vessel_base >= 0 && (*table_)[as.type].vessel_base != as.type)) return false;
+    Raft* r = find(as.id);
+    if (r && r->type != as.type) { remove(as.id); r = nullptr; }
+    if (!r) {
+        Raft n;
+        n.id = as.id;
+        n.type = as.type;
+        n.pos[0] = as.lay[0]; n.pos[1] = as.pos[1]; n.pos[2] = as.lay[1];
+        n.yaw = as.lay[2];
+        n.water_y = as.pos[1];
+        n.ladder = as.lay_ladder;
+        n.told = true;
+        for (int k = 0; k < 3; ++k) n.told_at[k] = as.lay[k];
+        rafts_.push_back(n);
+        r = &rafts_.back();
+        if (as.id >= next_id_) next_id_ = as.id + 1;
+    }
+    r->health = as.health;
+    r->helm = as.helm;
+    if (as.sinking && !r->sinking) r->sink_t = as.sink_t;
+    r->sinking = as.sinking;
+    r->moving = as.moving;
+    for (int k = 0; k < 3; ++k) r->lay[k] = as.lay[k];
+    r->lay_ladder = as.lay_ladder;
+    return true;
+}
+
+void Rafts::to_local(const Raft& r, const float w[3], float m[3]) const {
+    float q[4];
+    rotation(r, q);
+    const float qi[4] = {-q[0], -q[1], -q[2], q[3]};
+    const float rel[3] = {w[0] - r.pos[0], w[1] - r.pos[1], w[2] - r.pos[2]};
+    qrot(qi, rel, m);
+}
+
+bool Rafts::over_deck(const Raft& r, const float m[3], float side, float over) const {
+    float lo[3], hi[3];
+    hull_box(r, lo, hi);
+    return m[0] > lo[0] - side && m[0] < hi[0] + side && m[2] > lo[2] - side && m[2] < hi[2] + side && m[1] > lo[1] - 0.3f && m[1] < hi[1] + over;
+}
+
+bool Rafts::deck(uint32_t id, const float m[3], float w[3], float* yaw) const {
+    const Raft* r = find(id);
+    if (!r || !over_deck(*r, m, 1.5f, 6.0f)) return false;
+    to_world(*r, m, w);
+    if (yaw) *yaw = r->yaw;
+    return true;
+}
+
+// What she is owed, brought to her; and one that is told of, to where she is said to be.
+void Rafts::bring(Raft& r, float dt) {
+    // A critically damped spring to nothing, solved over the step.
+    const float w = 2.0f, k = std::exp(-w * dt);
+    const float was[3] = {r.pos[0], r.pos[2], r.yaw};
+    float give[3];
+    for (int i = 0; i < 3; ++i) {
+        const float o = r.owed[i], b = r.paid[i] + w * o;
+        float left = (o + b * dt) * k;
+        r.paid[i] = (r.paid[i] - w * b * dt) * k;
+        if (std::fabs(left) < 1.0e-3f && std::fabs(r.paid[i]) < 3.0e-3f) left = r.paid[i] = 0.0f;
+        give[i] = o - left;
+        r.owed[i] = left;
+    }
+    if (!r.told) {
+        r.pos[0] += give[0]; r.pos[2] += give[1]; r.yaw += give[2];
+        return;
+    }
+    r.pos[0] = r.told_at[0] - r.owed[0];
+    r.pos[2] = r.told_at[1] - r.owed[1];
+    r.yaw = was[2] + std::remainder(r.told_at[2] - r.owed[2] - was[2], 2.0f * kPi);
+    // How fast she goes is seen, not said: her wake and her bow want it.
+    const float e = 1.0f - std::exp(-dt / 0.1f);
+    r.vel[0] += ((r.pos[0] - was[0]) / dt - r.vel[0]) * e;
+    r.vel[1] += ((r.pos[2] - was[1]) / dt - r.vel[1]) * e;
+    r.yaw_rate += ((r.yaw - was[2]) / dt - r.yaw_rate) * e;
+    if (r.ram_cd > 0.0f) r.ram_cd -= dt;
+}
+
+// Whether she is on her way, and where she lies when she is not.
+void Rafts::rests(Raft& r, float dt) {
+    float at[3];
+    place(r, at);
+    const bool still = r.helm == 0 && !r.told && std::hypot(r.vel[0], r.vel[1]) < 0.02f && std::fabs(r.yaw_rate) < 0.004f &&
+                       r.owed[0] == 0.0f && r.owed[1] == 0.0f && r.owed[2] == 0.0f && r.shoves.empty();
+    if (still && !r.moving && std::hypot(at[0] - r.lay[0], at[1] - r.lay[1]) < 0.01f && std::fabs(std::remainder(at[2] - r.lay[2], 2.0f * kPi)) < 0.002f) {
+        r.lay_ladder = r.ladder;
+        return;
+    }
+    r.quiet = still ? r.quiet + dt : 0.0f;
+    r.moving = r.quiet < 0.25f;
+    if (r.moving) return;
+    // Laid to rest: what little way she had is off her.
+    r.quiet = 0.0f;
+    r.vel[0] = r.vel[1] = r.yaw_rate = 0.0f;
+    for (int k = 0; k < 3; ++k) r.lay[k] = at[k];
+    r.lay_ladder = r.ladder;
 }
 
 void Rafts::push(uint32_t id, const float force[2]) {
@@ -210,7 +409,7 @@ void Rafts::step_ladder(int by) {
 
 bool Rafts::damage(uint32_t id, float dmg) {
     Raft* r = find(id);
-    if (!r || r->sinking || dmg <= 0.0f) return false;
+    if (!r || r->sinking || dmg <= 0.0f || copy_) return false;
     r->health -= dmg;
     if (r->health > 0.0f) return false;
     r->health = 0.0f;
@@ -220,6 +419,10 @@ bool Rafts::damage(uint32_t id, float dmg) {
         aboard_ = 0;
         thrown_.push_back(id);
     }
+    // Whoever steers her from elsewhere is told she sinks; from here she goes down where she is.
+    own(id);
+    r->helm = 0;
+    r->shoves.clear();
     return true;
 }
 
@@ -385,6 +588,17 @@ int Rafts::count_aground(const Raft& r, float water_mid) const {
 
 void Rafts::step(float dt) {
     if (!ready() || dt <= 0.0f) return;
+    stepped += double(dt);
+    for (Raft& r : rafts_) {
+        bring(r, dt);
+        for (size_t i = 0; i < r.shoves.size();) {
+            Raft::Shove& s = r.shoves[i];
+            const float part = (std::min)(1.0f, s.left / dt);
+            r.push[0] += s.f[0] * part;
+            r.push[1] += s.f[1] * part;
+            if ((s.left -= dt) <= 0.0f) r.shoves.erase(r.shoves.begin() + std::ptrdiff_t(i)); else ++i;
+        }
+    }
     int sub = int(std::ceil(dt * 60.0f));
     if (sub < 1) sub = 1;
     if (sub > 8) sub = 8;
@@ -394,7 +608,9 @@ void Rafts::step(float dt) {
     for (Raft& r : rafts_) {
         r.push[0] = r.push[1] = 0.0f;
         r.load_kg = 0.0f;
+        if (!copy_) rests(r, dt);
     }
+    if (copy_) return;                   // that one is gone is the host's to say
     // What has gone under for good.
     for (size_t i = 0; i < rafts_.size();) {
         const Raft& r = rafts_[i];
@@ -521,6 +737,7 @@ void Rafts::step_one(Raft& r, float dt) {
     }
     if (r.sinking) {
         r.sink_t += dt;
+        if (r.told) return;
         const float k = std::exp(-dt / 0.6f);
         r.vel[0] *= k; r.vel[1] *= k; r.yaw_rate *= k;
         r.pos[0] += r.vel[0] * dt;
@@ -586,12 +803,13 @@ void Rafts::step_one(Raft& r, float dt) {
         // Windage, along the bow when she is piloted and the sail is not
         // driving her: paddling, stopped, or in the no-go zone. (Under sail it
         // is in the speed map.)
-        if (manned && r.drive <= 0.0f) {
+        if (manned && !r.told && r.drive <= 0.0f) {
             const float a2[2] = {w[0] - r.vel[0], w[1] - r.vel[1]};
             const float along = (a2[0] * fwd[0] + a2[1] * fwd[1]) * V.windage * std::sqrt(a2[0] * a2[0] + a2[1] * a2[1]);
             F[0] += fwd[0] * along; F[1] += fwd[1] * along;
         }
     }
+    if (r.told) return;                  // where she goes is another machine's to say
     if (manned) {
         // THE RUDDER SCULLED, with the sail stowed.
         // The oars make their speed, as the sail does: they push with her
@@ -845,7 +1063,7 @@ bool Rafts::load(const std::string& path, uint64_t field_id, std::string& err) {
             std::getline(f, rest);
         }
     }
-    if (want_aboard && find(want_aboard)) aboard_ = want_aboard;
+    if (want_aboard && find(want_aboard)) { aboard_ = want_aboard; find(want_aboard)->helm = me_; }
     return true;
 }
 

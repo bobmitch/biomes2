@@ -87,6 +87,10 @@ struct Player {
     // The one at this machine is asked of physics and the camera; for anybody else:
     bool  grounded = true, swimming = false;
     float pitch = 0.0f;             // where they look, up positive
+    // ON A VESSEL (build/raft.h), her id, 0 none: standing on her deck or at her tiller, and
+    // where on her, and which way from her bow.
+    uint32_t deck = 0;
+    float deck_at[3] = {0.0f, 0.0f, 0.0f}, deck_yaw = 0.0f;
     bool  elsewhere = false;        // another machine moves them, and says so
     bool  abed = false;             // lying in a bed
     bool  hidden = false;           // they would rather not be on their friends' maps

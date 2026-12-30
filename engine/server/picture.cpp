@@ -219,11 +219,16 @@ void People::see(int id, const Place& at, double when, bool cut, const PersonSta
     p.swimming = at.swimming;
     p.crouched = at.crouched;
     // Further than anybody goes in the time: put there, whoever forgot to say so.
-    const float gone = std::hypot(at.pos[0] - was.at[0], at.pos[2] - was.at[2]);
+    p.on = at.on;
+    for (int k = 0; k < 3; ++k) p.on_at[k] = at.pos[k];
+    p.on_yaw = at.yaw;
+    const bool other = at.on != was.on;                       // from one ground to another there is no measuring
+    was.on = at.on;
+    const float gone = other ? 0.0f : std::hypot(at.pos[0] - was.at[0], at.pos[2] - was.at[2]);
     cut = !fresh && (cut || gone > 2.0f + 30.0f * dt);
     if (cut) ++was.cuts;
     p.cuts = was.cuts;
-    if (dt > 0.0f) { float v[3]; velocity(was.at, p.at, dt, fresh || cut, v); was.vertical = v[1]; }
+    if (dt > 0.0f) { float v[3]; velocity(was.at, p.at, dt, fresh || cut || other, v); was.vertical = v[1]; }
     p.vertical = p.grounded && !p.swimming ? 0.0f : was.vertical;
     if (at.stagger > 0.0f) {
         p.stagger = (std::max)(0.0f, (std::min)(1.0f, 1.0f - at.stagger / (std::max)(0.05f, items.tuning.poise.stagger_s)));
@@ -245,7 +250,36 @@ void People::see(int id, const Place& at, double when, bool cut, const PersonSta
     was.staggers = p.stagger >= 0.0f;
     for (int k = 0; k < 3; ++k) was.at[k] = p.at[k];
     was.seen = true;
+    // Till they are put on her deck, where they were on it last.
+    if (p.on != 0 && was.placed) for (int k = 0; k < 3; ++k) p.at[k] = was.world[k];
     all_.push_back(p);
+}
+
+void People::decks(const Deck& deck, float dt) {
+    const float k = std::exp(-dt / 0.12f);
+    for (size_t i = 0; i < all_.size();) {
+        Person& p = all_[i];
+        Shown& was = shown_[p.id];
+        float to[3] = {p.on_at[0], p.on_at[1], p.on_at[2]}, bow = 0.0f;
+        if (p.on != 0 && !(deck && deck(p.on, p.on_at, to, bow))) {
+            all_.erase(all_.begin() + std::ptrdiff_t(i));
+            continue;
+        }
+        const bool put = !was.placed || was.placed_cuts != p.cuts;
+        for (float& o : was.off) o = put ? 0.0f : o * k;
+        if (!put && p.on != was.stood) {
+            float d = 0.0f;
+            for (int c = 0; c < 3; ++c) { was.off[c] = was.world[c] - to[c]; d += was.off[c] * was.off[c]; }
+            // Further than any of that can come to, they are somewhere else.
+            if (d > 100.0f) { for (float& o : was.off) o = 0.0f; ++was.cuts; p.cuts = was.cuts; }
+        }
+        for (int c = 0; c < 3; ++c) p.at[c] = was.world[c] = to[c] + was.off[c];
+        p.yaw = p.on_yaw + bow;
+        was.stood = p.on;
+        was.placed = true;
+        was.placed_cuts = p.cuts;
+        ++i;
+    }
 }
 
 void Picture::felled(float dt, float t) {

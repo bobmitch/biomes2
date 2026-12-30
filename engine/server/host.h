@@ -24,7 +24,7 @@
 namespace engine {
 class GameWorld;
 class Mining;
-namespace build { class Structures; }
+namespace build { class Rafts; class Structures; }
 namespace server {
 class Simulation;
 
@@ -39,6 +39,14 @@ public:
     void init(GameWorld& world, Simulation& sim, build::Structures& builds, Mining& mining) {
         world_ = &world; sim_ = &sim; builds_ = &builds; mining_ = &mining;
     }
+    // THE VESSELS (docs/adr-023; build/raft.h). Without them nobody launches one.
+    void set_vessels(build::Rafts& v) { vessels_ = &v; }
+    // Somebody at another machine has the tiller now, or (`player` 0) nobody has.
+    std::function<void(uint32_t vessel, int player)> helmed;
+    // She has struck land, for so much: theirs at the tiller to have seen.
+    std::function<void(uint32_t vessel, const float at[3], float damage)> rammed;
+    // Whether anybody but this player is on her.
+    std::function<bool(uint32_t vessel, int but)> crewed;
     // Where the host last had a player. `at` is where they do things from: their
     // feet, or a flying camera.
     struct Body { float feet[3] = {0, 0, 0}, at[3] = {0, 0, 0}; float radius = 0.35f; };
@@ -82,6 +90,7 @@ private:
     Simulation* sim_ = nullptr;
     build::Structures* builds_ = nullptr;
     Mining* mining_ = nullptr;
+    build::Rafts* vessels_ = nullptr;
 
     bool reaches(const Request& q, const float at[3], float reach) const;
     float longest() const;                 // the longest reach of anything swung
@@ -107,6 +116,12 @@ private:
     Why judge(const Request& q, const Body& b);
     Why grave(const Request& q, const Body& b, Answer& r);
     Why throws(const Request& q, const Body& b, Answer& r);
+    Why launch(const Request& q, const Body& b, Answer& r);
+    Why helm(const Request& q, const Body& b);
+    Why shove(const Request& q, const Body& b);
+    Why ram(const Request& q, Answer& r);
+    Why haul(const Request& q, const Body& b, Answer& r);
+    void cost_of(int type, float fuel_left, Answer& r) const;
     std::map<int, std::string> names_;     // as they last said how they look
 };
 

@@ -14,7 +14,7 @@ const char* ask_name(Ask a) {
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
         "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow",
-        "go to bed", "point something out"};
+        "go to bed", "point something out", "take or leave the tiller", "shove a vessel", "ram the shore", "take a vessel back"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
@@ -25,7 +25,7 @@ const char* why_text(Why w) {
 }
 
 const char* what_name(What w) {
-    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop", "a creature", "a person"};
+    static const char* k[size_t(What::kCount)] = {"dug ground", "a piece", "a tree", "a log", "ore", "a plant", "a drop", "a creature", "a person", "a vessel"};
     return w < What::kCount ? k[size_t(w)] : "?";
 }
 
@@ -119,6 +119,12 @@ template <class A> void real64(A& a, double& v, double lo, double hi) {
     if (!(v >= lo && v <= hi)) a.ok = false;
 }
 template <class A> void point(A& a, float p[3]) { for (int k = 0; k < 3; ++k) real(a, p[k], -kFarthest, kFarthest); }
+// A yaw, as the y and w of its rotation.
+template <class A> void turn_of(A& a, float t[2]) {
+    for (int k = 0; k < 2; ++k) real(a, t[k], -1.01f, 1.01f);
+    const float l2 = t[0] * t[0] + t[1] * t[1];
+    if (!(l2 > 0.99f && l2 < 1.01f)) a.ok = false;
+}
 // A direction: a unit vector, or near enough to be made one.
 template <class A> void way(A& a, float d[3]) {
     for (int k = 0; k < 3; ++k) real(a, d[k], -1.01f, 1.01f);
@@ -225,14 +231,23 @@ template <class A> void fields(A& a, Request& q) {
     case Ask::Dig:
         point(a, q.point); point(a, q.hit); way(a, q.dir); real(a, q.radius, 0.05f, 16.0f); flag(a, q.fill); num(a, q.item, 0, 65535);
         break;
-    case Ask::Place: {
-        num(a, q.type, 0, 65535); point(a, q.point);
-        for (float& t : q.turn) real(a, t, -1.01f, 1.01f);
-        const float l2 = q.turn[0] * q.turn[0] + q.turn[1] * q.turn[1];
-        if (!(l2 > 0.99f && l2 < 1.01f)) a.ok = false;
+    case Ask::Place:
+        num(a, q.type, 0, 65535); point(a, q.point); turn_of(a, q.turn);
         break;
-    }
-    case Ask::TakeDown: case Ask::CookTake:
+    case Ask::Helm:
+        u64(a, q.target, 1); num(a, q.count, 0, 1);
+        if (!a.ok || q.count == 1) break;
+        point(a, q.point); turn_of(a, q.turn);
+        for (float& v : q.vel) real(a, v, -30.0f, 30.0f);
+        num(a, q.tier, -1, 4);
+        break;
+    case Ask::Shove:
+        u64(a, q.target, 1); way(a, q.dir); real(a, q.damage, 0.0f, kMostDamage);
+        break;
+    case Ask::Ram:
+        u64(a, q.target, 1); point(a, q.point); real(a, q.damage, 0.0f, 100.0f);
+        break;
+    case Ask::TakeDown: case Ask::CookTake: case Ask::Haul:
         u64(a, q.target, 1);
         break;
     case Ask::PickUp:
@@ -309,10 +324,11 @@ template <class A> void fields(A& a, Answer& r) {
     case Ask::Dig: num(a, r.voxels, 0, 1 << 30); num(a, r.broken, 0, 255); break;
     case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: u64(a, r.target); break;
     case Ask::Take: flag(a, r.held); byte(a, r.by, 3); stacks(a, r.gives, 0); break;
-    case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: stacks(a, r.gives, 0); break;
+    case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: case Ask::Haul: stacks(a, r.gives, 0); break;
+    case Ask::Ram: real(a, r.left, 0.0f, most); real(a, r.whole, 0.0f, most); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: break;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -454,17 +470,30 @@ template <class A> void fields(A& a, CreatureState& c) {
     real(a, c.yaw, -1.0e4f, 1.0e4f);
 }
 
+template <class A> void fields(A& a, VesselState& v) {
+    num(a, v.type, 0, 65535);
+    real(a, v.health, 0.0f, 1.0e9f);
+    num(a, v.helm, 0, kMaxPlayer);
+    num(a, v.ladder, -1, 4);
+    flag(a, v.moving);
+    flag(a, v.sinking);
+    if (a.ok && v.sinking) real(a, v.sink_s, 0.0f, 1.0e6f);
+    for (float& x : v.at) real(a, x, -kFarthest, kFarthest);
+    real(a, v.yaw, -1.0e4f, 1.0e4f);
+}
+
 const float kPlaceStep = 1.0f / 256.0f, kTurnStep = 6.2831853f / 65536.0f;
 const float kAgoLeast = -3.2f, kLandsLeast = -30.0f, kActLeast = -2.0f;
 
-// About seventeen bytes a creature, twenty-one a log; a person sixteen, and five more while
-// they are at something.
+// About seventeen bytes a creature, twenty-two a log, sixteen a vessel; a person sixteen, five
+// more while they are at something, and one while they are on a vessel.
 template <class A> void fields(A& a, Place& p) {
-    // What it is of, its pace, whether it is still, its cuts: a byte.
-    uint8_t head = uint8_t(uint32_t(p.of) | uint32_t(p.pace) << 2 | (p.still ? 16u : 0u) | uint32_t(p.cuts) << 5);
+    // What it is of, its pace, its cuts: a byte. Whether it is still is with its flags, below.
+    uint8_t head = uint8_t(uint32_t(p.of) | uint32_t(p.pace) << 3 | uint32_t(p.cuts) << 5);
     if (p.pace < 0 || p.pace > 3 || p.cuts < 0 || p.cuts >= kCuts || p.of >= Place::Of::kCount) { a.ok = false; return; }
     byte(a, head, 255);
-    if (A::kReads) { p.of = Place::Of(head & 3); p.pace = (head >> 2) & 3; p.still = (head & 16) != 0; p.cuts = head >> 5; }
+    if ((head & 7) >= uint8_t(Place::Of::kCount)) { a.ok = false; return; }
+    if (A::kReads) { p.of = Place::Of(head & 7); p.pace = (head >> 3) & 3; p.cuts = head >> 5; }
     small(a, p.key);
     if (p.of == Place::Of::Person && (p.key < 1 || p.key > uint64_t(kMaxPlayer))) a.ok = false;
     steps(a, p.ago, kAgoLeast, 1.0e-4f, 2);
@@ -474,27 +503,44 @@ template <class A> void fields(A& a, Place& p) {
         float l2 = 0.0f;
         for (float& q : p.rot) { steps(a, q, -1.0f, 1.0f / 32767.0f, 2); l2 += q * q; }
         if (!(l2 > 0.9f && l2 < 1.1f)) a.ok = false;
+        flag(a, p.still);
         return;
     }
     steps(a, p.yaw, 0.0f, kTurnStep, 2);
     steps(a, p.speed, 0.0f, 0.1f, 1);
+    if (p.of == Place::Of::Vessel) {
+        if (!A::kReads && (p.with < -1 || p.with > 4)) { a.ok = false; return; }
+        uint8_t v = uint8_t((p.still ? 1 : 0) | uint32_t(p.with + 1) << 1);
+        byte(a, v, 11);
+        if (A::kReads) { p.still = (v & 1) != 0; p.with = int(v >> 1) - 1; }
+        return;
+    }
     const bool person = p.of == Place::Of::Person;
     bool staggers = p.stagger > 0.0f;
     uint8_t f = uint8_t((p.grounded ? 1 : 0) | (p.swimming ? 2 : 0) | (staggers ? 4 : 0) | (p.fore ? 8 : 0));
     bool acts = person && p.act != Act::None;
-    if (person) f = uint8_t(f | (p.crouched ? 16 : 0) | (acts ? 32 : 0));
+    bool on = person && p.on != 0;
+    if (person) f = uint8_t(f | (p.crouched ? 16 : 0) | (acts ? 32 : 0) | (on ? 64 : 0));
     else f = uint8_t(f | (p.blow ? 16 : 0) | (uint32_t(p.anim) & 3) << 5);
-    byte(a, f, 127);
+    f = uint8_t(f | (p.still ? 128 : 0));
+    byte(a, f, 255);
     if (A::kReads) {
         p.grounded = (f & 1) != 0;
         p.swimming = (f & 2) != 0;
         staggers = (f & 4) != 0;
         p.fore = (f & 8) != 0;
-        if (person) { p.crouched = (f & 16) != 0; acts = (f & 32) != 0; if (f & 64) a.ok = false; }
+        p.still = (f & 128) != 0;
+        if (person) { p.crouched = (f & 16) != 0; acts = (f & 32) != 0; on = (f & 64) != 0; }
         else { p.blow = (f & 16) != 0; p.anim = (f >> 5) & 3; }
     }
     if (staggers) steps(a, p.stagger, 0.02f, 0.02f, 1);
     if (person) {
+        if (on) {
+            uint64_t v = p.on;
+            small(a, v);
+            if (v < 1 || v > 0xFFFFFFFFull) a.ok = false;
+            if (A::kReads) p.on = uint32_t(v);
+        }
         steps(a, p.pitch, -1.6f, 0.0125f, 1);
         if (!acts) return;
         pick(a, p.act);
@@ -552,6 +598,7 @@ template <class A> void fields(A& a, Event& e) {
         case What::Drop: fields(a, e.lying); break;
         case What::Creature: fields(a, e.creature); break;
         case What::Person: fields(a, e.person); break;
+        case What::Vessel: fields(a, e.vessel); break;
         case What::kCount: a.ok = false; break;
         }
         break;

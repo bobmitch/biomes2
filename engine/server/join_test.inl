@@ -483,6 +483,229 @@ void script_company_host(std::vector<ScriptStep>& s) {
     }, nullptr, nullptr});
 }
 
+// --- a ship, and both of them aboard ----------------------------------------------------
+// The guest launches her, takes the tiller and sails; the host climbs aboard and stands on her
+// deck; then they change places. She is struck, given back, and lies there for the comparison.
+struct ScriptSail {
+    uint32_t ship = 0;
+    float from[2] = {0, 0}, spot[3] = {0, 0, 0}, drift = 0.0f, stride = 0.0f, other = 0.0f, was[3] = {0, 0, 0}, lurch = 0.0f, fast = 0.0f, health = 0.0f;
+    bool  spotted = false, any = false, seen = false;
+    double t = 0.0;
+} g_sail;
+// From here on: how still this one is on her deck, how evenly she goes under it, and where
+// on her the other is seen.
+void script_aboard_from() {
+    const uint32_t ship = g_sail.ship;
+    g_sail = ScriptSail();
+    g_sail.ship = ship;
+    if (const engine::build::Raft* r = g_rafts.find(ship)) { g_sail.from[0] = r->pos[0]; g_sail.from[1] = r->pos[2]; g_sail.health = r->health; }
+}
+void script_aboard() {
+    ScriptSail& Q = g_sail;
+    const engine::build::Raft* r = g_rafts.find(Q.ship);
+    if (!r) return;
+    const double t = double(g_rafts.stepped);
+    if (t <= Q.t) return;
+    const float v = Q.any ? std::hypot(r->pos[0] - Q.was[0], r->pos[2] - Q.was[1]) / float(t - Q.t) : 0.0f;
+    if (Q.any && Q.was[2] >= 0.0f) Q.lurch = (std::max)(Q.lurch, std::fabs(v - Q.was[2]));
+    Q.fast = (std::max)(Q.fast, v);
+    Q.was[0] = r->pos[0]; Q.was[1] = r->pos[2]; Q.was[2] = Q.any ? v : -1.0f;
+    Q.any = true;
+    Q.t = t;
+    if (g_me.deck == Q.ship) {
+        if (!Q.spotted) { Q.spotted = true; for (int k = 0; k < 3; ++k) Q.spot[k] = g_me.deck_at[k]; }
+        Q.drift = (std::max)(Q.drift, std::hypot(g_me.deck_at[0] - Q.spot[0], g_me.deck_at[2] - Q.spot[2]));
+        Q.stride = (std::max)(Q.stride, g_char_speed);
+    } else if (Q.spotted) Q.drift = 1.0e3f;
+    for (const sv::Person& p : drawn_people()) {
+        if (p.id == g_me.id || p.on != Q.ship) continue;
+        float m[3];
+        g_rafts.to_local(*r, p.at, m);
+        static float first[3];
+        if (!Q.seen) for (int k = 0; k < 3; ++k) first[k] = m[k];
+        Q.seen = true;
+        Q.other = (std::max)(Q.other, std::hypot(m[0] - first[0], m[2] - first[2]));
+    }
+}
+void script_aboard_check(const char* how, float least) {
+    const ScriptSail& Q = g_sail;
+    const engine::build::Raft* r = g_rafts.find(Q.ship);
+    const float d = r ? std::hypot(r->pos[0] - Q.from[0], r->pos[2] - Q.from[1]) : 0.0f;
+    char b[260];
+    std::snprintf(b, sizeof b, "%s: she goes %.1f m at up to %.1f m/s, lurching by %.2f m/s at most from one frame to the next; it keeps its place on her to %.3f m, at a stride of %.2f m/s, and sees the other on theirs to %.3f m",
+                  how, double(d), double(Q.fast), double(Q.lurch), double(Q.drift), double(Q.stride), double(Q.other));
+    script_check(d > least && Q.lurch < 1.0f && Q.spotted && Q.drift < 0.2f && Q.stride < 0.4f && Q.seen && Q.other < 0.2f, b);
+}
+void script_aboard_still(const std::string& name) {
+    const engine::build::Raft* r = g_rafts.find(g_sail.ship);
+    if (!r) return;
+    const float yaw = g_camera.yaw, pitch = g_camera.pitch, far_off = g_cam_dist;
+    // From off her quarter, over the water, both of them in it.
+    const float at[3] = {5.5f, 3.2f, -8.5f}, on[3] = {0.0f, 1.3f, -2.5f};
+    float w[3], q[3];
+    g_rafts.to_world(*r, at, w);
+    g_rafts.to_world(*r, on, q);
+    const float keep[3] = {g_camera.x, g_camera.y, g_camera.z};
+    g_camera.x = w[0]; g_camera.y = (std::max)(w[1], raft_sea_level() + 2.0f); g_camera.z = w[2];
+    g_camera.yaw = std::atan2(q[0] - g_camera.x, q[2] - g_camera.z);
+    g_camera.pitch = std::atan2(q[1] - g_camera.y, std::hypot(q[0] - g_camera.x, q[2] - g_camera.z));
+    script_still(name);
+    g_camera.x = keep[0]; g_camera.y = keep[1]; g_camera.z = keep[2];
+    g_camera.yaw = yaw; g_camera.pitch = pitch; g_cam_dist = far_off;
+}
+void script_at_ship() {
+    const engine::build::Raft* r = g_rafts.find(g_sail.ship);
+    if (r) script_look_at(r->pos[0], r->pos[1] + 0.4f, r->pos[2]);
+}
+void script_jumps(std::vector<ScriptStep>& s, const std::string& jump);
+void script_sails(std::vector<ScriptStep>& s) {
+    static float sea[3];
+    s.push_back({0.1f, [] {
+        const engine::SeedGround& G = g_world.ground();
+        const float lvl = raft_sea_level();
+        bool found = false;
+        for (float r = 60.0f; r < 3000.0f && !found; r += 30.0f)
+            for (int i = 0; i < 24 && !found; ++i) {
+                const float a = 0.2618f * float(i), x = g_spawn.x + r * std::cos(a), z = g_spawn.z + r * std::sin(a);
+                bool open = true;
+                for (float q = 0.0f; q <= 120.0f && open; q += 20.0f)
+                    for (int k = 0; k < 12 && open; ++k) open = G.height(x + q * std::cos(0.5236f * float(k)), z + q * std::sin(0.5236f * float(k))) < lvl - 2.5f;
+                if (open) { sea[0] = x; sea[1] = lvl - 1.2f; sea[2] = z; found = true; }
+            }
+        script_check(found, "there is open water, " + std::to_string(int(std::hypot(sea[0] - g_spawn.x, sea[2] - g_spawn.z))) + " m off");
+        for (int k = 0; k < 3; ++k) g_snap_feet[k] = sea[k];
+        script_place("sea", sea);
+    }, nullptr, nullptr});
+    script_jumps(s, "_sea");
+    s.push_back({30.0f, nullptr, nullptr, [] { return script_there("bench_up"); }});
+    s.push_back({1.0f, [] {
+        script_hold("hammer");
+        g_surv.give(g_items.find("wood"), 3);
+        g_sail.health = float(g_surv.inventory().count_of(g_items.find("wood")));
+        build_refresh_menu();
+        build_select("holkas");
+        g_build_turn = 4;                // broadside on
+        script_look_at(sea[0], raft_sea_level(), sea[2] + 6.0f);
+    }, nullptr, nullptr});
+    s.push_back({8.0f, [] { g_raft_launched = 0; g_want_build = true; }, nullptr, [] { return g_raft_launched && g_rafts.find(g_raft_launched); }});
+    s.push_back({0.5f, [] {
+        g_sail.ship = g_raft_launched;
+        const int paid = int(g_sail.health) - g_surv.inventory().count_of(g_items.find("wood"));
+        script_check(g_rafts.list().size() == 1 && g_rafts.find(g_sail.ship) && paid == 1, "it launches a ship, for " + std::to_string(paid) + " wood " + g_ghost.why);
+        script_hold("stone_axe");
+        script_at_ship();
+    }, script_at_ship, nullptr});
+    // Swims up to her.
+    s.push_back({12.0f, [] { g_script_ahead = 1.0f; }, script_at_ship, [] {
+        const float body[3] = {g_feet[0], g_feet[1] + 0.8f, g_feet[2]};
+        return g_rafts.find(g_sail.ship) && g_rafts.hull_distance(*g_rafts.find(g_sail.ship), body) < 0.9f;
+    }});
+    s.push_back({0.3f, [] { g_script_ahead = 0.0f; }, script_at_ship, nullptr});
+    s.push_back({8.0f, [] {
+        script_at_ship();
+        update_prompt();
+        script_check(g_prompt.find("[E] Take the tiller") == 0, "it can take her tiller: " + g_prompt);
+        g_want_pick = true;
+    }, nullptr, [] { return raft_aboard() != nullptr; }});
+    s.push_back({30.0f, [] { script_check(raft_aboard() && g_physics.character_held(), "and does"); script_mark("launched"); }, nullptr, [] { return script_there("aboard"); }});
+    // Out over the water with the host on her deck: by the oars, then under sail.
+    s.push_back({1.5f, [] { g_rafts.step_ladder(1); }, nullptr, nullptr});
+    s.push_back({6.0f, [] { script_aboard_from(); script_mark("sails"); }, script_aboard, nullptr});
+    s.push_back({5.0f, [] { g_rafts.step_ladder(3); }, script_aboard, nullptr});
+    s.push_back({0.1f, [] { script_aboard_check("at the tiller", 15.0f); script_aboard_still("guest_steers.bmp"); }, nullptr, nullptr});
+    // She strikes something: seen here, and what it does to her said by the host.
+    s.push_back({3.0f, [] {
+        const engine::build::Raft& r = *g_rafts.find(g_sail.ship);
+        g_sail.health = r.health;
+        engine::build::Rafts::Ram rm;
+        rm.id = r.id;
+        rm.speed = g_rafts.def(r).vessel.ram_safe_ms + 1.0f;
+        for (int k = 0; k < 3; ++k) rm.at[k] = r.pos[k];
+        g_rafts.rams().push_back(rm);
+    }, nullptr, [] { return g_rafts.find(g_sail.ship) && g_rafts.find(g_sail.ship)->health < g_sail.health; }});
+    s.push_back({30.0f, [] {
+        const engine::build::Raft& r = *g_rafts.find(g_sail.ship);
+        const float want = g_sail.health - g_rafts.def(r).vessel.ram_damage;
+        script_check(std::fabs(r.health - want) < 0.01f, "she strikes land: " + std::to_string(int(g_sail.health)) + " to " + std::to_string(int(r.health)));
+    }, nullptr, [] { return script_there("host_rode"); }});
+    // Up from the tiller, on her deck, for the other to have it. Not before what a still costs
+    // a game is made good.
+    s.push_back({4.0f, nullptr, nullptr, nullptr});
+    s.push_back({30.0f, [] { raft_stand(); script_mark("helm_free"); }, nullptr, [] { return script_there("host_steers"); }});
+    // Out of their way, on foot, as she goes; and the change of hands felt under it.
+    s.push_back({0.25f, [] { script_aboard_from(); g_camera.yaw = g_rafts.find(g_sail.ship)->yaw; g_camera.pitch = 0.0f; g_script_ahead = 1.0f; }, script_aboard, nullptr});
+    s.push_back({1.0f, [] { g_script_ahead = 0.0f; }, script_aboard, nullptr});
+    s.push_back({12.0f, [] {
+        const float lurch = g_sail.lurch;
+        char b[120];
+        std::snprintf(b, sizeof b, "it stands up on her deck and walks %.2f m along it; the host takes the tiller, and she lurches by %.2f m/s", double(g_sail.drift), double(lurch));
+        script_check(!raft_aboard() && g_me.deck == g_sail.ship && g_sail.drift > 0.3f && lurch < 1.0f, b);
+        script_aboard_from();
+    }, script_aboard, [] { return script_there("host_sailed"); }});
+    s.push_back({0.1f, [] { script_aboard_check("as a passenger", 8.0f); script_aboard_still("guest_rides.bmp"); script_mark("rode"); }, nullptr, nullptr});
+    s.push_back({30.0f, nullptr, nullptr, [] { return script_there("host_home"); }});
+    s.push_back({0.1f, [] { g_snap_feet[0] = g_spawn.x; g_snap_feet[1] = g_spawn.ground + 0.5f; g_snap_feet[2] = g_spawn.z; }, nullptr, nullptr});
+    script_jumps(s, "_home");
+}
+void script_lets_jump_once(std::vector<ScriptStep>& s, const std::string& jump) {
+    s.push_back({120.0f, nullptr, nullptr, [jump] { return script_there(("jump" + jump).c_str()); }});
+    s.push_back({0.1f, [jump] {
+        float at[3];
+        if (script_placed(("jump" + jump).c_str(), at) && !g_joined.empty()) g_feed.let_jump(g_joined[0]->id, at);
+        script_mark(("jump_ok" + jump).c_str());
+    }, nullptr, nullptr});
+}
+void script_sails_host(std::vector<ScriptStep>& s) {
+    static float sea[3];
+    s.push_back({120.0f, nullptr, nullptr, [] { return script_there("sea"); }});
+    script_lets_jump_once(s, "_sea");
+    s.push_back({30.0f, [] {
+        script_placed("sea", sea);
+        const float q[4] = {0, 0, 0, 1}, at[3] = {sea[0] - 6.0f, raft_sea_level() - 0.6f, sea[2]};
+        g_structures.place(g_pieces.find("workbench"), at, q, g_clock.seconds());
+        build_world_changed();
+        g_physics.place_character(sea[0] - 3.0f, sea[1], sea[2] - 1.0f);
+        g_feed.let_jump(g_me.id);
+        g_surv.rest();
+        script_mark("bench_up");
+    }, [] { g_surv.rest(); }, [] { return script_there("launched"); }});
+    // Up out of the water, by E, as she lies there with the guest at the tiller.
+    s.push_back({0.5f, [] {
+        script_check(g_rafts.list().size() == 1 && g_rafts.list()[0].helm > 1, "a ship lies there, with the guest at the tiller");
+        if (g_rafts.list().empty()) return;
+        const engine::build::Raft& r = g_rafts.list()[0];
+        g_sail.ship = r.id;
+        g_physics.place_character(r.pos[0] - 1.0f, sea[1], r.pos[2] - 3.0f);
+        g_feed.let_jump(g_me.id);
+        script_at_ship();
+    }, script_at_ship, nullptr});
+    s.push_back({5.0f, [] {
+        script_at_ship();
+        update_prompt();
+        script_check(g_prompt.find("[E] Climb aboard") == 0, "it can climb aboard: " + g_prompt);
+        g_want_pick = true;
+    }, nullptr, [] { return g_me.deck == g_sail.ship && g_physics.character_supported(); }});
+    s.push_back({30.0f, [] { script_check(g_me.deck == g_sail.ship, "and stands on her deck"); script_mark("aboard"); }, nullptr, [] { return script_there("sails"); }});
+    s.push_back({0.8f, nullptr, nullptr, nullptr});
+    s.push_back({9.0f, script_aboard_from, script_aboard, nullptr});
+    s.push_back({30.0f, [] { script_aboard_check("as a passenger", 12.0f); script_aboard_still("host_rides.bmp"); script_mark("host_rode"); }, nullptr, [] { return script_there("helm_free"); }});
+    s.push_back({6.0f, nullptr, [] {
+        if (g_rafts.find(g_sail.ship)->helm == 0 && !raft_aboard()) raft_take_helm(g_sail.ship);
+    }, [] { return raft_aboard() != nullptr; }});
+    s.push_back({1.5f, [] { script_check(raft_aboard() != nullptr, "given back, she is the host's to steer"); g_rafts.step_ladder(1); script_mark("host_steers"); }, nullptr, nullptr});
+    s.push_back({6.0f, script_aboard_from, script_aboard, nullptr});
+    s.push_back({30.0f, [] { script_aboard_check("at the tiller", 8.0f); script_mark("host_sailed"); script_aboard_still("host_steers.bmp"); }, nullptr, [] { return script_there("rode"); }});
+    s.push_back({0.1f, [] {
+        raft_stand();
+        g_snap_feet[0] = g_spawn.x; g_snap_feet[1] = g_spawn.ground + 0.5f; g_snap_feet[2] = g_spawn.z;
+        g_snap_walk_frames = 60;
+        g_feed.let_jump(g_me.id);
+    }, nullptr, nullptr});
+    s.push_back({60.0f, nullptr, nullptr, [] { return g_snap_walk_frames < 0 && !loading_blocks() && g_run.t > 1.0f; }});
+    s.push_back({0.1f, [] { g_me.deck = 0; g_feed.let_jump(g_me.id); script_mark("host_home"); }, nullptr, nullptr});
+    script_lets_jump_once(s, "_home");
+}
+
 // --- what grows -----------------------------------------------------------------------
 // The guest at a stone, a fallen branch and a sapling, put down beside each in turn: E on the
 // first two, as the window has it, prompt and all, and the axe at the third. `far` is where the
@@ -725,6 +948,8 @@ void script_plays(std::vector<ScriptStep>& s, float yaw) {
 void script_say_who() {
     script_check(true, "in the world " + std::string(g_guest ? "as " + std::to_string(g_me.id) : "as its host") + ", " + std::to_string(int((engine::startup_now_ms() - g_run.first_ms) * 0.001)) + " s after its first frame");
 }
+// The ship's part of it alone (`BIOMES_JOIN_SHIP=1`), for working on that.
+bool script_ship_only() { static const bool b = std::getenv("BIOMES_JOIN_SHIP") != nullptr; return b; }
 void script_make() {
     std::vector<ScriptStep>& s = g_run.steps;
     auto nothing = std::function<void()>();
@@ -742,9 +967,9 @@ void script_make() {
             }
         }, nullptr, nullptr});
         s.push_back({90.0f, [] { script_mark("up"); }, nullptr, [] { return script_there("guest_in"); }});
-        script_menu(s);
+        if (!script_ship_only()) script_menu(s);
         // A tree comes down between them and the sheep, the way it leans.
-        s.push_back({0.5f, [] {
+        if (!script_ship_only()) s.push_back({0.5f, [] {
             const worldgen::TreeInstance* t = nullptr;
             float best = 1.0e9f;
             for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
@@ -757,9 +982,12 @@ void script_make() {
             const float lean[3] = {2.0f * (q[0] * q[1] - q[2] * q[3]), 0.0f, 2.0f * (q[1] * q[2] + q[0] * q[3])};
             script_check(g_felling.fell_toward(t->id, lean, false), "fells a tree");
         }, nullptr, nullptr});
-        script_plays(s, 3.1415926f);
-        script_fights_host(s);
-        script_company_host(s);
+        if (!script_ship_only()) {
+            script_plays(s, 3.1415926f);
+            script_fights_host(s);
+            script_company_host(s);
+        }
+        script_sails_host(s);
         script_lets_jump(s, "guest_done");
         script_saves_host(s, "saved1");
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved1"); }});
@@ -775,15 +1003,15 @@ void script_make() {
                 s.push_back({1.0f, [] { g_want_build = true; }, nullptr, nullptr});
                 s.push_back({90.0f, [] { script_mark("come_again"); }, nullptr, [] { return script_there("again_in"); }});
                 // Off where the host's own ground is not, and what they throw there comes to rest on it.
-                s.push_back({60.0f, nothing, nullptr, [] { return script_there("far"); }});
-                s.push_back({0.1f, [] {
+                if (!script_ship_only()) s.push_back({60.0f, nothing, nullptr, [] { return script_there("far"); }});
+                if (!script_ship_only()) s.push_back({0.1f, [] {
                     float at[3] = {0, 0, 0};
                     if (FILE* f = std::fopen((g_script_dir + "/far").c_str(), "r")) { (void)std::fscanf(f, "%f %f %f", &at[0], &at[1], &at[2]); std::fclose(f); }
                     if (!g_joined.empty()) g_feed.let_jump(g_joined[0]->id, at);
                     script_mark("far_ok");
                 }, nullptr, nullptr});
-                s.push_back({60.0f, nothing, nullptr, [] { return script_there("far_done"); }});
-                s.push_back({0.1f, [] {
+                if (!script_ship_only()) s.push_back({60.0f, nothing, nullptr, [] { return script_there("far_done"); }});
+                if (!script_ship_only()) s.push_back({0.1f, [] {
                     if (g_joined.empty()) return;
                     const float* p = g_joined[0]->feet;
                     const float away = std::hypot(p[0] - g_feet[0], p[2] - g_feet[2]);
@@ -795,20 +1023,34 @@ void script_make() {
                     std::snprintf(b, sizeof b, "%.0f m off they stand on ground of the server's making, and their spear lies %.2f m from it", double(away), double(off));
                     script_check(away > 100.0f && far_ground_at(p[0], p[2]) && off < 1.5f, b);
                 }, nullptr, nullptr});
-                script_lets_jump(s, "foraged");
+                if (!script_ship_only()) script_lets_jump(s, "foraged");
             }
             s.push_back({3.5f, [] { g_script_held = true; }, nullptr, nullptr});
             s.push_back({1.0f, [k] { script_mark(("hold" + k).c_str()); }, nullptr, nullptr});
-            s.push_back({30.0f, [k] { script_facts("host" + k + ".facts"); if (k == "1") script_seen("the guest"); }, nullptr, [k] { return script_there(("told" + k).c_str()); }});
+            s.push_back({30.0f, [k] { script_facts("host" + k + ".facts"); if (k == "1" && !script_ship_only()) script_seen("the guest"); }, nullptr, [k] { return script_there(("told" + k).c_str()); }});
             s.push_back({0.5f, [] { g_script_held = false; }, nullptr, nullptr});
             s.push_back({0.1f, [k] { script_mark(("go" + k).c_str()); }, nullptr, nullptr});
         }
-        // The second time their program is ended with no word: the line is lost.
-        s.push_back({40.0f, nothing, nullptr, [] { return g_joined.empty(); }});
-        s.push_back({0.2f, [] { script_check(g_joined.empty(), "a guest whose program ends is noticed, and gone"); }, nullptr, nullptr});
+        // The second time their program is ended with no word, at the tiller: the line is lost.
+        script_lets_jump_once(s, "_ship");
+        s.push_back({60.0f, nothing, nullptr, [] { return script_there("end_me"); }});
+        s.push_back({40.0f, [] { script_check(g_rafts.list().size() == 1 && g_rafts.list()[0].helm > 1, "the guest has the tiller again"); }, nullptr, [] { return g_joined.empty(); }});
+        s.push_back({0.2f, [] {
+            script_check(g_joined.empty(), "a guest whose program ends is noticed, and gone");
+            script_check(g_rafts.list().size() == 1 && g_rafts.list()[0].helm == 0 && !g_rafts.list()[0].told, "and the ship it steered is the host's again");
+        }, nullptr, nullptr});
         // And the third time it is the host who goes: without a word, or as he should.
         s.push_back({120.0f, [] { script_mark("come_last"); }, nullptr, [] { return script_there("last_in"); }});
         script_saves_host(s, "saved2");
+        s.push_back({0.1f, [] {
+            int n = 0;
+            if (FILE* f = std::fopen((engine::saves::world_dir(world_name()) + "/rafts.txt").c_str(), "r")) {
+                char b[512];
+                while (std::fgets(b, sizeof b, f)) n += std::strncmp(b, "raft ", 5) == 0 ? 1 : 0;
+                std::fclose(f);
+            }
+            script_check(n == 1, "with one ship in it");
+        }, nullptr, nullptr});
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved2"); }});
         s.push_back({30.0f, [leave] {
             if (script_there("crash")) { if (g_run.out) { std::fprintf(g_run.out, "done\n"); std::fflush(g_run.out); } script_mark("end_host"); return; }
@@ -849,13 +1091,18 @@ void script_make() {
         s.push_back({0.5f, [again] {
             script_say_who();
             script_check(g_mirror->mirror.ready(), "the world it is in was there before it stood in it");
-            if (again) {
+            if (again && !script_ship_only()) {
                 script_check(g_structures.pieces().size() >= 5, "what was built is there, " + std::to_string(g_structures.pieces().size()) + " pieces, and what was while it was away");
                 script_check(g_surv.inventory().count_of(g_items.find("hammer")) > 0, "with what its character had");
             }
             script_mark(again ? "again_in" : "guest_in");
         }, nullptr, nullptr});
-        if (!again) {
+        if (!again && script_ship_only()) {
+            script_sails(s);
+            s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
+            script_saves(s, "saved1");
+            s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
+        } else if (!again) {
             script_menu(s);
             // Not on top of the host: off to one side of where both began.
             script_plays(s, 0.0f);
@@ -873,12 +1120,13 @@ void script_make() {
             }, nullptr, nullptr});
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
             script_company(s);
+            script_sails(s);
             script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
             script_saves(s, "saved1");
             s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
         }
-        else {
+        else if (!script_ship_only()) {
             s.push_back({0.1f, [] {
                 float at[3] = {0, 0, 0};
                 for (int i = 0; i < 256; ++i) {
@@ -909,7 +1157,7 @@ void script_make() {
         s.push_back({120.0f, nothing, nullptr, [k] { return script_there(("hold" + k).c_str()); }});
         s.push_back({30.0f, [k, again] {
             script_facts("guest" + k + ".facts");
-            if (!again) script_seen("the host");
+            if (!again && !script_ship_only()) script_seen("the host");
             const sv::Mirror::Tally& t = g_mirror->mirror.tally;
             script_check(t.refused == 0, "refused nothing it was told (" + std::to_string(t.amiss) + " things asked for again by the marks)");
             script_check(g_link.tally.bad == 0, "and had nothing that could not be sent");
@@ -918,7 +1166,21 @@ void script_make() {
             script_mark(("told" + k).c_str());
         }, nullptr, [k] { return script_there(("go" + k).c_str()); }});
         if (!again) s.push_back({0.1f, leave, nullptr, nullptr});
-        else s.push_back({60.0f, [] { script_check(true, "waits to be ended"); script_mark("end_me"); }, nullptr, nullptr});
+        else {
+            s.push_back({0.1f, [] {
+                script_check(g_rafts.list().size() == 1, "the ship is there");
+                if (g_rafts.list().empty()) return;
+                const engine::build::Raft& r = g_rafts.list()[0];
+                g_sail.ship = r.id;
+                g_snap_feet[0] = r.pos[0] + 2.6f * std::cos(r.yaw);
+                g_snap_feet[1] = raft_sea_level() - 1.2f;
+                g_snap_feet[2] = r.pos[2] - 2.6f * std::sin(r.yaw);
+            }, nullptr, nullptr});
+            script_jumps(s, "_ship");
+            s.push_back({8.0f, [] { script_at_ship(); g_want_pick = true; }, nullptr, [] { return raft_aboard() != nullptr; }});
+            s.push_back({3.0f, [] { script_check(raft_aboard() != nullptr, "and it is at her tiller"); g_rafts.step_ladder(1); }, nullptr, nullptr});
+            s.push_back({60.0f, [] { script_check(true, "waits to be ended"); script_mark("end_me"); }, nullptr, nullptr});
+        }
     }
 }
 
@@ -1005,7 +1267,7 @@ int run_join_test() {
         engine::saves::make_dirs(dir + "/saves");
         std::fprintf(f, "\n%s\n", ping ? "150 ms and 2% of messages lost" : "One computer, as it is");
         const std::string at = "127.0.0.1:" + std::to_string(7650 + (ping ? 1 : 0));
-        const std::string both = " --no-menu --no-audio --res 1280 720 --sea-state 0.2 --script-dir " + dir;
+        const std::string both = " --no-menu --no-audio --res 1280 720 --sea-state 0.2 --wind 7 --wind-dir 40 --script-dir " + dir;
         auto there = [&](const char* n) { return engine::saves::file_exists(dir + "/" + n); };
         auto wait_for = [&](const char* n, Copy& by, float s) {
             const double t0 = engine::startup_now_ms();
@@ -1027,7 +1289,7 @@ int run_join_test() {
         if (!there("up")) { for (const std::string& s : lines("build/engine_error.txt")) std::fprintf(f, "      %s\n", s.c_str()); continue; }
         const std::string join = "--join " + at + both + " --saves-root " + dir + "/saves_guest --char-name Friend";
         // Those who are not the same are told so, by name, and build no world.
-        if (!ping) for (const char* as : {"protocol", "generator", "pieces.json"}) {
+        if (!ping && !script_ship_only()) for (const char* as : {"protocol", "generator", "pieces.json"}) {
             Copy no;
             const double t0 = engine::startup_now_ms();
             no.start(join + " --script guest --join-as " + as);
@@ -1053,7 +1315,7 @@ int run_join_test() {
         };
         // Refused as anybody would be, with nobody's script to end it: at the main menu, told why.
         auto write = [&](const char* n, const std::string& s) { if (FILE* q = std::fopen((dir + "/" + n).c_str(), "w")) { std::fputs(s.c_str(), q); std::fclose(q); } };
-        if (!ping) {
+        if (!ping && !script_ship_only()) {
             write("want", "game files differ");
             Copy no;
             no.start(join + " --script back --join-as pieces.json");
@@ -1061,7 +1323,7 @@ int run_join_test() {
         }
         // In by the menu, whose next program is started here.
         write("address", at);
-        const std::string rest = " --no-audio --res 1280 720 --sea-state 0.2 --script-dir " + dir;
+        const std::string rest = " --no-audio --res 1280 720 --sea-state 0.2 --wind 7 --wind-dir 40 --script-dir " + dir;
         {
             Copy menu;
             menu.start("--menu" + rest + " --saves-root " + dir + "/saves_guest --script menu");
