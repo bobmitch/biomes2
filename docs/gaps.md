@@ -4073,7 +4073,14 @@ seconds, so nobody has seen it.
 - **A log that rolls on after its guest has judged it stays judged by its peak**, as the host's does, but its speed is
   worked out from how it was drawn: 49 against 50 damage with no delay, 59 against 68 at 150 ms.
 - **Only the host can** dig with Zeus' bolt and move the clock.
-- **A guest cannot kick a log**: his physics has it standing still where the host last had it.
+- **Logs** (2026-12-30, `engine/server/logs.*`):
+  - A tree that is still falling, or still has its crown, has nothing to walk into on a guest's machine.
+  - A log a guest pushes goes through creatures as they see it: only the host's body of it meets them.
+  - The host sees a log stand still for about a ping after a guest has taken hold of it, and then follow.
+  - Whoever pushes a log somebody else has hold of feels it give a ping later.
+  - A changed program could lift a light log slowly: what it may put into one is bounded each second, not in all.
+  - Loose drops and things thrown are still the host's alone to move: a guest's push does nothing to them.
+  - `server --self-test logs` does not notice a log that snaps instead of easing as it changes hands.
 - **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
   machine has its own, so both can take the same one), and leaves shaken from a tree.
 - **What a guest carries is his word.** The host checks reach, speed and what an item can do, not that he has it.
@@ -4133,12 +4140,9 @@ Two ideas of the user's, for around phase 4, when two machines show what the lag
   brick as its difference from what its neighbours foretell; then a common compressor (zstd, LZ4) over that.
   The last two are perhaps 5 to 10 times smaller: a GUESS, to be measured on a played save's bricks first.
   They touch only how a brick is packed, and could shrink `edits.bin` too.
-- **Moving felled wood here first, the host's word after**, as a player's own dig is. Physics does not come out
-  the same twice once things touch, so one machine's has to be the true one.
-  - Worth guessing: a log KICKED (moved at once, then eased to where the host has it), and the START of a tree's
-    fall, on its hinge, until it meets anything.
-  - The host's alone: where a tree lands and what it hits, and whatever two players touch at once.
-  - If guessing is not enough: LENDING a log to whoever touched it last, with nobody else near, and taken back
-    when somebody comes. It feels best and the handing over is the hard part.
+- **Moving felled wood here first, the host's word after**, as a player's own dig is. Logs are done, another way:
+  whoever is at one moves it (ADR-036, "Logs"). What is left:
+  - Worth guessing: the START of a tree's fall, on its hinge, until it meets anything.
+  - The host's alone: where a tree lands and what it hits, and what it breaks.
   - Local already, and to stay so: ripples, wakes, splashes, trampled grass, gore, bodies. Waves, wind and
     clouds are worked out by each machine from the shared clock and weather.

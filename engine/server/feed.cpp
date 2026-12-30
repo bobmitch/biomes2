@@ -251,6 +251,11 @@ bool Feed::send_one(int player, Seat& t, What w, uint64_t key) {
         // One of a line of moments like the rest, so of the machine's that has them.
         Place p;
         double t = 0.0;
+        if (w == What::Log && there && es[0].log.held != 0 && bodies.log_at(key, p, t)) {
+            for (int k = 0; k < 3; ++k) es[0].log.pos[k] = p.pos[k];
+            for (int k = 0; k < 4; ++k) es[0].log.rot[k] = p.rot[k];
+            es[0].when = t;
+        }
         if (w == What::Vessel && there && steered(key, p, t)) {
             es[0].vessel.at[0] = p.pos[0];
             es[0].vessel.at[1] = p.pos[2];
@@ -418,7 +423,18 @@ void Feed::walk(float dt) {
     if (s_.creatures) for (const mobs::Mob& m : s_.creatures->live()) if (place_now(s_, What::Creature, m.serial, p, moving)) step(p, stamp(What::Creature), moving, 20.0f, 80.0f);
     std::vector<uint64_t> logs;
     s_.felling->logs(logs);
-    for (uint64_t k : logs) if (place_now(s_, What::Log, k, p, moving)) step(p, stamp(What::Log), moving, 40.0f, 80.0f);
+    // Logs as vessels, below: one that is held is where that machine says.
+    for (uint64_t k : logs) {
+        double t = 0.0;
+        if (bodies.log_at(k, p, t)) {
+            p.of = Place::Of::Log;
+            p.key = k;
+            p.cuts = 0;
+            const bool still = p.still;
+            step(p, t, true, 40.0f, 80.0f, 4.0f);
+            movers_.back().p.still = still;
+        } else if (place_now(s_, What::Log, k, p, moving)) step(p, stamp(What::Log), moving, 40.0f, 80.0f, 4.0f);
+    }
     for (const Drops::Drop& d : s_.world->drops().drops()) {
         if (!Drops::lasting(d) || (!d.flying && !d.pulled && !walkers_.count(Which(int(Place::Of::Drop), d.id)))) continue;
         if (place_now(s_, What::Drop, d.id, p, moving)) step(p, stamp(What::Drop), moving, 40.0f, 60.0f);
@@ -474,6 +490,8 @@ void Feed::places(int player, Seat& t, float dt) {
         // Nor of the vessel they steer, which is where they say it is.
         const build::Raft* r = vessel ? s_.vessels->find(uint32_t(p.key)) : nullptr;
         if (r && r->helm == player) continue;
+        TreeFelling::LogState l;
+        if (p.of == Place::Of::Log && s_.felling->log_state(p.key, l) && l.held == player) continue;
         const What w = vessel ? What::Vessel : p.of == Place::Of::Log ? What::Log : p.of == Place::Of::Drop ? What::Drop : What::Creature;
         if (!person && !t.known[int(w)].count(p.key)) continue;
         const float far_off = apart(m.at, t.at);

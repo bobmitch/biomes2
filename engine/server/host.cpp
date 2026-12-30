@@ -1,4 +1,5 @@
 #include "engine/server/host.h"
+#include "engine/server/logs.h"
 
 #include "engine/build/placement.h"
 #include "engine/build/raft.h"
@@ -75,6 +76,7 @@ void Host::forget(int player) {
     seats_.erase(player);
     names_.erase(player);
     night.rise(player);
+    if (logs_) logs_->forget(player);
     // Gone from the tiller, however they went: she lies where they were last seen to have her.
     const build::Raft* r = vessels_ ? vessels_->steered_by(player) : nullptr;
     if (!r || r->id == vessels_->aboard()) return;       // this machine's own player goes nowhere
@@ -96,6 +98,7 @@ Answer Host::answer(const Request& q) {
     else if (q.ask == Ask::Ping) { if (pinged) pinged(q.player, q.point); else r.why = Why::NotReady; }
     else if (q.ask == Ask::Helm) r.why = helm(q, b);        // to let go of it, from wherever
     else if (q.ask == Ask::Ram) r.why = ram(q, r);
+    else if (q.ask == Ask::Hold && q.count == 0) r.why = logs_ ? logs_->hold(q, b.feet) : Why::NotReady;     // and of a log
     else if (q.ask >= Ask::Know && q.ask <= Ask::Got) r.why = story_ ? story_->serve(q, b.at) : Why::NotReady;
     // What they say of where their own hand is, against where they were last seen.
     else if (off(q.from, b.at) > kBehind + 2.0f) r.why = Why::OutOfReach;
@@ -121,6 +124,8 @@ Answer Host::answer(const Request& q) {
         case Ask::Sleep:          r.why = sleep(q, b); break;
         case Ask::Shove:          r.why = shove(q, b); break;
         case Ask::Haul:           r.why = haul(q, b, r); break;
+        case Ask::Hold:           r.why = logs_ ? logs_->hold(q, b.feet) : Why::NotReady; break;
+        case Ask::Lean:           r.why = logs_ ? logs_->lean(q, b.feet) : Why::NotReady; break;
         case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::Helm: case Ask::Ram:
         case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: case Ask::kCount: r.why = Why::Malformed; break;
     }

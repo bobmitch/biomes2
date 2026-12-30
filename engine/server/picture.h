@@ -134,6 +134,10 @@ public:
     // Felled wood: stumps, logs, clumps of crown. `prev_rot` all 0 but -2 for w is one that
     // was put there (Renderer::set_tree_extras).
     const std::vector<TreeGpuInstance>& wood() const { return wood_; }
+    // Which log each of those is, 0 for one that is none.
+    const std::vector<uint64_t>& wood_keys() const { return wood_keys_; }
+    // Where one is that this machine moves (logs.h), whatever is said of it. False: it does not.
+    std::function<bool(uint64_t log, float pos[3], float rot[4])> ours;
     // Those of it on their way somewhere: as drawn the last time and this, for whom they
     // may be coming down on (TreeFelling::fall_on).
     const std::vector<TreeFelling::Falling>& falling() const { return falling_; }
@@ -175,6 +179,7 @@ private:
     std::vector<Fading> fading_;
     std::vector<Clump> clumps_;
     std::vector<TreeGpuInstance> wood_;
+    std::vector<uint64_t> wood_keys_;
     std::vector<TreeFelling::Falling> falling_;
     std::unordered_map<uint64_t, Lying> lying_;
     std::vector<Lying> going_;                 // left to fade where they lay

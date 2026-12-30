@@ -35,6 +35,7 @@
 #include "engine/server/feed.h"
 #include "engine/server/ground_world.h"
 #include "engine/server/helm.h"
+#include "engine/server/logs.h"
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
 #include "engine/server/party.h"
@@ -123,6 +124,7 @@ struct Server {
     engine::server::Looks looks;
     engine::build::Rafts vessels;
     engine::server::Helm helm;
+    engine::server::LentLogs lent;
     double t = 0.0;                      // seconds of play since it started
     float felled_on = 0.0f;              // what falling wood has done to those who judge for themselves
     float at[2] = {0.0f, 0.0f};          // where the world is kept awake: the start
@@ -174,6 +176,15 @@ struct Server {
         host.init(world, sim, builds, mining);
         vessel_world(vessels, world, pieces, 1, false);
         host.set_vessels(vessels);
+        lent.init(sim.felling, physics, feed.bodies, world.ground().params().sea_level);
+        lent.bed = [this](float x, float z) { return world.ground().height(x, z); };
+        lent.where = [this](int id, float feet[3]) {
+            const Person* p = person(id);
+            if (p) for (int k = 0; k < 3; ++k) feet[k] = p->feet[k];
+            return p != nullptr;
+        };
+        lent.tell = [this](int id, const engine::server::Event& e) { link.post(id, e); };
+        host.set_logs(lent);
         host.helmed = [this](uint32_t id, int player) {
             const engine::build::Raft* r = vessels.find(id);
             if (r && player > 1) feed.bodies.take_helm(id, engine::server::Helm::there(*r), feed.time());
@@ -444,6 +455,7 @@ struct Server {
             under.push_back(b);
         }
         sim.felling.set_players(under);
+        lent.step(float(dt), feed.time());
         sim.step_bodies(float(dt), float(dt));
         // A tree on somebody is theirs to feel, as a blow is.
         for (const engine::TreeFelling::PlayerHit& h : sim.felling.player_hits())
@@ -732,7 +744,7 @@ void creatures_test(const std::function<void(bool, const char*)>& check) {
 
 // One with room to come down, the way it leans, on ground that is collided with.
 // The nearest, or the thickest for 150 m round.
-bool tree_with_room(Server& s, TreeInstance& out, float lean[3], float& tall, float& trunk, bool thick = false) {
+bool tree_with_room(Server& s, TreeInstance& out, float lean[3], float& tall, float& trunk, bool thick = false, float thickest = 1.0e9f) {
     const std::vector<TreeInstance> st = s.world.tree_field().standing();
     bool found = false;
     float best = 28.0f;
@@ -740,7 +752,7 @@ bool tree_with_room(Server& s, TreeInstance& out, float lean[3], float& tall, fl
         float base[3], h = 0.0f, r = 0.0f, q[4];
         int hits = 0;
         const float d = std::hypot(c.x - s.at[0], c.z - s.at[1]);
-        if (d > (thick ? 150.0f : best) || d < 4.0f || !s.sim.felling.tree_info(c.id, base, h, r, hits) || h < 8.0f || h > (thick ? 30.0f : 18.0f) || r < 0.1f) continue;
+        if (d > (thick ? 150.0f : best) || d < 4.0f || !s.sim.felling.tree_info(c.id, base, h, r, hits) || h < 8.0f || h > (thick ? 30.0f : 18.0f) || r < 0.1f || r > thickest) continue;
         engine::tree_standing_rotation(c, q);
         const float ux = 2.0f * (q[0] * q[1] - q[3] * q[2]), uz = 2.0f * (q[1] * q[2] + q[3] * q[0]), l = std::hypot(ux, uz);
         if (l < 0.01f) continue;
@@ -1159,6 +1171,12 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::Judge: return to && a.serial == b.serial && a.by == b.by && a.item == b.item;
     case Ask::Helm: return to && a.count == b.count && (a.count == 1 || (at && a.turn[0] == b.turn[0] && a.turn[1] == b.turn[1] && v3(a.vel, b.vel) && a.tier == b.tier));
     case Ask::Shove: return to && way && hard;
+    case Ask::Hold: {
+        bool ok = to && a.count == b.count;
+        if (ok && a.count == 0) { ok = at && v3(a.vel, b.vel) && v3(a.spin, b.spin); for (int k = 0; k < 4; ++k) ok = ok && a.rot[k] == b.rot[k]; }
+        return ok;
+    }
+    case Ask::Lean: return to && at && v3(a.vel, b.vel);
     case Ask::Ram: return to && at && hard;
     case Ask::Grave: return at && stacks();
     case Ask::Know: {
@@ -1199,7 +1217,7 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
     case Ask::Ram: return health;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: return true;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: case Ask::Hold: case Ask::Lean: return true;
     case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: return true;
     default: return gives;
     }
@@ -1219,7 +1237,7 @@ bool all_of_it(const Event& a, const Event& b) {
     const auto &c = a.clock, &d = b.clock;
     if (!(a.tell == b.tell && a.drop == b.drop && a.item == b.item && a.count == b.count && a.by == b.by && a.what == b.what && a.key == b.key &&
           a.last == b.last && a.whole == b.whole && a.marks == b.marks && a.when == b.when && a.cuts == b.cuts && a.died == b.died && a.text == b.text && a.upto == b.upto &&
-          a.abed == b.abed && a.wanted == b.wanted && a.passing == b.passing && a.player == b.player && are(a.at, b.at, 3) && same_tale(a.tale, b.tale))) return false;
+          a.abed == b.abed && a.wanted == b.wanted && a.passing == b.passing && a.player == b.player && are(a.at, b.at, 3) && are(a.push, b.push, 3) && same_tale(a.tale, b.tale))) return false;
     const auto &g = a.creature, &h = b.creature;
     if (!(g.id == h.id && g.kind == h.kind && g.stars == h.stars && g.health == h.health && g.anim == h.anim && g.bleeding == h.bleeding &&
           g.burning == h.burning && g.moving == h.moving && are(g.pos, h.pos, 3) && g.yaw == h.yaw)) return false;
@@ -1237,7 +1255,7 @@ bool all_of_it(const Event& a, const Event& b) {
           are(t.base, u.base, 3) && are(t.rot, u.rot, 4))) return false;
     const auto &l = a.log, &m = b.log;
     if (!(l.tree == m.tree && l.model == m.model && l.stage == m.stage && l.crowned == m.crowned && l.moving == m.moving && l.scale == m.scale &&
-          l.lo == m.lo && l.hi == m.hi && l.health == m.health && are(l.pos, m.pos, 3) && are(l.rot, m.rot, 4))) return false;
+          l.held == m.held && l.lo == m.lo && l.hi == m.hi && l.health == m.health && are(l.pos, m.pos, 3) && are(l.rot, m.rot, 4))) return false;
     if (!(a.ore.taken == b.ore.taken && a.ore.left == b.ore.left && a.plant.picked == b.plant.picked && a.plant.when == b.plant.when &&
           a.plant.blows == b.plant.blows)) return false;
     const auto &x = a.lying, &y = b.lying;
@@ -1345,7 +1363,7 @@ std::vector<Event> one_of_each() {
     { Event& e = add(Tell::Thing, What::Tree); e.tree.damage = 12.5f; e.tree.felled = e.tree.stump = true; e.tree.model = 21; e.tree.scale = 1.25f; pose(e.tree.base, e.tree.rot); }
     {
         Event& e = add(Tell::Thing, What::Log);
-        e.log.tree = 77; e.log.model = 3; e.log.stage = 1; e.log.crowned = e.log.moving = true; e.log.scale = 0.75f; e.log.lo = 0.5f; e.log.hi = 6.0f; e.log.health = 80.0f;
+        e.log.tree = 77; e.log.held = 3; e.log.model = 3; e.log.stage = 1; e.log.crowned = e.log.moving = true; e.log.scale = 0.75f; e.log.lo = 0.5f; e.log.hi = 6.0f; e.log.health = 80.0f;
         pose(e.log.pos, e.log.rot);
     }
     { Event& e = add(Tell::Thing, What::Ore); e.ore.taken = 22.0f; e.ore.left = 0.375f; }
@@ -1394,6 +1412,7 @@ std::vector<Event> one_of_each() {
         if (t.deed == Deed::Mark || t.deed == Deed::Talk) { t.at[0] = -812.5f; t.at[1] = 3.0f; t.at[2] = 77.0f; }
     }
     { Event& e = add(Tell::Strike); e.at[0] = -812.5f; e.at[2] = 77.0f; }
+    { Event& e = add(Tell::Lean); e.key = 0x123456789Aull; e.at[0] = -812.5f; e.at[1] = 3.0f; e.at[2] = 77.0f; e.push[0] = 560.0f; e.push[1] = -12.5f; e.push[2] = 3.0f; }
     { Event& e = add(Tell::Ping); e.player = 4; e.at[0] = -812.5f; e.at[1] = 3.0f; e.at[2] = 77.0f; }
     return all;
 }
@@ -3948,6 +3967,7 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         q.rot[1] = 0.6f;
         q.rot[3] = 0.8f;
         samples.push_back(m);
+        if (q.ask == Ask::Hold) { m.request.count = 0; samples.push_back(m); }      // and given back
         Message r;
         r.kind = Kind::Answer;
         r.answer.ask = Ask(k);
@@ -4668,6 +4688,9 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         const Answer hauled = act(haul), gone = act(haul);
         check(taken.ok && struck.ok && struck.left < struck.whole && !again.ok && given.ok && !twice.ok && leant.ok && hauled.ok && !hauled.gives.empty() && !gone.ok,
               "a raft is steered, run ashore once, given back once, leant on and hauled out once");
+        // Nothing is lying about here to have hold of: that is `logs`' to test.
+        const Answer no_log = act(asking(Ask::Hold, 5)), no_lean = act(asking(Ask::Lean, 5));
+        check(!no_log.ok && !no_lean.ok, "nobody has hold of a log there is not, nor leans on it");
         s->builds.remove(bed);
         s->builds.remove(wall);
         Request g = asking(Ask::Grave);
@@ -5606,6 +5629,8 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
     for (auto& f : friends) if (f.second->mirror.tally.refused) check(false, "they had to refuse something they were told");
 }
 
+#include "logs_test.inl"
+
 int join_it(Server& s) {
     std::string err;
     Person p = s.people[0];
@@ -5654,7 +5679,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"vessels", vessels_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}};
+        {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

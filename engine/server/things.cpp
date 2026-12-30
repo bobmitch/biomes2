@@ -196,6 +196,7 @@ bool read(const Stores& s, What w, uint64_t key, Event& e) {
         e.log.stage = l.stage;
         e.log.crowned = l.crowned;
         e.log.moving = l.moving;
+        e.log.held = l.held;
         e.log.lo = l.lo;
         e.log.hi = l.hi;
         e.log.health = l.health;
@@ -349,6 +350,7 @@ bool put(const Stores& s, const Event& e) {
         l.stage = e.log.stage;
         l.crowned = e.log.crowned;
         l.moving = e.log.moving;
+        l.held = e.log.held;
         l.lo = e.log.lo;
         l.hi = e.log.hi;
         l.health = e.log.health;
@@ -771,6 +773,7 @@ size_t compare(const Stores& a, const Stores& b, const float near_to[2], float r
         l.is("stage", p.stage, q.stage);
         l.is("crown", p.crowned, q.crowned);
         l.is("moving", p.moving, q.moving);
+        l.is("held", p.held, q.held);
         l.is("from", p.lo, q.lo);
         l.is("to", p.hi, q.hi);
         l.is("health", p.health, q.health);

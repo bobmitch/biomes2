@@ -707,7 +707,231 @@ void script_sails_host(std::vector<ScriptStep>& s) {
     script_lets_jump_once(s, "_home");
 }
 
-// The ship's part of it alone (`BIOMES_JOIN_SHIP=1`), or with the story's (`BIOMES_JOIN_STORY=1`),
+// --- felled logs (logs.h) -----------------------------------------------------------------
+// The host lays one ashore and one in the sea. The guest runs into the first and swims into the
+// second: it goes as he touches it, by his own machine, and where it ends both have it.
+struct ScriptLogs {
+    uint64_t key[2] = {0, 0};
+    uint32_t tree = 0;
+    std::vector<uint64_t> before;
+    float down[3] = {0, 0, 0};
+    // The guest's: when he was against it and when it gave, how far it went, and at most in a frame.
+    float met = -1.0f, mine = -1.0f, gave = -1.0f, from[3] = {0, 0, 0}, last[3] = {0, 0, 0}, went = 0.0f, leap = 0.0f, leap_s = 0.0f, at = 0.0f, frame = 0.0f;
+    bool  any = false;
+    double said = 0.0;
+} g_logs;
+bool script_log_middle(uint64_t key, float m[3]) {
+    engine::TreeFelling::Solid o;
+    if (!g_felling.solid(key, o)) return false;
+    for (int k = 0; k < 3; ++k) m[k] = 0.5f * (o.a[k] + o.b[k]);
+    return true;
+}
+void script_turned(const float q[4], const float v[3], float out[3]) {
+    const float u[3] = {2.0f * (q[1] * v[2] - q[2] * v[1]), 2.0f * (q[2] * v[0] - q[0] * v[2]), 2.0f * (q[0] * v[1] - q[1] * v[0])};
+    out[0] = v[0] + q[3] * u[0] + q[1] * u[2] - q[2] * u[1];
+    out[1] = v[1] + q[3] * u[1] + q[2] * u[0] - q[0] * u[2];
+    out[2] = v[2] + q[3] * u[2] + q[0] * u[1] - q[1] * u[0];
+}
+// Along x, its middle there.
+void script_lays(uint64_t key, float x, float y, float z) {
+    engine::TreeFelling::Solid o;
+    if (!g_felling.solid(key, o)) return;
+    const float q[4] = {0.0f, 0.0f, -0.70710678f, 0.70710678f}, none[3] = {0, 0, 0};
+    float len = 0.0f, from = 0.0f;
+    for (int c = 0; c < 3; ++c) { len += (o.b[c] - o.a[c]) * (o.b[c] - o.a[c]); from += (o.a[c] - o.pos[c]) * (o.b[c] - o.a[c]); }
+    len = std::sqrt((std::max)(1.0e-6f, len));
+    const float p[3] = {x - from / len - 0.5f * len, y + o.r, z};
+    g_felling.put_there(key, p, q, none, none);
+}
+void script_at_log(int which) {
+    ScriptLogs& L = g_logs;
+    const uint64_t key = L.key[which];
+    float m[3], p[3], r[4];
+    if (!script_log_middle(key, m)) return;
+    script_look_at(m[0], m[1], m[2]);
+    engine::TreeFelling::Solid o;
+    if (!g_felling.solid(key, o) || !g_felling.drawn(key, p, r)) return;
+    // Its middle as it is drawn: a half's own origin is metres off its end.
+    const float back[4] = {-o.rot[0], -o.rot[1], -o.rot[2], o.rot[3]}, off[3] = {m[0] - o.pos[0], m[1] - o.pos[1], m[2] - o.pos[2]};
+    float in[3], out[3];
+    script_turned(back, off, in);
+    script_turned(r, in, out);
+    for (int k = 0; k < 3; ++k) p[k] += out[k];
+    for (const engine::PhysicsWorld::Met& t : g_physics.met())
+        if (t.pressed && t.body == o.body && L.met < 0.0f) { L.met = g_run.t; for (int k = 0; k < 3; ++k) L.from[k] = p[k]; }
+    // A frame that took long is not a leap: at most is what it went past what four metres a second make.
+    const float frame = g_run.t - L.at, took = (std::max)(frame, L.frame), leap = std::hypot(std::hypot(p[0] - L.last[0], p[1] - L.last[1]), p[2] - L.last[2]);
+    if (L.any && took > 0.0f && leap - 4.0f * took > L.leap - 4.0f * L.leap_s) { L.leap = leap; L.leap_s = took; }
+    L.at = g_run.t;
+    L.frame = frame;                         // what is drawn goes by the frame before's
+    for (int k = 0; k < 3; ++k) L.last[k] = p[k];
+    L.any = true;
+    if (L.met < 0.0f) return;
+    if (L.mine < 0.0f && g_own_logs.ours(key)) L.mine = g_run.t;
+    const float d = std::hypot(p[0] - L.from[0], p[2] - L.from[2]);
+    if (d > 0.005f && L.gave < 0.0f) L.gave = g_run.t;
+    L.went = (std::max)(L.went, d);
+}
+void script_pushes(std::vector<ScriptStep>& s, int which, const char* laid, const char* ended, const std::string& jump, float secs, float least) {
+    s.push_back({120.0f, nullptr, nullptr, [laid] { return script_there(laid); }});
+    s.push_back({0.1f, [which, laid] {
+        float at[3];
+        script_placed(laid, at);
+        unsigned long long a = 0, b = 0;
+        if (FILE* f = std::fopen((g_script_dir + "/log_keys").c_str(), "r")) { (void)std::fscanf(f, "%llu %llu", &a, &b); std::fclose(f); }
+        g_logs = ScriptLogs();
+        g_logs.key[0] = a; g_logs.key[1] = b;
+        for (int k = 0; k < 3; ++k) g_snap_feet[k] = at[k];
+        g_snap_feet[2] += which ? 4.0f : 3.2f;
+        g_snap_feet[1] += which ? -1.2f : 0.3f;
+    }, nullptr, nullptr});
+    script_jumps(s, jump);
+    s.push_back({1.0f, nullptr, [which] { script_at_log(which); }, nullptr});
+    s.push_back({secs, [which] { g_logs.leap = g_logs.leap_s = 0.0f; g_logs.any = false; g_script_ahead = 1.0f; script_at_log(which); }, [which] {
+        script_at_log(which);
+        // Ashore, back and at it again: he is up on it before one knock has done much.
+        if (!which) g_script_ahead = std::fmod(g_run.t, 2.2f) < 1.4f ? 1.0f : -1.0f;
+    }, nullptr});
+    s.push_back({0.1f, [which, least] {
+        g_script_ahead = 0.0f;
+        const ScriptLogs& L = g_logs;
+        // Afloat he may only brush it at first, as a wave has them.
+        char b[260];
+        std::snprintf(b, sizeof b, "%s it is its own to move %.3f s after it is touched, gives after %.3f s and goes %.2f m, at most %.2f m in a frame past what 4 m/s make; %d of them its own to move",
+                      which ? "swum into, a floating log:" : "run into, a log ashore:", double(L.met >= 0.0f && L.mine >= 0.0f ? L.mine - L.met : -1.0f), double(L.met >= 0.0f && L.gave >= 0.0f ? L.gave - L.met : -1.0f), double(L.went), double((std::max)(0.0f, L.leap - 4.0f * L.leap_s)), int(g_own_logs.held()));
+        script_check(L.met >= 0.0f && L.mine >= 0.0f && L.mine - L.met < 0.06f && L.gave >= 0.0f && L.gave - L.met < (which ? 0.4f : 0.1f) && L.went > least && L.leap - 4.0f * L.leap_s < 0.12f, b);
+        script_still(which ? "guest_swims_log.bmp" : "guest_pushes_log.bmp");
+    }, nullptr, nullptr});
+    // Left alone it is the host's again, and lies, or floats, where he has it. He may be up on it
+    // by now, which is not leaving it alone.
+    s.push_back({1.5f, [] { g_camera.yaw += 3.1415926f; g_script_ahead = 1.0f; }, nullptr, nullptr});
+    s.push_back({0.1f, [] { g_script_ahead = 0.0f; }, nullptr, nullptr});
+    s.push_back({20.0f, nullptr, nullptr, [] { return g_own_logs.held() == 0 && g_run.t > 2.0f; }});
+    s.push_back({3.0f, nullptr, nullptr, nullptr});
+    s.push_back({0.1f, [which, ended] {
+        float m[3] = {0, 0, 0};
+        script_check(script_log_middle(g_logs.key[which], m) && g_own_logs.held() == 0, "left alone it is the host's again");
+        script_place(ended, m);
+    }, nullptr, nullptr});
+}
+void script_logs(std::vector<ScriptStep>& s) {
+    script_pushes(s, 0, "log_down", "log_ended", "_log", 8.0f, 0.05f);
+    script_pushes(s, 1, "log_afloat", "log_floats", "_float", 5.0f, 0.5f);
+    s.push_back({30.0f, nullptr, nullptr, [] { return script_there("log_agreed"); }});
+    s.push_back({0.1f, [] { g_snap_feet[0] = g_spawn.x; g_snap_feet[1] = g_spawn.ground + 0.5f; g_snap_feet[2] = g_spawn.z; }, nullptr, nullptr});
+    script_jumps(s, "_dry");
+}
+void script_logs_host(std::vector<ScriptStep>& s) {
+    // A tree not too thick to push, in two halves.
+    s.push_back({20.0f, [] {
+        g_logs = ScriptLogs();
+        g_felling.logs(g_logs.before);
+        float best = 1.0e9f;
+        for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
+            float base[3], h = 0.0f, r = 0.0f;
+            int hits = 0;
+            const float d = std::hypot(k.x - g_spawn.x, k.z - g_spawn.z);
+            if (d < 25.0f || d > 100.0f || d > best || !g_felling.tree_info(k.id, base, h, r, hits) || r < 0.17f || r > 0.27f || h < 9.0f) continue;
+            best = d;
+            g_logs.tree = k.id;
+        }
+        for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
+            if (k.id != g_logs.tree) continue;
+            float q[4];
+            engine::tree_standing_rotation(k, q);
+            const float lean[3] = {2.0f * (q[0] * q[1] - q[2] * q[3]), 0.0f, 2.0f * (q[1] * q[2] + q[0] * q[3])};
+            g_felling.fell_toward(k.id, lean, false);
+            break;
+        }
+    }, nullptr, [] {
+        std::vector<uint64_t> all;
+        g_felling.logs(all);
+        engine::TreeFelling::Solid o;
+        for (uint64_t k : all)
+            if (std::find(g_logs.before.begin(), g_logs.before.end(), k) == g_logs.before.end() && g_felling.solid(k, o) && g_run.t > 6.0f) { g_logs.key[0] = k; return true; }
+        return false;
+    }});
+    s.push_back({3.0f, [] {
+        engine::TreeFelling::WoodShape w;
+        w.piece = true;
+        w.key = g_logs.key[0];
+        g_felling.chop_wood(w, 0.0f, 1.0e6f);
+    }, nullptr, nullptr});
+    s.push_back({0.1f, [] {
+        std::vector<uint64_t> all, now;
+        g_felling.logs(all);
+        engine::TreeFelling::Solid o;
+        for (uint64_t k : all) if (std::find(g_logs.before.begin(), g_logs.before.end(), k) == g_logs.before.end() && g_felling.solid(k, o)) now.push_back(k);
+        script_check(now.size() == 2, "a tree is down, in " + std::to_string(now.size()) + " halves");
+        if (now.size() != 2) return;
+        for (int i = 0; i < 2; ++i) g_logs.key[i] = now[i];
+        // Level ground, with nothing standing on it.
+        float flattest = 1.0e9f;
+        for (float dx = -60.0f; dx <= 60.0f; dx += 4.0f)
+            for (float dz = -60.0f; dz <= 60.0f; dz += 4.0f) {
+                const float x = g_spawn.x + dx, z = g_spawn.z + dz, y = g_world.ground_below(x, z, g_world.ground().height(x, z) + 3.0f);
+                float rough = std::hypot(dx, dz) < 8.0f ? 1.0f : 0.0f;
+                for (int i = 0; i < 8; ++i)
+                    for (float r : {3.0f, 6.0f}) rough = (std::max)(rough, std::fabs(g_world.ground_below(x + r * std::cos(0.7854f * float(i)), z + r * std::sin(0.7854f * float(i)), y + 3.0f) - y) / r);
+                for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) if (std::hypot(t.x - x, t.z - z) < 7.0f) rough += 1.0f;
+                for (const worldgen::RockInstance& t : g_world.rock_field().rocks()) if (std::hypot(t.x - x, t.z - z) < 6.0f + t.size) rough += 1.0f;
+                for (const engine::build::Placed& p : g_structures.pieces()) if (std::hypot(p.pos[0] - x, p.pos[2] - z) < 8.0f) rough += 1.0f;
+                for (uint64_t k : g_logs.before) { float m[3]; if (script_log_middle(k, m) && std::hypot(m[0] - x, m[2] - z) < 10.0f) rough += 1.0f; }
+                if (y > g_world.ground().params().sea_level + 1.0f && rough < flattest) { flattest = rough; g_logs.down[0] = x; g_logs.down[1] = y; g_logs.down[2] = z; }
+            }
+        script_lays(g_logs.key[0], g_logs.down[0], g_logs.down[1] + 0.1f, g_logs.down[2]);
+        if (FILE* f = std::fopen((g_script_dir + "/log_keys").c_str(), "w")) { std::fprintf(f, "%llu %llu", (unsigned long long)g_logs.key[0], (unsigned long long)g_logs.key[1]); std::fclose(f); }
+    }, nullptr, nullptr});
+    s.push_back({3.0f, nullptr, nullptr, nullptr});
+    s.push_back({0.1f, [] { float m[3]; if (script_log_middle(g_logs.key[0], m)) script_place("log_down", m); }, nullptr, nullptr});
+    script_lets_jump_once(s, "_log");
+    s.push_back({120.0f, nullptr, nullptr, [] { return script_there("log_ended"); }});
+    s.push_back({0.1f, [] {
+        float g[3] = {0, 0, 0}, m[3] = {9, 9, 9};
+        script_placed("log_ended", g);
+        script_log_middle(g_logs.key[0], m);
+        const float d = std::hypot(std::hypot(g[0] - m[0], g[1] - m[1]), g[2] - m[2]), went = std::hypot(m[0] - g_logs.down[0], m[2] - g_logs.down[2]);
+        char b[160];
+        std::snprintf(b, sizeof b, "the log the guest pushed went %.2f m here too, and lies %.3f m from where he has it; %d lent", double(went), double(d), int(g_lent.lent()));
+        script_check(d < 0.05f && went > 0.05f && g_lent.lent() == 0, b);
+        // The other in the sea, off to one side of where the ship went.
+        float sea[3] = {0, 0, 0};
+        script_placed("sea", sea);
+        const float lvl = raft_sea_level();
+        script_lays(g_logs.key[1], sea[0] + 25.0f, lvl - 0.3f, sea[2] - 40.0f);
+    }, nullptr, nullptr});
+    s.push_back({4.0f, nullptr, nullptr, nullptr});
+    s.push_back({0.1f, [] { float m[3]; if (script_log_middle(g_logs.key[1], m)) { m[1] = raft_sea_level(); script_place("log_afloat", m); } }, nullptr, nullptr});
+    script_lets_jump_once(s, "_float");
+    s.push_back({120.0f, nullptr, nullptr, [] { return script_there("log_floats"); }});
+    s.push_back({0.1f, [] {
+        float g[3] = {0, 0, 0}, m[3] = {9, 9, 9};
+        script_placed("log_floats", g);
+        script_log_middle(g_logs.key[1], m);
+        const float d = std::hypot(g[0] - m[0], g[2] - m[2]);
+        char b[160];
+        std::snprintf(b, sizeof b, "the floating one is %.2f m from where the guest has it; %d lent", double(d), int(g_lent.lent()));
+        script_check(d < 0.6f && g_lent.lent() == 0, b);
+        script_mark("log_agreed");
+        g_logs.from[0] = 1.0e9f;
+        g_logs.from[1] = -1.0e9f;
+    }, nullptr, nullptr});
+    // It is the sea it lies on, and not her deck or the bed.
+    s.push_back({5.0f, nullptr, [] {
+        float m[3];
+        if (!script_log_middle(g_logs.key[1], m)) return;
+        g_logs.from[0] = (std::min)(g_logs.from[0], m[1] - raft_sea_level());
+        g_logs.from[1] = (std::max)(g_logs.from[1], m[1] - raft_sea_level());
+    }, nullptr});
+    s.push_back({0.1f, [] {
+        char b[160];
+        std::snprintf(b, sizeof b, "and rides the sea, between %.2f and %.2f m over its level", double(g_logs.from[0]), double(g_logs.from[1]));
+        script_check(g_logs.from[1] - g_logs.from[0] > 0.02f && g_logs.from[0] > -1.0f && g_logs.from[1] < 1.0f, b);
+    }, nullptr, nullptr});
+    script_lets_jump_once(s, "_dry");
+}
+
+// The ship's part of it and the logs' alone (`BIOMES_JOIN_SHIP=1`), or with the story's (`BIOMES_JOIN_STORY=1`),
 // for working on those.
 bool script_story_only() { static const bool b = std::getenv("BIOMES_JOIN_STORY") != nullptr; return b; }
 bool script_ship_only() { static const bool b = std::getenv("BIOMES_JOIN_SHIP") != nullptr || script_story_only(); return b; }
@@ -1256,6 +1480,7 @@ void script_make() {
             script_company_host(s);
         }
         script_sails_host(s);
+        if (!script_story_only()) script_logs_host(s);
         if (script_story_only() || !script_ship_only()) script_tells_host(s);
         script_lets_jump(s, "guest_done");
         script_saves_host(s, "saved1");
@@ -1375,7 +1600,7 @@ void script_make() {
         }, nullptr, nullptr});
         if (!again && script_ship_only()) {
             script_sails(s);
-            if (script_story_only()) script_tells(s);
+            if (script_story_only()) script_tells(s); else script_logs(s);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
             script_saves(s, "saved1");
             s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
@@ -1398,6 +1623,7 @@ void script_make() {
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
             script_company(s);
             script_sails(s);
+            script_logs(s);
             script_tells(s);
             script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});

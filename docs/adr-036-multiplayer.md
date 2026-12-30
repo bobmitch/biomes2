@@ -39,9 +39,11 @@ headline and summary. They agree on the mechanisms, but none is a post-mortem.
 
 ### 1. The host owns the world, always
 Creatures, drops, trees, buildings, digs, fires, the clock, the weather and the story
-are decided in one place. No area or creature is ever handed to a player. Two things
-are a player's own: **their body**, and **the vessel they are steering** (taken and
-given back by an explicit request, at the tiller). Anyone aboard is sent relative to it.
+are decided in one place. No area or creature is ever handed to a player. Three things
+are a player's own: **their body**, **the vessel they are steering** (taken and
+given back by an explicit request, at the tiller; anyone aboard is sent relative to it),
+and, since 2026-12-30, **where a felled log goes while they are at it** (phase 5, "Logs").
+What a log is worth, whether it breaks and what it hits stay the host's.
 
 ### 2. One game, in two halves, and single player uses both
 `server` (simulation, no graphics) and `client` (input, camera, drawing, UI, sound)
@@ -663,6 +665,37 @@ Each phase leaves the game playable and every existing test passing.
        and comes to live by the guest's furnace; after a lost line and a crash it still has one Gift.
        Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 15.32 to 15.41 ms
        before, 15.29 to 15.40 now.
+   - **Built (2026-12-30, not yet played): LOGS answer whoever is at them** (`kProtocol` 12; decision 1;
+     `engine/server/logs.*`). A guest walks into a log, leans on it, stands on it or swims against it, and it goes at
+     once, on land and afloat, and everybody has it in the same place after.
+     - **Why a floating log could not be touched.** A guest's machine gave a log something to walk into only where the
+       host had said it lay still. One afloat bobs, so it never does: there was nothing there. For the same reason an axe
+       missed it: a swing looked for it where it had last been said to rest.
+     - **Not lockstep.** Every machine running the same physics on the same pushes would need them all in the same step
+       of the same world, and they are not: each has its own ground near itself, its own bodies, and Jolt's contacts do
+       not come out the same twice even on one machine. It would also make everybody wait for the slowest line.
+     - **Whoever touches it has it for a while.** Their machine moves it, by the physics they play in, and says where it
+       goes along with where they are themselves. It asks for it (`Ask::Hold`) as it touches it and does
+       not wait: refused, it eases back. Left alone for a second and a half and lying still, or afloat, it is given back.
+       The host has a body of his own go where he is told, so whatever the log meets in his world it meets.
+     - **What the host believes of them.** Only of a log he has lent them, within reach of it, at no more than 15 m/s,
+       and out of the water with no more energy than somebody can put into one by running at it and heaving. Twelve logs a
+       person at most. After four seconds with no word he can believe, or when they are gone, it is his again.
+     - **Two at one log.** Whoever was first keeps it as long as they are at it, and what anybody else does to it is sent
+       on to them as a push (`Ask::Lean`, `Tell::Lean`), so both move it, the second one a ping late. Once the first steps
+       away it is the next one's. The host's own player counts as one of them.
+     - **One log into another**: the second is theirs too, a moment before it is struck.
+     - **Chopped or split while somebody has it**, it is gone from their hands and two new ones lie there, the host's.
+     - **What it runs into.** People are pushed or hurt by it as they see it, and creatures, pieces and trees by the
+       host's body of it, at its real weight. A creature is not in its way on the guest's machine.
+     - **Drops and thrown things** could go by the same scheme and do not yet: nothing is done with a drop but to pick
+       it up, and a thing thrown is out of one's hands. Splinters, crowns and gibs are for looks and each machine's own.
+     - **Measured.** `server --self-test logs`: at no delay, at 150 ms with 2% lost and with 20%, a log gives
+       within two hundredths of a second of being touched, and once left alone lies in the same place on all three
+       machines. Of eleven faults put in on purpose it finds ten; the one it misses is a log snapping instead of easing
+       as it changes hands. `--join-test` has a guest push one ashore and one afloat, with two real copies.
+       Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 12.93 to 12.98 ms
+       before, 12.89 to 13.03 now.
 6. **Steam**, then the **dedicated server for 8**.
 
 ## Phase 0, as measured

@@ -249,6 +249,7 @@ if(BIOMES2_SERVER)
     engine/server/mirror.cpp
     engine/server/picture.cpp
     engine/server/places.cpp
+    engine/server/logs.cpp
     engine/server/ground_world.cpp
     engine/server/ground_tile.cpp
     engine/trees/felling.cpp

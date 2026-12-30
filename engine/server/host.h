@@ -28,6 +28,7 @@ namespace build { class Rafts; class Structures; }
 namespace server {
 class Simulation;
 class Story;
+class LentLogs;
 
 // How far behind its player a request may be, metres: they and what they reached
 // for have both moved since they asked.
@@ -42,6 +43,8 @@ public:
     }
     // THE VESSELS (docs/adr-023; build/raft.h). Without them nobody launches one.
     void set_vessels(build::Rafts& v) { vessels_ = &v; }
+    // THE LOGS OTHERS HAVE HOLD OF (logs.h). Without it nobody else moves one.
+    void set_logs(LentLogs& l) { logs_ = &l; }
     // THE STORY (story.h). Without it nobody talks and no shrine answers.
     void set_story(Story& s) { story_ = &s; }
     // Somebody has put up a piece.
@@ -97,6 +100,7 @@ private:
     Mining* mining_ = nullptr;
     build::Rafts* vessels_ = nullptr;
     Story* story_ = nullptr;
+    LentLogs* logs_ = nullptr;
 
     bool reaches(const Request& q, const float at[3], float reach) const;
     float longest() const;                 // the longest reach of anything swung
