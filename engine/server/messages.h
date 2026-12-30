@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 11;           // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 12;           // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -91,6 +91,10 @@ enum class Ask : uint8_t {
     Shove,            // target, dir, damage: they lean on her with so many newtons, for a moment
     Ram,              // target, the one they steer; point, damage: she has struck land, at so many m/s
     Haul,             // target: taken out of the water, for what she cost
+    // Felled logs (logs.h).
+    Hold,             // target; count 1 they are at it, and their machine moves it. 0 they leave it, at
+                      // point, by rot, going vel and spin
+    Lean,             // target, point, vel: what they push one with that another machine moves, in N s
     // The story (story.h). `stacks` is what is in their bag, for the script to look into.
     Know,             // known: what their character knows of it; upto, once they are in it: kept to there
     Talk,             // target, serial: E beside somebody who talks; stacks
@@ -170,7 +174,7 @@ struct Request {
     std::vector<Stack> stacks;
     PersonState person;
     double when = 0.0;                   // Look: since when, on the clock their places are stamped by
-    float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};      // Throw
+    float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};      // Throw, Hold. Lean: `vel` its push
     float wear = 0.0f;
     std::string name;                    // Heard, Visited
     Known known;
@@ -255,6 +259,7 @@ struct LogState {
     uint32_t tree = 0;
     int   model = 0, stage = 0;
     bool  crowned = false, moving = false;
+    int   held = 0;                      // the player whose machine moves it, 0 the host's
     float scale = 1.0f, lo = 0.0f, hi = 0.0f, health = 0.0f;
     float pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
 };
@@ -314,6 +319,7 @@ enum class Tell : uint8_t {
     Story,      // tale; `whole`: with it the lot is complete, and only then is any of it done. upto: the
                 // lot's number, kept with the character; 0 nothing in it is worth keeping
     Strike,     // lightning the story calls down, at `at`
+    Lean,       // somebody pushes the log `key`, which is theirs to move, at `at` by `push`, N s
     kCount
 };
 struct Event {
@@ -348,7 +354,8 @@ struct Event {
     int  abed = 0, wanted = 0;           // Night
     bool passing = false;
     int  player = 0;                     // Ping: whose
-    float at[3] = {0, 0, 0};             // ... and Strike
+    float at[3] = {0, 0, 0};             // ... Strike and Lean
+    float push[3] = {0, 0, 0};           // Lean
     std::vector<std::pair<uint64_t, uint32_t> > marks;
 };
 
@@ -411,6 +418,9 @@ struct Places {
     double   when = 0.0;                 // the sender's clock
     std::vector<Place> all;
 };
+
+// The hardest one push at a log can be, N s: a sprint into it, and all their weight.
+const float kMostPush = 1500.0f;
 
 // Every number in it is one it may hold.
 bool valid(const Request& q);

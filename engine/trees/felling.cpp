@@ -20,6 +20,13 @@ void qrot(const float q[4], const float v[3], float out[3]) {
     out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
 }
 
+void qmul(const float a[4], const float b[4], float o[4]) {
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+
 // A point of the model, at (x, y, z) in model metres, in the world.
 void model_point(const float pos[3], const float rot[4], float scale, float x, float y, float z,
                  float out[3]) {
@@ -243,6 +250,7 @@ void TreeFelling::stream(const std::vector<std::array<float, 2> >& round) {
 
 void TreeFelling::step(float dt) {
     if (!ready() || dt <= 0.0f) return;
+    run_ease(dt);
     // Every piece as physics has it, the crown of any log that has finished
     // falling, and the rest of one that has stopped moving.
     std::vector<uint64_t> shed;
@@ -354,7 +362,7 @@ void TreeFelling::step(float dt) {
             const bool met = crown_touched(p);
             if (met || p.slow_s >= kRestFor || p.age >= tune_.shed_after_s)
                 shed.push_back(p.key);
-        } else if (p.slow_s >= kRestFor && active) {
+        } else if (p.slow_s >= kRestFor && active && p.held == 0) {
             // Not a piece AFLOAT (ADR-026 phase 0): the sea is moving it,
             // and Jolt sleeps it by itself once the water under it is still.
             if (!physics_->in_water(p.body)) physics_->rest_body(p.body);
@@ -509,6 +517,7 @@ void TreeFelling::draw_list(std::vector<TreeGpuInstance>& extra) const {
         for (int k = 0; k < 3; ++k) g.pos[k] = p.pos[k];
         for (int k = 0; k < 4; ++k) g.rot[k] = p.rot[k];
         physics_->body_drawn(p.body, g.pos, g.rot);
+        eased(p, g.pos, g.rot);
         g.scale = p.scale;
         g.model = p.model;
         g.hit_time = p.hit_time;
@@ -1219,7 +1228,12 @@ void TreeFelling::impacts_frame() {
         const float crown_r = f.crown_r;
         auto strike = [&](const float c[3], const float d[3], float target_r, Hit& h) {
             return engine::strike(f, tune_, c, d, target_r, [&](const float at[3], float v[3]) { return physics_->body_point_velocity(p.body, at, v); },
-                                  [&](const float at[3], const float n[3], float& m) { return physics_->body_impact_mass(p.body, at, n, m); }, h);
+                                  [&](const float at[3], const float n[3], float& m) {
+                                      // One that is held has no weight here but what it is made of.
+                                      if (p.held == 0) return physics_->body_impact_mass(p.body, at, n, m);
+                                      m = p.heft.met(pos, rot, at, n);
+                                      return m > 0.0f;
+                                  }, h);
         };
         // One entry per pair, added to as the blow grows.
         auto record = [&](uint64_t struck, bool is_piece, int stage, uint32_t tree, const Hit& h,
@@ -1324,7 +1338,7 @@ void TreeFelling::impacts_frame() {
             knocked.push_back(k);
             float lv[3], av[3];
             for (int kk = 0; kk < 3; ++kk) { lv[kk] = vel[kk] * tune_.impact_keep; av[kk] = spin[kk] * tune_.impact_keep; }
-            physics_->set_body_velocity(p.body, lv, av);
+            if (p.held == 0) physics_->set_body_velocity(p.body, lv, av);
         }
 
         // ... and the logs already on the ground. A round of firewood is
@@ -1983,6 +1997,7 @@ void TreeFelling::logs(std::vector<uint64_t>& keys) const {
 }
 
 void TreeFelling::lie(Piece& p, bool active) const {
+    if (p.held != 0) { p.moving = true; return; }
     float d2 = 0.0f, r2 = 0.0f;
     for (int k = 0; k < 3; ++k) d2 += (p.pos[k] - p.lay_pos[k]) * (p.pos[k] - p.lay_pos[k]);
     for (int k = 0; k < 4; ++k) r2 += (p.rot[k] - p.lay_rot[k]) * (p.rot[k] - p.lay_rot[k]);
@@ -2006,6 +2021,7 @@ bool TreeFelling::log_state(uint64_t key, LogState& out) const {
     out.stage = p.stage;
     out.crowned = p.crowned;
     out.moving = p.moving;
+    out.held = p.held;
     out.lo = p.lo;
     out.hi = p.hi;
     out.health = p.health;
@@ -2014,9 +2030,21 @@ bool TreeFelling::log_state(uint64_t key, LogState& out) const {
     return true;
 }
 
-// With no body: whoever tells of it says where it is, and nothing here may move it.
+// With no body: whoever tells of it says where it is, and nothing here may move it but
+// server/logs.h, whose body it keeps for as long as it is the same piece of wood.
 void TreeFelling::put_log(const LogState& s) {
     if (!shapes_ || s.model >= shapes_->trees.size()) return;
+    const auto had = pieces_.find(s.key);
+    if (had != pieces_.end() && had->second.body && had->second.stage == s.stage && had->second.crowned == s.crowned && had->second.model == s.model &&
+        had->second.lo == s.lo && had->second.hi == s.hi && had->second.scale == s.scale) {
+        Piece& p = had->second;
+        p.moving = s.moving;
+        p.held = s.held;
+        p.health = s.health;
+        for (int k = 0; k < 3; ++k) p.lay_pos[k] = s.pos[k];
+        for (int k = 0; k < 4; ++k) p.lay_rot[k] = s.rot[k];
+        return;
+    }
     take_log(s.key);
     Piece p;
     p.key = s.key;
@@ -2026,18 +2054,13 @@ void TreeFelling::put_log(const LogState& s) {
     p.stage = s.stage;
     p.crowned = s.crowned;
     p.moving = s.moving;
+    p.held = s.held;
     p.lo = s.lo;
     p.hi = s.hi;
     for (int k = 0; k < 3; ++k) p.pos[k] = p.lay_pos[k] = s.pos[k];
     for (int k = 0; k < 4; ++k) p.rot[k] = p.lay_rot[k] = s.rot[k];
     piece_geometry(p);
     p.health = s.health;
-    if (told_ && physics_ && !p.moving) {
-        float a[3], b[3];
-        model_point(p.pos, p.rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], a);
-        model_point(p.pos, p.rot, p.scale, p.ax_hi[0], p.hi, p.ax_hi[1], b);
-        p.body = physics_->add_static_capsule(a, b, p.r);
-    }
     next_piece_ = (std::max)(next_piece_, s.key);
     pieces_[s.key] = p;
 }
@@ -2047,6 +2070,134 @@ void TreeFelling::take_log(uint64_t key) {
     if (it == pieces_.end()) return;
     if (it->second.body) { release_hinge(it->second); physics_->remove_body(it->second.body); }
     pieces_.erase(it);
+}
+
+// --- whose it is to move ----------------------------------------------------------
+
+void TreeFelling::middle(const Piece& p, const float pos[3], const float rot[4], float out[3]) const {
+    model_point(pos, rot, p.scale, 0.5f * (p.ax_lo[0] + p.ax_hi[0]), 0.5f * (p.lo + p.hi), 0.5f * (p.ax_lo[1] + p.ax_hi[1]), out);
+}
+
+void TreeFelling::weigh(Piece& p) const {
+    const float a[3] = {p.ax_lo[0] * p.scale, p.lo * p.scale, p.ax_lo[1] * p.scale};
+    const float b[3] = {p.ax_hi[0] * p.scale, p.hi * p.scale, p.ax_hi[1] * p.scale};
+    p.heft = PhysicsWorld::piece_heft(p.r, a, b);
+}
+
+bool TreeFelling::solid(uint64_t key, Solid& out) const {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end() || it->second.fading || it->second.crowned || it->second.stage > 1) return false;
+    const Piece& p = it->second;
+    out.body = p.body;
+    out.held = p.held;
+    for (int k = 0; k < 3; ++k) out.pos[k] = p.pos[k];
+    for (int k = 0; k < 4; ++k) out.rot[k] = p.rot[k];
+    model_point(p.pos, p.rot, p.scale, p.ax_lo[0], p.lo, p.ax_lo[1], out.a);
+    model_point(p.pos, p.rot, p.scale, p.ax_hi[0], p.hi, p.ax_hi[1], out.b);
+    out.r = p.r;
+    out.mass = p.mass;
+    return true;
+}
+
+void TreeFelling::hold(uint64_t key, int player) {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end() || it->second.held == player) return;
+    Piece& p = it->second;
+    p.held = player;
+    p.moving = true;                             // till it has come to rest here
+    p.slow_s = 0.0f;
+    if (player != 0) weigh(p);
+    if (physics_ && p.body) physics_->set_led(p.body, player != 0);
+}
+
+void TreeFelling::embody(uint64_t key, bool on) {
+    const auto it = pieces_.find(key);
+    if (!physics_ || it == pieces_.end() || (it->second.body != 0) == on) return;
+    Piece& p = it->second;
+    if (!on) {
+        physics_->remove_body(p.body);
+        p.body = 0;
+        p.ease_k = 0.0f;
+        return;
+    }
+    const float a[3] = {p.ax_lo[0] * p.scale, p.lo * p.scale, p.ax_lo[1] * p.scale};
+    const float b[3] = {p.ax_hi[0] * p.scale, p.hi * p.scale, p.ax_hi[1] * p.scale};
+    const float none[3] = {0.0f, 0.0f, 0.0f};
+    p.body = physics_->add_piece(p.pos, p.rot, p.r, a, b, none, none, true);
+    if (!p.body) return;
+    physics_->watch_contacts(p.body, true);
+    physics_->set_led(p.body, true);
+}
+
+void TreeFelling::lead(uint64_t key, const float pos[3], const float rot[4], float dt) {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end()) return;
+    Piece& p = it->second;
+    if (physics_ && p.body) physics_->move_kinematic(p.body, pos, rot, dt);
+    if (told_ || dt <= 0.0f) is_at(key, pos, rot);          // else step() reads where it has got to
+}
+
+void TreeFelling::is_at(uint64_t key, const float pos[3], const float rot[4]) {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end()) return;
+    for (int k = 0; k < 3; ++k) it->second.pos[k] = pos[k];
+    for (int k = 0; k < 4; ++k) it->second.rot[k] = rot[k];
+}
+
+void TreeFelling::set_led(uint64_t key, bool on) {
+    const auto it = pieces_.find(key);
+    if (physics_ && it != pieces_.end() && it->second.body) physics_->set_led(it->second.body, on);
+}
+
+void TreeFelling::put_there(uint64_t key, const float pos[3], const float rot[4], const float vel[3], const float spin[3]) {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end()) return;
+    Piece& p = it->second;
+    for (int k = 0; k < 3; ++k) p.pos[k] = pos[k];
+    for (int k = 0; k < 4; ++k) p.rot[k] = rot[k];
+    if (!physics_ || !p.body) return;
+    physics_->put_body(p.body, pos, rot, vel, spin);
+}
+
+void TreeFelling::ease(uint64_t key, const float pos[3], const float rot[4]) {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end()) return;
+    Piece& p = it->second;
+    float was[3], is[3], d2 = 0.0f;
+    middle(p, pos, rot, was);
+    middle(p, p.pos, p.rot, is);
+    for (int k = 0; k < 3; ++k) { p.ease_off[k] = was[k] - is[k]; d2 += p.ease_off[k] * p.ease_off[k]; }
+    p.ease_k = d2 > kEaseMost * kEaseMost ? 0.0f : 1.0f;
+    const float back[4] = {-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]};
+    qmul(rot, back, p.ease_rot);
+    if (p.ease_rot[3] < 0.0f) for (float& q : p.ease_rot) q = -q;
+}
+
+void TreeFelling::eased(const Piece& p, float pos[3], float rot[4]) const {
+    if (p.ease_k <= 0.0f) return;
+    float mid[3], q[4], to[4], l2 = 0.0f;
+    middle(p, pos, rot, mid);
+    for (int k = 0; k < 4; ++k) { q[k] = p.ease_rot[k] * p.ease_k + (k == 3 ? 1.0f - p.ease_k : 0.0f); l2 += q[k] * q[k]; }
+    for (float& c : q) c /= std::sqrt(l2);
+    qmul(q, rot, to);
+    const float none[3] = {0.0f, 0.0f, 0.0f};
+    float out[3];
+    middle(p, none, to, out);
+    for (int k = 0; k < 3; ++k) pos[k] = mid[k] + p.ease_off[k] * p.ease_k - out[k];
+    for (int k = 0; k < 4; ++k) rot[k] = to[k];
+}
+
+bool TreeFelling::drawn(uint64_t key, float pos[3], float rot[4]) const {
+    const auto it = pieces_.find(key);
+    if (it == pieces_.end() || !it->second.body || !physics_ || !physics_->body_drawn(it->second.body, pos, rot)) return false;
+    eased(it->second, pos, rot);
+    return true;
+}
+
+void TreeFelling::run_ease(float dt) {
+    const float by = std::exp(-dt / kEaseTau);
+    for (auto& p : pieces_)
+        if (p.second.ease_k > 0.0f && (p.second.ease_k *= by) < 0.002f) p.second.ease_k = 0.0f;
 }
 
 bool TreeFelling::save(const char* path, uint32_t field_id, std::string& error) const {

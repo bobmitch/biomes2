@@ -214,6 +214,7 @@ public:
         float    scale = 1.0f;
         int      stage = 0;
         bool     crowned = false, moving = false;
+        int      held = 0;               // the player whose machine moves it, 0 the host's
         float    lo = 0.0f, hi = 0.0f, health = 0.0f;
         float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
     };
@@ -314,11 +315,40 @@ public:
     void touched_trees(std::vector<uint64_t>& ids) const;    // every one
     Touched& touched() { return touched_; }
     bool log_state(uint64_t key, LogState& out) const;
-    // Every log here is told of: one that lies is only something to walk into.
+    // Every log here is told of. What there is of them to walk into is server/logs.h's.
     void set_told(bool told) { told_ = told; }
     void put_log(const LogState& s);
     void take_log(uint64_t key);
     void logs(std::vector<uint64_t>& keys) const;
+
+    // --- whose it is to move (docs/adr-036 decision 1, server/logs.h) ---
+    // A log as a thing to take hold of: a whole bole or a half, its crown off, not one
+    // coming apart. False for any other.
+    struct Solid {
+        uint32_t body = 0;                      // 0: nothing of it to walk into here
+        int      held = 0;
+        float    pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
+        float    a[3] = {0, 0, 0}, b[3] = {0, 0, 0}, r = 0.0f, mass = 0.0f;   // its ends
+    };
+    bool solid(uint64_t key, Solid& out) const;
+    // The host's word on it. Held, its body only goes where `lead` sends it.
+    void hold(uint64_t key, int player);
+    // A body for one that is told of, led; and none.
+    void embody(uint64_t key, bool on);
+    // One that is led is to be there, `dt` from now; 0 it is put there.
+    void lead(uint64_t key, const float pos[3], const float rot[4], float dt);
+    // Where its body here has got to, for one that is told of.
+    void is_at(uint64_t key, const float pos[3], const float rot[4]);
+    // Physics' own again, or led again: from where it is, or from there, going so.
+    void set_led(uint64_t key, bool on);
+    void put_there(uint64_t key, const float pos[3], const float rot[4], const float vel[3], const float spin[3]);
+    // IT IS DRAWN going on from there to where it is, over a moment: what two machines had
+    // differently is not seen to jump. Further than kEaseMost it is.
+    void ease(uint64_t key, const float pos[3], const float rot[4]);
+    static constexpr float kEaseMost = 4.0f, kEaseTau = 0.15f;
+    // ... and as drawn now. False if it has no body.
+    bool drawn(uint64_t key, float pos[3], float rot[4]) const;
+    void run_ease(float dt);
 
     // Persistence, next to the dig edits and with the same field id.
     bool save(const char* path, uint32_t field_id, std::string& error) const;
@@ -492,6 +522,10 @@ private:
         float    ground_s = 1e9f;   // seconds since it last met the ground
         uint32_t body = 0;
         uint32_t hinge = 0;        // the stump it is still pivoting on, while it falls
+        int      held = 0;         // LogState::held
+        Heft     heft;             // ... and what it then weighs when it meets something
+        // ease(): how much is left of it, its middle's way off and its turn.
+        float    ease_k = 0.0f, ease_off[3] = {0, 0, 0}, ease_rot[4] = {0, 0, 0, 1};
         // What each thing it has met has already taken from it, as the
         // ENERGY of the hardest blow so far. A pair is not done after one
         // touch: a tree that brushes a neighbour at twenty degrees goes on
@@ -565,6 +599,9 @@ private:
     void   piece_geometry(Piece& p) const;
     void   stump_body(Stump& s) const;
     void   lie(Piece& p, bool active) const;
+    void   weigh(Piece& p) const;
+    void   middle(const Piece& p, const float pos[3], const float rot[4], float out[3]) const;
+    void   eased(const Piece& p, float pos[3], float rot[4]) const;
     int    hits_needed(float trunk_r) const;
     float  tree_health(float trunk_r) const { return float(hits_needed(trunk_r)) * tune_.chop_damage; }
 

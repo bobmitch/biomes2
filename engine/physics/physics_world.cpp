@@ -436,7 +436,41 @@ void PhysicsWorld::move_kinematic(uint32_t handle, const float pos[3], const flo
         return;
     }
     going_.erase(handle);
+    was_.erase(handle);                          // put there, not moved there
     bi.SetPositionAndRotation(it->second, p, q, JPH::EActivation::Activate);
+}
+
+void PhysicsWorld::set_led(uint32_t handle, bool on) {
+    const auto it = props_.find(handle);
+    if (!impl_ || it == props_.end() || on == led(handle)) return;
+    JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
+    bi.SetMotionType(it->second, on ? JPH::EMotionType::Kinematic : JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
+    going_.erase(handle);
+    if (on) {
+        led_.insert(handle);
+        bi.SetLinearAndAngularVelocity(it->second, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        if (dynamic_props_ > 0) --dynamic_props_;
+    } else {
+        led_.erase(handle);
+        ++dynamic_props_;
+    }
+}
+
+void PhysicsWorld::put_body(uint32_t handle, const float pos[3], const float rot[4], const float lin[3], const float ang[3]) {
+    const auto it = props_.find(handle);
+    if (!impl_ || it == props_.end()) return;
+    going_.erase(handle);
+    was_.erase(handle);
+    impl_->system.GetBodyInterface().SetPositionRotationAndVelocity(
+        it->second, JPH::RVec3(pos[0], pos[1], pos[2]), JPH::Quat(rot[0], rot[1], rot[2], rot[3]).Normalized(),
+        JPH::Vec3(lin[0], lin[1], lin[2]), JPH::Vec3(ang[0], ang[1], ang[2]));
+    impl_->system.GetBodyInterface().ActivateBody(it->second);
+}
+
+void PhysicsWorld::push_body(uint32_t handle, const float impulse[3], const float at[3]) {
+    const auto it = props_.find(handle);
+    if (!impl_ || it == props_.end() || led(handle)) return;
+    impl_->system.GetBodyInterface().AddImpulse(it->second, JPH::Vec3(impulse[0], impulse[1], impulse[2]), JPH::RVec3(at[0], at[1], at[2]));
 }
 
 uint32_t PhysicsWorld::add_static_capsule(const float a[3], const float b[3], float radius) {
@@ -993,6 +1027,7 @@ void PhysicsWorld::remove_body(uint32_t handle) {
     props_.erase(it);
     float_density_.erase(handle);
     thrown_.erase(handle);
+    led_.erase(handle);
     wet_.erase(handle);
     asleep_surf_.erase(handle);
     was_.erase(handle);
@@ -1401,23 +1436,54 @@ void PhysicsWorld::step_player(float dt, float vx, float vz, bool jump, float sw
         const JPH::CharacterVirtual::ContactList& cl = impl_->character->GetActiveContacts();
         JPH::BodyInterface& bi = impl_->system.GetBodyInterface();
         const float char_mass = impl_->character->GetMass();
-        std::vector<uint32_t> touching;
+        met_.clear();
+        for (auto it = bump_led_.begin(); it != bump_led_.end();) it = (it->second -= dt) <= 0.0f ? bump_led_.erase(it) : std::next(it);
+        std::vector<uint32_t> touching, touching_led;
         for (size_t i = 0; i < cl.size(); ++i) {
-            if (cl[i].mMotionTypeB != JPH::EMotionType::Dynamic) continue;
             const uint32_t h = cl[i].mBodyB.GetIndexAndSequenceNumber();
+            const bool is_led = led(h);
+            if (cl[i].mMotionTypeB != JPH::EMotionType::Dynamic && !is_led) continue;
             if (!props_.count(h)) continue;
-            touching.push_back(h);
+            (is_led ? touching_led : touching).push_back(h);
             // Jolt's contact normal points AT the character, so walking
             // into it is a negative dot with where the feet were asked to go.
             const float into = want_move ? -cl[i].mContactNormal.Dot(want) : 0.0f;
             JPH::RefConst<JPH::Shape> sh = bi.GetShape(cl[i].mBodyB);
             const float m = sh ? sh->GetMassProperties().mMass : 0.0f;
+            {
+                // Only what is really touched: Jolt's list has what is a hand's breadth off too.
+                const bool on_it = cl[i].mContactNormal.GetY() > 0.5f && impl_->character->IsSupported();
+                Met q;
+                q.body = h;
+                q.pressed = cl[i].mDistance < 0.05f && (into > 0.1f || on_it);
+                q.at[0] = float(cl[i].mPosition.GetX()); q.at[1] = float(cl[i].mPosition.GetY()); q.at[2] = float(cl[i].mPosition.GetZ());
+                if (is_led && q.pressed) {
+                    // What it would be given: their weight, the shove, and the knock below.
+                    JPH::Vec3 j = JPH::Vec3::sZero();
+                    if (on_it) j -= JPH::Vec3(0.0f, char_mass * kGravity * dt, 0.0f);
+                    JPH::Vec3 off = -cl[i].mContactNormal;
+                    off.SetY(0.0f);
+                    const float ol = off.Length();
+                    if (into > 0.0f && ol > 1e-3f) {
+                        j += off / ol * (impl_->character->GetMaxStrength() * into * dt);
+                        const float closing = into * want_len;
+                        if (closing >= kBumpMinSpeed && std::fabs(cl[i].mContactNormal.GetY()) <= 0.707f && !bump_led_.count(h) &&
+                            std::find(touched_led_.begin(), touched_led_.end(), h) == touched_led_.end()) {
+                            j += off / ol * ((std::min)(char_mass * bump_transfer_, m) * closing);
+                            bump_led_[h] = kBumpCooldown;
+                        }
+                    }
+                    q.impulse[0] = j.GetX(); q.impulse[1] = j.GetY(); q.impulse[2] = j.GetZ();
+                }
+                met_.push_back(q);
+            }
             if (into > 0.25f && m > push_.mass) {
                 push_.on = true;
                 push_.body = h;
                 push_.mass = m;
                 push_.speed = bi.GetLinearVelocity(cl[i].mBodyB).Length();
             }
+            if (is_led) continue;
             // The bump: a NEW contact only, off cooldown, coming in fast
             // enough to be a knock rather than a lean, and on a normal
             // within 45 degrees of level -- standing on a log must not
@@ -1443,6 +1509,7 @@ void PhysicsWorld::step_player(float dt, float vx, float vz, bool jump, float sw
             bumps_.push_back(b);
         }
         touched_.swap(touching);
+        touched_led_.swap(touching_led);
     }
 }
 
@@ -1585,7 +1652,8 @@ void PhysicsWorld::float_bodies(float dt) {
             JPH::BodyLockWrite lock(bli, id);
             if (!lock.Succeeded()) return;
             JPH::Body& b = lock.GetBody();
-            if (!b.IsDynamic()) return;
+            const bool is_led = b.IsKinematic() && kind == WaterEvent::Prop && led_.count(key) != 0;
+            if (!b.IsDynamic() && !is_led) return;
             const JPH::AABox box = b.GetWorldSpaceBounds();
             const JPH::RVec3 com = b.GetCenterOfMassPosition();
             const float cx = float(com.GetX()), cy = float(com.GetY()), cz = float(com.GetZ());
@@ -1611,13 +1679,15 @@ void PhysicsWorld::float_bodies(float dt) {
             if (box.mMin.GetY() < reach && box.mMin.GetY() < surf)
                 b.GetSubmergedVolume(JPH::RVec3(cx, surf, cz), n.Normalized(), total, sub, cob);
             now = sub > 1e-7f;
-            const float inv = b.GetMotionProperties()->GetInverseMass();
+            const float inv = b.GetMotionProperties()->GetInverseMassUnchecked();
             const float mass = inv > 0.0f ? 1.0f / inv : 0.0f;
             if (now) {
                 const float rho = rho_set > 0.0f ? rho_set : (total > 1e-9f ? mass / total : buoy_.water_kg_m3);
                 const float factor = buoy_.water_kg_m3 / (std::max)(rho, 1.0f);
-                bool push = true;
-                if (!b.IsActive()) {
+                bool push = !is_led;
+                if (is_led) {
+                    asleep_surf_.erase(key);
+                } else if (!b.IsActive()) {
                     // A body asleep in the water: leave it asleep while ITS
                     // water is still -- a log floating in a dug pit, where
                     // nothing moves -- and wake it once the surface it slept

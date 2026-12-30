@@ -330,6 +330,25 @@ public:
         float    mass = 0.0f;     // kg of what took it
     };
     const std::vector<Bump>& bumps() const { return bumps_; }
+
+    // A LOG ANOTHER MACHINE MOVES (docs/adr-036, server/logs.h): solid, going where it is
+    // told (move_kinematic) and nowhere else, until it is given back to physics here. It is
+    // in the water as any other is, and makes the same waves; the water does nothing to it.
+    void set_led(uint32_t handle, bool on);
+    bool led(uint32_t handle) const { return led_.count(handle) != 0; }
+    // Put somewhere, going so fast.
+    void put_body(uint32_t handle, const float pos[3], const float rot[4], const float lin[3], const float ang[3]);
+    // N s, at a point of the world.
+    void push_body(uint32_t handle, const float impulse[3], const float at[3]);
+    // EVERYTHING LOOSE THE PLAYER IS AGAINST, as of the last step_player. `pressed`: they
+    // walk into it or stand on it. One that is led feels nothing of that; `impulse` is what it
+    // would have felt, for whoever moves it.
+    struct Met {
+        uint32_t body = 0;
+        bool     pressed = false;
+        float    impulse[3] = {0, 0, 0}, at[3] = {0, 0, 0};
+    };
+    const std::vector<Met>& met() const { return met_; }
     // Only a NEW contact bumps, and then not again for this long: a contact
     // that chatters on and off must not machine-gun the log, and leaning on
     // one must not be the same as walking into it over and over.
@@ -618,6 +637,10 @@ private:
     std::unordered_map<uint32_t, bool> contact_now_;   // watched body -> on the ground
     std::vector<uint32_t> touched_;   // loose props in contact last frame
     std::unordered_map<uint32_t, float> bump_cd_;   // handle -> seconds until it may be bumped again
+    std::unordered_set<uint32_t> led_;
+    std::vector<Met> met_;
+    std::vector<uint32_t> touched_led_;                  // bump_cd_ and touched_, of those
+    std::unordered_map<uint32_t, float> bump_led_;
     float     bump_transfer_ = 1.0f;
     struct Pose { float pos[3], rot[4]; };
     std::unordered_map<uint32_t, Pose> was_;    // every moving body, before the last step

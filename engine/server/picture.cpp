@@ -35,6 +35,7 @@ TreeFelling::LogState log_of(const Event& e) {
     s.stage = e.log.stage;
     s.crowned = e.log.crowned;
     s.moving = e.log.moving;
+    s.held = e.log.held;
     s.lo = e.log.lo;
     s.hi = e.log.hi;
     s.health = e.log.health;
@@ -48,11 +49,13 @@ void Picture::clear() {
     const Stores s = s_;
     const Mirror* m = m_;
     const std::function<float(const std::string&)> r = reach;
+    const auto o = ours;
     const player::DropTuning tune = drops.tuning();
     *this = Picture();
     s_ = s;
     m_ = m;
     reach = r;
+    ours = o;
     drops.set_tuning(tune);
 }
 
@@ -284,11 +287,13 @@ void People::decks(const Deck& deck, float dt) {
 
 void Picture::felled(float dt, float t) {
     wood_.clear();
+    wood_keys_.clear();
     falling_.clear();
     if (!s_.felling) return;
     const TreeFelling& F = *s_.felling;
     const player::LogTuning& tune = F.tuning();
     F.look_stumps(wood_);
+    wood_keys_.resize(wood_.size(), 0);
     for (auto& q : logs_) q.second.seen = false;
     const Tracks& T = m_->tracks;
     TreeGpuInstance g;
@@ -323,10 +328,23 @@ void Picture::felled(float dt, float t) {
         }
         const bool fresh = logs_.find(k.second) == logs_.end();
         Wood& was = logs_[k.second];
-        const bool cut = there && at.cut && !fresh;
+        const bool own = there && ours && ours(k.second, s.pos, s.rot);
+        const bool cut = there && at.cut && !fresh && !own;
         if (dt > 0.0f) velocity(was.s.pos, s.pos, dt, fresh || cut, was.vel);
         // By the time it was seen to take, which is not always the frame's.
-        if (there && !fresh && !cut && !at.p.still && at.at - was.at > 1.0e-4 && at.at - was.at < 0.25) {
+        if (own && !fresh && dt > 1.0e-4f) {
+            // By this machine's own clock.
+            float d2 = 0.0f;
+            for (int i = 0; i < 3; ++i) d2 += was.vel[i] * was.vel[i];
+            if (d2 > 0.01f) {
+                TreeFelling::Falling go;
+                go.now = s;
+                for (int i = 0; i < 3; ++i) go.pos[i] = was.s.pos[i];
+                for (int i = 0; i < 4; ++i) go.rot[i] = was.s.rot[i];
+                go.dt = dt;
+                falling_.push_back(go);
+            }
+        } else if (there && !fresh && !cut && !at.p.still && at.at - was.at > 1.0e-4 && at.at - was.at < 0.25) {
             TreeFelling::Falling go;
             go.now = s;
             for (int i = 0; i < 3; ++i) go.pos[i] = was.s.pos[i];
@@ -362,6 +380,8 @@ void Picture::felled(float dt, float t) {
         g.hit_time = was.hit;
         if (cut) g.prev_rot[3] = -2.0f;
         wood_.push_back(g);
+        wood_keys_.resize(wood_.size(), 0);
+        wood_keys_.back() = k.second;
     }
     for (auto it = logs_.begin(); it != logs_.end();) {
         if (it->second.seen) { ++it; continue; }
@@ -398,6 +418,7 @@ void Picture::felled(float dt, float t) {
         wood_.push_back(g);
         ++i;
     }
+    wood_keys_.resize(wood_.size(), 0);
 }
 
 void Picture::lying(float dt) {

@@ -89,6 +89,7 @@
 #include "engine/nav/nav_world.h"
 #include "engine/server/feed.h"
 #include "engine/server/helm.h"
+#include "engine/server/logs.h"
 #include "engine/server/link.h"
 #include "engine/server/story.h"
 #include "engine/server/mirror.h"
@@ -1466,7 +1467,13 @@ void felling_players() {
 // threw has met. The player has moved already, by the frame (fixed_step.h).
 // BIOMES_BODIES_BY_FRAME=1 is the A/B: one step a frame, as long as the frame.
 engine::server::FixedStep g_body_steps;
+// WHOSE A FELLED LOG IS TO MOVE (docs/adr-036 phase 5, server/logs.h): the host's end of
+// it, and a guest's.
+sv::LentLogs g_lent;
+sv::OwnLogs  g_own_logs;
+void logs_frame(float dt);
 void bodies_frame(float dt) {
+    logs_frame(dt);
     static const bool by_frame = std::getenv("BIOMES_BODIES_BY_FRAME") != nullptr;
     const int n = by_frame ? (dt > 0.0f ? 1 : 0) : g_body_steps.take(dt);
     const float h = by_frame ? dt : float(engine::server::kStep);
@@ -1474,7 +1481,7 @@ void bodies_frame(float dt) {
     const float now = g_physics.sea().time, end = by_frame ? now : now + float(g_body_steps.ahead());
     for (int s = 0; s < n; ++s) {
         g_physics.set_sea_time(end - float(n - 1 - s) * h);
-        if (g_guest) g_sim.step_own_bodies(h, float(n - s) * h);
+        if (g_guest) { g_sim.step_own_bodies(h, float(n - s) * h); g_own_logs.step(h); }
         else g_sim.step_bodies(h, float(n - s) * h);
         drops_catch();
         if (!g_guest) thrown_step(h);
@@ -2237,6 +2244,16 @@ float& g_heave = g_me.heave;        // 0 a nudge .. 1 a full heave
 float g_heave_mass = 0.0f;   // what it was last leaning on, kg, for a report
 // A log you can just about roll: the weight heave_cost is quoted at.
 const float kHeaveRefMass = 400.0f;
+
+// Before the bodies' steps: what the player here has walked into, and what is led where
+// somebody else has it.
+void logs_frame(float dt) {
+    if (dt <= 0.0f) return;
+    if (g_guest) { g_own_logs.frame(dt, g_walk && !(g_surv_run && g_surv.dead()) ? g_feet : nullptr); return; }
+    if (!in_company() && g_lent.lent() == 0) return;
+    if (g_walk) g_lent.here(dt);
+    g_lent.step(dt, g_feed.time());
+}
 
 void push_frame(float dt) {
     const engine::player::PlayerTuning& t = g_items.tuning;
@@ -8802,7 +8819,10 @@ void copy_wood() {
         }
         m.picture.drops.show(all);
     }
-    g_renderer.set_tree_extras(m.picture.wood());
+    // A guest's logs have bodies of his own, which have moved since the picture was made.
+    static std::vector<engine::TreeGpuInstance> wood;
+    if (g_guest) { wood = m.picture.wood(); g_own_logs.draw(m.picture.wood_keys(), wood); }
+    g_renderer.set_tree_extras(g_guest ? wood : m.picture.wood());
 }
 uint32_t copy_guess(const sv::Request& q) {
     return g_copy_shown && q.ask == sv::Ask::Dig ? g_mirror->mirror.guess_dig(q.point, q.radius, q.fill, 1) : 0;
@@ -9012,6 +9032,16 @@ void story_told(const sv::Event& e);
 void server_setup() {
     g_server.init(g_world, g_sim, g_structures, g_mining);
     g_server.set_vessels(g_rafts);
+    g_lent.init(g_felling, g_physics, g_feed.bodies, g_world.ground().params().sea_level);
+    g_lent.bed = [](float x, float z) { return g_world.ground().height(x, z); };
+    g_lent.where = [](int id, float feet[3]) {
+        const engine::player::Player* p = player_of(id);
+        if (!p || !p->on_foot) return false;
+        for (int k = 0; k < 3; ++k) feet[k] = p->feet[k];
+        return true;
+    };
+    g_lent.tell = [](int id, const sv::Event& e) { g_link.post(id, e); };
+    g_server.set_logs(g_lent);
     g_server.helmed = [](uint32_t id, int player) {
         const engine::build::Raft* r = g_rafts.find(id);
         if (!r || player == 0 || player == g_me.id) { g_feed.bodies.leave_helm(id); return; }
@@ -9045,6 +9075,7 @@ void server_setup() {
         if (e.tell == sv::Tell::Night) { if (g_guest) night_told(e.abed, e.wanted, e.passing); }
         else if (e.tell == sv::Tell::Ping) { if (g_guest) ping_seen(e.player, e.at); }
         else if (e.tell == sv::Tell::Story) { if (g_guest) story_told(e); }
+        else if (e.tell == sv::Tell::Lean) { if (g_guest) g_own_logs.leant(e); }
         else if (e.tell == sv::Tell::Strike) { if (g_guest) g_renderer.summon_strike(e.at[0], e.at[2], 3.0f); }
         else if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said && e.tell != sv::Tell::Save) g_mirror->mirror.hear(e);
         else if (e.tell == sv::Tell::Arrived) drop_arrived(id, e);

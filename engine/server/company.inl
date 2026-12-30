@@ -555,6 +555,16 @@ void guest_begin() {
     want_copy(true);
     mirror_open();
     copy_show(true);
+    g_own_logs.init(g_felling, g_physics, g_me.id);
+    g_own_logs.told = [](uint64_t k, sv::Tracks::Seen& at) { return g_mirror->mirror.tracks.drawn(sv::Place::Of::Log, k, at); };
+    g_own_logs.moment = host_moment;
+    g_own_logs.ask = [](sv::Request q, const std::function<void(const sv::Answer&)>& then) {
+        const sv::Request me = asking(q.ask, q.target);
+        for (int k = 0; k < 3; ++k) q.from[k] = me.from[k];
+        ask(q, then);
+    };
+    g_mirror->picture.ours = [](uint64_t k, float pos[3], float rot[4]) { return g_own_logs.ours(k) && g_own_logs.drawn(k, pos, rot); };
+    g_mirror->mirror.tracks.ours = [](const sv::Tracks::Key& k) { return k.first == int(sv::Place::Of::Log) && g_own_logs.ours(k.second); };
     g_host_line.begin(g_link, g_snap_feet);
 }
 
@@ -652,6 +662,9 @@ void guest_frame(float dt) {
         sv::Place hers;
         if (sv::Helm::place(g_rafts, hers)) m.mirror.voice.vessel(hers);
         else m.mirror.voice.no_vessel();
+        static std::vector<sv::Place> logs;
+        g_own_logs.places(logs);
+        m.mirror.voice.logs(logs);
     }
     m.mirror.update(dt);
     m.whole_s = m.mirror.whole() ? m.whole_s + dt : 0.0f;

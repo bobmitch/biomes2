@@ -14,7 +14,7 @@ const char* ask_name(Ask a) {
         "strike a piece", "dig", "place a piece", "take a piece down", "pick up", "take", "pick a plant", "take a round",
         "empty a grave",
         "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow",
-        "go to bed", "point something out", "take or leave the tiller", "shove a vessel", "ram the shore", "take a vessel back",
+        "go to bed", "point something out", "take or leave the tiller", "shove a vessel", "ram the shore", "take a vessel back", "take hold of a log", "push a log",
         "say what they know", "talk", "have heard", "have been visited", "use a site", "have got"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
@@ -288,6 +288,17 @@ template <class A> void fields(A& a, Request& q) {
         for (float& v : q.vel) real(a, v, -30.0f, 30.0f);
         num(a, q.tier, -1, 4);
         break;
+    case Ask::Hold:
+        u64(a, q.target, 1); num(a, q.count, 0, 1);
+        if (!a.ok || q.count == 1) break;
+        point(a, q.point); turned(a, q.rot);
+        for (float& v : q.vel) real(a, v, -100.0f, 100.0f);
+        for (float& v : q.spin) real(a, v, -100.0f, 100.0f);
+        break;
+    case Ask::Lean:
+        u64(a, q.target, 1); point(a, q.point);
+        for (float& v : q.vel) real(a, v, -kMostPush, kMostPush);
+        break;
     case Ask::Shove:
         u64(a, q.target, 1); way(a, q.dir); real(a, q.damage, 0.0f, kMostDamage);
         break;
@@ -391,7 +402,7 @@ template <class A> void fields(A& a, Answer& r) {
     case Ask::Ram: real(a, r.left, 0.0f, most); real(a, r.whole, 0.0f, most); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
-    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: break;
+    case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: case Ask::Hold: case Ask::Lean: break;
     case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: break;
     case Ask::kCount: a.ok = false; break;
     }
@@ -494,6 +505,7 @@ template <class A> void fields(A& a, LogState& l) {
     num(a, l.stage, 0, 2);
     flag(a, l.crowned);
     flag(a, l.moving);
+    num(a, l.held, 0, kMaxPlayer);
     real(a, l.scale, 0.0f, kSized);
     real(a, l.lo, -kSized, kSized);
     real(a, l.hi, -kSized, kSized);
@@ -643,6 +655,10 @@ template <class A> void fields(A& a, Event& e) {
     case Tell::Ping: num(a, e.player, 1, kMaxPlayer); point(a, e.at); break;
     case Tell::Story: u32(a, e.upto); flag(a, e.whole); fields(a, e.tale); break;
     case Tell::Strike: point(a, e.at); break;
+    case Tell::Lean:
+        key(a, What::Log, e.key); point(a, e.at);
+        for (float& v : e.push) real(a, v, -kMostPush, kMostPush);
+        break;
     case Tell::Marks:
         key(a, e.what, e.last);
         if (!a.ok || !many(a, e.marks, 0, kMaxMarks)) return;

@@ -91,7 +91,7 @@ public:
     void told(const Place& p, double when);
     void gone(Place::Of of, uint64_t key, double when, bool died);
     void update(float dt);
-    void clear() { *this = Tracks(); }
+    void clear() { const auto o = ours; *this = Tracks(); ours = o; }
 
     struct Seen {
         Place p;                                   // `lands` and `stagger` as of the moment it is drawn at
@@ -116,6 +116,8 @@ public:
     // The newest that is known of it, whatever is drawn. False if nothing is.
     bool newest(Place::Of of, uint64_t key, Place& p, double& when) const;
     double now() const { return clock_.now(here_); }
+    // One that this machine moves is not heard of, which is no fault of the line's.
+    std::function<bool(const Key&)> ours;
     float slack() const { return slack_; }
 
     struct Tally { uint64_t heard = 0, late = 0, stalls = 0, cuts = 0; } tally;
@@ -161,17 +163,22 @@ public:
     // theirs to speak of.
     void vessel(const Place& p) { hers_ = p; have_hers_ = true; }
     void no_vessel() { have_hers_ = false; }
+    // ... and every log that is theirs to move (logs.h).
+    void logs(const std::vector<Place>& all) { logs_ = all; }
     std::function<void(const Places&)> say;
     // Has to arrive. False: it could not be asked, and is to be said again.
     std::function<bool(const PersonState&, double when)> tell;
     void again() { told_any_ = false; }            // what was told may be lost: once more
     void update(float dt);
+    double here() const { return here_; }          // its clock, which what it says is stamped by
 private:
     Place me_;
     PersonState look_, told_;
     Place hers_;
     bool have_me_ = false, have_look_ = false, told_any_ = false, have_hers_ = false;
     Saying saying_, saying_hers_;
+    std::vector<Place> logs_;
+    std::map<uint64_t, Saying> saying_logs_;
     float since_ = 0.0f;
     double here_ = 0.0;
 };
@@ -187,6 +194,7 @@ public:
     static constexpr float kFalling = 90.0f;       // ... and up or down
     static constexpr float kSlack = 2.0f;          // metres on top, for a shove
     static constexpr float kDeckSlack = 14.0f;     // ... and more, stepping onto a vessel or off her
+    static constexpr float kLogFastest = 15.0f, kLogFalling = 40.0f, kLogSlack = 0.5f;   // a log
 
     // They say so; `here` is the host's clock of play. Of themselves, and of the vessel they
     // steer, which is believed by the same rule.
@@ -198,6 +206,15 @@ public:
     // Somebody has taken her, who is there: and given her back.
     void take_helm(uint32_t vessel, const Place& there, double here);
     void leave_helm(uint32_t vessel) { vessels_.erase(vessel); }
+    // The same of a LOG they have hold of. `could`: what else is asked of a place of one before
+    // it is believed, `said` being when it was there by their clock.
+    std::function<bool(int player, uint64_t log)> holds;
+    std::function<bool(uint64_t log, const Place& p, double said)> could;
+    void take_log(uint64_t log, const Place& there, double here);
+    void leave_log(uint64_t log) { logs_.erase(log); }
+    bool log_at(uint64_t log, Place& p, double& when) const;       // false: not a word of it yet
+    bool log_drawn(uint64_t log, Tracks::Seen& at) const;
+    double log_heard(uint64_t log) const;                          // when the last word believed came, by ours
     // As `at` and `drawn` have a person.
     bool vessel_at(uint32_t vessel, Place& p, double& when) const;
     bool vessel_drawn(uint32_t vessel, Tracks::Seen& at) const;
@@ -233,9 +250,11 @@ private:
         double looked = 0.0;                       // the last of them by the host's
     };
     double ours(const Seat& s, double theirs, double here) const;
-    void take(Seat& s, const Place& q, double when, double here);
+    struct Rule { float fastest = kFastest, falling = kFalling, slack = kSlack; std::function<bool(double said)> could; };
+    void take(Seat& s, const Place& q, double when, double here, const Rule& rule);
     std::map<int, Seat> seats_;
     std::map<uint32_t, Seat> vessels_;
+    std::map<uint64_t, Seat> logs_;
     double ran_ = -1.0;
 };
 
