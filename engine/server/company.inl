@@ -53,15 +53,13 @@ void company_note(const std::string& s) {
 // --- hosting -----------------------------------------------------------------------------
 
 uint64_t host_run() {
-    LARGE_INTEGER q;
-    QueryPerformanceCounter(&q);
-    while (!g_host_run) g_host_run = worldgen::hash64(uint64_t(q.QuadPart) ^ uint64_t(std::chrono::system_clock::now().time_since_epoch().count()) ^ GetCurrentProcessId());
+    if (!g_host_run) g_host_run = any_number();
     return g_host_run;
 }
 // The world has gone back to a save: what somebody set aside is not of it any more.
 void company_rewound() {
     g_host_run = 0;
-    g_party.set_run(host_run());
+    g_party.set_run(host_run(), g_story.book());
 }
 // The world has just been saved, as it is now.
 void company_saved() {
@@ -117,6 +115,7 @@ void host_open() {
         p.elsewhere = true;
         for (int k = 0; k < 3; ++k) p.feet[k] = at[k];
         join_world(p);
+        g_story.come(id);
         g_feed.join(id);
         g_feed.let_jump(id, at);
         hud_say(name + " is coming into your world");
@@ -126,6 +125,7 @@ void host_open() {
         for (size_t i = 0; i < g_joined.size(); ++i) {
             if (g_joined[i]->id != id) continue;
             leave_world(*g_joined[i]);
+            g_story.gone(id);
             g_joined.erase(g_joined.begin() + std::ptrdiff_t(i));
             break;
         }
@@ -144,6 +144,7 @@ void host_open() {
     w.world = sv::sendable(world_name());
     w.host = sv::sendable(g_char_name);
     w.run = host_run();
+    w.book = g_story.book();
     std::string err;
     if (!g_party.open(g_host_at, g_link, our_terms(), w, err)) {
         g_host_want = false;
@@ -178,8 +179,12 @@ void night_frame(float dt) {
     static std::set<int> lay;
     int people = g_walk && !g_surv.dead() ? 1 : 0;
     for (const auto& p : g_joined) people += p->on_foot ? 1 : 0;
+    std::vector<int> slept;
+    for (const auto& p : g_joined) if (N.lies(p->id) && g_story.in(p->id)) slept.push_back(p->id);
     const bool goes = N.update(dt, people, morning_already());
     if (goes) night_goes();
+    // What a first night earns is the script's (docs/adr-022); the host's own is told of in `rested`.
+    if (goes && g_progress_ok) for (int id : slept) g_progress.slept(id);
     // Whoever has just lain down, by name, to those who are up.
     for (engine::player::Player* p : g_players) {
         if (!N.lies(p->id)) { lay.erase(p->id); continue; }
@@ -217,7 +222,217 @@ void far_ground_frame() {
 }
 bool far_ground_at(float x, float z) { return g_far_ground_up && g_far_ground.has(x, z); }
 
+// Lightning the story calls down: one bolt, seen by all.
+void bolt_falls(float x, float z) {
+    g_renderer.summon_strike(x, z, 3.0f);
+    for (const auto& p : g_joined) {
+        sv::Event e;
+        e.tell = sv::Tell::Strike;
+        e.at[0] = x;
+        e.at[2] = z;
+        g_link.post(p->id, e);
+    }
+}
+
 // --- a guest -----------------------------------------------------------------------------
+
+// HIS PART IN THE STORY (story.h). The script is the host's. It is told what his character
+// knows once he stands in the world, and what comes into his bag from then on; what it does
+// to him comes back as lots, done here to his character by the verbs that do it to anybody.
+struct GuestStory {
+    sv::Tales tales;
+    std::deque<sv::Request> out;             // to be asked, in this order and before anything else of the story
+    std::map<int, int> got;
+    std::map<uint32_t, uint8_t> sites;       // as the host has been told
+    engine::progress::Verbs verbs;
+    engine::player::Survival::Holding laid;  // on its way to a shrine: still in the bag, and spoken for
+    bool laying = false, said = false;
+    float looks = 0.0f;
+} g_my;
+
+std::map<uint32_t, uint8_t> sites_known() {
+    const uint32_t fid = g_world.ground().field_id();
+    std::map<uint32_t, uint8_t> out;
+    std::set<uint32_t> marked;
+    for (const engine::player::Survival::MapMark& m : g_surv.marks(fid)) if (m.site) marked.insert(m.site);
+    for (const engine::progress::SiteInfo& s : g_site_info) {
+        uint8_t f = 0;
+        if (g_surv.discovered(fid, s.id)) f = uint8_t(f | sv::Known::kFound);
+        if (marked.count(s.id)) f = uint8_t(f | sv::Known::kMarked);
+        if (g_explored.size() > 0 && g_explored.at(s.x, s.z) > 0.05f) f = uint8_t(f | sv::Known::kSeen);
+        if (f) out[s.id] = f;
+    }
+    return out;
+}
+std::vector<sv::Stack> bag_stacks() {
+    std::map<int, int> all;
+    for (int i = 0; i < engine::player::Inventory::kSlots; ++i) {
+        const auto& s = g_surv.inventory().at(i);
+        if (!s.empty()) all[s.item] += s.count;
+    }
+    std::vector<sv::Stack> out;
+    for (const auto& a : all) out.push_back({a.first, a.second, 0.0f});
+    return out;
+}
+void story_introduce() {
+    const uint32_t fid = g_world.ground().field_id();
+    sv::Known k;
+    k.who = g_guest_named ? g_surv.self() : 0;
+    k.upto = g_my.tales.upto();
+    for (const std::string& id : g_surv.held_items()) if (g_items.find(id) >= 0) k.held.push_back(g_items.find(id));
+    g_my.sites = sites_known();
+    k.sites.assign(g_my.sites.begin(), g_my.sites.end());
+    if (const engine::progress::WorldState* w = g_surv.player_state_of(fid))
+        for (const auto& kv : w->all()) {
+            sv::Tale t;
+            t.deed = sv::Deed::Note;
+            t.name = kv.first;
+            const bool num = kv.second.type == engine::progress::WorldState::Value::Number, yes = kv.second.type == engine::progress::WorldState::Value::Bool;
+            t.is = num ? sv::Tale::Number : yes ? sv::Tale::Yes : sv::Tale::Text;
+            t.num = yes ? (kv.second.b ? 1.0 : 0.0) : kv.second.num;
+            t.text = sv::sendable(kv.second.str, sv::kMaxSaid);
+            k.notes.push_back(t);
+        }
+    for (sv::Request& r : sv::introduction(k)) g_my.out.push_back(std::move(r));
+}
+// What waits goes up, a few at a time.
+void story_up() {
+    for (const auto& g : g_my.got) {
+        sv::Request q;
+        q.ask = sv::Ask::Got;
+        q.item = g.first;
+        q.count = (std::min)(g.second, 65535);
+        g_my.out.push_back(q);
+    }
+    g_my.got.clear();
+    while (!g_my.out.empty() && g_link.waiting() < sv::kAhead / 2) {
+        sv::Request q = std::move(g_my.out.front());
+        g_my.out.pop_front();
+        chop_origin(q.from);
+        ask(q, nullptr);
+    }
+}
+void story_got(int item, int count) { if (g_items.valid(item) && count > 0) g_my.got[item] += count; }
+void story_visited(const std::string& visit) {
+    sv::Request q;
+    q.ask = sv::Ask::Visited;
+    q.name = visit;
+    g_my.out.push_back(q);
+}
+void story_heard(const Talk& t, bool out) {
+    sv::Request q;
+    q.ask = sv::Ask::Heard;
+    q.name = t.id;
+    q.target = t.creature;
+    q.count = out ? 1 : 0;
+    q.stacks = bag_stacks();
+    g_my.out.push_back(q);
+}
+void story_talk(uint32_t creature, uint64_t serial) {
+    if (g_link.waiting(g_me.id, sv::Ask::Talk, creature)) return;
+    story_up();
+    sv::Request q = asking(sv::Ask::Talk, creature);
+    q.serial = serial;
+    q.stacks = bag_stacks();
+    ask(q, [](const sv::Answer& a) { if (a.why == sv::Why::NotReady) hud_say("They have nothing to say"); });
+}
+void story_unlay() {
+    if (g_my.laying) g_surv.settle(g_my.laid, false);
+    g_my.laid.clear();
+    g_my.laying = false;
+}
+void story_site(uint32_t site, int item, const std::string& laid) {
+    if (g_my.laying || g_link.waiting(g_me.id, sv::Ask::Site, site)) return;
+    story_up();
+    sv::Request q = asking(sv::Ask::Site, site);
+    q.item = item;
+    q.stacks = bag_stacks();
+    if (item >= 0) {
+        if (!g_surv.hold(item, 1, g_my.laid)) return;
+        g_my.laying = true;
+    }
+    // Taken, it is the story that takes it out of the bag (Deed::Take).
+    ask(q, [item, laid](const sv::Answer& a) {
+        if (a.ok) { if (item >= 0) hud_say(laid); return; }
+        if (item >= 0) story_unlay();
+        hud_say("Nothing here answers");
+    });
+}
+void story_done(uint32_t number, const std::vector<sv::Tale>& all) {
+    const engine::progress::Verbs& V = g_my.verbs;
+    const uint32_t fid = g_world.ground().field_id();
+    std::string why;
+    for (const sv::Tale& t : all) {
+        const bool item = g_items.valid(t.item);
+        switch (t.deed) {
+        case sv::Deed::Give: if (item) V.give(g_me.id, g_items[t.item].id, t.count, why); break;
+        case sv::Deed::Take: story_unlay(); if (item) V.take(g_me.id, g_items[t.item].id, t.count); break;
+        case sv::Deed::Note: {
+            engine::progress::WorldState& w = g_surv.player_state(fid);
+            engine::progress::WorldState::Value v;
+            if (t.is == sv::Tale::Nothing) { w.erase(t.name); break; }
+            v.type = t.is == sv::Tale::Number ? engine::progress::WorldState::Value::Number : t.is == sv::Tale::Yes ? engine::progress::WorldState::Value::Bool : engine::progress::WorldState::Value::String;
+            v.num = t.num;
+            v.b = t.num != 0.0;
+            v.str = t.text;
+            w.set(t.name, v);
+            break;
+        }
+        case sv::Deed::Mark:
+            V.mark(g_me.id, t.at, t.text, t.name, t.site, t.own);
+            if (t.site) g_my.sites[t.site] = uint8_t(g_my.sites[t.site] | sv::Known::kMarked);
+            break;
+        case sv::Deed::Journal: V.journal(g_me.id, t.text); break;
+        case sv::Deed::Found:
+            g_surv.discover(fid, t.site);
+            g_my.sites[t.site] = uint8_t(g_my.sites[t.site] | sv::Known::kFound);
+            break;
+        case sv::Deed::Talk: V.dialogue_start(g_me.id, t.name, t.creature, t.at, why); break;
+        case sv::Deed::Visit: V.guide_visit(g_me.id, t.name, why); break;
+        case sv::Deed::kCount: break;
+        }
+    }
+    if (number) g_surv.set_told(g_host_line.welcome().book, number);
+}
+void story_told(const sv::Event& e) { g_my.tales.hear(e); }
+void story_begin() {
+    g_guide.clear();
+    g_my.verbs = progression_verbs();
+    g_my.tales.act = story_done;
+    // The save is to be of the moment the host's was.
+    g_my.tales.hold = [] { return g_link.saving(g_me.id); };
+    g_my.tales.start(g_surv.told(g_host_line.welcome().book));
+}
+void story_frame(float dt) {
+    if (!g_my.said) {
+        if (!g_walk || loading_world() || !g_surv_ok) return;
+        g_my.said = true;
+        story_introduce();
+    }
+    g_my.tales.update();
+    // What he has done to his own map, now and then.
+    if ((g_my.looks -= dt) <= 0.0f) {
+        g_my.looks = 2.0f;
+        const std::map<uint32_t, uint8_t> now = sites_known();
+        sv::Known k;
+        for (const engine::progress::SiteInfo& s : g_site_info) {
+            const auto a = now.find(s.id);
+            const auto b = g_my.sites.find(s.id);
+            const uint8_t is = a == now.end() ? 0 : a->second, was = b == g_my.sites.end() ? 0 : b->second;
+            if (is != was && k.sites.size() < sv::kKnownSites) { k.sites.push_back({s.id, is}); g_my.sites[s.id] = is; }
+        }
+        if (!k.sites.empty()) { sv::Request q; q.ask = sv::Ask::Know; q.known = k; g_my.out.push_back(q); }
+    }
+    story_up();
+}
+// His character is on the disk, with every lot so far: the host need not keep those.
+void story_kept() {
+    if (!g_my.said || !g_my.tales.upto()) return;
+    sv::Request q;
+    q.ask = sv::Ask::Know;
+    q.known.upto = g_my.tales.upto();
+    g_my.out.push_back(q);
+}
 
 // Calls, and waits to be let in: before the world is built, since whose it is says its seed.
 // False: he was not, and `why`.
@@ -263,7 +478,7 @@ void guest_saves() {
     if (!g_guest_named || !g_surv_ok || g_surv.dead()) return;
     std::string err;
     note_place();
-    if (keep_character(as_answered(), engine::saves::character_path(g_char_name), err)) { ++g_guest_saves; hud_say("Saved"); }
+    if (keep_character(as_answered(), engine::saves::character_path(g_char_name), err)) { ++g_guest_saves; story_kept(); hud_say("Saved"); }
     else hud_say("Could not save " + g_char_name + ": " + err);
 }
 
@@ -297,13 +512,27 @@ bool take_aside(engine::player::Survival& s, const std::string& character, uint6
 void guest_begin() {
     std::string err;
     const std::string cp = engine::saves::character_path(g_char_name);
+    // It has to have a number of its own, on the disk, before it can be owed anything (story.h).
+    auto numbered = [&] {
+        if (g_surv.self()) return false;
+        g_surv.set_self(any_number());
+        return true;
+    };
     if (!g_guest_named || !engine::saves::file_exists(cp) || !load_character(cp, err)) {
         if (!err.empty()) { hud_say("Cannot load " + g_char_name + ": " + err); g_guest_named = false; }
         g_surv.new_character();
+        numbered();
         explored_reset();
         // On the menu's list from now on, whatever comes.
         if (g_guest_named && !keep_character(g_surv, cp, err)) hud_say("Could not save " + g_char_name + ": " + err);
-    } else if (take_aside(g_surv, cp, g_host_line.welcome().run)) company_note("back in the same world, with what was in hand when the line went");
+    } else {
+        if (numbered())                          // the rest of the file as it is, and what was set aside too
+            if (FILE* f = std::fopen(cp.c_str(), "a")) { std::fprintf(f, "self %016llx\n", static_cast<unsigned long long>(g_surv.self())); std::fclose(f); }
+        const uint64_t self = g_surv.self();
+        if (take_aside(g_surv, cp, g_host_line.welcome().run)) company_note("back in the same world, with what was in hand when the line went");
+        g_surv.set_self(self);
+    }
+    story_begin();
     engine::player::Survival::Place pl;
     if (g_surv.place(g_world.ground().field_id(), pl)) {
         for (int k = 0; k < 3; ++k) g_snap_feet[k] = pl.pos[k];
@@ -430,6 +659,7 @@ void guest_frame(float dt) {
     ++m.pictures;
     if (g_walk && !loading_world()) guest_struck();
     if (m.mirror.game_time() > 0.0) g_clock.set(m.mirror.game_time());
+    story_frame(dt);
 }
 
 // --- joining, from the main menu -----------------------------------------------------------

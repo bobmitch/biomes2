@@ -125,12 +125,13 @@
 //   log(text)                         build/progression_log.txt
 // A position is any table with x, y and z (an event's pos, a site).
 //
-// ONE PLAYER TODAY, AND THE API IS WRITTEN FOR MANY. A player is an id
-// (1 is the local one), every verb that touches a person takes one, and
-// players_within answers a question rather than assuming the answer, so the
-// day a host owns this script (ADR-015's open question on networking) the
-// script does not change. Errors go to build/progression_log.txt and leave
-// the game running.
+// THE HOST RUNS IT, FOR EVERYBODY (docs/adr-036 phase 5). A player is an id
+// (1 is the host's own), every verb that touches a person takes one, and
+// players_within answers a question rather than assuming the answer. Of
+// somebody at another machine the verbs ask and tell engine/server/story.h,
+// and whatever one event did to them reaches them as a whole (`after`). An
+// answer about their bag is as old as what they last asked. Errors go to
+// build/progression_log.txt and leave the game running.
 // ---------------------------------------------------------------------------
 #ifndef ENGINE_PROGRESS_PROGRESSION_H
 #define ENGINE_PROGRESS_PROGRESSION_H
@@ -188,6 +189,10 @@ struct Verbs {
     std::function<double()> clock;
     // ADR-022. The character's state about THIS world, or null.
     std::function<WorldState*(int player)> player_state;
+    // ... and the script has written `key` in it.
+    std::function<void(int player, const std::string& key)> player_wrote;
+    // An event has been answered, and every one it raised in turn.
+    std::function<void()> after;
     std::function<bool(int player, const std::string& item)> held;
     struct RockSpot { float x = 0, y = 0, z = 0, size = 0; uint64_t id = 0; };
     // False and `why` for a kind archetypes.json has not got.
@@ -265,6 +270,7 @@ private:
     const DialogueTable* dialogue_ = nullptr;
     Verbs verbs_;
     size_t events_ = 0, errors_ = 0;
+    int depth_ = 0;             // hooks inside hooks: a Gift given in one is received in another
     std::string last_error_;
 };
 

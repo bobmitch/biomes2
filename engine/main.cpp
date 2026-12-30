@@ -90,6 +90,7 @@
 #include "engine/server/feed.h"
 #include "engine/server/helm.h"
 #include "engine/server/link.h"
+#include "engine/server/story.h"
 #include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
 #include "engine/server/ground_world.h"
@@ -164,6 +165,7 @@ extern engine::TreeFelling& g_felling;
 // docs/adr-036 phase 3) and is done, or refused, by g_server.
 namespace sv = engine::server;
 extern sv::Host g_server;
+extern sv::Story g_story;                     // what lies between the script and a friend's character
 extern sv::Link g_link;
 extern sv::Feed g_feed;                       // what the others are told of the world
 void mirror_frame(float dt);
@@ -203,8 +205,16 @@ bool abed();                                 // lying in a bed, in company: noth
 void night_told(int abed, int wanted, bool passing);
 void point_out(float x, float z);            // the map's ping, for everybody else
 void guest_frame(float dt);
+// A guest's part in the story (company.inl): what his own machine asks of the host's script.
+void story_got(int item, int count);
+void story_visited(const std::string& visit);
+void story_heard(const Talk& t, bool out);
+void story_talk(uint32_t creature, uint64_t serial);
+void story_site(uint32_t site, int item, const std::string& laid);
+void bolt_falls(float x, float z);           // for everybody
 void company_script(float wall);             // --script: a test's hand on the keys (join_test.inl)
 bool company_scripted();
+extern bool g_script_eagle;                  // ... in which he comes only when he is wanted
 bool world_held();                           // a test's: nothing in it is stepped, so two copies can be compared
 bool hosting_wanted();
 void want_hosting(bool on);
@@ -3156,7 +3166,6 @@ void build_place() {
                                  "Raised a " + lower_case(pd.name) + ".", std::string(), true);
         }
         hud_say("Built " + lower_case(pd.name));
-        if (g_progress_ok) g_progress.piece_placed(pd.id, q.point, g_me.id);
     });
 }
 
@@ -4094,8 +4103,8 @@ bool interact_site() {
     const engine::progress::SiteMeaning* m = nullptr;
     const engine::progress::SiteInfo* si = site_in_reach(&m);
     if (!si) return false;
-    if (g_guest) { hud_say("This is for the host to do"); return true; }
-    if (!g_progress_ok) {
+    if (g_guest && m->verb == engine::progress::SiteVerb::Read) { story_site(si->id, -1, ""); return true; }
+    if (!g_progress_ok && !g_guest) {
         // Nothing would answer: the item stays in the bag.
         hud_say("Nothing here answers (game/scripts/progression.lua did not load)");
         return true;
@@ -4109,6 +4118,7 @@ bool interact_site() {
         hud_say("The " + lower_case(m->name) + " wants a " + offering_names(*m));
         return true;
     }
+    if (g_guest) { story_site(si->id, it, "You lay a " + lower_case(g_items[it].name) + " at the " + lower_case(m->name)); return true; }
     if (g_surv.inventory().remove(it, 1) != 1) return true;
     hud_say("You lay a " + lower_case(g_items[it].name) + " at the " + lower_case(m->name));
     g_progress.offering_placed(*si, g_items[it].id, g_me.id);
@@ -4747,6 +4757,7 @@ void stealth_frame(float dt) {
 engine::server::Simulation  g_sim;
 sv::Host g_server;
 sv::Link g_link;
+sv::Story g_story;
 sv::Feed g_feed;
 engine::server::FixedStep   g_steps;         // how far it is stepped, against the frame
 engine::TreeFelling&         g_felling = g_sim.felling;
@@ -4912,6 +4923,7 @@ void talk_close(engine::player::Player& p, bool heard) {
     if (!p.talk.open) return;
     const Talk t = p.talk;
     p.talk = Talk();
+    if (g_guest && !t.guide) story_heard(t, heard);
     if (!heard) { ++g_talks_abandoned; return; }
     ++g_talks_heard;
     if (t.guide) guide_heard();
@@ -5018,7 +5030,7 @@ bool guide_listen() {
 void talk_to(uint32_t id) {
     const engine::mobs::Mob* m = g_creatures_ok ? g_creatures.find_live(id) : nullptr;
     if (!m) return;
-    if (g_guest) { hud_say("They will only speak to the host yet"); return; }
+    if (g_guest) { story_talk(id, m->serial); return; }
     if (!g_progress_ok) {
         hud_say("They have nothing to say (game/scripts/progression.lua did not load)");
         return;
@@ -5433,6 +5445,8 @@ bool guide_in_fight() {
         const engine::mobs::CreatureKind& K = g_creature_table.kinds[size_t(m.kind)];
         if (!K.hunts.player || K.npc) continue;
         const float dx = m.pos[0] - g_feet[0], dz = m.pos[2] - g_feet[2];
+        // What a creature has noticed is the host's to know: near is as good as noticed.
+        if (g_guest && dx * dx + dz * dz < 20.0f * 20.0f) return true;
         if (dx * dx + dz * dz > 30.0f * 30.0f) continue;
         if (g_minds_ok && g_minds.unaware_s(m, g_me.id) < 5.0) return true;
     }
@@ -5441,6 +5455,7 @@ bool guide_in_fight() {
 
 // Why he cannot come now, or "" (for the tests and the log).
 std::string guide_held_by() {
+    if (company_scripted() && !g_script_eagle) return "a test's hand";
     if (!g_walk || !g_surv_ok || g_surv.dead()) return "not on foot";
     if (g_physics.medium() == engine::Medium::Swimming) return "swimming";
     if (guide_covered(g_feet)) return "under cover";
@@ -5523,7 +5538,8 @@ void guide_frame(float dt) {
     if (!g_guide_ok) return;
     g_guide.update(dt, guide_world());
     for (const auto& d : g_guide.take_done())
-        if (g_progress_ok) g_progress.guide_done(d.second, d.first);
+        if (g_guest) story_visited(d.second);
+        else if (g_progress_ok) g_progress.guide_done(d.second, d.first);
     if (!g_guide.visible() || !g_guide_model) {
         if (g_guide_drawn) g_guide_bodies.clear();
         g_guide_drawn = false;
@@ -8992,6 +9008,7 @@ bool deck_place(uint32_t vessel, const float on[3], float at[3], float& yaw) { r
 void people_on_decks(float dt) { (g_copy_shown ? g_mirror->picture.people : g_people).decks(deck_place, dt); }
 
 // The two halves of the queue, both in this program (docs/adr-036 phase 3).
+void story_told(const sv::Event& e);
 void server_setup() {
     g_server.init(g_world, g_sim, g_structures, g_mining);
     g_server.set_vessels(g_rafts);
@@ -9018,10 +9035,17 @@ void server_setup() {
         return true;
     };
     g_server.frame_time = [] { return g_frame_t; };
+    g_server.set_story(g_story);
+    g_server.placed = [](int player, int type, const float at[3]) {
+        if (g_progress_ok && (!g_story.with(player) || g_story.in(player))) g_progress.piece_placed(g_pieces[type].id, at, player);
+    };
+    g_story.tell = [](int id, const sv::Event& e) { g_link.post(id, e); };
     g_link.init(g_server);
     g_link.on_event = [](int id, const sv::Event& e) {
         if (e.tell == sv::Tell::Night) { if (g_guest) night_told(e.abed, e.wanted, e.passing); }
         else if (e.tell == sv::Tell::Ping) { if (g_guest) ping_seen(e.player, e.at); }
+        else if (e.tell == sv::Tell::Story) { if (g_guest) story_told(e); }
+        else if (e.tell == sv::Tell::Strike) { if (g_guest) g_renderer.summon_strike(e.at[0], e.at[2], 3.0f); }
         else if (g_mirror && id == (g_guest ? g_me.id : kMirrorId) && e.tell != sv::Tell::Arrived && e.tell != sv::Tell::Said && e.tell != sv::Tell::Save) g_mirror->mirror.hear(e);
         else if (e.tell == sv::Tell::Arrived) drop_arrived(id, e);
         else if (e.tell == sv::Tell::Said && g_guest) hud_say(e.text);
@@ -10834,6 +10858,16 @@ std::string world_name() {
     return "seed" + std::to_string(static_cast<unsigned long long>(engine::SeedGround::world_seed));
 }
 
+// A number nobody else has had: a character's own, a world's book.
+uint64_t any_number() {
+    static uint64_t n = 0;
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    uint64_t r = 0;
+    while (!r) r = worldgen::hash64(uint64_t(q.QuadPart) ^ uint64_t(std::chrono::system_clock::now().time_since_epoch().count()) ^ GetCurrentProcessId() ^ (++n << 40));
+    return r;
+}
+
 // Every file the WORLD owns, into `dir`, with world.txt naming the world and
 // holding its clock. False at the first that fails.
 bool save_world(const std::string& dir, std::string& err) {
@@ -10860,6 +10894,7 @@ bool save_world(const std::string& dir, std::string& err) {
            (!g_build_ok || g_structures.save((dir + "/structures.bin").c_str(), fid, err)) &&
            (!g_creatures_ok || g_creatures.save((dir + "/mobs.bin").c_str(), err)) &&
            g_world_state.save((dir + "/world_state.txt").c_str(), fid, err) &&
+           g_story.save((dir + "/owed.txt").c_str(), fid, err) &&
            g_mining.save((dir + "/mined.bin").c_str(), fid, err) &&
            (!g_build_ok || g_rafts.save(dir + "/rafts.txt", fid, err));
 }
@@ -10934,6 +10969,11 @@ WorldLoad load_world(const std::string& dir) {
     // yet: WorldState::load clears and says true, which is what keeps the
     // state of the world LEFT from leaking into the one arrived in.
     const bool ok7 = g_world_state.load((dir + "/world_state.txt").c_str(), fid, err, mis);
+    r.mismatch = r.mismatch || mis;
+    // What friends are owed of its story (server/story.h). None: nobody has been told anything.
+    mis = false;
+    std::string oerr;
+    if (!g_story.load((dir + "/owed.txt").c_str(), fid, any_number(), oerr, mis) && r.err.empty()) r.err = oerr;
     r.mismatch = r.mismatch || mis;
     // What was mined. A world with no mined.bin is one where nothing has
     // been (Mining::load clears and says true), so a node mined in the world
@@ -12705,18 +12745,20 @@ void ensure_explored() {
 // Reveals round the player's feet whenever they have moved a step -- on
 // foot or swimming, never flying: the debug camera is not anybody.
 void discover_near(engine::player::Player& p) {
-    if (!g_surv_ok) return;
+    if (!g_surv_ok || g_guest) return;           // a guest's are the host's to see (look_about)
     const uint32_t fid = g_world.ground().field_id();
     const float r = g_map_tuning.discover_m;
     for (const engine::progress::SiteInfo& si : g_site_info) {
         const float dx = si.x - p.feet[0], dz = si.z - p.feet[2];
         if (dx * dx + dz * dz > r * r) continue;
-        if (!p.surv.discover(fid, si.id)) continue;
+        if (!(g_story.with(p.id) ? g_story.found(p.id, si.id) : p.surv.discover(fid, si.id))) continue;
         if (g_progress_ok) g_progress.site_discovered(si, p.id);
+        g_story.flush();
     }
 }
 // ... once every few steps, for somebody at another machine.
 void look_about(engine::player::Player& p) {
+    if (g_story.with(p.id) && !g_story.in(p.id)) return;      // what they have come upon already is still to be said
     if (std::hypot(p.feet[0] - p.looked[0], p.feet[2] - p.looked[1]) < g_map_tuning.explore_step_m) return;
     p.looked[0] = p.feet[0];
     p.looked[1] = p.feet[2];
@@ -13857,7 +13899,7 @@ Breach breach_strike(float x, float z, float diam, float depth, bool sync, bool 
     LARGE_INTEGER fq, q0, q1, q2;
     QueryPerformanceFrequency(&fq);
     QueryPerformanceCounter(&q0);
-    if (bolt) g_renderer.summon_strike(x, z, 3.0f);
+    if (bolt) bolt_falls(x, z);
     const float centre[3] = {x, ground, z};
     if (trees) b.blast = g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
     QueryPerformanceCounter(&q1);
@@ -13901,7 +13943,7 @@ bool commit_crater(bool bolt, bool blast) {
         // The plan lands on the next breach_frame; the bolt and the blast
         // are this frame's, exactly as breach_strike does them.
         const float Rc = 0.5f * g_prepared.diam;
-        if (bolt) g_renderer.summon_strike(g_prepared.x, g_prepared.z, 3.0f);
+        if (bolt) bolt_falls(g_prepared.x, g_prepared.z);
         const float centre[3] = {g_prepared.x, g_world.ground().height(g_prepared.x, g_prepared.z), g_prepared.z};
         if (blast) g_felling.blast(centre, Rc, 1.6f * Rc, 18.0f);
         return true;
@@ -13988,7 +14030,7 @@ bool bore_breach(float x, float z, bool bolt, bool blast) {
     }
     crater(in, kBoreInnerDiam, kBoreInnerDepth);
     // The first, with the strike: breach_strike's own bolt and blast.
-    if (bolt) g_renderer.summon_strike(o[0], o[2], 3.0f);
+    if (bolt) bolt_falls(o[0], o[2]);
     if (blast) {
         const float Rc = 0.5f * kBoreOuterDiam;
         const float centre[3] = {o[0], o[1], o[2]};
@@ -14078,6 +14120,7 @@ bool rocks_nearest(const std::string& kind, const float from[3], int n, float ma
 bool where_is(int who, float out[3]) {
     const engine::player::Player* p = player_of(who);
     if (!p || (p != &g_me && !p->on_foot)) return false;
+    if (g_story.with(who) && !g_story.in(who)) return false;
     if (p == &g_me) player_at(out);
     else for (int k = 0; k < 3; ++k) out[k] = p->feet[k];
     return true;
@@ -14087,6 +14130,8 @@ engine::player::Survival* bag_of(int who) {
     return p ? &p->surv : nullptr;
 }
 
+// Of somebody at another machine each of these asks g_story, which tells them what is done to
+// them; there the same verbs do it to them (company.inl).
 engine::progress::Verbs progression_verbs() {
     engine::progress::Verbs v;
     v.players_within = [](const float pos[3], float r) {
@@ -14110,6 +14155,8 @@ engine::progress::Verbs progression_verbs() {
         const int it = g_items.find(item);
         if (it < 0) { why = "items.json does not list '" + item + "'"; return -1; }
         if (count <= 0) return 0;
+        if (g_story.with(who)) return g_story.give(who, it, count);
+        if (g_guest) return count - pocket(*player_of(who), {{it, count, 0.0f}});
         const int left = S->give(it, count);
         float at[3];
         if (left > 0 && where_is(who, at)) {
@@ -14138,6 +14185,7 @@ engine::progress::Verbs progression_verbs() {
     // On the CHARACTER, keyed by this world (decision 10's fourth row).
     v.mark = [](int who, const float pos[3], const std::string& label, const std::string& kind, uint32_t site,
                 bool own) {
+        if (g_story.with(who)) { g_story.mark(who, pos, label, kind, site, own); return; }
         engine::player::Survival* S = bag_of(who);
         if (!S) return;
         const uint32_t fid = g_world.ground().field_id();
@@ -14150,6 +14198,7 @@ engine::progress::Verbs progression_verbs() {
                              "Marked on your map: " + label, std::string(), true);
     };
     v.marked_site = [](int who, uint32_t site) {
+        if (g_story.with(who)) return g_story.marked(who, site);
         const engine::player::Survival* S = bag_of(who);
         return S && S->site_marked(g_world.ground().field_id(), site);
     };
@@ -14164,32 +14213,46 @@ engine::progress::Verbs progression_verbs() {
     };
     v.say = [](int who, const std::string& text) { if (engine::player::Player* p = player_of(who)) tell(*p, text); };
     v.journal = [](int who, const std::string& text) {
+        if (g_story.with(who)) { g_story.journal(who, text); return; }
         engine::player::Survival* S = bag_of(who);
         if (S) S->journal().add(g_clock.seconds(), engine::player::JournalCat::Milestone, text, std::string(),
                              true);
     };
     v.clock = []() { return g_surv_ok ? g_clock.seconds() : double(g_world.game_time()); };
     // ADR-022: what this character keeps about THIS world.
+    v.player_wrote = [](int who, const std::string& key) { if (g_story.with(who)) g_story.noted(who, key); };
+    v.after = [] { g_story.flush(); };
     v.player_state = [](int who) -> engine::progress::WorldState* {
+        if (g_story.with(who)) return g_story.notes(who);
         engine::player::Survival* S = bag_of(who);
         if (!S) return nullptr;
         return &S->player_state(g_world.ground().field_id());
     };
-    v.held = [](int who, const std::string& item) { const engine::player::Survival* S = bag_of(who); return S && S->held(item); };
+    v.held = [](int who, const std::string& item) { if (g_story.with(who)) return g_story.held(who, g_items.find(item)); const engine::player::Survival* S = bag_of(who); return S && S->held(item); };
     v.rocks_nearest = [](const std::string& kind, const float from[3], int n, float max_m,
                          std::vector<engine::progress::Verbs::RockSpot>& out, std::string& why) {
         return rocks_nearest(kind, from, n, max_m, out, why);
     };
     v.dialogue_start = [](int who, const std::string& id, uint32_t creature, const float at[3], std::string& why) {
-        return talk_start(who, id, creature, at, why);
+        if (!g_story.with(who)) return talk_start(who, id, creature, at, why);
+        if (!g_dialogue_ok || !g_dialogue.find(id)) { why = "dialogue.json has no conversation '" + id + "'"; return false; }
+        const engine::mobs::Mob* m = creature && g_creatures_ok ? g_creatures.find_live(creature) : nullptr;
+        return g_story.talk(who, id, creature, m ? m->pos : at);
     };
     v.guide_visit = [](int who, const std::string& id, std::string& why) {
-        // He is seen by the one at this machine alone, so far (ADR-036 phase 5).
+        // Each is visited by an eagle of their own, which nobody else sees.
+        if (g_story.with(who)) {
+            if (!g_guide_table.find(id)) { why = "guide.json has no visit '" + id + "'"; return false; }
+            if (g_story.visit(who, id)) return true;
+            why = "the visit '" + id + "' is already asked for";
+            return false;
+        }
         if (who != g_me.id) { why = "no such player here"; return false; }
         if (!g_guide_ok) { why = "guide.json did not load: " + g_guide_table_err; return false; }
         return g_guide.visit(who, id, why);
     };
     v.carries = [](int who, const std::string& item) {
+        if (g_story.with(who)) return g_story.carries(who, g_items.find(item));
         const engine::player::Survival* S = bag_of(who);
         const int i = S ? g_items.find(item) : -1;
         return i >= 0 ? S->inventory().count_of(i) : 0;
@@ -14198,12 +14261,13 @@ engine::progress::Verbs progression_verbs() {
         engine::player::Survival* S = bag_of(who);
         const int i = S ? g_items.find(item) : -1;
         if (i < 0 || count <= 0) return 0;
+        if (g_story.with(who)) return g_story.take(who, i, count);
         const int n = (std::min)(count, S->inventory().count_of(i));
         if (n > 0) S->inventory().remove(i, n);
         return n;
     };
     v.explored = [](int who, const float pos[3]) {
-        // Another player's map is at their machine: unexplored, as far as we know.
+        if (g_story.with(who)) return g_story.explored(who, pos);
         return who == g_me.id && g_explored.size() > 0 && g_explored.at(pos[0], pos[2]) > 0.05f;
     };
     v.remove_creature = [](uint32_t id) { return g_creatures_ok && g_creatures.remove(id); };
@@ -14239,6 +14303,7 @@ engine::progress::Verbs progression_verbs() {
 void hear_gives(engine::player::Player& p) {
     const int who = p.id;
     p.surv.set_on_given([who](int item, int count) {
+        if (g_guest) { story_got(item, count); return; }
         if (g_progress_ok && item >= 0 && item < int(g_items.size()))
             g_progress.item_received(g_items[item].id, count, who);
     });
@@ -14304,6 +14369,21 @@ void init_progression() {
     g_progress_err.clear();
     g_progress_ok = g_progress.init("game/scripts/progression.lua", g_sites_ok ? &g_site_meanings : nullptr,
                                     &g_site_info, &g_world_state, progression_verbs(), g_progress_err);
+    sv::Story::World sw;
+    sw.script = &g_progress;
+    sw.meanings = &g_site_meanings;
+    sw.sites = &g_site_info;
+    sw.words = &g_dialogue;
+    sw.items = &g_items;
+    sw.creatures = &g_creatures;
+    sw.kinds = &g_creature_table;
+    g_story.init(sw);
+    static bool booked = false;
+    if (!booked) {                               // a world that has not been saved yet
+        std::string err;
+        bool mis = false;
+        booked = g_story.load("", g_world.ground().field_id(), any_number(), err, mis);
+    }
     if (FILE* sf = std::fopen("build/startup.txt", "a")) {
         int interactive = 0;
         for (const engine::progress::SiteMeaning& m : g_site_meanings.rows())

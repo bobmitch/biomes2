@@ -44,6 +44,8 @@ void Survival::new_character() {
     places_.clear();
     beds_.clear();
     pstate_.clear();
+    self_ = 0;
+    told_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     for (const StartItem& s : table_->start) {
@@ -923,6 +925,8 @@ bool Survival::save(const char* path, std::string& error) const {
             else
                 std::fprintf(f, "pstate %08x s %s %s\n", w.first, kv.first.c_str(), v.str.c_str());
         }
+    if (self_) std::fprintf(f, "self %016llx\n", static_cast<unsigned long long>(self_));
+    for (const auto& t : told_) std::fprintf(f, "told %016llx %u\n", static_cast<unsigned long long>(t.first), t.second);
     const bool wrote = std::ferror(f) == 0;
     std::fclose(f);
     if (!wrote) { error = std::string("could not finish writing ") + path; return false; }
@@ -1081,6 +1085,8 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     places_.clear();
     beds_.clear();
     pstate_.clear();
+    self_ = 0;
+    told_.clear();
     next_mark_ = 1;
     known_.assign(size_t(recipes_ ? recipes_->size() : 0), 0);
     int marked[kWearSlots] = {-1, -1, -1, -1, -1};
@@ -1163,6 +1169,12 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
                 else ok = false;
                 if (ok) pstate_[uint32_t(wid)].set(pkey, pv);
             }
+        } else if (k == "self" || k == "told") {
+            unsigned long long big = 0;
+            unsigned int n = 0;
+            const int got = std::sscanf(line, "%*s %llx %u", &big, &n);
+            if (k == "self" && got >= 1) self_ = big;
+            else if (k == "told" && got == 2) told_[big] = n;
         } else if (k == "found") {
             unsigned int wid = 0, site = 0;
             if (std::sscanf(line, "%*s %x %u", &wid, &site) == 2) discovered_.insert(std::make_pair(uint32_t(wid), uint32_t(site)));

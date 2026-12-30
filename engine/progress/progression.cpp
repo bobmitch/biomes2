@@ -127,7 +127,13 @@ WorldState* player_state_arg(lua_State* L) {
     return V.player_state ? V.player_state(who) : nullptr;
 }
 int ps_get(lua_State* L) { WorldState* ws = player_state_arg(L); return state_get(L, ws, 2); }
-int ps_set(lua_State* L) { WorldState* ws = player_state_arg(L); return state_set(L, ws, 2, "player_state"); }
+int ps_set(lua_State* L) {
+    WorldState* ws = player_state_arg(L);
+    const int n = state_set(L, ws, 2, "player_state");
+    const Verbs& V = self(L)->verbs();
+    if (ws && V.player_wrote) V.player_wrote(int(lua_tointeger(L, 1)), lua_tostring(L, 2));
+    return n;
+}
 int ps_keys(lua_State* L) { WorldState* ws = player_state_arg(L); return state_keys(L, ws); }
 
 int v_held(lua_State* L) {
@@ -679,13 +685,17 @@ void Progression::call(int nargs, const char* hook) {
     lua_pushcfunction(L_, traceback);
     lua_insert(L_, fn);
     ++events_;
-    if (lua_pcall(L_, nargs, 0, fn) != LUA_OK) {
+    ++depth_;
+    const int how = lua_pcall(L_, nargs, 0, fn);
+    --depth_;
+    if (how != LUA_OK) {
         ++errors_;
         last_error_ = std::string(hook) + ": " + (lua_tostring(L_, -1) ? lua_tostring(L_, -1) : "?");
         log(last_error_);
         lua_pop(L_, 1);
     }
     lua_pop(L_, 1);   // the traceback
+    if (depth_ == 0 && verbs_.after) verbs_.after();
 }
 
 void Progression::offering_placed(const SiteInfo& s, const std::string& item, int player) {
