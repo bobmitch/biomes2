@@ -1322,12 +1322,20 @@ Every mode renders at 1280 x 720 unless given `--res W H` (borderless, so
 2560 x 1440 fits a 1440p screen exactly); measure costs at the resolution
 that will be played -- per-pixel passes scale 4x from 720p to 1440p.
 
-**THE TEST LIST is `engine/test_list.h`** (docs/fastertests.md): name, sections, whether it needs a
-device, and its CLOCK. `Fixed` steps by simulated time and does not wait for the display; a test
-that reads the wall clock is `Wall`. Names match whole. `--only <section>[,<section>]` runs part of
-one, and an unknown section fails: **`--join-test 0 --only plays`** is a minute and a half where the
-whole is eleven (door, plays, fights, company, sails, logs, story, forages, returns). A new section
-puts its own starting point there when the ones before it are left out (`script_part`).
+**THE TEST LIST is `engine/test_list.h`** (docs/fastertests.md), and the one way a test is found:
+a row's name, sections, function, how much of the game is up when it runs (`needs`) and its CLOCK.
+`Fixed` steps by simulated time and does not wait for the display; every other is `Wall`. Names
+match whole, and of two on one command line the first ROW runs.
+- **A test is a function in an `.inl` beside its feature** (`engine/player/bow_test.inl`,
+  `engine/trees/fell_test.inl`, `engine/build/build_test.inl`; the stills are `engine/render/shot.inl`),
+  included by `main.cpp`, which holds none. It takes a `TestRun`: the window, the command line and
+  what `WinMain` read out of it. A new one is that file, its name in the header's declarations and a
+  row; `over<run_x>` for one that leaves shutting down to its caller. What several share is
+  `engine/test_helpers.inl`.
+- `--only <section>[,<section>]` runs part of one, and an unknown section fails: **`--join-test 0
+  --only plays`** is a minute and a half where the whole is eleven (door, plays, fights, company,
+  sails, logs, story, forages, returns). A new section puts its own starting point there when the
+  ones before it are left out (`script_part`).
 
 The engine's headless modes all write a text file under `build/` and exit:
 `--profile-log <s>` (the WINDOW LOOP itself, with the F2 panel open: <s>
@@ -3690,9 +3698,9 @@ replaces its base, and the rest becomes a chain of things:
   was worth real damage, a big enough one brought a tree down, a smaller
   one only weakened what it hit (and says how many chops that saved), and
   no log was hurt by the tree that knocked it down.
-  `build/fell_chain.bmp`. **`--fell-chain` holds `--fell` inside it**, and
-  `find()` does not care: the longer name is tested first and excluded
-  from the shorter (CLAUDE.md's `--ground` trap again).
+  `build/fell_chain.bmp`. (A TEST's name matches whole, test_list.h; every
+  other flag is still found by `find()` inside a longer one: the
+  `--ground` trap.)
 - **`--fell` picks a tree with ROOM TO FALL** (2026-12-24): the way it
   leans, 6 m clear either side (a crown's reach, and a run-up to the bole),
   ground under 1 in 5, a trunk of 0.28 m or more (a thinner bole is stepped

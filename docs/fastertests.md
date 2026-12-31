@@ -18,6 +18,8 @@ off here with the time measured after each, and delete this file when done (anyt
 | Build | ~28 s, of which `main.cpp` 27 |
 | CI | 18-26 min; one run: Windows gate 26, the other jobs 12-14 |
 
+- Fail on `main` as it was, before step 3: `--smoke-test` (4 checks, each time), and sometimes `--map-test` (marks back
+  through a save), `--progress-test` (the shipping shrine's offering) and `--shot --ambient-test`.
 - About 9 s of a short engine test is startup: 4.9 s building the world, ~4.2 s streaming it in.
 - Most engine tests already step a fixed clock faster than real time. The join and server tests are real programs
   on the wall clock.
@@ -79,7 +81,32 @@ The plan as it was:
 - See whether the run on main after a merge repeats what the PR just passed.
 - **Target**: under 15 min for an engine-only PR.
 
-### [ ] 3. The tests out of `main.cpp`
+### [x] 3. The tests out of `main.cpp` (2026-12-31)
+**Done.** `main.cpp` is 15,652 lines (was 53,367) and `WinMain` 2,276 (was 21,697). What is left of `WinMain` is the
+command line, startup and the window's loop. The tests are in `.inl` files beside their features (49 new, 58 in all),
+included by `main.cpp`; what several share is `engine/test_helpers.inl`. The build is 27 s, was
+36. What was in `WinMain` is compiled UNOPTIMISED (a pragma in `main.cpp`), as it always had been: the compiler gave up
+on a function that size, and optimising the pieces made the build 47 s. The other tests are still optimised, and are most
+of what code generation is left (`wildlife-test` 5 s of a thread, `combat-test` and `survival-test` 3 each): the same
+pragma over them is worth trying, their timings compared.
+
+`engine/test_list.h` has a row for each of the 71, with its function, and is the only way one is found. `needs` says how
+much of the game is up when it runs (nothing, a window, the device, the window shown, the world loaded).
+
+**Not `Fixed`, and could be.** These step a fixed 1/60 or 1/30 s, read the wall clock at most to time something or to
+wait on a worker, and still wait for the display. Found by searching: read each one before changing its row:
+`satyr-test`, `combat-test`, `wildlife-test`, `move-test`, `mob-test`, `smoke-test`, `bow-test`, `block-test`,
+`players-test`, `poise-test`, `poise-stills`, `dodge-test`, `commit-test`, `request-test`, `guide-test`, `smith-test`,
+`boss-test`, `map-test`, `bush-test`, `survival-test`, `progress-test`, `move-sheet`, `pose-sheet`. (`session-test`
+waits real seconds in one part.) These turn the display's wait off themselves, so their row would only say what they
+do: `hair-test`, `copy-test`, `throw-test`, `raft-test`, `ship-test`, `dive-test`, `float-test`, `wake-test`,
+`crater-test`, `tab-test`, `dig-stress`, `lights-report`.
+
+For step 4: `--shot`'s own checks (`--ambient-test`, `--translucent-test`, `--particle-burst`, `--emitter-cycle`,
+`--mushroom-test`, `--adapt-test`) are flags of that one row, so a runner has to be told them. `--dig-verify`,
+`--fell-verify`, `--progress-carry` and `--session-carry` need what another run left.
+
+The plan as it was:
 - Move them UNCHANGED, each to a file beside its feature, as `bow_test.inl` and `join_test.inl` are.
 - Two passes: the separate `run_*` functions first; then the modes inside `WinMain`, a few at a time, since they
   use its local variables.

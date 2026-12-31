@@ -13334,6 +13334,11 @@ void breach_frame() { g_deeds.run_digs(); }
 
 }  // namespace
 
+// From here to the end of the file, unoptimised. These tests were part of WinMain until
+// 2026-12-31, and it was so big that the compiler never optimised it: doing so now is
+// 15 s on every build, 9 of them for --build-test, for code that only calls the engine.
+#pragma optimize("", off)
+
 // The rest of the tests, and what shuts down after one (test_list.h).
 namespace {
 #include "engine/render/sea_report.inl"
