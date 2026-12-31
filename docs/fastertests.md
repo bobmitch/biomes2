@@ -1,0 +1,96 @@
+# Faster tests (temporary plan)
+
+Agreed 2026-12-31. Testing is the biggest holdup when prototyping. Work through the steps in order, tick them
+off here with the time measured after each, and delete this file when done (anything lasting goes to CLAUDE.md).
+
+**The aim**: under 2 minutes for the affected tests while working, without checking less before a PR.
+
+## Where the time goes (measured 2026-12-31, or from recent sessions' logs)
+
+| What | Time |
+| --- | --- |
+| `--join-test`, a run | ~11 min (mean of 9) |
+| `server --self-test`, each part in turn | 550 s: logs 89, changes 58, dedicated 53, bandwidth 45, sockets 41, vessels 35, moving 34, the rest 5-24 each |
+| `--server-test`, a run | ~4 min (mean of 20) |
+| `--fell` | 83 s |
+| `--throw-test` | 48 s |
+| commit, combat, players, boss tests | 17-23 s each |
+| Build | ~28 s, of which `main.cpp` 27 |
+| CI | 18-26 min; one run: Windows gate 26, the other jobs 12-14 |
+
+- About 9 s of a short engine test is startup: 4.9 s building the world, ~4.2 s streaming it in.
+- Most engine tests already step a fixed clock faster than real time. The join and server tests are real programs
+  on the wall clock.
+- `engine/main.cpp` is 53,376 lines: `WinMain` 21,707 (many test modes written inside it), separate test functions
+  ~17,400. 327 of the 485 non-merge commits since 2026-11-20 touched it.
+
+## Steps
+
+### [ ] 1. Sections, and no waiting for the display
+- Settle the TEST LIST's format first: name, function, sections, whether it needs a device. `--only` uses it from
+  the start, and step 3 puts every test in it.
+- `--join-test [0|150] --only <section>`: plays, fights, company, sails, logs, story, forages, returns (left and
+  come back, host gone). `BIOMES_JOIN_SHIP` and `BIOMES_JOIN_STORY` already do part of this; `--only` replaces them.
+  Each section gets a starting point of its own. An unknown name is a failure, never an empty pass.
+- Vsync off in the test modes that turn it on or leave it on (`--fell`, `--fell-chain`, `--build-test`,
+  `--build-stress`, `--dig-settle`, the dig modes; check the rest). Keep it where a mode MEASURES vsynced frames.
+  What this saves has not been measured.
+- **Target**: one join section in 1-2 min. `--fell` and `--build-test` timed before and after, same verdicts.
+
+### [ ] 2. CI
+- The 200-seed gate runs for what can move the world (`worldgen/`, `tools/validate/`, `CMakeLists.txt`, the
+  workflow), not for every engine change. The eight-seed golden gate stays in every build.
+- The full gate still runs nightly, on both systems.
+- See whether the run on main after a merge repeats what the PR just passed.
+- **Target**: under 15 min for an engine-only PR.
+
+### [ ] 3. The tests out of `main.cpp`
+- Move them UNCHANGED, each to a file beside its feature, as `bow_test.inl` and `join_test.inl` are.
+- Two passes: the separate `run_*` functions first; then the modes inside `WinMain`, a few at a time, since they
+  use its local variables.
+- The `find("--x-test")` chain becomes the one test list. Names match whole, which ends the trap of `--fell`
+  inside `--fell-chain`.
+- No behaviour changes in these commits. Each test's results compared before and after.
+- Do it when no live branch is changing `main.cpp`.
+
+### [ ] 4. Output folders, then the runner
+- Each run writes to a folder of its own. Today they share `build/startup.txt`, `engine_error.txt`, `host.txt` and
+  others, so two at once overwrite each other.
+- The runner reads the test list from the program (`--list-tests`) and keeps no copy.
+- It caps how many run at once, keeps GPU tests and timing-sensitive ones (`logs`, `changes`, join, server) apart,
+  and records every run's time.
+- A failure is retried once, alone. If it then passes it is reported as FLAKY, with a running count: never as a pass.
+- **Target**: the self-test in ~2.5 min at four at a time (the sum of the parts allows 2.3).
+
+### [ ] 5. The world built once
+- Within a program: worlds of one seed and parameters share one build. The self-test opens one in at least 37
+  places, an estimated 3 of its 9 minutes.
+- Then perhaps on disk, ~5 s off every engine start, the game's included. Its key covers the generator's sources
+  and `archetypes.json`, not the version number alone.
+- `validate`, the golden gate and the tests that check generation always build afresh.
+
+### [ ] 6. Test files compiled on their own
+- `.cpp` in place of `.inl`, so editing a test does not recompile the game. Needs a header for the game's globals.
+
+### [ ] 7. Tests chosen from the diff
+- A small table of paths to tests, with three levels: **working** (the affected parts, under 2 min), **PR**
+  (everything the table names), **full** (everything, at every delay: nightly or before a release).
+- `main.cpp` itself cannot be mapped well: a small smoke set, plus tests named by hand. A path the table does not
+  know runs the smoke set and says so. Docs run nothing.
+
+### [ ] 8. Join checks moved into the self-test
+- The self-test runs host and guests in one process on a simulated clock, so rules belong there. The join test keeps
+  what needs real programs: sockets, menus, saves, a lost line, and what is drawn.
+- A section at a time. A check leaves the join test only once its replacement has been seen to fail on a broken build.
+
+### [ ] 9. Skip what has passed (only if still worth it)
+- Results kept against a hash of the program and all it reads (data, scripts, UI, shaders, `archetypes.json`,
+  packed assets). Any engine edit changes the program, so this mostly helps reruns and merges.
+- A flaky pass is never kept.
+
+## Alongside
+Split the game's own code out of `main.cpp` by feature (combat, building, sailing), only as each is worked on. Shared
+globals make this the risky part: no single rewrite. The diff table gets more precise as it goes.
+
+## Not doing
+Faking the clock for two joined programs. They share a real network clock, and step 8 gets the gain more safely.
