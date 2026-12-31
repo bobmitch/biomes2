@@ -1684,7 +1684,7 @@ int TreeFelling::chop(const float eye[3], const float dir[3], float time, float 
 }
 
 void TreeFelling::wood_near(const float p[3], float radius, std::vector<WoodShape>& out) const {
-    if (!ready()) return;
+    if (!world_ || !shapes_ || shapes_->trees.empty()) return;      // it wants no physics, and a copy has none
     const std::vector<worldgen::TreeInstance>& st = world_->tree_field().standing();
     for (const worldgen::TreeInstance& t : st) {
         const TreeShape& m = shapes_->tree(t);

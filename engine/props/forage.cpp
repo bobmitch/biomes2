@@ -351,14 +351,15 @@ void Forage::strike_shapes(const float p[3], float radius, double now, std::vect
     }
 }
 
+void Forage::knock(uint32_t id, float push_x, float push_z) {
+    const float l = std::sqrt(push_x * push_x + push_z * push_z);
+    if (knocks_.size() >= kMaxKnocks) knocks_.erase(knocks_.begin());   // nobody is drawing them
+    knocks_.push_back(Knock{id, l > 1e-4f ? push_x / l : 1.0f, l > 1e-4f ? push_z / l : 0.0f});
+}
 Forage::Strike Forage::strike(uint32_t id, double now, float push_x, float push_z) {
     Strike r;
     if (!ripe(id, now)) return r;
-    {
-        const float l = std::sqrt(push_x * push_x + push_z * push_z);
-        if (knocks_.size() >= kMaxKnocks) knocks_.erase(knocks_.begin());   // nobody is drawing them
-        knocks_.push_back(Knock{id, l > 1e-4f ? push_x / l : 1.0f, l > 1e-4f ? push_z / l : 0.0f});
-    }
+    knock(id, push_x, push_z);
     for (const worldgen::ForageInstance& f : plants_) {
         if (f.id != id) continue;
         if (f.species >= species_.size()) return r;

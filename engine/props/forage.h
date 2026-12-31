@@ -125,6 +125,8 @@ public:
         float stem_r = 0.0f, crown_r = 0.0f;
     };
     void strike_shapes(const float p[3], float radius, double now, std::vector<StrikeShape>& out) const;
+    // It is seen to be struck, that way: it whips. A blow that does something is `strike`.
+    void knock(uint32_t id, float push_x, float push_z);
     // A blow at one: what it knocks off, and whether that was the last of it.
     struct Strike {
         int   gives = 0;               // of its species' item; 0: not there, or already gone

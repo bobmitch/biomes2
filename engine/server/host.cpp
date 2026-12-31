@@ -116,6 +116,7 @@ Answer Host::answer(const Request& q) {
     r.ask = q.ask;
     r.id = q.id;
     Body b;
+    if (asked) asked(q);
     if (!valid(q)) r.why = Why::Malformed;
     else if (!body || !body(q.player, b)) r.why = Why::NoPlayer;
     else if (q.ask == Ask::Look) r.why = looks(q);          // from wherever they are
@@ -157,6 +158,7 @@ Answer Host::answer(const Request& q) {
     }
     r.ok = r.why == Why::None;
     ++(r.ok ? tally.done : tally.refused);
+    if (did) did(q, r);
     return r;
 }
 

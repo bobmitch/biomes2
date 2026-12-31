@@ -440,6 +440,8 @@ void guest_begin() {
     want_copy(true);
     mirror_open();
     copy_show(true);
+    g_onlook.init(g_mirror->stores, g_sim.props, false);
+    g_mirror->mirror.before = [](const sv::Event& e) { g_onlook.told(e); };
     g_own_logs.init(g_felling, g_physics, g_me.id);
     g_own_logs.told = [](uint64_t k, sv::Tracks::Seen& at) { return g_mirror->mirror.tracks.drawn(sv::Place::Of::Log, k, at); };
     g_own_logs.moment = host_moment;
@@ -555,6 +557,7 @@ void guest_frame(float dt) {
     m.whole_s = m.mirror.whole() ? m.whole_s + dt : 0.0f;
     m.picture.update(dt, float(m.mirror.play_time()));
     ++m.pictures;
+    if (g_walk && !loading_world()) onlook_frame(dt);
     if (g_walk && !loading_world()) guest_struck();
     if (m.mirror.game_time() > 0.0) g_clock.set(m.mirror.game_time());
     story_frame(dt);

@@ -62,7 +62,13 @@ void script_serves(std::vector<ScriptStep>& s) {
             }, [] { return !met; }});
             s.push_back({0.1f, [] { g_script_ahead = 0.0f; script_check(!met, "and falls to its axe"); }, nullptr, nullptr});
             s.push_back({0.1f, [] { script_mark("foe_done"); }, nullptr, nullptr});
-        } else s.push_back({120.0f, nothing, nullptr, [] { return script_there("foe_done"); }});
+        } else {
+            s.push_back({120.0f, nothing, nullptr, [] { return script_there("foe_done"); }});
+            s.push_back({0.1f, [] {
+                const int n = g_onlook.shows.tally["hit_creature"] - g_flesh_heard;
+                if (std::getenv("BIOMES_SERVER_TEST")) script_check(n > 0 && g_onlook.shows.tally["blood"] > 0, "it hears the first's axe bite the satyr, " + std::to_string(n) + " times, and sees the blood");
+            }, nullptr, nullptr});
+        }
         // One moment of it, as each has it.
         s.push_back({120.0f, nothing, nullptr, [] { return script_there("held"); }});
         s.push_back({3.0f, nothing, nullptr, nullptr});

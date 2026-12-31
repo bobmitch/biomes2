@@ -41,6 +41,7 @@
 #include "engine/server/link.h"
 #include "engine/server/mirror.h"
 #include "engine/server/party.h"
+#include "engine/server/onlook.h"
 #include "engine/server/picture.h"
 #include "engine/server/simulation.h"
 #include "engine/server/watch.h"
@@ -96,7 +97,7 @@ struct Person {
     engine::server::Act act = engine::server::Act::None;     // ... and what they are at
     float act_t = 0.0f, stagger = 0.0f, pitch = 0.0f;
     int   with = -1;
-    bool  crouched = false, swimming = false;
+    bool  crouched = false, swimming = false, grounded = true;
     uint32_t on = 0;                                         // a vessel, and where on her
     float on_at[3] = {0.0f, 0.0f, 0.0f}, on_yaw = 0.0f;
 };
@@ -266,6 +267,7 @@ struct Server {
         b.pitch = p.pitch;
         b.crouched = p.crouched;
         b.swimming = p.swimming;
+        b.grounded = p.grounded;
         b.stagger = p.stagger;
         b.act = p.act;
         b.act_t = p.act_t;
@@ -5736,6 +5738,7 @@ int join_it(Server& s) {
 
 #include "dedicated_test.inl"
 #include "same_test.inl"
+#include "onlook_test.inl"
 
 int self_test(const std::string& only) {
     int fails = 0;
@@ -5748,7 +5751,7 @@ int self_test(const std::string& only) {
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
     const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
         {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}, {"dedicated", dedicated_test}, {"same", same_test}};
+        {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}, {"dedicated", dedicated_test}, {"same", same_test}, {"onlook", onlook_test}};
     bool any = false;
     for (const auto& p : parts) {
         if (!only.empty() && only != p.name) continue;

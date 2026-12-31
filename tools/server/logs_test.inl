@@ -535,6 +535,9 @@ void logs_line(const std::function<void(bool, const char*)>& check, const LogLin
             double when = 0.0;
             s->link.rough(L.ping, 0.0f);                              // the last word of it is not to be an old one
             run(0.5f, [&] { at_it(2, one, 1.0f); });
+            // Nothing of his for a moment: so soon after a place of his (under 0.09 s) four metres up is
+            // further than one falls, and is refused for that before anybody asks what threw it.
+            { const auto say = C.is.mirror.voice.say; C.is.mirror.voice.say = nullptr; run(0.3f, [&] { at_it(2, one, 1.0f); }); C.is.mirror.voice.say = say; }
             const bool known = s->feed.bodies.log_at(one, p, when);
             Places lie;
             lie.when = C.is.mirror.voice.here() + 0.1;

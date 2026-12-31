@@ -100,6 +100,7 @@
 #include "engine/server/simulation.h"
 #include "engine/server/ground_world.h"
 #include "engine/server/party.h"
+#include "engine/server/onlook.h"
 #include "engine/server/picture.h"
 #include "engine/server/watch.h"
 #include "engine/progress/dialogue.h"
@@ -172,6 +173,8 @@ namespace sv = engine::server;
 extern sv::Host g_server;
 extern sv::Story g_story;                     // what lies between the script and a friend's character
 extern sv::Link g_link;
+extern sv::Shows g_shows;                     // what this player does, seen and heard
+extern sv::Onlook g_onlook;                   // ... and what everybody else does (server/onlook.h)
 extern sv::Feed g_feed;                       // what the others are told of the world
 void mirror_frame(float dt);
 // WHICH WORLD IS DRAWN (docs/adr-036 phase 3): the host's own, or with --draw-mirror a
@@ -989,7 +992,7 @@ void smoke_frame(float dt) {
 // Defined with the sound helpers further down (docs/adr-020-audio.md):
 // the one way the game makes a noise, and a step heard.
 bool sound(const char* id, const float* pos, float gain = 1.0f, float pitch = 1.0f);
-void footstep_sound();
+void footstep_shows(const float back[3]);
 void ear_position(float out[3]);
 int sound_occlusion(const float ear[3], const float src[3]);
 
@@ -1025,10 +1028,6 @@ void footstep_frame() {
         half = -1;
     }
     if (!step) return;
-    // ...and HEARD (docs/adr-020-audio.md): on wood where a built piece is
-    // underfoot, else on the ground, as loud as the gait the stealth model
-    // gives this pace -- one number for the ear and for the satyr.
-    footstep_sound();
     // Up, and BACK the way they came: a planting foot pushes the ground
     // behind it, which is where the grit goes.
     float dir[3] = {0.0f, 1.0f, 0.0f};
@@ -1039,8 +1038,10 @@ void footstep_frame() {
     }
     const float dl = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
     for (int i = 0; i < 3; ++i) dir[i] /= dl;
-    const float at[3] = {g_feet[0], g_feet[1] + 0.04f, g_feet[2]};
-    g_renderer.emit_particles("grit", at, dir);
+    // ...and HEARD (docs/adr-020-audio.md): on wood where a built piece is
+    // underfoot, else on the ground, as loud as the gait the stealth model
+    // gives this pace -- one number for the ear and for the satyr.
+    footstep_shows(dir);
 }
 
 void dress_player();   // what they wear, drawn: with the held models below
@@ -2140,16 +2141,14 @@ void audio_frame() {
     thunder_frame();
 }
 
-// A step HEARD (footstep_frame decides when): on wood where a built piece
+// A step SEEN AND HEARD (footstep_frame decides when): on wood where a built piece
 // is underfoot, else on the ground, as loud as the gait the stealth model
 // gives this pace -- one number for the ear and for the satyr.
-void footstep_sound() {
+void footstep_shows(const float back[3]) {
     float lo = 1e30f, hi = -1e30f;
     if (g_build_ok) g_structures.column_span(g_feet[0] - 0.25f, g_feet[2] - 0.25f, 0.5f, 1, &lo, &hi);
     const bool on_wood = hi > -1e29f && std::fabs(g_feet[1] - hi) < 0.35f;
-    const float gait = g_stealth.gait_db() > 0.0f ? g_stealth.gait_db() : 50.0f;
-    const float gain = (std::min)(1.6f, std::pow(10.0f, (gait - 60.0f) / 40.0f));
-    sound(on_wood ? "footstep_wood" : "footstep", g_feet, gain);
+    g_shows.step(g_feet, back, g_stealth.gait_db() > 0.0f ? g_stealth.gait_db() : 50.0f, on_wood);
 }
 
 // THE ONE TABLE: what creatures hear of a jump, a landing, a swing, a punch
@@ -2204,9 +2203,13 @@ sv::Request asking(sv::Ask a, uint64_t target, const engine::player::Player& p =
 void link_wait() { if (!g_link.direct() && !g_link_live) g_link.settle(); }
 void ask(const sv::Request& q, const sv::Link::Then& then, const engine::player::Player& p = g_me) {
     const uint32_t guess = &p == &g_me ? copy_guess(q) : 0;
-    if (!guess) g_link.ask(p.id, q, then);
-    else g_link.ask(p.id, q, [guess, then](const sv::Answer& a) {
+    // What is this player's own doing is nobody else's, as the world is told of it.
+    const bool own = g_guest && &p == &g_me;
+    if (own) g_onlook.mine(q);
+    if (!guess && !own) g_link.ask(p.id, q, then);
+    else g_link.ask(p.id, q, [guess, own, q, then](const sv::Answer& a) {
         copy_answered(guess, a.ok);
+        if (own) g_onlook.mine(q, a);
         if (then) then(a);
     });
     link_wait();
@@ -3157,7 +3160,7 @@ void build_place() {
     if (twice) { g_surv.settle(cost, false); return; }
     if (vessel) {
         g_build_turn = 0;
-        sound("build_place", g_ghost.pos);
+        g_shows.placed(g_ghost.pos);
         ask(q, [cost, q](const sv::Answer& a) {
             g_surv.settle(cost, a.ok);
             const std::string name = lower_case(g_pieces[q.type].name);
@@ -3174,7 +3177,7 @@ void build_place() {
     // in a run would come out a notch further round.
     g_placement.keep_facing(g_ghost.rot);
     g_build_turn = 0;
-    sound("build_place", g_ghost.pos);
+    g_shows.placed(g_ghost.pos);
     ask(q, [cost, q](const sv::Answer& a) {
         g_surv.settle(cost, a.ok);
         if (!a.ok) { hud_say("Cannot build there"); return; }
@@ -3216,7 +3219,7 @@ void build_remove() {
     if (g_link.waiting(g_me.id, sv::Ask::TakeDown, id)) return;
     const engine::build::Placed* q = g_structures.find(id);
     const std::string name = q ? g_pieces[q->type].name : std::string("piece");
-    if (q) sound("build_remove", q->pos);
+    if (q) g_shows.taken_down(q->pos);
     ask(asking(sv::Ask::TakeDown, id), [name](const sv::Answer& a) {
         if (!a.ok) { hud_say(a.why == sv::Why::NotYours ? "That is not yours to take down" : "Nothing of yours in reach"); return; }
         if (!g_surv.free_materials()) pocket(g_me, a.gives);
@@ -3501,11 +3504,7 @@ void raft_controls(bool keys) {
     g_rafts.steer((d ? 1.0f : 0.0f) - (a ? 1.0f : 0.0f));
 }
 
-void raft_splinters(const float at[3]) {
-    const float up[3] = {0.0f, 1.0f, 0.0f};
-    g_renderer.emit_particles("wood_chip", at, up);
-    sound("hit_piece", at);
-}
+void raft_splinters(const float at[3]) { g_shows.splinters(at); }
 // A blow on a raft (a creature's, decision 12).
 void raft_take_blow(uint32_t id, float dmg) {
     const engine::build::Raft* r = g_rafts.find(id);
@@ -3966,7 +3965,7 @@ bool raft_remove() {
     ask(asking(sv::Ask::Haul, id), [name, at](const sv::Answer& a) {
         if (!a.ok) { hud_say(a.why == sv::Why::Taken ? "Somebody is on it" : "It is out of reach"); return; }
         if (!g_surv.free_materials()) pocket(g_me, a.gives);
-        sound("build_remove", at);
+        g_shows.taken_down(at);
         hud_say("Took back the " + name);
     });
     return true;
@@ -4655,7 +4654,7 @@ void stealth_frame(float dt) {
             in.landed_m = (std::max)(0.0f, g_stealth_peak - g_feet[1]);
             // A step down is a footstep; a drop is a landing, harder the
             // further it was.
-            if (in.landed_m > 0.4f) sound("land", g_feet, (std::min)(1.5f, 0.6f + 0.15f * in.landed_m));
+            if (in.landed_m > 0.4f) g_shows.landed(g_feet, in.landed_m);
         }
         g_stealth_air = air;
         const float chest[3] = {g_feet[0], g_feet[1] + 1.2f, g_feet[2]};
@@ -6491,8 +6490,8 @@ bool strike_sapling(uint32_t id, const float point[3], const float dir[3]) {
     // Leaves shaken loose from the crown, falling -- the tree's own burst.
     {
         const float crown[3] = {plant->x, plant->y + 0.75f * 0.6f * F.scale_of(*plant), plant->z};
-        const float down[3] = {0.0f, -1.0f, 0.0f};
-        g_sapling_leaves += g_renderer.emit_particles("leaf", crown, down);
+        g_sapling_leaves += g_shows.sapling(crown);
+        if (g_guest) g_world.forage().knock(id, dir[0], dir[2]);       // it is the host's to strike
     }
     sv::Request q = asking(sv::Ask::StrikeSapling, id);
     for (int k = 0; k < 3; ++k) { q.point[k] = point[k]; q.dir[k] = dir[k]; }
@@ -7241,8 +7240,7 @@ bool strike_creature(uint32_t id, const float point[3], const float dir[3],
     if (!g_creature_table.kinds[size_t(kind)].npc) {
         g_last_blow[id] = LastBlow{{point[0], point[1], point[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
         // Blood where the blow landed, thrown back towards whoever struck.
-        const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
-        g_renderer.emit_particles("blood", point, back);
+        g_shows.blood(point, dir);
     }
     sv::Request q = asking(sv::Ask::StrikeCreature, id);
     q.serial = target->serial;
@@ -7471,11 +7469,7 @@ bool strike_piece(uint32_t id, const float at[3], const float dir[3],
     if (!q) return false;
     const std::string name = int(q->type) < g_pieces.size()
                                  ? g_pieces[int(q->type)].name : std::string("piece");
-    // Chips off the timber, where the blow landed.
-    {
-        const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
-        g_renderer.emit_particles("wood_chip", at, back);
-    }
+    g_shows.piece_hit(at, dir);      // chips off the timber, where the blow landed
     sv::Request r = asking(sv::Ask::StrikePiece, id);
     for (int k = 0; k < 3; ++k) r.point[k] = at[k];
     r.damage = tool.damage;
@@ -7797,9 +7791,7 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
                const engine::player::ToolStats& tool, engine::player::ToolUse use, bool say_why) {
     const engine::RockKindLook* k = g_renderer.rocks().look(r.kind);
     if (!k || k->item.empty()) return 0;
-    const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
-    g_renderer.emit_particles("grit", at, back);
-    sound("mine_hit", at, use == engine::player::ToolUse::Pick ? 1.0f : 0.6f);
+    g_shows.ore_hit(at, fwd, use == engine::player::ToolUse::Pick);
     const std::string ore = int(g_items.find(k->item)) >= 0 ? g_items[g_items.find(k->item)].name : k->item;
     if (use != engine::player::ToolUse::Pick) {
         if (say_why) hud_say("That is " + lower_case(ore) + " -- it wants a pick");
@@ -7826,10 +7818,7 @@ int strike_ore(const worldgen::RockInstance& r, const float at[3], const float f
     ask(q, [q, ore](const sv::Answer& a) {
         if (!a.ok) return;
         g_ore_chunks += uint64_t(a.broken);
-        const float up[3] = {0.0f, 1.0f, 0.0f};
-        const float pos[3] = {q.point[0] - q.dir[0] * 0.35f, q.point[1] + 0.25f, q.point[2] - q.dir[2] * 0.35f};
-        for (int c = 0; c < a.broken; ++c) g_renderer.emit_particles("grit", pos, up);
-        if (a.broken > 0) sound("mine_break", q.point);
+        g_shows.ore_breaks(q.point, q.dir, a.broken);
         if (a.gone) hud_say("The " + lower_case(ore) + " is worked out");
         else std::snprintf(g_tree_msg, sizeof g_tree_msg, "%s %.0f/%.0f", lower_case(ore).c_str(), double(a.left), double(a.whole));
     });
@@ -7959,16 +7948,12 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
     if (!why.empty()) {
         ++g_pick_dig_refusals;
         hud_say(why);
-        sound("mine_hit", a.hit_pos, 0.6f);
-        const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
-        g_renderer.emit_particles("grit", a.hit_pos, back);
-        pick_debris(a.hit_pos, fwd, true);
+        g_shows.dig_refused(a.hit_pos, fwd);
         g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         return 2;
     }
     ++g_pick_digs;
     if (g_walk) g_ev_dug = true;
-    sound("dig", a.hit_pos);
     const int item = g_surv_ok && g_surv.equipped() >= 0 ? g_surv.inventory().at(g_surv.equipped()).item : -1;
     sv::Request q = asking(sv::Ask::Dig, 0);
     for (int k = 0; k < 3; ++k) { q.point[k] = a.centre[k]; q.hit[k] = a.hit_pos[k]; q.dir[k] = fwd[k]; }
@@ -7986,11 +7971,7 @@ int pick_dig(const float fwd[3], const engine::player::ToolStats& tool) {
         std::snprintf(g_tree_msg, sizeof g_tree_msg, "dug %d voxels, %.1f m from the original surface (the pick reaches %.1f)",
                       r.voxels, double(depth), double(reaches));
     });
-    {
-        const float back[3] = {-fwd[0] * 0.9f, 1.1f, -fwd[2] * 0.9f};
-        g_renderer.emit_particles("dirt", a.hit_pos, back);
-        pick_debris(a.hit_pos, fwd, false);
-    }
+    g_shows.dug(a.hit_pos, fwd);
     g_last_dig_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return 1;
 }
@@ -8075,10 +8056,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
     // The axe is heard where it bites, not on the press; a punch, softer.
     // The sound is the same event the stealth spike reads its level from.
     if (bare_handed()) g_ev_punched = true; else g_ev_swung = true;
-    {
-        const float at[3] = {eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]};
-        sound(bare_handed() ? "punch" : "axe_swing", at);
-    }
+    g_shows.swung(eye, fwd, bare_handed());
     const engine::player::ToolStats& tool0 = g_swing.tool();
     // THE SKILLS ON THE BLOW (docs/adr-019-skills.md). The weapon's TYPE
     // raises what it does to a creature and, from its perk level, may make
@@ -8118,7 +8096,6 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             if (tg.kind == SwingTarget::kPiece && tg.centre_first) {
                 piece = strike_piece(tg.id, tg.point, fwd, tool0) || piece;
                 met(engine::player::kTouchPiece);
-                sound("hit_piece", tg.point);
             }
     // The wood. A punch fells nothing and a WEAPON is for what comes at
     // you, not trees: both still have their swing shielded by it. Every
@@ -8150,7 +8127,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             met(hard ? engine::player::kTouchWoodHard : engine::player::kTouchWood);
             wood_seen = true;
             // One knock a swing, at the bite nearest the crosshair.
-            if (first) sound(hard ? "chop_hard" : "chop_wood", tg.point, g_last_clean ? 1.5f : 1.0f);
+            if (first) g_shows.knock(tg.point, hard, g_last_clean ? 1.5f : 1.0f);
             sv::Request q = asking(sv::Ask::StrikeWood, tg.wood.key);
             q.piece = tg.wood.piece;
             for (int k = 0; k < 3; ++k) q.point[k] = tg.point[k];
@@ -8168,25 +8145,14 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
                 chop->b.need = a.need;
                 chop->b.wood = a.wood;
                 chop->b.need_tier = a.need_tier;
-                if (a.result == engine::TreeFelling::kChopFelled) sound("tree_fall", q.point);
+                if (a.result == engine::TreeFelling::kChopFelled) g_shows.tree_falls(q.point);
                 if (chop->late) say_chop(chop->r, chop->b);
             });
             if (hard) continue;
             ++bites;
-            // Wood chips where the axe bit (ADR-008 phase 2), flying back
-            // towards whoever swung and upwards, as they do off a real one.
-            const float dir[3] = {-fwd[0] + up[0] * 0.8f, -fwd[1] + up[1] * 0.8f,
-                                  -fwd[2] + up[2] * 0.8f};
-            for (int n = g_last_clean ? 3 : 1; n > 0; --n) g_renderer.emit_particles("wood_chip", tg.point, dir);
-            // ... and a standing tree shakes leaves down with it. Not a felled
-            // log: a bole on the ground has no crown left to shake (the crown
-            // came off against the ground, see Felling).
-            if (!tg.wood.piece) {
-                if (g_guest) tree_struck_here(uint32_t(tg.wood.key), drawn_time(t));
-                const float crown[3] = {tg.point[0], tg.point[1] + 5.0f, tg.point[2]};
-                const float down[3] = {0.0f, -1.0f, 0.0f};
-                g_renderer.emit_particles("leaf", crown, down);
-            }
+            // Wood chips where the axe bit (ADR-008 phase 2), and leaves out of a standing crown.
+            if (!tg.wood.piece && g_guest) tree_struck_here(uint32_t(tg.wood.key), drawn_time(t));
+            g_shows.bite(tg.point, fwd, up, !tg.wood.piece, g_last_clean ? 3 : 1);
         }
     }
     if (out) *out = chop->b;
@@ -8203,7 +8169,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         for (const SwingTarget& tg : targets)
             if (tg.kind == SwingTarget::kWood && tg.centre_first) {
                 met(engine::player::kTouchWoodHard);
-                sound("chop_hard", tg.point);
+                g_shows.knock(tg.point, true);
                 jarred = true;
             }
     // Saplings and creatures: every one the wedge reached. Last, so their
@@ -8223,12 +8189,8 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             met(engine::player::kTouchFlesh, hide);
             other = true;
             ++hits;
-            sound("hit_creature", tg.point, g_last_crit ? 1.4f : 1.0f);
-            if (g_last_crit) {
-                // A crit throws twice the blood.
-                const float back[3] = {-fwd[0] * 0.9f, -fwd[1] * 0.9f + 1.2f, -fwd[2] * 0.9f};
-                g_renderer.emit_particles("blood", tg.point, back);
-            }
+            g_shows.flesh(tg.point, g_last_crit ? 1.4f : 1.0f);
+            if (g_last_crit) g_shows.crit(tg.point, fwd);      // twice the blood
         }
     }
     // THE GROUND, LAST AND ONLY IF NOTHING ELSE TOOK THE SWING: a pick
@@ -8251,9 +8213,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
         const float at[3] = {eye[0] + fwd[0] * d, eye[1] + fwd[1] * d, eye[2] + fwd[2] * d};
         if (d >= 0.0f && prop && solid_at(at) == engine::player::kTouchOreHard) {
             met(engine::player::kTouchOreHard);
-            sound("mine_hit", at, 0.6f);
-            const float back[3] = {-fwd[0] * 0.8f, -fwd[1] * 0.8f + 0.9f, -fwd[2] * 0.8f};
-            g_renderer.emit_particles("grit", at, back);
+            g_shows.ore_hit(at, fwd, false);
             jarred = true;
         }
     }
@@ -8299,21 +8259,18 @@ void sim_effects() {
     e.bitten = [](const engine::mobs::Mob& v, const engine::mobs::Combat::CreatureBlow& b) {
         float rr = 0.4f, hh = 1.8f;
         engine::mobs::body_capsule(g_creature_table.kinds[size_t(v.kind)].size, rr, hh);
-        const float at[3] = {v.pos[0], v.pos[1] + hh * 0.6f, v.pos[2]}, up[3] = {0.0f, 1.2f, 0.0f};
+        const float at[3] = {v.pos[0], v.pos[1] + hh * 0.6f, v.pos[2]};
         // From the attacker's feet to the victim: the way the body is thrown.
         g_last_blow[b.victim] = LastBlow{{at[0], at[1], at[2]}, {v.pos[0] - b.from[0], 0.0f, v.pos[2] - b.from[2]}, wall_s()};
-        g_renderer.emit_particles("blood", at, up);
+        g_onlook.shows.bitten(at);
     };
     e.judged = [](int id, Met met) {
         const engine::player::Player* p = player_of(id);
         if (!p || met == Met::Missed) return;
         if (met != Met::Body) guard_shows(*p, met);
-        else sound("player_hurt", p->feet);
+        else g_onlook.shows.hurt(p->feet);
     };
-    e.staggered = [](const engine::mobs::Mob& m) {
-        const float at[3] = {m.pos[0], m.pos[1] + 1.0f, m.pos[2]};
-        sound("creature_stagger", at);
-    };
+    e.staggered = [](const engine::mobs::Mob& m) { g_onlook.shows.creature_staggers(m.pos); };
     e.caught = [](const engine::mobs::Mob& m, int c, int by) {
         if (engine::player::Player* p = player_of(by))
             tell(*p, "The " + lower_case(g_creature_table.kinds[size_t(m.kind)].name) + (c == engine::kBurning ? " catches fire" : " is bleeding"));
@@ -8728,6 +8685,82 @@ void people_frame(float dt) {
     }
     g_people.end();
 }
+// WHAT IS DONE, SEEN AND HEARD (server/onlook.h): by this machine's own player as they do it,
+// and by everybody else as they are drawn doing it. A host knows what his guests strike, as
+// they ask it of him; a guest works it out from what he sees.
+sv::Shows  g_shows;
+sv::Onlook g_onlook;
+void onlook_setup() {
+    for (sv::Shows* s : {&g_shows, &g_onlook.shows}) {
+        s->burst = [](const char* row, const float pos[3], const float dir[3], float radius, float size, int count) {
+            return g_renderer.emit_particles(row, pos, dir, radius, size, count);
+        };
+        s->sound = [](const char* id, const float pos[3], float gain) { sound(id, pos, gain); };
+        s->debris = pick_debris;
+    }
+    g_onlook.init(world_stores(), g_sim.props, true);
+    g_onlook.phase = [](int id) {
+        const auto f = g_fellows.find(id);
+        return f != g_fellows.end() && f->second.anim.ready() ? f->second.anim.phase() : -1.0f;
+    };
+    g_onlook.gait = [](float speed) { return g_stealth.gait_level(speed, false, false, false); };
+    g_onlook.struck = [](uint32_t id, const float at[3], const float dir[3]) { g_last_blow[id] = LastBlow{{at[0], at[1], at[2]}, {dir[0], dir[1], dir[2]}, wall_s()}; };
+    // The bushes are each picture's own: they shake here for a swing through them, and which of
+    // them it broke is not told.
+    g_onlook.bushes = [](const float eye[3], const float fwd[3], const engine::player::ToolStats& tool) {
+        if (!g_renderer.undergrowth_on() || !g_renderer.undergrowth().ready()) return;
+        std::vector<engine::Undergrowth::Shape> us;
+        g_renderer.undergrowth().strike_shapes(eye, tool.reach_m + 1.0f, us);
+        std::vector<engine::player::SwingShape> shapes;
+        for (size_t i = 0; i < us.size(); ++i) {
+            engine::player::SwingShape s;
+            for (int k = 0; k < 3; ++k) { s.a[k] = us[i].a[k]; s.b[k] = us[i].b[k]; }
+            s.r = us[i].r;
+            s.solid = false;
+            s.owner = uint32_t(i);
+            shapes.push_back(s);
+        }
+        if (shapes.empty()) return;
+        engine::player::SwingVolume v;
+        for (int k = 0; k < 3; ++k) { v.origin[k] = eye[k]; v.dir[k] = fwd[k]; }
+        v.reach = tool.reach_m;
+        v.arc_deg = tool.arc_deg;
+        v.arc_v_deg = tool.arc_v_deg;
+        for (const engine::player::SwingHit& h : engine::player::sweep(v, shapes)) {
+            const engine::Undergrowth::Blow b = g_renderer.strike_bush(us[h.owner].id, 0.001f, fwd[0], fwd[2]);
+            if (!b.hit) continue;
+            const float back[3] = {-0.5f * fwd[0], 1.0f, -0.5f * fwd[2]};
+            g_renderer.emit_particles(g_renderer.undergrowth().kind(b.kind).burst.c_str(), h.point, back, 0.22f, 1.0f, 16);
+            sound("bush_rustle", h.point);
+        }
+    };
+    // Nobody is told of an arrow, so one is loosed here for the eye alone, as a guest's own is.
+    g_onlook.arrow = [](const sv::Person& p, int bow, float drawn) {
+        if (!g_items.valid(bow) || !g_items[bow].bow.has || !g_world.drops().ready()) return;
+        const int item = g_items.find(g_items[bow].bow.ammo);
+        if (item < 0) return;
+        const float cp = std::cos(p.pitch), fwd[3] = {cp * std::sin(p.yaw), std::sin(p.pitch), cp * std::cos(p.yaw)};
+        const float head[3] = {p.at[0], p.at[1] + kEyeAboveFeet, p.at[2]};
+        const float from[3] = {head[0] - 0.28f * std::cos(p.yaw) + 0.5f * fwd[0], head[1] + 0.5f * fwd[1], head[2] + 0.28f * std::sin(p.yaw) + 0.5f * fwd[2]};
+        float to[3], vel[3], l = 0.0f;
+        for (int k = 0; k < 3; ++k) { to[k] = head[k] + 40.0f * fwd[k] - from[k]; l += to[k] * to[k]; }
+        for (float& x : to) x /= std::sqrt(l);
+        engine::player::throw_velocity(g_items[item].thrown, to, drawn, vel);
+        const uint32_t id = g_world.drops().throw_point(g_items[item].id, head, from, vel, g_clock.seconds());
+        if (id) g_world.drops().set_thrower(id, p.id);
+    };
+    g_server.asked = [](const sv::Request& q) { if (!g_guest) g_onlook.asked(q); };
+    g_server.did = [](const sv::Request& q, const sv::Answer& a) { if (!g_guest) g_onlook.did(q, a); };
+}
+// Once a picture. BIOMES_NO_ONLOOK=1: none of it, to show what it is worth.
+void onlook_frame(float dt) {
+    static const bool off = std::getenv("BIOMES_NO_ONLOOK") != nullptr;
+    if (off || !g_surv_ok || dt <= 0.0f) return;
+    float ear[3];
+    ear_position(ear);
+    g_onlook.me = g_me.id;
+    g_onlook.update(dt, ear, drawn_people(), g_guest ? &g_mirror->picture : nullptr);
+}
 // WHAT FRIENDS POINT OUT, until the map's script has taken it (engine.pings).
 std::vector<engine::ui::PingView> g_pings;
 engine::ui::PingView g_ping_last;            // for the tests, and how many there have been
@@ -8780,7 +8813,9 @@ void story_told(const sv::Event& e);
 // Those who have joined, and all a host does for them (server/company.h).
 sv::Company g_company;
 void bolt_falls(float x, float z);
+void onlook_setup();
 void server_setup() {
+    onlook_setup();
     {
         sv::Deeds::World w;
         w.world = &g_world; w.sim = &g_sim; w.builds = &g_structures; w.prefabs = &g_prefabs;
@@ -8908,10 +8943,7 @@ void mirror_frame(float dt) {
 bool wear_player(engine::player::Player& p, float poise, float dx, float dz, float more = 0.0f);
 // What is seen and heard of a blow that met something held up in its way.
 void guard_shows(const engine::player::Player& p, Met met) {
-    const float at[3] = {p.feet[0] + 0.5f * std::sin(p.yaw), p.feet[1] + 1.3f, p.feet[2] + 0.5f * std::cos(p.yaw)};
-    const float out[3] = {std::sin(p.yaw), 0.6f, std::cos(p.yaw)};
-    g_renderer.emit_particles(met == Met::Parry ? "spark" : "wood_chip", at, out);
-    sound(met == Met::Parry ? "parry" : "block", at);
+    (&p == &g_me ? g_shows : g_onlook.shows).guarded(p.feet, p.yaw, met == Met::Parry);
 }
 // A CREATURE'S BLOW HAS FOUND SOMEBODY, and this is what it does to them: the machine that
 // moves them runs it, the host's or their own (docs/adr-036 decision 4). `parry` is what
@@ -8948,11 +8980,12 @@ Met take_blow(engine::player::Player& p, const engine::mobs::Combat::Blow& struc
                                                     met == Met::Guard ? G.poise : 0.0f);
     if (down) p.surv.drain(b.stamina);
     const bool held = met == Met::Guard && !down;      // its own sound has been made
-    const char* cue = down ? "player_stagger" : "player_hurt";
-    if (&p != &g_me) { if (!held) sound(cue, p.feet); return met; }
+    sv::Shows& shows = &p == &g_me ? g_shows : g_onlook.shows;
+    const float* where = &p == &g_me ? nullptr : p.feet;
+    if (&p != &g_me) { if (!held) { if (down) shows.staggered(where); else shows.hurt(where); } return met; }
     g_hurt = (std::max)(g_hurt, held ? 0.35f : 1.0f);
     if (held) return met;
-    sound(cue, nullptr);
+    if (down) shows.staggered(where); else shows.hurt(where);
     hud_say(K.name + (!down ? " hits you" : met == Met::Guard ? " breaks your guard" : " staggers you"));
     return met;
 }
@@ -9091,6 +9124,7 @@ void felling_hits_frame(float dt) {
 const float kGroundReach = 90.0f;
 void creatures_frame(float dt, bool paused, float aspect) {
     people_frame(paused ? 0.0f : dt);
+    if (!g_guest) onlook_frame(paused ? 0.0f : dt);       // his is by the wall's clock (guest_frame)
     if (!g_creatures_ok) return;
     const float player[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] : g_camera.y,
                              g_walk ? g_feet[2] : g_camera.z};
@@ -9695,7 +9729,7 @@ void dodge_frame(float dt, float wx, float wz, float speed) {
     g_dodge.yaw = std::atan2(wx, wz);
     g_dodge.how = d;
     g_dodge.dist = speed > 0.5f * (jog_speed() + sprint_speed()) ? d.sprint_m : d.jog_m;
-    sound("jump", g_feet);
+    g_shows.leapt(g_feet);
 }
 
 // The player's swing begun: its clock, its aim, and its clip or its move.
@@ -9764,7 +9798,7 @@ uint32_t throw_release(bool quick = false, float charge = -1.0f, bool paid = fal
         g_arm.move = t.move;
         g_arm.item = item;
     }
-    sound("throw", from);
+    g_shows.threw(from);
     return id;
 }
 
@@ -9911,7 +9945,7 @@ void bow_press() {
     if (g_surv.inventory().count_of(arrow) < 1) { hud_say("No " + lower_case(g_items[arrow].name) + "s"); return; }
     if (g_surv_run && !g_surv.spend(b.stamina)) { hud_say("Too tired to draw"); return; }
     g_archer.begin(bow);
-    sound("bow_draw", g_feet);
+    g_shows.drew(g_feet);
 }
 // It leaves aimed at the point under the crosshair, as fast as the string was back,
 // and falls on the way. The machine it was loosed on says what it meets
@@ -9935,7 +9969,7 @@ uint32_t bow_loose() {
     if (id) {
         g_surv.inventory().remove(arrow, 1);
         g_surv.wear_hand(b.wear);
-        sound("bow_loose", from);
+        g_shows.loosed(from);
     }
     g_archer.loosed(b.recover_s);
     return id;
@@ -10042,12 +10076,11 @@ void thrown_step(float dt) {
             if (d.lit) g_renderer.emit_particles("spark", at, dir);
             if (!mine(d)) {
                 g_last_blow[who] = LastBlow{{at[0], at[1], at[2]}, {dir[0], dir[1], dir[2]}, wall_s()};
-                const float back[3] = {-dir[0] * 0.7f, -dir[1] * 0.7f + 0.9f, -dir[2] * 0.7f};
-                g_renderer.emit_particles("blood", at, back);
+                g_onlook.shows.blood(at, dir);
                 if (!g_thrown.strike(d, who, at, dir, blow)) return false;
             } else if (!strike_creature(who, at, dir, blow, true)) return false;
             ++g_thrown_hits;
-            sound("hit_creature", at, 0.7f);
+            (mine(d) ? g_shows : g_onlook.shows).flesh(at, 0.7f);
             if (g_skills_ok && mine(d)) {
                 train_named(g_items[it].thrown.use_skill, g_skills.xp_hit);
                 train_named(g_items[it].tool.skill, g_skills.xp_hit);
@@ -10060,9 +10093,8 @@ void thrown_step(float dt) {
             engine::player::Player* p = d.thrower ? player_of(d.thrower) : nullptr;
             tell(p ? *p : g_me, "Your " + lower_case(g_items[it].name) + " is broken");
         };
-        T.landed = [](const engine::Drops::Drop&, const float at[3], const float back[3], float speed, bool stuck) {
-            sound("throw_land", at, stuck ? 1.0f : (std::min)(1.0f, 0.2f + speed * 0.1f));
-            if (stuck) g_renderer.emit_particles("grit", at, back);
+        T.landed = [mine](const engine::Drops::Drop& d, const float at[3], const float back[3], float speed, bool stuck) {
+            (mine(d) ? g_shows : g_onlook.shows).lands(at, back, speed, stuck);
         };
         T.doused = [](const engine::Drops::Drop& d, int it) {
             engine::player::Player* p = d.thrower ? player_of(d.thrower) : nullptr;
@@ -52946,7 +52978,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (space && !g_jump_was_down && !swimming && g_physics.character_supported() &&
                 (!g_surv_run || g_surv.stamina() * 2.0f >= jump_cost())) {
                 g_ev_jumped = true;    // a jump is heard (stealth), and stands the player up
-                sound("jump", g_feet);
+                g_shows.leapt(g_feet);
                 g_crouch = false;
             }
             if (g_surv_run && !swimming) {
