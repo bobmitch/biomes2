@@ -1,7 +1,34 @@
-// The three holes both runs use. Fixed so the two processes agree
-// without passing anything but the measurement.
+// The three holes both runs use: a corner and 11 m along each axis from it. The
+// corner is the nearest to the start whose holes are all DRY to the bottom and on
+// gentle ground, so it is the seed's alone and the two processes agree without
+// passing anything but the measurement. It was (0, 0), which later worlds put
+// under the sea: the player floated there, and where they were on the swell when
+// a run ended was read as what the save had lost.
 const float kHoleX[3] = {0.0f, 11.0f, 0.0f};
 const float kHoleZ[3] = {0.0f, 0.0f, 11.0f};
+const float kHoleDeep = 5.5f;                 // a hole's floor under the feet
+bool dig_save_site(float& ox, float& oz) {
+    const engine::SeedGround& wg = g_world.ground();
+    for (int ring = 0; ring <= 40; ++ring)
+        for (int k = -ring; k <= ring; ++k)
+            for (int side = 0; side < 4; ++side) {
+                const float a = 8.0f * float(k), b = 8.0f * float(ring);
+                const float x = g_spawn.x + (side == 0 ? a : side == 1 ? a : side == 2 ? b : -b);
+                const float z = g_spawn.z + (side == 0 ? b : side == 1 ? -b : a);
+                float lo = 1e9f, hi = -1e9f;
+                for (int i = -1; i <= 4; ++i)
+                    for (int j = -1; j <= 4; ++j) {
+                        const float h = wg.height(x + 4.0f * float(i), z + 4.0f * float(j));
+                        lo = (std::min)(lo, h);
+                        hi = (std::max)(hi, h);
+                    }
+                if (lo < kHoleDeep + 1.5f || hi - lo > 4.0f) continue;
+                ox = x;
+                oz = z;
+                return true;
+            }
+    return false;
+}
 
 int run_dig_save(const engine::TestRun& args) {
     const HWND hwnd = args.hwnd;
@@ -9,8 +36,9 @@ int run_dig_save(const engine::TestRun& args) {
     const bool mode_dig_save = args.dig_save;
     g_renderer.set_vsync(true);
     g_walk = true;
-    g_physics.place_character(kHoleX[0], Spawn::above(kHoleX[0], kHoleZ[0]),
-                              kHoleZ[0]);
+    float ox = 0.0f, oz = 0.0f;
+    const bool dry_site = dig_save_site(ox, oz);
+    g_physics.place_character(ox, Spawn::above(ox, oz), oz);
     g_physics.character_position(g_feet);
 
     bool  mismatch = false;
@@ -49,7 +77,7 @@ int run_dig_save(const engine::TestRun& args) {
         if (mode_dig_save && !dug && total >= 4.0) {
             dug = true;
             for (int h = 0; h < 3; ++h) {
-                g_world.dig(kHoleX[h], g_feet[1] - 2.0f, kHoleZ[h], 3.5f, -4.0f, 1);
+                g_world.dig(ox + kHoleX[h], g_feet[1] - 2.0f, oz + kHoleZ[h], 3.5f, -4.0f, 1);
             }
         }
         if (mode_dig_save && dug && !saved && total >= 9.0) {
@@ -79,9 +107,13 @@ int run_dig_save(const engine::TestRun& args) {
     }
 
     const engine::FrameStats st = g_renderer.stats();
+    // At rest means ON something: afloat, or falling, the height says when it was read.
+    const bool at_rest = dry_site && g_physics.medium() == engine::Medium::Dry && g_physics.character_supported();
     if (mode_dig_save) {
         if (FILE* f = std::fopen("build/dig_save.txt", "w")) {
             std::fprintf(f, "%.6f\n", settled);
+            std::fprintf(f, "dry, and standing on something, at (%.1f, %.1f), the ground there made at %.3f m: %s\n", ox, oz,
+                         g_world.ground().height(ox, oz), at_rest ? "yes" : "NO");
             std::fprintf(f, "three holes dug, saved to build/edits.bin\n");
             std::fprintf(f, "overlay: %zu bricks, %zu edited voxels\n",
                          st.edit_bricks, g_world.edits().edited_voxels());
@@ -97,6 +129,8 @@ int run_dig_save(const engine::TestRun& args) {
             std::fprintf(f, "a SEPARATE process: loaded build/edits.bin and measured\n\n");
             std::fprintf(f, "the save run came to rest at %.3f m\n", expected);
             std::fprintf(f, "this run came to rest at      %.3f m\n", settled);
+            std::fprintf(f, "dry, and standing on something, at (%.1f, %.1f), the ground there made at %.3f m: %s\n", ox, oz,
+                         g_world.ground().height(ox, oz), at_rest ? "yes" : "NO");
             std::fprintf(f, "difference: %.4f m -- the edits %s\n",
                          settled - expected,
                          (settled - expected < 0.05 && settled - expected > -0.05)
