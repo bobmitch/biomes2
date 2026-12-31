@@ -1,3 +1,138 @@
+// --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
+// pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
+// depth it tests against, and applies its OWN haze at the element's own
+// distance. Nothing else in the engine can see any of those.
+bool  g_trans_test = false;
+float g_trans_near[3] = {0, 0, 0}, g_trans_far[3] = {0, 0, 0};
+float g_trans_ground[3] = {0, 0, 0}, g_trans_buried[3] = {0, 0, 0};
+int   g_trans_emit_near = 0, g_trans_emit_far = 0;
+int   g_trans_emit_ground = 0, g_trans_emit_buried = 0;
+bool  g_trans_ground_ok = false;
+// BIOMES_TRANS_BURIED_UP=1: the depth test's MUTANT. It puts the buried
+// subject the same distance ABOVE the ground instead of below, where it
+// must be drawn -- so the check that says "an element behind the ground is
+// not drawn" can be watched going red. Without it the check is only ever
+// seen passing, and a check that has never failed has never been tested;
+// this one spent two sessions reporting the drift in its own box.
+bool  g_trans_buried_up = std::getenv("BIOMES_TRANS_BURIED_UP") != nullptr;
+// ...and how far down, and how big. Both are env vars because the right
+// answer is a SWEEP: the box has to land where the frame is quiet AND
+// clear of three other subjects, and neither is predictable from the
+// camera -- the first three attempts at it were arithmetic on a
+// projection nothing printed.
+float g_trans_buried_m =
+    std::getenv("BIOMES_TRANS_BURIED_M") ? float(std::atof(std::getenv("BIOMES_TRANS_BURIED_M"))) : 24.0f;
+float g_trans_buried_scale =
+    std::getenv("BIOMES_TRANS_BURIED_SCALE") ? float(std::atof(std::getenv("BIOMES_TRANS_BURIED_SCALE"))) : 1.0f;
+float g_trans_near_d = 0.0f, g_trans_far_d = 0.0f, g_trans_far_size = 1.1f;
+// Phase 2's sorting pair: one ray, two depths, overlapping on screen.
+const float kTransPairNear = 5.0f, kTransPairFar = 13.0f;
+// The sort's cap, mirrored for the guard (engine/particles/particle_sort.h).
+const int kTransSortNCheck = 2048;
+float g_trans_pair_near[3] = {0, 0, 0}, g_trans_pair_far[3] = {0, 0, 0};
+// --particle-burst (ADR-008 phase 2): the guard that the particle layer
+// has something to draw. Nothing else in the engine can see it.
+bool  g_particle_burst = false;
+// Where the lighting burst was thrown, and whether there was ground to
+// throw it over: the group light's subject (ADR-008 decision 7).
+float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
+bool  g_particle_lit_ok = false;
+int   g_particle_emitted = 0;
+int   g_particle_fail = 0;
+// --emitter-cycle (with --shot): put an emissive piece into whatever
+// build is loaded, settle the surface cache, take it away again,
+// settle, and assert the room is back where it started. A COLD START
+// CANNOT SEE A FAILURE HERE -- the atlas is filled and every piece
+// traced, so a save renders right while the session that did the
+// removal does not, which is exactly how one was reported.
+bool  g_emitter_cycle = false;
+// Where to put it: the camera's own reach by default, or --emitter-at,
+// which is how the ring the invalidation dirties gets tested at all --
+// the interesting pieces are the ones FURTHEST from the lamp.
+float g_emitter_at[3] = {0.0f, 0.0f, 0.0f};
+bool  g_emitter_at_set = false;
+float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
+// Where the landing bursts were thrown, so on_hit has a collision to hang
+// its dust on, and whether that ground is in shot.
+float g_particle_land[3] = {0.0f, 0.0f, 0.0f};
+bool  g_particle_landed = false;
+bool  g_particle_in_frame = false;
+int   g_particle_sparks = 0;   // the ADDITIVE pass's own subjects
+// --dig-tunnel's geometry, for --adapt-test's walk in: the entrance (x, z),
+// the heading, the floor's height and the ground's at the entrance.
+struct TestTunnel { bool dug = false; float x0 = 0, z0 = 0, fx = 0, fz = 1, floor_y = 0, h0 = 0; } g_tunnel;
+
+// The caves' glowing mushrooms in a report: what is populated, drawn and
+// picked, and the nearest cluster for a --cam.
+void write_mushroom_report(FILE* f, float x, float y, float z) {
+    engine::GlowMushrooms& gm = g_renderer.mushrooms();
+    std::fprintf(f, "mushrooms: %zu caves populated, %zu clusters, %zu mushrooms, %zu drawn, %zu picked\n",
+                 gm.caves_populated(), gm.clusters(), gm.mushrooms(), gm.drawn(), gm.picked());
+    const float p[3] = {x, y, z};
+    float c[3];
+    if (gm.nearest(p, c))
+        std::fprintf(f, "  nearest cluster: (%.1f, %.1f, %.1f), %.1f m away\n", c[0], c[1], c[2],
+                     std::sqrt((c[0] - x) * (c[0] - x) + (c[1] - y) * (c[1] - y) + (c[2] - z) * (c[2] - z)));
+}
+
+// What the particle layer's lighting kinds are putting into the light list
+// (ADR-008 decision 7), and -- the thing worth reading -- what each one is
+// WORTH against the placed lights beside it. A particle light has no
+// reserved budget: it joins the one importance sort, lumens over distance
+// squared, so a fire near the camera outranks a shower across the clearing
+// by arithmetic rather than by a rule anybody has to maintain. This line
+// prints that arithmetic rather than asserting the rule.
+void write_particle_light_report(FILE* f, float x, float y, float z) {
+    if (!g_renderer.particles().ready()) return;
+    std::vector<engine::LocalLight> pl;
+    g_renderer.particles().lights(pl);
+    float total = 0.0f;
+    for (size_t i = 0; i < pl.size(); ++i) total += pl[i].lumens;
+    std::fprintf(f, "particle lights: %zu alight, %.0f lm in all%s\n", pl.size(), total,
+                 g_renderer.particle_lights() ? "" : " (SUPPRESSED, --no-particle-lights)");
+    // SMOKE (docs/adr-014 phase 1), beside the lights because it comes off
+    // the same ones. A still runs no emitters unless --burn asks, so a zero
+    // here with fires in frame means --burn was not given -- which is worth
+    // printing rather than leaving someone to wonder why a campfire in shot
+    // has no plume.
+    {
+        int fires = 0;
+        for (const engine::LocalLight& l : g_renderer.lights())
+            if (l.flicker > 0.0f && l.lumens >= 100.0f) ++fires;
+        std::fprintf(f, "smoke: %d live off %d flame%s%s; %d fire%s lighting the plumes "
+                        "(ADR-013 decision 5)%s\n",
+                     int(g_smoke_field.size()), fires, fires == 1 ? "" : "s",
+                     g_smoke ? "" : " (SUPPRESSED, --no-smoke)",
+                     g_renderer.translucent_emitters(),
+                     g_renderer.translucent_emitters() == 1 ? "" : "s",
+                     g_renderer.translucent_emitters() ? "" : " -- lit by the KEY light alone");
+        std::fprintf(f, "smoke rules: %d of %d steering down the gradient, %d sealed under "
+                        "a ceiling with nowhere to go%s\n",
+                     g_smoke_field.blocked(), int(g_smoke_field.size()), g_smoke_field.sealed(),
+                     g_smoke_escape ? "" : " (MUTANT: --no-smoke-escape, the gradient ignored)");
+    }
+    auto importance = [&](const engine::LocalLight& l) {
+        const float dx = l.pos[0] - x, dy = l.pos[1] - y, dz = l.pos[2] - z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        return l.lumens / (d2 > 1.0f ? d2 : 1.0f);
+    };
+    // The best placed light, for scale.
+    const engine::LocalLight* top = nullptr;
+    for (const engine::LocalLight& l : g_renderer.lights())
+        if (!top || importance(l) > importance(*top)) top = &l;
+    for (size_t i = 0; i < pl.size(); ++i) {
+        const float dx = pl[i].pos[0] - x, dy = pl[i].pos[1] - y, dz = pl[i].pos[2] - z;
+        std::fprintf(f, "  %08x: %.0f lm at (%.1f, %.1f, %.1f), %.1f m off, importance %.2f",
+                     pl[i].id, pl[i].lumens, pl[i].pos[0], pl[i].pos[1], pl[i].pos[2],
+                     std::sqrt(dx * dx + dy * dy + dz * dz), importance(pl[i]));
+        if (top)
+            std::fprintf(f, " against the best placed light's %.2f (%s)", importance(*top),
+                         importance(*top) > importance(pl[i]) ? "the placed one wins"
+                                                              : "this one wins");
+        std::fprintf(f, "\n");
+    }
+}
+
 int run_shot(const engine::TestRun& args) {
     const bool debug_layer = args.debug_layer;
     const HWND hwnd = args.hwnd;

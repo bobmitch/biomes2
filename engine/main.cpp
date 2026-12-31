@@ -570,69 +570,9 @@ bool g_trample = true;           // --no-trample, for A/B
 const float kGoreScale = 2.0f;
 const float kGoreSliderMax = 6.0f;   // 12x the tuned burst, 4x the old top of the range
 float g_gore = 1.0f;
-// --translucent-test (docs/adr-013 phase 1): the guard that the TRANSLUCENT
-// pass draws at all, draws SOFTLY rather than as a cut-out, is cut by the
-// depth it tests against, and applies its OWN haze at the element's own
-// distance. Nothing else in the engine can see any of those.
 // --no-smoke: the A/B for ADR-014 phase 1. The fires keep their flames and
 // their sparks; only the plume goes.
 bool  g_smoke = true;
-bool  g_trans_test = false;
-float g_trans_near[3] = {0, 0, 0}, g_trans_far[3] = {0, 0, 0};
-float g_trans_ground[3] = {0, 0, 0}, g_trans_buried[3] = {0, 0, 0};
-int   g_trans_emit_near = 0, g_trans_emit_far = 0;
-int   g_trans_emit_ground = 0, g_trans_emit_buried = 0;
-bool  g_trans_ground_ok = false;
-// BIOMES_TRANS_BURIED_UP=1: the depth test's MUTANT. It puts the buried
-// subject the same distance ABOVE the ground instead of below, where it
-// must be drawn -- so the check that says "an element behind the ground is
-// not drawn" can be watched going red. Without it the check is only ever
-// seen passing, and a check that has never failed has never been tested;
-// this one spent two sessions reporting the drift in its own box.
-bool  g_trans_buried_up = std::getenv("BIOMES_TRANS_BURIED_UP") != nullptr;
-// ...and how far down, and how big. Both are env vars because the right
-// answer is a SWEEP: the box has to land where the frame is quiet AND
-// clear of three other subjects, and neither is predictable from the
-// camera -- the first three attempts at it were arithmetic on a
-// projection nothing printed.
-float g_trans_buried_m =
-    std::getenv("BIOMES_TRANS_BURIED_M") ? float(std::atof(std::getenv("BIOMES_TRANS_BURIED_M"))) : 24.0f;
-float g_trans_buried_scale =
-    std::getenv("BIOMES_TRANS_BURIED_SCALE") ? float(std::atof(std::getenv("BIOMES_TRANS_BURIED_SCALE"))) : 1.0f;
-float g_trans_near_d = 0.0f, g_trans_far_d = 0.0f, g_trans_far_size = 1.1f;
-// Phase 2's sorting pair: one ray, two depths, overlapping on screen.
-const float kTransPairNear = 5.0f, kTransPairFar = 13.0f;
-// The sort's cap, mirrored for the guard (engine/particles/particle_sort.h).
-const int kTransSortNCheck = 2048;
-float g_trans_pair_near[3] = {0, 0, 0}, g_trans_pair_far[3] = {0, 0, 0};
-// --particle-burst (ADR-008 phase 2): the guard that the particle layer
-// has something to draw. Nothing else in the engine can see it.
-bool  g_particle_burst = false;
-// Where the lighting burst was thrown, and whether there was ground to
-// throw it over: the group light's subject (ADR-008 decision 7).
-float g_particle_lit[3] = {0.0f, 0.0f, 0.0f};
-bool  g_particle_lit_ok = false;
-int   g_particle_emitted = 0;
-int   g_particle_fail = 0;
-// --emitter-cycle (with --shot): put an emissive piece into whatever
-// build is loaded, settle the surface cache, take it away again,
-// settle, and assert the room is back where it started. A COLD START
-// CANNOT SEE A FAILURE HERE -- the atlas is filled and every piece
-// traced, so a save renders right while the session that did the
-// removal does not, which is exactly how one was reported.
-bool  g_emitter_cycle = false;
-// Where to put it: the camera's own reach by default, or --emitter-at,
-// which is how the ring the invalidation dirties gets tested at all --
-// the interesting pieces are the ones FURTHEST from the lamp.
-float g_emitter_at[3] = {0.0f, 0.0f, 0.0f};
-bool  g_emitter_at_set = false;
-float g_particle_at[3] = {0.0f, 0.0f, 0.0f};
-// Where the landing bursts were thrown, so on_hit has a collision to hang
-// its dust on, and whether that ground is in shot.
-float g_particle_land[3] = {0.0f, 0.0f, 0.0f};
-bool  g_particle_landed = false;
-bool  g_particle_in_frame = false;
-int   g_particle_sparks = 0;   // the ADDITIVE pass's own subjects
 float g_last_feet[2] = {0.0f, 0.0f};
 bool  g_have_last_feet = false;
 
@@ -1181,185 +1121,6 @@ void chop_origin(float eye[3]) {
     }
 }
 
-// Layer 9 in a report: what is resident and drawn, the largest outcrop, and
-// the nearest outcrop and boulder over 2 m to (x, z), for a --cam. With
-// `probe` (a mode where physics runs): colliders round each of those two and
-// a ray straight down its axis, which must hit a PROP near the mesh's top --
-// not the terrain under it, and not nothing.
-void write_rock_report(FILE* f, float x, float z, bool probe) {
-    // The nearest standing trees, for framing a tree still with a --cam:
-    // --pick marches the terrain and never hits a trunk.
-    {
-        std::vector<std::pair<float, const worldgen::TreeInstance*> > close;
-        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
-            const float dx = t.x - x, dz = t.z - z;
-            close.push_back(std::make_pair(dx * dx + dz * dz, &t));
-        }
-        const size_t k = (std::min)(close.size(), size_t(6));
-        std::partial_sort(close.begin(), close.begin() + k, close.end(),
-                          [](const std::pair<float, const worldgen::TreeInstance*>& a,
-                             const std::pair<float, const worldgen::TreeInstance*>& b) { return a.first < b.first; });
-        const std::vector<worldgen::TreeSpecies>& sp = g_world.ground().table().trees.species;
-        const std::vector<worldgen::TreeInstance>& st = g_world.tree_field().standing();
-        const std::vector<float>& sl = g_world.tree_field().standing_slope();
-        auto slope_of = [&](const worldgen::TreeInstance* t) {
-            const size_t i = size_t(t - st.data());
-            return i < st.size() && 2 * i + 1 < sl.size() ? std::sqrt(sl[2 * i] * sl[2 * i] + sl[2 * i + 1] * sl[2 * i + 1])
-                                                          : 0.0f;
-        };
-        for (size_t i = 0; i < k; ++i) {
-            const worldgen::TreeInstance& t = *close[i].second;
-            std::fprintf(f, "  tree %s (variant %u): (%.1f, %.1f, %.1f) %.1f m tall, %.0f m away, ground slope %.2f\n",
-                         t.species < sp.size() ? sp[t.species].name.c_str() : "?", unsigned(t.variant % 4u),
-                         t.x, t.y, t.z, t.height, std::sqrt(close[i].first), slope_of(&t));
-        }
-        // And the tallest-and-steepest within 300 m: the subject for a look at
-        // the root flare bent onto a hillside (trees.hlsl's flare_bend).
-        const worldgen::TreeInstance* best = nullptr;
-        float best_s = 0.0f, best_score = 0.0f;
-        for (size_t i = 0; i < close.size(); ++i) {
-            if (close[i].first > 300.0f * 300.0f || close[i].second->height < 10.0f) continue;
-            // Scored by how far the flare reaches down the slope: slope x size
-            // x the species' roots (a birch has almost none, a beech the most).
-            const float s = slope_of(close[i].second);
-            const float score = s * close[i].second->height * g_renderer.trees().look(close[i].second->species).roots;
-            if (score > best_score) { best_score = score; best_s = s; best = close[i].second; }
-        }
-        if (best) {
-            const size_t bi = size_t(best - st.data());
-            std::fprintf(f, "  steepest big rooted tree: %s (%.1f, %.1f, %.1f) %.1f m tall, ground slope %.2f (dh/dx %.2f, dh/dz %.2f)\n",
-                         best->species < sp.size() ? sp[best->species].name.c_str() : "?",
-                         best->x, best->y, best->z, best->height, best_s, sl[2 * bi], sl[2 * bi + 1]);
-        }
-    }
-    const std::vector<worldgen::RockInstance>& rs = g_world.rock_field().rocks();
-    const worldgen::RockTable& rt = g_world.ground().table().rocks;
-    const size_t nk = rt.kinds.size();
-    std::vector<size_t> per(nk, 0);
-    double big = 0.0;
-    for (const worldgen::RockInstance& r : rs) {
-        if (r.kind < nk) ++per[r.kind];
-        big = (std::max)(big, double(r.size));
-    }
-    std::string counts;
-    for (size_t k = 0; k < nk; ++k) {
-        if (!per[k]) continue;
-        char one[80];
-        std::snprintf(one, sizeof(one), "%s%zu %s", counts.empty() ? "" : ", ", per[k], rt.kinds[k].name.c_str());
-        counts += one;
-    }
-    std::fprintf(f, "rocks: %zu resident (%s; largest %.1f m), %zu drawn, %zu triangles, %zu colliders\n",
-                 rs.size(), counts.empty() ? "none" : counts.c_str(), big, g_renderer.rocks().drawn(),
-                 g_renderer.rocks().triangles(), g_renderer.rocks().colliders());
-    // The nearest of every kind that is resident at all: with nine ore kinds
-    // beside the two plain ones, "the nearest outcrop" is no longer the
-    // interesting line -- which ORE is within walking distance is.
-    for (size_t kind = 0; kind < nk; ++kind) {
-        const bool boulder = g_renderer.rocks().kind_is_boulder(int(kind));
-        const worldgen::RockInstance* best = nullptr;
-        const worldgen::RockInstance* lg = nullptr;
-        float bd = 1e30f;
-        for (const worldgen::RockInstance& r : rs) {
-            if (size_t(r.kind) != kind) continue;
-            if (!lg || r.size > lg->size) lg = &r;
-            if (boulder && r.size < 2.0f) continue;
-            const float dx = r.x - x, dz = r.z - z;
-            if (dx * dx + dz * dz < bd) { bd = dx * dx + dz * dz; best = &r; }
-        }
-        if (lg) std::fprintf(f, "  largest %s: (%.1f, %.1f, %.1f) %.1f m across\n",
-                             rt.kinds[kind].name.c_str(), lg->x, lg->y, lg->z, lg->size);
-        if (!best) continue;
-        std::fprintf(f, "  nearest %s%s: (%.1f, %.1f, %.1f) %.1f m across, %.0f m away\n",
-                     rt.kinds[kind].name.c_str(), boulder ? " >2 m" : "",
-                     best->x, best->y, best->z, best->size, std::sqrt(bd));
-        if (!probe) continue;
-        g_renderer.rocks().sync_colliders(&g_physics, rs, g_world.rock_field().version() + 1000u + kind,
-                                          best->x, best->z);
-        const engine::RockModel& rm = g_renderer.rocks().model(engine::rock_model(g_renderer.rocks().kind_family(best->kind), best->variant));
-        const float top = best->y + rm.height * best->size;
-        const float from[3] = {best->x, top + 30.0f, best->z};
-        const float down[3] = {0.0f, -1.0f, 0.0f};
-        int prop = 0;
-        const float hit = g_physics.probe_ray(from, down, 80.0f, prop);
-        std::fprintf(f, "    collision: ray down its axis hits %s at y %.2f; mesh top %.2f (tilted up to 8 deg); "
-                        "%zu rock colliders, %d shapes%s%s\n",
-                     hit < 0.0f ? "NOTHING" : (prop ? "a prop" : "TERRAIN"), hit < 0.0f ? 0.0f : from[1] - hit, top,
-                     g_renderer.rocks().colliders(), g_renderer.rocks().shapes_built(),
-                     g_physics.prop_error().empty() ? "" : ", last shape error: ", g_physics.prop_error().c_str());
-    }
-}
-
-// The caves' glowing mushrooms in a report: what is populated, drawn and
-// picked, and the nearest cluster for a --cam.
-void write_mushroom_report(FILE* f, float x, float y, float z) {
-    engine::GlowMushrooms& gm = g_renderer.mushrooms();
-    std::fprintf(f, "mushrooms: %zu caves populated, %zu clusters, %zu mushrooms, %zu drawn, %zu picked\n",
-                 gm.caves_populated(), gm.clusters(), gm.mushrooms(), gm.drawn(), gm.picked());
-    const float p[3] = {x, y, z};
-    float c[3];
-    if (gm.nearest(p, c))
-        std::fprintf(f, "  nearest cluster: (%.1f, %.1f, %.1f), %.1f m away\n", c[0], c[1], c[2],
-                     std::sqrt((c[0] - x) * (c[0] - x) + (c[1] - y) * (c[1] - y) + (c[2] - z) * (c[2] - z)));
-}
-
-// What the particle layer's lighting kinds are putting into the light list
-// (ADR-008 decision 7), and -- the thing worth reading -- what each one is
-// WORTH against the placed lights beside it. A particle light has no
-// reserved budget: it joins the one importance sort, lumens over distance
-// squared, so a fire near the camera outranks a shower across the clearing
-// by arithmetic rather than by a rule anybody has to maintain. This line
-// prints that arithmetic rather than asserting the rule.
-void write_particle_light_report(FILE* f, float x, float y, float z) {
-    if (!g_renderer.particles().ready()) return;
-    std::vector<engine::LocalLight> pl;
-    g_renderer.particles().lights(pl);
-    float total = 0.0f;
-    for (size_t i = 0; i < pl.size(); ++i) total += pl[i].lumens;
-    std::fprintf(f, "particle lights: %zu alight, %.0f lm in all%s\n", pl.size(), total,
-                 g_renderer.particle_lights() ? "" : " (SUPPRESSED, --no-particle-lights)");
-    // SMOKE (docs/adr-014 phase 1), beside the lights because it comes off
-    // the same ones. A still runs no emitters unless --burn asks, so a zero
-    // here with fires in frame means --burn was not given -- which is worth
-    // printing rather than leaving someone to wonder why a campfire in shot
-    // has no plume.
-    {
-        int fires = 0;
-        for (const engine::LocalLight& l : g_renderer.lights())
-            if (l.flicker > 0.0f && l.lumens >= 100.0f) ++fires;
-        std::fprintf(f, "smoke: %d live off %d flame%s%s; %d fire%s lighting the plumes "
-                        "(ADR-013 decision 5)%s\n",
-                     int(g_smoke_field.size()), fires, fires == 1 ? "" : "s",
-                     g_smoke ? "" : " (SUPPRESSED, --no-smoke)",
-                     g_renderer.translucent_emitters(),
-                     g_renderer.translucent_emitters() == 1 ? "" : "s",
-                     g_renderer.translucent_emitters() ? "" : " -- lit by the KEY light alone");
-        std::fprintf(f, "smoke rules: %d of %d steering down the gradient, %d sealed under "
-                        "a ceiling with nowhere to go%s\n",
-                     g_smoke_field.blocked(), int(g_smoke_field.size()), g_smoke_field.sealed(),
-                     g_smoke_escape ? "" : " (MUTANT: --no-smoke-escape, the gradient ignored)");
-    }
-    auto importance = [&](const engine::LocalLight& l) {
-        const float dx = l.pos[0] - x, dy = l.pos[1] - y, dz = l.pos[2] - z;
-        const float d2 = dx * dx + dy * dy + dz * dz;
-        return l.lumens / (d2 > 1.0f ? d2 : 1.0f);
-    };
-    // The best placed light, for scale.
-    const engine::LocalLight* top = nullptr;
-    for (const engine::LocalLight& l : g_renderer.lights())
-        if (!top || importance(l) > importance(*top)) top = &l;
-    for (size_t i = 0; i < pl.size(); ++i) {
-        const float dx = pl[i].pos[0] - x, dy = pl[i].pos[1] - y, dz = pl[i].pos[2] - z;
-        std::fprintf(f, "  %08x: %.0f lm at (%.1f, %.1f, %.1f), %.1f m off, importance %.2f",
-                     pl[i].id, pl[i].lumens, pl[i].pos[0], pl[i].pos[1], pl[i].pos[2],
-                     std::sqrt(dx * dx + dy * dy + dz * dz), importance(pl[i]));
-        if (top)
-            std::fprintf(f, " against the best placed light's %.2f (%s)", importance(*top),
-                         importance(*top) > importance(pl[i]) ? "the placed one wins"
-                                                              : "this one wins");
-        std::fprintf(f, "\n");
-    }
-}
-
 // Hand this frame's streamed height patches to physics, and drop the ones
 // whose chunk is gone. Called before the character moves, so it never steps on
 // terrain that was retired a frame ago.
@@ -1556,9 +1317,6 @@ engine::ui::DisplayState g_display;
 // (1280 x 720 by default), so a cost can be measured at the resolution it
 // will be played at.
 float g_res_w = 1280.0f, g_res_h = 720.0f;
-// --dig-tunnel's geometry, for --adapt-test's walk in: the entrance (x, z),
-// the heading, the floor's height and the ground's at the entrance.
-struct TestTunnel { bool dug = false; float x0 = 0, z0 = 0, fx = 0, fz = 1, floor_y = 0, h0 = 0; } g_tunnel;
 // Time of day running on its own (H): an hour every ten seconds.
 bool g_time_lapse = false;
 
@@ -4107,31 +3865,6 @@ void fires_frame(float dt) {
     if (!g_build_ok) return;
     for (int n = g_guest || world_held() ? 0 : g_fire_steps.take(dt); n > 0; --n) g_sim.step_fires(float(engine::server::kStep));
     build_lights_frame();
-}
-
-// For the tests: a 4 x 4 m room of 2 m walls round `foot`, `sides` of its four
-// (+x, -x, +z, -z in turn) and a flat ceiling if `roof`. The pieces' ids.
-std::vector<uint32_t> test_shelter(const float foot[3], int sides, bool roof) {
-    std::vector<uint32_t> ids;
-    const int wall = g_pieces.find("wood_wall_2x2"), deck = g_pieces.find("wood_floor_2x2");
-    if (wall < 0 || deck < 0) return ids;
-    const float flat[4] = {0, 0, 0, 1}, turned[4] = {0, 0.70710678f, 0, 0.70710678f};
-    for (int k = 0; k < sides; ++k)
-        for (int h = -1; h <= 1; h += 2) {
-            const float off = (k & 1) ? -2.0f : 2.0f;
-            const float at[3] = {foot[0] + (k < 2 ? off : float(h)), foot[1], foot[2] + (k < 2 ? float(h) : off)};
-            ids.push_back(g_structures.place(wall, at, k < 2 ? turned : flat, 0.0, true));
-        }
-    for (int k = 0; roof && k < 4; ++k) {
-        const float at[3] = {foot[0] + ((k & 1) ? 1.0f : -1.0f), foot[1] + 2.0f, foot[2] + ((k & 2) ? 1.0f : -1.0f)};
-        ids.push_back(g_structures.place(deck, at, flat, 0.0, false));
-    }
-    return ids;
-}
-
-void test_unshelter(std::vector<uint32_t>& ids) {
-    for (uint32_t id : ids) g_structures.remove(id);
-    ids.clear();
 }
 
 // What a fire says: how much is left and what E would do.
@@ -10517,28 +10250,6 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-// --lights <n>, and --lights-report: n campfires on the ground round the
-// camera, from a fixed sequence so a still is repeatable. 64 go within 60 m
-// and the disc grows with the count, so density stays that of a large camp:
-// 255 crammed into the same disc overflowed every cluster, which measured a
-// test mistake rather than the engine.
-void scatter_lights(int n) {
-    const float rmax = 60.0f * std::sqrt((std::max)(float(n), 64.0f) / 64.0f);
-    const engine::SeedGround& wg = g_world.ground();
-    uint32_t h = 0x9e3779b9u;
-    for (int i = 0; i < n; ++i) {
-        h = h * 1664525u + 1013904223u;
-        const float a = float(h >> 8) / 16777216.0f * 6.2831853f;
-        h = h * 1664525u + 1013904223u;
-        const float r = 8.0f + float(h >> 8) / 16777216.0f * (rmax - 8.0f);
-        engine::LocalLight l = engine::make_campfire();
-        l.pos[0] = g_camera.x + r * std::cos(a);
-        l.pos[2] = g_camera.z + r * std::sin(a);
-        l.pos[1] = wg.height(l.pos[0], l.pos[2]) + 0.5f;
-        g_renderer.add_light(l);
-    }
-}
-
 void fill_view(const engine::Camera& cam, float w, float h, float t,
                engine::ViewConstants& v) {
     float fwd[3], right[3], up[3];
@@ -11208,53 +10919,6 @@ bool world_streamed() {
     // The host's too where a copy is drawn: its trunks and rocks are what is walked into.
     auto placed = [](engine::GameWorld& w) { return (!g_renderer.trees_on() || w.tree_field().settled()) && w.rock_field().settled(); };
     return copy_caught_up() && st.pending == 0 && st.mesh_backlog == 0 && placed(drawn_world()) && placed(g_world);
-}
-
-// THE SAME WAIT FOR A TEST. A mode that starts at the spawn begins in a world
-// that is there: terrain and its colliders, trees, rocks, and the navmesh
-// (which a player need not wait for and a creature test does). Each used to
-// count its own warm-up frames, and a count is not a wait -- with vsync off
-// ninety of them are over before the workers have placed a tree. Rendered
-// with no body, so nobody falls through ground that has not arrived; the
-// camera is put back. A mode that then moves somewhere else waits there
-// itself. BIOMES_TEST_COLD=1 skips it: the A/B for "was it the loading".
-void load_world_for_test_at(float x, float z, float ground);
-void load_world_for_test() { load_world_for_test_at(g_spawn.x, g_spawn.z, g_spawn.ground); }
-
-// ... and round anywhere else a test goes to.
-void load_world_for_test_at(float x, float z, float ground) {
-    if (std::getenv("BIOMES_TEST_COLD")) return;
-    const engine::Camera was = g_camera;
-    const bool vs = g_renderer.vsync();
-    g_renderer.set_vsync(false);
-    g_camera.x = x;
-    g_camera.y = ground + 1.7f;
-    g_camera.z = z;
-    const double t0 = engine::startup_now_ms();
-    int steady = 0, frames = 0;
-    while (steady < kWorldSteady && engine::startup_now_ms() - t0 < 60000.0) {
-        MSG m = {};
-        while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); }
-        if (copy_wanted()) {                             // --draw-mirror: it has to be told first,
-            link_frame(0.0f, 0.0f);
-            copy_host_frame(0.0f);                       // and the navmesh waits for the host's own trees
-        }
-        sync_physics_terrain();
-        engine::ViewConstants v = {};
-        fill_view(g_camera, float(g_res_w), float(g_res_h), 0.0f, v);
-        g_renderer.render(v);
-        if (g_nav_ok) g_nav.update(x, z, kNavRadius);
-        steady = world_streamed() && (!g_nav_ok || g_nav.settled()) ? steady + 1 : 0;
-        ++frames;
-    }
-    sync_physics_terrain();   // the last frame's: each chunk's heights are handed over once
-    g_camera = was;
-    g_renderer.set_vsync(vs);
-    if (FILE* f = std::fopen("build/startup.txt", "a")) {
-        std::fprintf(f, "           test world loaded round (%.0f, %.0f): %d frames, %.1f s%s\n", double(x), double(z), frames,
-                     (engine::startup_now_ms() - t0) * 0.001, steady < kWorldSteady ? " -- GAVE UP WAITING" : "");
-        std::fclose(f);
-    }
 }
 
 // A frame of the loading screen, on the wall clock. Setting
