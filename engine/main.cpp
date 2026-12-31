@@ -187,6 +187,7 @@ const engine::mobs::Mob* drawn_mob(uint32_t id);
 const engine::mobs::Sufferings& drawn_suffering();
 const std::vector<sv::Person>& drawn_people();   // everybody there is to see, this machine's own among them or not
 void people_on_decks(float dt);                  // ... put where the vessels they are on are now
+void  tree_struck_here(uint32_t tree, float t);   // a guest's own blow on one: it shakes at once
 float drawn_time(float t);                    // the frame's clock as that world has it: wind, waves
 void copy_wood();                             // its felled wood, handed to the renderer
 uint32_t copy_guess(const sv::Request& q);    // this player's own dig, seen at once (0: not guessed)
@@ -8181,6 +8182,7 @@ int land_swing_now(float t, engine::TreeFelling::Blow* out) {
             // log: a bole on the ground has no crown left to shake (the crown
             // came off against the ground, see Felling).
             if (!tg.wood.piece) {
+                if (g_guest) tree_struck_here(uint32_t(tg.wood.key), drawn_time(t));
                 const float crown[3] = {tg.point[0], tg.point[1] + 5.0f, tg.point[2]};
                 const float down[3] = {0.0f, -1.0f, 0.0f};
                 g_renderer.emit_particles("leaf", crown, down);
@@ -8507,6 +8509,11 @@ const engine::mobs::Mob* drawn_mob(uint32_t id) {
 }
 const engine::mobs::Sufferings& drawn_suffering() { return g_copy_shown ? g_mirror->picture.suffering() : g_afflicted; }
 const std::vector<sv::Person>& drawn_people() { return g_copy_shown ? g_mirror->picture.people.all() : g_people.all(); }
+// The host's word of it is a line's delay behind, and is then no second blow.
+void tree_struck_here(uint32_t tree, float t) {
+    g_renderer.tree_hit(tree, t);
+    if (g_mirror) g_mirror->picture.struck(tree, t);
+}
 float drawn_time(float t) { return g_copy_shown ? float(g_mirror->mirror.play_time()) : t; }
 
 bool copy_body(const engine::mobs::Mob& m, BodyNow& b) {

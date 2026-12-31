@@ -285,6 +285,11 @@ void script_fights(std::vector<ScriptStep>& s) {
     s.push_back({1.5f, nullptr, nullptr, nullptr});
     s.push_back({0.1f, [] {
         script_check(g_felled_on[0] > 0.0f, "a tree the host fells comes down on it, for " + std::to_string(int(g_felled_on[0] + 0.5f)) + (g_surv.dead() ? ", which kills it" : ""));
+        {
+            // The guest's own particles, of a tree he only sees (TreeFelling::fall_on).
+            const engine::TreeFelling::FxStats& x = g_felling.fx();
+            script_check(x.landing_dust > 0 && x.crown_leaves > 0, "... raising " + std::to_string(x.landing_dust) + " of dust and " + std::to_string(x.crown_leaves) + " leaves here, in " + std::to_string(x.landing_bursts) + " places");
+        }
         script_mark("felled_on");
     }, nullptr, nullptr});
 }
