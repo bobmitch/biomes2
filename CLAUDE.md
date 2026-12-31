@@ -1322,6 +1322,13 @@ Every mode renders at 1280 x 720 unless given `--res W H` (borderless, so
 2560 x 1440 fits a 1440p screen exactly); measure costs at the resolution
 that will be played -- per-pixel passes scale 4x from 720p to 1440p.
 
+**THE TEST LIST is `engine/test_list.h`** (docs/fastertests.md): name, sections, whether it needs a
+device, and its CLOCK. `Fixed` steps by simulated time and does not wait for the display; a test
+that reads the wall clock is `Wall`. Names match whole. `--only <section>[,<section>]` runs part of
+one, and an unknown section fails: **`--join-test 0 --only plays`** is a minute and a half where the
+whole is eleven (door, plays, fights, company, sails, logs, story, forages, returns). A new section
+puts its own starting point there when the ones before it are left out (`script_part`).
+
 The engine's headless modes all write a text file under `build/` and exit:
 `--profile-log <s>` (the WINDOW LOOP itself, with the F2 panel open: <s>
 seconds in it writes `build/profile.txt` -- the CPU's sections and every GPU

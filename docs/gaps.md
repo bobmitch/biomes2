@@ -4116,7 +4116,9 @@ seconds, so nobody has seen it.
     than each other at one moment.
   - A guest's wake reaches a friend's sea as that friend's own machine makes it, from where she is drawn there.
   - `--join-test 150` has now and then somebody aboard seeing her lurch by more than 1 m/s in one frame: up to 6.0,
-    in three runs of four before the story was built, and up to 1.4 since. Not looked into; at no delay it has not been seen.
+    in three runs of four before the story was built, and up to 1.4 since. Not looked into; at no delay it has not been seen. On 2026-12-30 and 31 the
+    HOST saw it, riding with the guest at the tiller, in four runs of four (1.1 to 2.5): `--join-test 150 --only sails`
+    shows it in a minute and a half.
   - Nobody can be pushed off a deck by a friend: people do not collide with each other.
   - Whether a friend aboard is in the way of the tiller is not asked: two can stand in one place.
 - **Nothing finds a game on the LAN**, and no name can be typed for an address.

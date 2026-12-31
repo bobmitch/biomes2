@@ -68,6 +68,7 @@
 #include "engine/ui/splash.h"
 #include "engine/ui/ui.h"
 #include "engine/reload.h"
+#include "engine/test_list.h"
 #include "engine/player/icons.h"
 #include "engine/build/thatch.h"
 #include "engine/build/piece_table.h"
@@ -31916,6 +31917,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             };
             g_script = word_after("--script ");
             g_script_dir = word_after("--script-dir ");
+            g_script_only = word_after("--script-only ");
             const std::string cn = word_after("--char-name ");
             if (!cn.empty()) g_char_name = engine::saves::clean_name(cn);
             // A guest, or a host (company.inl).
@@ -32198,6 +32200,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         UpdateWindow(hwnd);
     }
 
+    // --only, for a test that has sections: refused here for the rest, before anything is built.
+    // The join test says it in its own report.
+    {
+        std::string only, why;
+        const engine::TestDef* asked = engine::test_asked(hl);
+        if (!(asked && asked->sections[0]) && !engine::test_only(hl, only, why)) {
+            if (FILE* ef = std::fopen("build/engine_error.txt", "w")) { std::fprintf(ef, "%s\n", why.c_str()); std::fclose(ef); }
+            return 1;
+        }
+    }
+
     // --craft-test wants no device, no physics and no world: it is the item
     // table, the recipe table and the player's own rules. Out before any of
     // that is built, so it runs on a machine with no GPU at all.
@@ -32276,6 +32289,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         std::make_pair(std::string("phase: world build (CPU seed)"), engine::startup_now_ms() - world_t0));
     g_renderer.set_world(&g_world);
     init_ok = init_ok && g_renderer.init(hwnd, error, debug_layer);
+    // A test on a clock of its own does not wait for the display's (test_list.h).
+    if (const engine::TestDef* asked = engine::test_asked(hl)) g_renderer.set_vsync(asked->clock == engine::TestDef::Wall);
     // Dark vision's rays (the ground under the eye, whether a light is in
     // clear view of it): through the physics world -- terrain near the
     // player, edits included, trunks, rocks.
@@ -39878,8 +39893,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         auto gnd = [&](float x, float z) {
             return g_world.ground_below(x, z, wg.height(x, z) + 30.0f);
         };
-        g_renderer.set_vsync(true);
-        // AND THE WEATHER IS PINNED, for the reason the wall's mist and the
+        // THE WEATHER IS PINNED, for the reason the wall's mist and the
         // clouds already are: every section here compares two captures of
         // one scene, so anything moving on the weather's own clock is a
         // drift floor rather than a measurement. On automatic weather that
@@ -44495,7 +44509,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 // flight the wall time of a frame alternates with the
                 // swapchain's own back-pressure and the parity of the
                 // interleave lands exactly on it.
-                g_renderer.set_vsync(false);
                 LARGE_INTEGER qf, q0, q1;
                 QueryPerformanceFrequency(&qf);
                 const int kN6 = 150;
@@ -44519,7 +44532,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 idle *= 0.5;
                 busy *= 0.5;
                 for (int i = 0; i < 400 && LM.dirty() > 0; ++i) frame(0.0f);
-                g_renderer.set_vsync(true);
                 std::fprintf(f, "  what a batch costs: %.2f ms a frame against %.2f idle, "
                                 "refilling the whole atlas AND retracing all %zu pieces -- an "
                                 "upper bound, since a real retrace refills nothing (%zu boxes in "
@@ -45798,11 +45810,9 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // down its axis that must hit its collider at its NEW top
         // (build/dig_rock.bmp).
         const engine::SeedGround& wg = g_world.ground();
-        g_renderer.set_vsync(true);
         g_walk = true;
         std::remove("build/dig_settle.txt");
-        LARGE_INTEGER tf, tp;
-        QueryPerformanceFrequency(&tf);
+        const float dt = 1.0f / 60.0f;
         auto frame = [&](float tt) -> bool {
             sync_physics_terrain();
             MSG m = {};
@@ -45869,17 +45879,11 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         std::fprintf(f, "dug a 3 m sphere 1 m under the base; ground under the trunk now %.2f (%.2f m down)\n",
                      expect, y0 - expect);
 
-        // 1. The drop, on the real clock.
+        // 1. The drop.
         float t = 0.0f, y_prev = y0, y = y0, max_step = 0.0f, landed_at = -1.0f;
         bool rose = false;
-        QueryPerformanceCounter(&tp);
         unsigned long long frames = 0;
         while (t < 4.0f) {
-            LARGE_INTEGER now;
-            QueryPerformanceCounter(&now);
-            float dt = float(double(now.QuadPart - tp.QuadPart) / double(tf.QuadPart));
-            tp = now;
-            if (dt > 0.1f) dt = 0.1f;
             t += dt;
             felling_frame(tree.x + 6.0f, tree.z);
             frame(t);
@@ -45971,13 +45975,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                 float ry = rock.y, rprev = rock.y, rlanded = -1.0f, last_move = 0.0f;
                 bool rrose = false;
                 const float t_start = t;
-                QueryPerformanceCounter(&tp);
                 while (t - t_start < 4.0f) {
-                    LARGE_INTEGER now;
-                    QueryPerformanceCounter(&now);
-                    float dt = float(double(now.QuadPart - tp.QuadPart) / double(tf.QuadPart));
-                    tp = now;
-                    if (dt > 0.1f) dt = 0.1f;
                     t += dt;
                     felling_frame(rock.x, rock.z);
                     frame(t);
@@ -46033,7 +46031,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // (items.json logs.impact_per_chop). Enough of it and the second
         // tree goes down too, away from the blow, with momentum of its own.
         const engine::SeedGround& wg = g_world.ground();
-        g_renderer.set_vsync(true);
         g_walk = false;
         std::remove("build/fell_chain.txt");
 
@@ -46356,7 +46353,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         const bool do_save = cl.find("--fell-save") != std::string::npos;
         const bool do_verify = cl.find("--fell-verify") != std::string::npos;
         const engine::SeedGround& wg = g_world.ground();
-        g_renderer.set_vsync(true);
         g_walk = true;
         std::remove("build/fell.txt");
         // The axe in hand: a new game starts with nothing, and empty hands
@@ -46377,8 +46373,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         g_renderer.set_particle_readback(true);
         int max_chips = 0, max_grit = 0, max_turf = 0, max_dust = 0;
 
-        LARGE_INTEGER tf, t0, tp;
-        QueryPerformanceFrequency(&tf);
         // Every frame hands its terrain to physics -- the gotcha CLAUDE.md
         // names, met again: the first version's settle frames rendered
         // without syncing, threw away every chunk that landed, and the
@@ -46394,7 +46388,10 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
             if (w < 1.0f || h < 1.0f) return false;
             engine::ViewConstants v = {};
             fill_view(g_camera, w, h, tt, v);
+            // What flies does so by this test's clock and not the wall's.
+            g_renderer.set_post_dt_override(1.0f / 60.0f);
             g_renderer.render(v);
+            g_renderer.set_post_dt_override(-1.0f);
             const int nc = g_renderer.particle_live_kind("wood_chip");
             const int nd = g_renderer.particle_live_kind("grit");
             const int ncl = g_renderer.particle_live_kind("grass_blade");
@@ -46607,8 +46604,7 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
                          hit < 0.0f ? "NOTHING" : (prop ? "a prop" : "terrain"), hit, dl, dl - trunk_r);
         }
 
-        QueryPerformanceCounter(&t0);
-        tp = t0;
+        double total = 0.0;
         float min_axis = 1e9f;
         int max_prop_contacts = 0, max_contacts = 0;
         unsigned long long grounded_frames = 0;
@@ -46632,12 +46628,8 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         float  shed_tilt = 0.0f;    // ... and how far over the trunk was
         double next_swing = 4.5;
         for (;;) {
-            LARGE_INTEGER now;
-            QueryPerformanceCounter(&now);
-            const double total = double(now.QuadPart - t0.QuadPart) / double(tf.QuadPart);
-            double dt = double(now.QuadPart - tp.QuadPart) / double(tf.QuadPart);
-            tp = now;
-            if (dt > 0.1) dt = 0.1;
+            const double dt = 1.0 / 60.0;
+            total += dt;
             // Sixteen seconds, not twelve: a log now keeps its crown until it
             // has stopped, then drops the bole and settles again, which took
             // 9.1 s on the test tree against 3.2 before.
@@ -47926,7 +47918,6 @@ const float door_enc = g_renderer.build_enclosure_at(eye0);
         // pixel, through the EDITED density (--pick reads the generated field).
         const engine::SeedGround& wg = g_world.ground();
         const float sea = wg.params().sea_level;
-        g_renderer.set_vsync(true);
         g_walk = true;
         std::remove("build/dig_water.txt");
         FILE* f = std::fopen("build/dig_water.txt", "w");
