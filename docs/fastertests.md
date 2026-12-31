@@ -26,7 +26,34 @@ off here with the time measured after each, and delete this file when done (anyt
 
 ## Steps
 
-### [ ] 1. Sections, and no waiting for the display
+### [x] 1. Sections, and no waiting for the display (2026-12-31)
+**Done.** The list is `engine/test_list.h`: name, sections, needs a device or not, and its clock (fixed or the
+wall's). The function joins it in step 3, when the tests are functions. `--only` takes one section or several.
+
+| `--join-test 0 --only` | s | | s |
+| --- | --- | --- | --- |
+| company | 68 | door | 94 |
+| fights | 73 | logs | 103 |
+| sails | 85 | forages | 110 |
+| plays | 92 | story | 111 |
+| | | returns | 158 |
+
+`returns` misses the two minutes: it starts four programs after the host, one after another.
+
+| Not waiting for the display | Before | After |
+| --- | --- | --- |
+| `--fell` | 83 | 32 |
+| `--fell-chain` | 43 | 29 |
+| `--dig-settle` | 21 | 16 |
+| `--dig-water` | 23 | 17 |
+| `--build-test` | 98 | 48 |
+
+The same verdicts, and the same numbers but for a few frames. `--fell` and `--dig-settle` had read the wall clock,
+and step by 1/60 s now. Left as they were: `--build-stress`, which times how long the cache takes to settle at
+60 Hz, and `--dig`, `--dig-save`, `--overhang` and `--swim`, which are so many seconds of play long. The other
+engine tests mostly work rather than wait: at most ~41 s, startup included.
+
+The plan as it was:
 - Settle the TEST LIST's format first: name, function, sections, whether it needs a device. `--only` uses it from
   the start, and step 3 puts every test in it.
 - `--join-test [0|150] --only <section>`: plays, fights, company, sails, logs, story, forages, returns (left and
@@ -37,7 +64,15 @@ off here with the time measured after each, and delete this file when done (anyt
   What this saves has not been measured.
 - **Target**: one join section in 1-2 min. `--fell` and `--build-test` timed before and after, same verdicts.
 
-### [ ] 2. CI
+### [x] 2. CI (2026-12-31)
+**Done**, not yet seen to run on GitHub. The 200-seed gate is a workflow of its own, `world.yml`: for `worldgen/`,
+`tools/validate/`, `tools/shared/` and `CMakeLists.txt` (all that `validate` is built from), and every night. The
+eight golden seeds are checked in every build, on Linux by the server's job and on Windows by the engine's. An
+engine-only PR should take ~14 min, the server's job (its self-test is 8 of them; step 5 helps that), where it took 26.
+The run on main after a merge does repeat the PR's when main has not moved since. Left alone: nobody waits on it, and
+it is what catches two PRs that only fail together.
+
+The plan as it was:
 - The 200-seed gate runs for what can move the world (`worldgen/`, `tools/validate/`, `CMakeLists.txt`, the
   workflow), not for every engine change. The eight-seed golden gate stays in every build.
 - The full gate still runs nightly, on both systems.
