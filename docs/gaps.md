@@ -398,11 +398,16 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   run since was clean, before and after the spray. The particles' request
   buffer was then shared by both frames in flight and is not now, but nothing
   ties the two together. [The holkas]
-- **`--smoke-test` fails two checks at seed 0's spawn** (found 2026-12-21, and
-  the same to the digit on 45feb2a): a plume's settled elements drift at 8.4
-  m/s, 30% off the gust field where each stands, against the 15% it allows. The
-  rise, the rate, the tunnel and the hut all pass. Not looked into; the spawn
-  has moved under that test since it was written. [Smoke]
+- **Smoke stops in a wind** (2026-12-31; two checks of `--smoke-test` are red for
+  it). `smoke_env`'s wind takes air as sheltered unless the sky-access flood has
+  labelled it open, and only the air within 24 m of a fire is asked for (whole 8 m
+  blocks: ~32-36 m). Past that nothing answers, so an element blown out of it
+  loses its wind and hangs there: in 7.6 m/s, 0.04 to 0.7 m/s by the end of its
+  life where the wind is 8, and a plume that piles up ~35 m downwind and goes
+  straight up. Taking unlabelled air that stands over all the ground there
+  (`SeedGround::air_above`) as in the wind was tried: every check passes, the
+  drift 2% off the gust field (23% now). It makes plumes long and slanting, up
+  to ~70 m, so it waits for a decision. [Smoke]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the
@@ -3824,7 +3829,6 @@ difference; not run down.
 Run with the world fully loaded first (`load_world_for_test`) and without, the
 same checks fail, most with the same numbers:
 
-- **`--smoke-test`**: the plume does not reach open air above the ground.
 - **`--ship-test`**: her wake trims her 4.2 degrees (limit 4), and no slam hard
   enough to photograph (0.74).
 - **`--fell-chain`**: the pair it picks, not the burst count alone. A 31.6 m

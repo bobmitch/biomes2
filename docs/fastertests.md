@@ -18,8 +18,8 @@ off here with the time measured after each, and delete this file when done (anyt
 | Build | ~28 s, of which `main.cpp` 27 |
 | CI | 18-26 min; one run: Windows gate 26, the other jobs 12-14 |
 
-- Fail on `main` as it was, before step 3: `--smoke-test` (4 checks, each time), and sometimes `--map-test` (marks back
-  through a save), `--progress-test` (the shipping shrine's offering) and `--shot --ambient-test`.
+- Failed on `main` as it was, before step 3: `--smoke-test`, `--map-test`, `--progress-test` and `--shot
+  --ambient-test`. Looked into after step 4: "What failed", there.
 - Seen once in 7 runs of `--join-test 0` during step 3, never in 6 of the build before it, and not explained: a guest who
   came back got nothing from a stone, a branch and a sapling far from the host (6 checks, all in `forages`).
 - About 9 s of a short engine test is startup: 4.9 s building the world, ~4.2 s streaming it in.
@@ -145,11 +145,16 @@ shaky ones failed: three is the default (`--gpu`).
 - `tools/tests/check_run.py` holds the runner against tests that fail, crash, hang, write nothing, leave a child
   behind or fail once. CI runs it on Linux.
 
-**What fails**, here and with the program of step 3 alike: `shot-ambient` and `smoke-test` every time; `map-test` (marks
-back through a save) and `progress-test` (the shipping shrine's offering) now and then, sometimes twice running, and
-then the runner says FAIL and not FLAKY. **New to us: `dig-verify`**, which nothing had judged: once in four it came to
-rest 5.9 cm from where `--dig-save` did, against 5 allowed, afloat 1.2 m under sea level since the start moved to a
-shore; its edits were all there.
+**What failed, and why** (looked into 2026-12-31). **`smoke-test` still does, 2 checks, every time**, and it is right
+to: a fire's smoke stops dead in the air ~32 m downwind of it (docs/gaps.md, "Smoke stops in a wind"). The fix changes
+how a plume looks, so it waits for a decision. The rest were the tests:
+- `map-test`, `progress-test`: both kept a pointer into the list of sites across `init_progression()`, which makes
+  the list again, and then read freed memory.
+- `shot-ambient`: the seed's own weather opens in rain, when there is no pollen. The sky is held clear now, and the
+  grass and trees are left out: they moved as many pixels as the motes did.
+- `dig-verify`: its holes were at (0, 0), which is sea now, so the player floated. They are on dry land by the start.
+- `smoke-test`'s other two: smoke blown past the next fire was counted as that one's, and the tunnel's ramp ended
+  inside a hillside.
 
 `--overhang` (~265 s) and `--wake-test` (~285 s) are the longest engine checks and worth a look: they set the pace.
 
