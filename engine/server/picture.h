@@ -142,6 +142,8 @@ public:
     // may be coming down on (TreeFelling::fall_on).
     const std::vector<TreeFelling::Falling>& falling() const { return falling_; }
     // What lies and flies about.
+    // A blow of this machine's own player on a standing tree, which has shaken for it already.
+    void struck(uint32_t tree, float t) { mine_[tree] = t; }
     Drops drops;
     // From the middle of a thing that flies point first to its point, by item (drops.h).
     std::function<float(const std::string& item)> reach;
@@ -177,6 +179,8 @@ private:
     std::unordered_map<uint64_t, Shown> shown_;
     std::unordered_map<uint64_t, Wood> logs_;
     std::vector<Fading> fading_;
+    std::unordered_map<uint32_t, float> mine_;
+    bool had_all_ = false;                     // the last time
     std::vector<Clump> clumps_;
     std::vector<TreeGpuInstance> wood_;
     std::vector<uint64_t> wood_keys_;

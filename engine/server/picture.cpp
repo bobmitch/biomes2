@@ -290,8 +290,15 @@ void Picture::felled(float dt, float t) {
     wood_keys_.clear();
     falling_.clear();
     if (!s_.felling) return;
-    const TreeFelling& F = *s_.felling;
+    TreeFelling& F = *s_.felling;
     const player::LogTuning& tune = F.tuning();
+    // Somebody has struck a tree. Not what was only news to somebody who has just come.
+    for (uint32_t id : F.take_hurt()) {
+        const auto m = mine_.find(id);
+        if (had_all_ && (m == mine_.end() || std::fabs(t - m->second) > 1.0f)) F.shake(id, t);
+    }
+    had_all_ = m_->whole();
+    for (auto m = mine_.begin(); m != mine_.end();) m = std::fabs(t - m->second) > 5.0f ? mine_.erase(m) : std::next(m);
     F.look_stumps(wood_);
     wood_keys_.resize(wood_.size(), 0);
     for (auto& q : logs_) q.second.seen = false;
@@ -358,6 +365,7 @@ void Picture::felled(float dt, float t) {
             // Its crown comes off where it is now, going on as that part of it was.
             std::vector<TreeFelling::Clump> off;
             F.crown_of(s, off);
+            F.crown_down(s);
             for (const TreeFelling::Clump& c : off) {
                 Clump q;
                 q.c = c;
@@ -369,6 +377,7 @@ void Picture::felled(float dt, float t) {
                     const float v = dt > 1.0e-5f && !cut ? (s.pos[i] + b[i] - was.s.pos[i] - a[i]) / dt : 0.0f;
                     q.vel[i] = tune.debris_toss * (std::max)(-15.0f, (std::min)(15.0f, v));
                 }
+                F.crown_breaks(q.c.pos, q.c.r);
                 clumps_.push_back(q);
             }
         }
@@ -386,7 +395,7 @@ void Picture::felled(float dt, float t) {
     for (auto it = logs_.begin(); it != logs_.end();) {
         if (it->second.seen) { ++it; continue; }
         // A half that has gone has come apart into firewood; a whole one, into halves.
-        if (it->second.s.stage >= 1) fading_.push_back({it->second.s, 1.0f});
+        if (it->second.s.stage >= 1) { fading_.push_back({it->second.s, 1.0f}); F.comes_apart(it->second.s); }
         it = logs_.erase(it);
     }
     for (size_t i = 0; i < fading_.size();) {

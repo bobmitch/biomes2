@@ -308,40 +308,15 @@ void TreeFelling::step(float dt) {
         if (p.slow_s > kDustForget) p.dust_n = 0;
         if (sp > kDustSpeed && p.dust_n < Piece::kDustMarks) {
             const std::vector<PhysicsWorld::Touch>& ts = physics_->touches();
-            for (size_t ti = 0; ti < ts.size() && p.dust_n < Piece::kDustMarks; ++ti) {
-                if (ts[ti].body != p.body || ts[ti].prop) continue;
-                const float* q = ts[ti].point;
-                bool used = false;
-                for (int m = 0; m < p.dust_n && !used; ++m) {
-                    const float ddx = q[0] - p.dust_at[m][0], ddy = q[1] - p.dust_at[m][1],
-                                ddz = q[2] - p.dust_at[m][2];
-                    used = ddx * ddx + ddy * ddy + ddz * ddz < kDustApart * kDustApart;
-                }
-                if (used) continue;
-                for (int m = 0; m < 3; ++m) p.dust_at[p.dust_n][m] = q[m];
-                ++p.dust_n;
-                const float at[3] = {q[0], q[1] + 0.08f, q[2]};
-                const float up[3] = {0.0f, 1.0f, 0.0f};
-                // Scattered over about the trunk's own width, so it is a
-                // line along the log and not a point under it.
-                const float spread = (std::max)(p.r, 0.15f) * 2.0f;
-                const float joules = 0.5f * p.mass * sp * sp;
-                // WHAT COMES UP is the energy's business -- half m v
-                // squared on the piece's own mass at the contact, not its
-                // speed, because a three-tonne oak and a billet arriving at
-                // the same speed are not the same event. The same
-                // arithmetic would serve any dynamic body the engine
-                // watches; today that is felled wood, which is everything
-                // with a body of its own. Below kTurfJoules a landing now
-                // throws nothing at all: that band was the dust.
-                landing_dust(q, joules, spread);
-                if (joules > kTurfJoules)
-                    burst("grass_blade", at, up, spread);
-                if (joules > kDirtJoules)
-                    burst("dirt", at, up, spread);
-            }
+            for (size_t ti = 0; ti < ts.size(); ++ti)
+                if (ts[ti].body == p.body && !ts[ti].prop) landed(p, ts[ti].point, sp);
         }
-        if (!p.crowned && active) roll_frame(p, dt, lin);
+        if (!p.crowned && active) {
+            const std::vector<PhysicsWorld::Touch>& ts = physics_->touches();
+            bool ground = false;
+            for (size_t ti = 0; ti < ts.size() && !ground; ++ti) ground = ts[ti].body == p.body && !ts[ti].prop;
+            roll_frame(p, dt, lin, ground);
+        }
         if (p.crowned) {
             // The crown comes off the moment it MEETS THE GROUND, which
             // in the open is the first thing a falling tree touches at all.
@@ -647,6 +622,39 @@ void TreeFelling::landing_dust(const float q[3], float joules, float spread) {
     if (got > 0) { ++fx_.landing_bursts; fx_.landing_dust += got; }
 }
 
+// It has met the ground at `q`, its fastest end doing `sp` m/s.
+void TreeFelling::landed(Piece& p, const float q[3], float sp) {
+    if (sp <= kDustSpeed || p.dust_n >= Piece::kDustMarks) return;
+    bool used = false;
+    for (int m = 0; m < p.dust_n && !used; ++m) {
+        const float ddx = q[0] - p.dust_at[m][0], ddy = q[1] - p.dust_at[m][1],
+                    ddz = q[2] - p.dust_at[m][2];
+        used = ddx * ddx + ddy * ddy + ddz * ddz < kDustApart * kDustApart;
+    }
+    if (used) return;
+    for (int m = 0; m < 3; ++m) p.dust_at[p.dust_n][m] = q[m];
+    ++p.dust_n;
+    const float at[3] = {q[0], q[1] + 0.08f, q[2]};
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    // Scattered over about the trunk's own width, so it is a
+    // line along the log and not a point under it.
+    const float spread = (std::max)(p.r, 0.15f) * 2.0f;
+    const float joules = 0.5f * p.mass * sp * sp;
+    // WHAT COMES UP is the energy's business -- half m v
+    // squared on the piece's own mass at the contact, not its
+    // speed, because a three-tonne oak and a billet arriving at
+    // the same speed are not the same event. The same
+    // arithmetic would serve any dynamic body the engine
+    // watches; today that is felled wood, which is everything
+    // with a body of its own. Below kTurfJoules a landing now
+    // throws nothing at all: that band was the dust.
+    landing_dust(q, joules, spread);
+    if (joules > kTurfJoules)
+        burst("grass_blade", at, up, spread);
+    if (joules > kDirtJoules)
+        burst("dirt", at, up, spread);
+}
+
 // A ROLLING LOG'S TRAIL, paid for by what it LOSES to the ground. A log on
 // the ground is an eight-sided prism (see Felling: it stops on any slope
 // under pi/8), and what slows a polygon rolling is lifting itself over each
@@ -661,7 +669,7 @@ void TreeFelling::landing_dust(const float q[3], float joules, float spread) {
 // cutout pool; DUST only every other burst and small, because the
 // translucent budget is shared with every plume in frame (particle_sort.h)
 // and a roll can last many seconds.
-void TreeFelling::roll_frame(Piece& p, float dt, const float lin[3]) {
+void TreeFelling::roll_frame(Piece& p, float dt, const float lin[3], bool ground) {
     static const float kRollJoules = 1200.0f;   // what one burst costs
     static const float kRollGap = 0.22f;        // seconds between bursts, at most
     p.roll_cool = (std::max)(0.0f, p.roll_cool - dt);
@@ -675,11 +683,7 @@ void TreeFelling::roll_frame(Piece& p, float dt, const float lin[3]) {
     // on the ground if it met it in the last kRollGround seconds; in the air
     // longer than that, or lying on other logs, it owes nothing.
     static const float kRollGround = 0.3f;
-    {
-        const std::vector<PhysicsWorld::Touch>& ts = physics_->touches();
-        for (size_t ti = 0; ti < ts.size(); ++ti)
-            if (ts[ti].body == p.body && !ts[ti].prop) { p.ground_s = 0.0f; break; }
-    }
+    if (ground) p.ground_s = 0.0f;
     p.ground_s += dt;
     if (p.ground_s > kRollGround + dt) return;
     // Where: under the log, somewhere along it (the burst's own scatter does
@@ -742,6 +746,36 @@ void TreeFelling::firewood_burst(const Piece& q, const float centre[3]) {
     const float up[3] = {0.0f, 1.0f, 0.0f};
     const float puff = (std::max)(0.6f, (std::min)(1.4f, q.r / 0.15f));
     fx_.sawdust += burst("sawdust", centre, up, q.r, puff);
+}
+
+void TreeFelling::crown_breaks(const float at[3], float r) {
+    const float down[3] = {0.0f, -1.0f, 0.0f};
+    fx_.crown_leaves += burst("leaf", at, down, r, 1.0f, 18);
+}
+
+int TreeFelling::rounds_of(float len) const {
+    int n = (std::max)(1, tune_.billets);
+    while (float(n) * tune_.billet_max_m < len && n < 6) ++n;
+    return n;
+}
+
+// Seen, and not done here: into the rounds billet() makes of it.
+void TreeFelling::comes_apart(const LogState& l) {
+    if (!shapes_ || l.model >= shapes_->trees.size()) return;
+    Piece p;
+    p.model = l.model;
+    p.scale = l.scale;
+    for (int k = 0; k < 3; ++k) p.pos[k] = l.pos[k];
+    for (int k = 0; k < 4; ++k) p.rot[k] = l.rot[k];
+    const int n = rounds_of((l.hi - l.lo) * l.scale);
+    for (int i = 0; i < n; ++i) {
+        p.lo = l.lo + (l.hi - l.lo) * float(i) / float(n);
+        p.hi = l.lo + (l.hi - l.lo) * float(i + 1) / float(n);
+        piece_geometry(p);
+        float mid[3];
+        model_point(p.pos, p.rot, p.scale, 0.5f * (p.ax_lo[0] + p.ax_hi[0]), 0.5f * (p.lo + p.hi), 0.5f * (p.ax_lo[1] + p.ax_hi[1]), mid);
+        firewood_burst(p, mid);
+    }
 }
 
 void TreeFelling::shed_crown(Piece& p) {
@@ -814,10 +848,7 @@ void TreeFelling::shed_crown(Piece& p) {
         if (d.body) debris_.push_back(d);
         // The crown breaking up against the ground throws its leaves: a
         // burst from each clump as it comes away, spread over the clump.
-        {
-            const float down[3] = {0.0f, -1.0f, 0.0f};
-            fx_.crown_leaves += burst("leaf", centre, down, r, 1.0f, 18);
-        }
+        crown_breaks(centre, r);
     }
 }
 
@@ -1090,6 +1121,41 @@ bool TreeFelling::swung(const Piece& p, const float pos[3], const float rot[4], 
     return true;
 }
 
+// WHAT A BLOW THROWS, paid out of the energy it ADDED, a chop's worth
+// at a time (Piece::fx_owed says why). Wood meeting wood throws
+// CHIPS at the point it struck -- the axe's own row, flying back
+// the way the faller came and up -- and a crown in it throws LEAVES:
+// the faller's own where its crown hit, and the struck tree's shaken
+// out of ITS crown, which is what a tree being hit does. A crown
+// brushing a trunk is twigs more than chips, so it throws a few.
+// Counts go as the square root of the chops: a blow ten chops hard
+// is a bigger spray than one, not ten of them.
+void TreeFelling::impact_fx(Piece& p, float crown_r, uint64_t struck, const Hit& h, float added, const float* shake_c, float shake_r) {
+    float& owed = p.fx_owed[struck];
+    owed += added;
+    if (owed < 0.5f * tune_.impact_per_chop) return;
+    const float chops = owed / tune_.impact_per_chop;
+    owed = 0.0f;
+    const float root = std::sqrt(chops);
+    const float back[3] = {-h.n[0], 0.9f, -h.n[2]};
+    const int chips = (std::min)(48, int((h.crown ? 4.0f : 12.0f) * root + 0.5f));
+    int got = burst("wood_chip", h.onto, back, 0.12f, 1.0f, chips);
+    fx_.impact_chips += got;
+    const float down[3] = {0.0f, -1.0f, 0.0f};
+    const int leaves = (std::min)(64, int(10.0f * root + 0.5f));
+    if (h.crown) {
+        const int l = burst("leaf", h.at, down, crown_r * 0.6f, 1.0f, leaves);
+        fx_.impact_leaves += l;
+        got += l;
+    }
+    if (shake_c) {
+        const int l = burst("leaf", shake_c, down, shake_r, 1.0f, leaves);
+        fx_.impact_leaves += l;
+        got += l;
+    }
+    if (got > 0) ++fx_.impact_bursts;
+}
+
 // ... on whoever stands in its way. One blow a pair, by the same peak-of-the-load rule.
 void TreeFelling::hit_bodies(Piece& p, const std::function<bool(const float c[3], const float d[3], float r, Hit&)>& meets) {
     for (const Body& who : bodies_) {
@@ -1124,6 +1190,67 @@ void TreeFelling::hit_bodies(Piece& p, const std::function<bool(const float c[3]
     }
 }
 
+// Its crown came off because it met the ground, as fast as it was last seen to come down: the
+// moment itself may have been lost on the way.
+void TreeFelling::crown_down(const LogState& l) {
+    const auto it = seen_.find(l.key);
+    if (it == seen_.end() || it->second.fell <= 0.0f || !world_) return;
+    float at[3];
+    model_point(l.pos, l.rot, l.scale, 0.0f, shapes_->model(it->second.p.model).crown_centre, 0.0f, at);
+    at[1] = world_->ground_below(at[0], at[2], at[1] + 3.0f);
+    landed(it->second.p, at, it->second.fell);
+}
+
+// What one that is moved on another machine throws up as it comes down and rolls. There are no
+// contacts to go by here: it is on the ground where its bark is seen to be.
+void TreeFelling::seen_on_ground(Piece& p, const Falling& g, float& fell) {
+    if (!world_ || (!show_.burst && !show_.sound)) return;
+    const auto point = [&](float x, float y, float z, float at[3], float v[3]) {
+        float was[3];
+        model_point(g.now.pos, g.now.rot, p.scale, x, y, z, at);
+        model_point(g.pos, g.rot, p.scale, x, y, z, was);
+        for (int k = 0; k < 3; ++k) v[k] = (at[k] - was[k]) / g.dt;
+        return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    };
+    // How fast, as step() has it: its middle, and what its turning adds at its reach.
+    const auto fast = [&](float hi, float hx, float hz, float reach) {
+        float a[3], b[3], va[3], vb[3], m[3], d[3];
+        point(p.ax_lo[0], p.lo, p.ax_lo[1], a, va);
+        point(hx, hi, hz, b, vb);
+        for (int k = 0; k < 3; ++k) { m[k] = 0.5f * (va[k] + vb[k]); d[k] = vb[k] - va[k]; }
+        const float len = (std::max)(0.1f, (hi - p.lo) * p.scale);
+        return std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) + std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / len * reach;
+    };
+    if (p.crowned) {                           // pivoting on its stump; crown_down() has its landing
+        const float top = (std::max)(shapes_->model(p.model).top, p.hi);
+        fell = (std::max)(fell, fast(top, 0.0f, 0.0f, (top - p.lo) * p.scale));
+        return;
+    }
+    const int kAlong = 5;
+    const float kTouch = 0.12f;                // the drawn place is only so exact
+    const float sp = fast(p.hi, p.ax_hi[0], p.ax_hi[1], p.r);
+    // Between two places it was told of, a stop is drawn as a slowing: what it lands with is
+    // what it was doing just before.
+    fell = (std::max)(sp, fell - 40.0f * g.dt);
+    float lin[3] = {0, 0, 0}, on[kAlong][3];
+    for (int i = 0; i < kAlong; ++i) {
+        const float u = float(i) / float(kAlong - 1);
+        float v[3];
+        point(p.ax_lo[0] + (p.ax_hi[0] - p.ax_lo[0]) * u, p.lo + (p.hi - p.lo) * u, p.ax_lo[1] + (p.ax_hi[1] - p.ax_lo[1]) * u, on[i], v);
+        for (int k = 0; k < 3; ++k) lin[k] += v[k] / float(kAlong);
+    }
+    if (fell < kRestSpeed) return;
+    bool ground = false;
+    for (int i = 0; i < kAlong; ++i) {
+        const float floor = world_->ground_below(on[i][0], on[i][2], on[i][1] + 1.0f);
+        if (on[i][1] - p.r > floor + kTouch) continue;
+        ground = true;
+        on[i][1] = floor;
+        landed(p, on[i], fell);
+    }
+    roll_frame(p, g.dt, lin, ground);
+}
+
 // The bodies are on another machine, so how fast each point goes is how far it was seen to
 // go, and what it weighs is what that machine made it of.
 void TreeFelling::fall_on(const std::vector<Falling>& all) {
@@ -1132,6 +1259,7 @@ void TreeFelling::fall_on(const std::vector<Falling>& all) {
     for (const Falling& g : all) {
         if (g.now.model >= shapes_->trees.size() || g.dt <= 0.0f) continue;
         SeenFall& s = seen_[g.now.key];
+        if (s.gone > 60.0f) s.p.dust_n = 0;        // it had lain still: this is another landing
         s.seen = true;
         s.gone = 0.0f;
         Piece& p = s.p;
@@ -1152,6 +1280,9 @@ void TreeFelling::fall_on(const std::vector<Falling>& all) {
             s.heft = p.crowned ? PhysicsWorld::log_heft(p.r, p.lo * p.scale, p.hi * p.scale, (std::max)(m.trunk_top(), p.hi) * p.scale, tune_.crown_mass_share)
                                : PhysicsWorld::piece_heft(p.r, a, b);
         }
+        for (int k = 0; k < 3; ++k) p.pos[k] = g.now.pos[k];
+        for (int k = 0; k < 4; ++k) p.rot[k] = g.now.rot[k];
+        seen_on_ground(p, g, s.fell);
         Swung f;
         if (!swung(p, g.now.pos, g.now.rot, f)) continue;
         auto speed = [&](const float at[3], float v[3]) {
@@ -1162,9 +1293,39 @@ void TreeFelling::fall_on(const std::vector<Falling>& all) {
             for (int k = 0; k < 3; ++k) v[k] = (at[k] - was[k]) / g.dt;
             return true;
         };
-        hit_bodies(p, [&](const float c[3], const float d[3], float r, Hit& h) {
+        const auto meets = [&](const float c[3], const float d[3], float r, Hit& h) {
             return strike(f, tune_, c, d, r, speed, [&](const float at[3], const float n[3], float& m) { m = s.heft.met(g.now.pos, g.now.rot, at, n); return m > 0.0f; }, h);
-        });
+        };
+        hit_bodies(p, meets);
+        // And what it throws off the trees and logs in its way, which the host has hurt.
+        if (!show_.burst || !world_ || p.stage != 0) continue;
+        const auto throws = [&](uint64_t struck, const float c[3], const float d[3], float r, const float* crown, float spread) {
+            Hit h;
+            if (!meets(c, d, r, h)) return;
+            float& peak = p.struck[struck];
+            if (h.energy <= peak) return;
+            impact_fx(p, f.crown_r, struck, h, h.energy - peak, crown, spread);
+            peak = h.energy;
+        };
+        const float room = p.r + f.crown_r + 0.5f;
+        for (const worldgen::TreeInstance& t : world_->tree_field().standing()) {
+            const TreeShape& m = shapes_->tree(t);
+            const float ts = shapes_->scale(t), pad = room + m.trunk_radius * ts;
+            if (t.x < (std::min)(f.a[0], f.b[0]) - pad || t.x > (std::max)(f.a[0], f.b[0]) + pad ||
+                t.z < (std::min)(f.a[2], f.b[2]) - pad || t.z > (std::max)(f.a[2], f.b[2]) + pad) continue;
+            const float c[3] = {t.x, t.y, t.z}, d[3] = {t.x, t.y + (std::max)(m.crown_base, 0.5f * m.top) * ts, t.z};
+            const float crown[3] = {t.x, t.y + m.crown_centre * ts, t.z};
+            throws(uint64_t(t.id), c, d, m.trunk_radius * ts, crown, m.crown_r * ts * 0.6f);
+        }
+        for (const auto& o : pieces_) {
+            const Piece& q = o.second;
+            // Not itself, nor the log of a tree it has just brought down, nor one on its way too.
+            if (q.key == p.key || q.tree == p.tree || q.stage > 1 || q.moving || p.struck.count(uint64_t(q.tree))) continue;
+            float c[3], d[3];
+            model_point(q.pos, q.rot, q.scale, q.ax_lo[0], q.lo, q.ax_lo[1], c);
+            model_point(q.pos, q.rot, q.scale, q.ax_hi[0], q.hi, q.ax_hi[1], d);
+            throws(q.key, c, d, q.r, nullptr, 0.0f);
+        }
     }
     // What it has already done to them is remembered for as long as it may roll on.
     for (auto it = seen_.begin(); it != seen_.end();) it = !it->second.seen && ++it->second.gone > 1200.0f ? seen_.erase(it) : std::next(it);
@@ -1262,42 +1423,6 @@ void TreeFelling::impacts_frame() {
             im->broke = im->broke || (is_piece && done);
         };
 
-        // WHAT A BLOW THROWS, paid out of the energy it ADDED, a chop's worth
-        // at a time (Piece::fx_owed says why). Wood meeting wood throws
-        // CHIPS at the point it struck -- the axe's own row, flying back
-        // the way the faller came and up -- and a crown in it throws LEAVES:
-        // the faller's own where its crown hit, and the struck tree's shaken
-        // out of ITS crown, which is what a tree being hit does. A crown
-        // brushing a trunk is twigs more than chips, so it throws a few.
-        // Counts go as the square root of the chops: a blow ten chops hard
-        // is a bigger spray than one, not ten of them.
-        auto impact_fx = [&](uint64_t struck, const Hit& h, float added, const float* shake_c,
-                             float shake_r) {
-            float& owed = p.fx_owed[struck];
-            owed += added;
-            if (owed < 0.5f * tune_.impact_per_chop) return;
-            const float chops = owed / tune_.impact_per_chop;
-            owed = 0.0f;
-            const float root = std::sqrt(chops);
-            const float back[3] = {-h.n[0], 0.9f, -h.n[2]};
-            const int chips = (std::min)(48, int((h.crown ? 4.0f : 12.0f) * root + 0.5f));
-            int got = burst("wood_chip", h.onto, back, 0.12f, 1.0f, chips);
-            fx_.impact_chips += got;
-            const float down[3] = {0.0f, -1.0f, 0.0f};
-            const int leaves = (std::min)(64, int(10.0f * root + 0.5f));
-            if (h.crown) {
-                const int l = burst("leaf", h.at, down, crown_r * 0.6f, 1.0f, leaves);
-                fx_.impact_leaves += l;
-                got += l;
-            }
-            if (shake_c) {
-                const int l = burst("leaf", shake_c, down, shake_r, 1.0f, leaves);
-                fx_.impact_leaves += l;
-                got += l;
-            }
-            if (got > 0) ++fx_.impact_bursts;
-        };
-
         // The trees still standing, and the logs already down: a whole
         // bole only.
         const float lo_x = (std::min)(a[0], b[0]), hi_x = (std::max)(a[0], b[0]);
@@ -1319,7 +1444,7 @@ void TreeFelling::impacts_frame() {
             const float dmg = (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
             {
                 const float cc[3] = {t.x, t.y + m.crown_centre * ts, t.z};
-                impact_fx(uint64_t(t.id), h, h.energy - peak, cc, m.crown_r * ts * 0.6f);
+                impact_fx(p, crown_r, uint64_t(t.id), h, h.energy - peak, cc, m.crown_r * ts * 0.6f);
             }
             peak = h.energy;
             const float health = tree_health(tr_r);
@@ -1363,7 +1488,7 @@ void TreeFelling::impacts_frame() {
             float& peak = p.struck[q.key];
             if (h.energy <= peak) continue;
             const float dmg = (h.energy - peak) / tune_.impact_per_chop * tune_.chop_damage;
-            impact_fx(q.key, h, h.energy - peak, nullptr, 0.0f);
+            impact_fx(p, crown_r, q.key, h, h.energy - peak, nullptr, 0.0f);
             peak = h.energy;
             Hurt hu;
             hu.key = q.key;
@@ -1729,8 +1854,7 @@ int TreeFelling::billet(Piece& p, float time) {
     release_hinge(p);
     const Piece parent = p;
     const float len = (parent.hi - parent.lo) * parent.scale;
-    int n = (std::max)(1, tune_.billets);
-    while (float(n) * tune_.billet_max_m < len && n < 6) ++n;
+    const int n = rounds_of(len);
     float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0};
     physics_->body_velocity(parent.body, vel, spin);
     physics_->remove_body(parent.body);
@@ -1970,6 +2094,8 @@ void TreeFelling::put_tree(const TreeState& t) {
     if (!world_ || !shapes_ || (t.stump && t.model >= shapes_->trees.size())) return;
     touched_.note(t.id);
     world_->tree_field().set_felled(t.id, t.felled);
+    const auto had = damage_.find(t.id);
+    if (!t.felled && t.damage > (had == damage_.end() ? 0.0f : had->second) + 1.0e-3f && hurt_.size() < 256) hurt_.push_back(t.id);
     if (t.damage > 0.0f) damage_[t.id] = t.damage; else damage_.erase(t.id);
     const auto was = stumps_.find(t.id);
     if (was != stumps_.end()) {

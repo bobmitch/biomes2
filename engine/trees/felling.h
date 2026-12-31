@@ -126,6 +126,7 @@ public:
         int      need_tier = 0;   // kChopTooHard: the least axe tier that bites
     };
 
+    struct LogState;
     // All three outlive this. It does nothing until the shapes are in.
     void init(GameWorld* w, const PropShapes* s, PhysicsWorld* p) { world_ = w; shapes_ = s; physics_ = p; }
     // WHAT IT LOOKS AND SOUNDS LIKE, for whoever has eyes and ears: a burst of a
@@ -138,6 +139,15 @@ public:
         std::function<void(uint32_t tree, float time)> shake;
     };
     void set_effects(Effects e) { show_ = std::move(e); }
+    // IN A COPY of somebody else's world all of it is raised from what is SEEN of the wood
+    // (fall_on, and these), by the rules it is raised by where it happens: it is never sent.
+    // The crown met the ground, and broke up, a clump of it at `at`; a half come apart into firewood; and the
+    // standing trees told to be hurt since this was last asked, for whoever draws them to shake.
+    void crown_down(const LogState& l);
+    void crown_breaks(const float at[3], float r);
+    void comes_apart(const LogState& l);
+    std::vector<uint32_t> take_hurt() { std::vector<uint32_t> h; h.swap(hurt_); return h; }
+    void shake(uint32_t tree, float time) const { if (show_.shake) show_.shake(tree, time); }
     // items.json's `logs` block. Without it LogTuning's own defaults stand.
     void set_tuning(const player::LogTuning& t) { tune_ = t; }
     const player::LogTuning& tuning() const { return tune_; }
@@ -589,7 +599,7 @@ private:
     // A landing's dust: its count and size from the energy (felling.cpp).
     void   landing_dust(const float q[3], float joules, float spread);
     // A rolling log's trail: what it is LOSING, spent in bursts.
-    void   roll_frame(Piece& p, float dt, const float lin[3]);
+    void   roll_frame(Piece& p, float dt, const float lin[3], bool ground);
     // A round coming apart into firewood (billet): splinters, bark, sawdust.
     void   firewood_burst(const Piece& q, const float centre[3]);
     std::vector<BuildTarget> build_targets_;
@@ -622,7 +632,18 @@ private:
     // The line of it as it swings. False: it only leans.
     bool swung(const Piece& p, const float pos[3], const float rot[4], Swung& f) const;
     void hit_bodies(Piece& p, const std::function<bool(const float c[3], const float d[3], float r, Hit&)>& meets);
-    struct SeenFall { Piece p; Heft heft; bool seen = false; float gone = 0.0f; };   // frames since it was
+    void seen_on_ground(Piece& p, const Falling& g, float& fell);
+    void impact_fx(Piece& p, float crown_r, uint64_t struck, const Hit& h, float added, const float* shake_c, float shake_r);
+    void landed(Piece& p, const float q[3], float sp);
+    int  rounds_of(float len) const;
+    std::vector<uint32_t> hurt_;
+    struct SeenFall {
+        Piece p;
+        Heft  heft;
+        bool  seen = false;
+        float gone = 0.0f;                 // frames since it was
+        float fell = 0.0f;                 // m/s it has come down at
+    };
     std::unordered_map<uint64_t, SeenFall> seen_;
 
     std::unordered_map<uint32_t, Stump>    stumps_;

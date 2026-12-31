@@ -4132,9 +4132,10 @@ seconds, so nobody has seen it.
 
 ## Multiplayer: the dedicated server (ADR-036 phase 6, 2026-12-30)
 
-- **Never run on a real Linux machine yet.** There is none here, nor a compiler for one: CI is the first to build it
-  and run it, and a Windows game joined to a Linux server has not been seen. `server --self-test same` says whether
-  the ground is the same there.
+- **Played on a real Linux server** (2026-12-30). What was missing: a struck tree did not shake for a guest, and felled
+  wood came down without dust, soil, leaves, chips or a sound, as nobody was there to see it on the server. A copy now
+  raises them from what it sees (`TreeFelling::fall_on`, `Picture::felled`); nothing is sent for it. Still not heard or
+  seen by anybody but whoever swung: the chips and the knock of an axe, and `tree_fall`.
 - **Only tried with two real games at once**, and with eight callers that have no game behind them. Eight people drawn
   together in one place has been tried by nobody: hair is for eight heads at once, bodies for 31.
 - **What a guest says of their own blows, tools, bag and payments is believed** (decision 4). Somebody with the password

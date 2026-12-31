@@ -2622,6 +2622,7 @@ void picture_test(const std::function<void(bool, const char*)>& check) {
     s->link.on_places = [&](int id, bool from_them, const Places& p) { if (from_them) up(id, from_them, p); else if (id == 2) f.mirror.hear(p); };
     s->feed.join(2);
     std::function<void()> look;
+    std::set<uint32_t> used;
     int clock_back = 0;
     double clock_off = 0.0;
     auto step = [&](int n) {
@@ -2633,12 +2634,35 @@ void picture_test(const std::function<void(bool, const char*)>& check) {
             clock_back += f.mirror.play_time() < was[0] || f.mirror.game_time() < was[1] ? 1 : 0;
             clock_off = (std::max)(clock_off, std::fabs(f.mirror.play_time() - s->world.weather_time()));
             pic.update(float(kStep), float(s->t));
+            f.felling.fall_on(pic.falling());
             if (look) look();
         }
     };
+    // WHAT FELLED WOOD THROWS UP, here and there: counted by what it is.
+    struct Shown { std::map<std::string, int> n; int shakes = 0; };
+    Shown thrown, seen_thrown;
+    auto counts = [](Shown& to) {
+        TreeFelling::Effects e;
+        e.burst = [&to](const char* row, const float*, const float*, float, float, int count) { ++to.n[row]; return (std::max)(1, count); };
+        e.sound = [&to](const char* id, const float*, float) { ++to.n[id]; };
+        e.shake = [&to](uint32_t, float) { ++to.shakes; };
+        return e;
+    };
+    S.felling.set_effects(counts(thrown));
+    f.felling.set_effects(counts(seen_thrown));
+    // Struck before they came: no news.
+    for (const TreeInstance& t : s->world.tree_field().standing()) {
+        if (std::hypot(t.x - home[0], t.z - home[1]) < 20.0f) continue;
+        TreeFelling::WoodShape w;
+        w.key = t.id;
+        used.insert(t.id);
+        S.felling.chop_wood(w, 0.0f, 1.0f, nullptr, 0);
+        break;
+    }
     f.world.stream_trees(home[0], home[1], 96.0f, true);
     step(240);
     check(f.mirror.whole(), "somebody has joined, and has it all");
+    check(thrown.shakes == 1 && seen_thrown.shakes == 0, "... and no tree shakes for a blow from before they came");
     clock_back = 0;
     clock_off = 0.0;
     auto far = [](const float a[3], const float b[3]) { return std::hypot(std::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]); };
@@ -2649,7 +2673,6 @@ void picture_test(const std::function<void(bool, const char*)>& check) {
         S.creatures.find_live(id)->health = health;
         return id;
     };
-    std::set<uint32_t> used;
     const struct { const char* name; float ping, loss; } lines[] = {{"through memory", 0.0f, 0.0f}, {"at 150 ms and 2% loss", 0.15f, 0.02f}, {"at 150 ms and 20% loss", 0.15f, 0.20f}};
     for (const auto& L : lines) {
         s->link.rough(L.ping, L.loss);
@@ -2688,6 +2711,17 @@ void picture_test(const std::function<void(bool, const char*)>& check) {
             T.falling += whole ? 1 : 0;
             if (length > 0.0f) { T.least = (std::min)(T.least, length); T.most = (std::max)(T.most, length); }
         };
+        thrown = seen_thrown = Shown();
+        TreeFelling::WoodShape blow;
+        blow.key = tree.id;
+        S.felling.chop_wood(blow, float(s->t), 1.0f, nullptr, 0);
+        step(90);
+        const int shook = seen_thrown.shakes;
+        pic.struck(tree.id, float(s->t));                    // this one is their own
+        S.felling.chop_wood(blow, float(s->t), 1.0f, nullptr, 0);
+        step(90);
+        std::snprintf(line, sizeof line, "%s: a tree somebody strikes shakes %d time, and %d more for their own blow, which it has shaken for", L.name, shook, seen_thrown.shakes - shook);
+        check(shook == 1 && seen_thrown.shakes == shook, line);
         for (int k = 0; k < 60 && !s->world.tree_field().is_felled(tree.id); ++k) {
             TreeFelling::WoodShape w;
             w.key = tree.id;
@@ -2722,6 +2756,33 @@ void picture_test(const std::function<void(bool, const char*)>& check) {
             check(was > 0.0f && T.none == 0 && T.least > 0.99f * was && T.most < 1.01f * was, line);
         }
         look = nullptr;
+        // ... and the halves into firewood.
+        for (int k = 0; k < 60; ++k) {
+            std::vector<TreeFelling::WoodShape> wood;
+            S.felling.wood_near(&s->people[0].feet[0], 80.0f, wood);
+            bool cut = false;
+            for (const TreeFelling::WoodShape& w : wood) {
+                TreeFelling::LogState l;
+                if (cut || !w.piece || !S.felling.log_state(w.key, l) || l.tree != tree.id || l.stage != 1) continue;
+                S.felling.chop_wood(w, float(s->t), 30.0f, nullptr, 0);
+                cut = true;
+            }
+            if (!cut) break;
+        }
+        step(60 * 2);
+        {
+            std::string all;
+            bool right = true;
+            for (const char* row : {"leaf", "wood_chip", "dust", "log_land", "grass_blade", "dirt", "grit", "splinter", "sawdust"}) {
+                const int a = thrown.n[row], b = seen_thrown.n[row];
+                all += std::string(all.empty() ? "" : ", ") + row + " " + std::to_string(a) + "/" + std::to_string(b);
+                // What comes of contacts there comes of what is seen here: about as much, not to the burst.
+                const std::string r = row;
+                right = right && (r == "splinter" || r == "sawdust" ? a > 0 && a == b : r == "leaf" || r == "dust" || r == "log_land" ? a > 0 && b > 0 && b <= 3 * a + 3 && 3 * b + 3 >= a : b <= 3 * a + 6);
+            }
+            std::snprintf(line, sizeof line, "%s: what it throws up as it falls and is cut, where it happens/as it is seen: %s", L.name, all.c_str());
+            check(right, line);
+        }
 
         // --- blows, staggers, flinches ---
         const uint32_t satyr = put("satyr", 3.0f, 2.0f, 5000.0f);
