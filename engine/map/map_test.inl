@@ -274,7 +274,12 @@ int run_map_test(const engine::TestRun& args) {
             g_explore_have_last = false;
             publish_character();
         };
-        const engine::progress::SiteInfo* shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+        // COPIED out of the list: D5 brings the shipping script back, and
+        // init_progression builds the list again, so a pointer into the old one
+        // read freed memory (D6 then stood wherever that said).
+        const engine::progress::SiteInfo* found = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+        const engine::progress::SiteInfo shrine_is = found ? *found : engine::progress::SiteInfo();
+        const engine::progress::SiteInfo* shrine = found ? &shrine_is : nullptr;
         if (!shrine) {
             check(false, "this world has a satyr shrine");
         } else {
