@@ -2267,6 +2267,20 @@ int run_shot(const engine::TestRun& args) {
             std::fclose(f3);
             return got == out.size();
         };
+        const std::string pa = shot_path + ".amb_a.bmp", pa0 = shot_path + ".amb_a_off.bmp";
+        const std::string pn = shot_path + ".amb_a_off2.bmp";
+        const std::string pb = shot_path + ".amb_b.bmp", pb0 = shot_path + ".amb_b_off.bmp";
+        // A CLEAR SKY AND A LIGHT AIR, held: pollen is not in the air in the rain,
+        // and the seed's own weather opens in a shower.
+        g_world.weather().set_storm(0.0f);
+        // And nothing else that stirs: the sward and the leaves moved as many
+        // pixels between two pictures with no motes in them as the motes did.
+        g_renderer.set_clouds(false);
+        g_renderer.set_trees(false);
+        g_renderer.set_foliage(false);
+        g_renderer.set_undergrowth(false);
+        std::string ea;
+        bool got = g_renderer.capture(v, pa.c_str(), ea);
         if (afp) {
             std::fprintf(afp, "--ambient-test: layer C (ADR-008 phase 5), from (%.1f, %.1f, %.1f)\n\n",
                          g_camera.x, g_camera.y, g_camera.z);
@@ -2276,12 +2290,10 @@ int run_shot(const engine::TestRun& args) {
                 std::fprintf(afp, "  %-12s density %.3f -> %u motes\n", af.states()[i].id.c_str(),
                              af.states()[i].density, af.states()[i].live);
         }
-        const std::string pa = shot_path + ".amb_a.bmp", pa0 = shot_path + ".amb_a_off.bmp";
-        const std::string pb = shot_path + ".amb_b.bmp", pb0 = shot_path + ".amb_b_off.bmp";
-        std::string ea;
-        bool got = g_renderer.capture(v, pa.c_str(), ea);
         g_renderer.set_ambient_field(false);
+        got = g_renderer.capture(v, pn.c_str(), ea) && got;     // thrown away: the last picture's motes are in it
         got = g_renderer.capture(v, pa0.c_str(), ea) && got;
+        got = g_renderer.capture(v, pn.c_str(), ea) && got;     // the same again: what moves with no motes at all
         g_renderer.set_ambient_field(true);
         // A METRE TO THE RIGHT, and nothing else changed: same clock,
         // same weather, same look direction.
@@ -2294,11 +2306,12 @@ int run_shot(const engine::TestRun& args) {
         got = g_renderer.capture(v2, pb.c_str(), ea) && got;
         g_renderer.set_ambient_field(false);
         got = g_renderer.capture(v2, pb0.c_str(), ea) && got;
+        got = g_renderer.capture(v2, pb0.c_str(), ea) && got;
         g_renderer.set_ambient_field(true);
         g_camera.x = was[0]; g_camera.y = was[1]; g_camera.z = was[2];
 
-        std::vector<unsigned char> A, A0, B, B0;
-        const bool read = got && slurp(pa, A) && slurp(pa0, A0) && slurp(pb, B) && slurp(pb0, B0) &&
+        std::vector<unsigned char> A, A0, N, B, B0;
+        const bool read = got && slurp(pa, A) && slurp(pa0, A0) && slurp(pn, N) && N.size() == A0.size() && slurp(pb, B) && slurp(pb0, B0) &&
                           A.size() == A0.size() && B.size() == B0.size() && A.size() == B.size();
         // The two mote masks, and HOW WELL THEY LINE UP AT EACH SHIFT.
         //
@@ -2317,7 +2330,7 @@ int run_shot(const engine::TestRun& args) {
         const int W = int(g_res_w), H = int(g_res_h);
         std::vector<unsigned char> ma;
         std::vector<int> b_pts;
-        size_t na = 0, nb = 0;
+        size_t na = 0, nb = 0, floor_n = 0;
         if (read && size_t(W) * size_t(H) * 3 == A.size()) {
             ma.assign(size_t(W) * size_t(H), 0);
             for (int i = 0; i < W * H; ++i) {
@@ -2329,6 +2342,7 @@ int run_shot(const engine::TestRun& args) {
                     const int d2 = std::abs(int(x[o + 2]) - int(y[o + 2]));
                     return (d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2)) > 24;
                 };
+                if (moved(N, A0)) ++floor_n;
                 if (moved(A, A0)) { ma[size_t(i)] = 1; ++na; }
                 if (moved(B, B0)) { ++nb; b_pts.push_back(i); }
             }
@@ -2355,13 +2369,14 @@ int run_shot(const engine::TestRun& args) {
                 }
         }
         if (afp) {
-            std::fprintf(afp, "\nmote pixels: %zu from here, %zu from a metre right\n", na, nb);
+            std::fprintf(afp, "\nmote pixels: %zu from here, %zu from a metre right; %zu move with no motes\n", na, nb, floor_n);
             std::fprintf(afp, "the masks line up %.4f at no shift at all, and %.4f at their"
                               " best shift (%d, %d)\n\n", o_zero, o_best, bx, by);
         }
         say(read, "four captures taken and read back");
         say(af.live() > 0, "the density field at this camera asks for motes");
-        say(read && na > 150 && nb > 150, "motes are ON THE SCREEN from both places");
+        say(read && na > 150 && nb > 150 && na > 2 * floor_n && nb > 2 * floor_n,
+            "motes are ON THE SCREEN from both places, over what moves without them");
         say(read && o_zero < o_best,
             "...and they STAYED IN THE WORLD: the two views line up no better at zero shift "
             "than anywhere else, where a field riding the camera lines up there best");
