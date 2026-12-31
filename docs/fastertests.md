@@ -20,6 +20,8 @@ off here with the time measured after each, and delete this file when done (anyt
 
 - Fail on `main` as it was, before step 3: `--smoke-test` (4 checks, each time), and sometimes `--map-test` (marks back
   through a save), `--progress-test` (the shipping shrine's offering) and `--shot --ambient-test`.
+- Seen once in 7 runs of `--join-test 0` during step 3, never in 6 of the build before it, and not explained: a guest who
+  came back got nothing from a stone, a branch and a sapling far from the host (6 checks, all in `forages`).
 - About 9 s of a short engine test is startup: 4.9 s building the world, ~4.2 s streaming it in.
 - Most engine tests already step a fixed clock faster than real time. The join and server tests are real programs
   on the wall clock.
