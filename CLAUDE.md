@@ -11605,6 +11605,28 @@ same handedness as the game's own map (ADR-016) and the 3D view, and since
 
 ## Testing
 
+**RUN THEM WITH `tools/tests/run.py`**:
+
+```bash
+python tools/tests/run.py
+```
+
+Every check: the server's self-test four at a time, the engine's three, then the join and server tests alone. Names
+after it pick some (`'server/*'`, `fell build-test`, `join-test-0 -- --only plays`), `--list` says what there is.
+- **It keeps no list**: it asks the programs (`--list-tests`). A test that is not just `--<name>`, a report
+  `build/<name>.txt` and an exit code has a row in `engine/test_list.h`'s `test_runs`; `kind` says whether it is a
+  CHECK, one to be run ALONE, a REPORT that asserts nothing (run only when named) or another test's CHILD.
+- **Each run has a folder of its own**, `build/tests/<when>/<name>/`: links to `engine`, `worldgen`, `assets` and
+  the shader cache, a COPY of `game/` (`--reload-test` edits its tables), and a real `build/` its output and its
+  children's goes to. So **a program names its output
+  `build/...` and its inputs by the same relative paths, never by a path worked out from its own .exe**. It has none of
+  the player's settings or saves. By hand from the root a test writes to `build/` as it always did.
+- No report written in this run is a failure, as is a crash, a hang (stopped, with all it started) or a word the list
+  calls one. What fails is tried once more alone; passing then it is **FLAKY, never a pass**, and
+  `build/tests/history.csv` has every run's verdict and time.
+- One run of it at a time on a machine: a second waits. The join and server tests have fixed ports, so two of
+  either cannot run at once. `tools/tests/check_run.py` holds the runner itself against tests that go wrong.
+
 `tools/validate` runs 200 seeds and exits non-zero on any failure. It asserts
 presence, quota, radial ordering, land fraction, adjacency, edge taper,
 boat connectivity, spawn, slope budget, river sanity, LOD agreement, blend seams,

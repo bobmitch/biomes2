@@ -13405,6 +13405,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
     }
     cmdline = &full_cmdline[0];
+    if (engine::test_has(engine::test_words(full_cmdline), "--list-tests")) return engine::list_tests();
     // THE TEST that was asked for, if any was: test_list.h.
     const engine::TestDef* const asked = engine::test_asked(full_cmdline);
     // --shot <path> renders one frame at a fixed camera and writes it out

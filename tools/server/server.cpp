@@ -5740,6 +5740,20 @@ int join_it(Server& s) {
 #include "same_test.inl"
 #include "onlook_test.inl"
 
+// The parts, one list: what runs them, and what --list-tests says of them (engine/test_list.h has
+// the game's; tools/tests/run.py reads both).
+const struct Part { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } kParts[] = {
+    {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
+    {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test},
+    {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}, {"dedicated", dedicated_test}, {"same", same_test}, {"onlook", onlook_test}};
+
+int list_tests() {
+    for (const Part& p : kParts)
+        std::printf("{\"name\": \"%s\", \"args\": \"--self-test %s\", \"report\": \"\", \"said\": \"\", \"after\": \"\", "
+                    "\"kind\": \"check\", \"sections\": \"\", \"needs\": \"nothing\", \"clock\": \"wall\"}\n", p.name, p.name);
+    return 0;
+}
+
 int self_test(const std::string& only) {
     int fails = 0;
     const std::function<void(bool, const char*)> check = [&](bool ok, const char* what) {
@@ -5749,11 +5763,8 @@ int self_test(const std::string& only) {
     };
     std::printf("server --self-test: seed 0, generator %d\n", worldgen::kGeneratorVersion);
     if (!engine::saves::make_dirs("build/server_test")) { std::printf("  FAIL  cannot make build/server_test\n"); return 1; }
-    const struct { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } parts[] = {
-        {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-        {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test}, {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}, {"dedicated", dedicated_test}, {"same", same_test}, {"onlook", onlook_test}};
     bool any = false;
-    for (const auto& p : parts) {
+    for (const Part& p : kParts) {
         if (!only.empty() && only != p.name) continue;
         any = true;
         p.run(check);
@@ -5776,6 +5787,7 @@ int main(int argc, char** argv) {
     bool join = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--list-tests") return list_tests();
         if (a == "--self-test") return self_test(i + 1 < argc ? argv[i + 1] : "");
         if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
         else if (a == "--join") join = true;

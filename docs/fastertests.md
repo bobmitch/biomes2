@@ -117,7 +117,43 @@ The plan as it was:
 - No behaviour changes in these commits. Each test's results compared before and after.
 - Do it when no live branch is changing `main.cpp`.
 
-### [ ] 4. Output folders, then the runner
+### [x] 4. Output folders, then the runner (2026-12-31)
+**Done.** `python tools/tests/run.py` runs every check, `--list` says what there is, names after it pick some.
+
+| | Time |
+| --- | --- |
+| The self-test, four at a time | 165 s, then ~155 with the longest first (the parts sum to ~600 s) |
+| The engine's 60 checks, three at a time | ~16 min, and 2 more for trying the failures again |
+| `--server-test`, `--join-test 0` and `150`, `--hair-test cost`, alone | 21 min (2.2, 9.4, 8.9, 0.5) |
+| **Everything** | **42 min** |
+
+Five engine tests at once took 13 min where three take 16, each test 1.4 times as long, and one test more of the
+shaky ones failed: three is the default (`--gpu`).
+
+- **An output folder is a folder to run IN**, not a path handed about: nothing in the program changed. Some 900 places
+  write to `build/...`, relative to where the program runs, and so do its children. So a run gets a folder with links
+  to `engine`, `worldgen`, `assets` and the shader cache, and a `build/` of its own. `game/` is COPIED:
+  `--reload-test` edits `items.json` and `pieces.json` where they lie, and `--guide-test` beside it once read a broken
+  one. By hand, from the root, all is as it was (that edit too).
+- **No settings and no saves of the player's** in there, so sliders do not decide a test.
+- The list says how each is run (`test_runs` in `test_list.h`) and what sort it is: check, alone, report or child.
+  `--leak-test`, `--swim`, `--overhang` and `--dig-verify` write a verdict and return 0 whatever it was; their rows have
+  the words that mean failure. New to be run by anything: `--shot --emitter-cycle`, by a wall at night.
+- `logs` and `changes` ran beside two or three other parts of the self-test without failing; no engine test runs then.
+- Two join tests at once are not supported (fixed ports, 7650 and 7651, and the clock): the runner runs them alone,
+  and a second runner on the machine waits for the first.
+- `tools/tests/check_run.py` holds the runner against tests that fail, crash, hang, write nothing, leave a child
+  behind or fail once. CI runs it on Linux.
+
+**What fails**, here and with the program of step 3 alike: `shot-ambient` and `smoke-test` every time; `map-test` (marks
+back through a save) and `progress-test` (the shipping shrine's offering) now and then, sometimes twice running, and
+then the runner says FAIL and not FLAKY. **New to us: `dig-verify`**, which nothing had judged: once in four it came to
+rest 5.9 cm from where `--dig-save` did, against 5 allowed, afloat 1.2 m under sea level since the start moved to a
+shore; its edits were all there.
+
+`--overhang` (~265 s) and `--wake-test` (~285 s) are the longest engine checks and worth a look: they set the pace.
+
+The plan as it was:
 - Each run writes to a folder of its own. Today they share `build/startup.txt`, `engine_error.txt`, `host.txt` and
   others, so two at once overwrite each other.
 - The runner reads the test list from the program (`--list-tests`) and keeps no copy.
