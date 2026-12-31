@@ -2,7 +2,7 @@
 // along the navmesh, with physics bodies near the player and on the mesh
 // beyond, the hand-over between, and a walk that freezes and resumes.
 // build/move_test.txt, stills build/move_walk.bmp and build/move_swim.bmp.
-int run_move_test() {
+int run_move_test(const engine::TestRun&) {
     std::remove("build/move_test.txt");
     FILE* f = std::fopen("build/move_test.txt", "w");
     if (!f) return 1;

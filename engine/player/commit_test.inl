@@ -3,7 +3,7 @@
 // it -- turning the camera, running sideways, jumping, changing hands -- and
 // the blow asked for where it was aimed. build/commit_test.txt, exit code =
 // failures.
-int run_commit_test() {
+int run_commit_test(const engine::TestRun&) {
     FILE* f = std::fopen("build/commit_test.txt", "w");
     if (!f) return 1;
     int fails = 0;

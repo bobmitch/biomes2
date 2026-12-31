@@ -10,7 +10,8 @@
 // the trees that settle into it, and a save and a load. It asserts nothing:
 // a spike's job is the numbers. build/crater_test.txt, crater_before.bmp,
 // crater_after.bmp.
-int run_crater_test(const char* cmdline) {
+int run_crater_test(const engine::TestRun& args) {
+    const char* cmdline = args.cmdline;
     std::remove("build/crater_test.txt");
     FILE* f = std::fopen("build/crater_test.txt", "w");
     if (!f) return 1;

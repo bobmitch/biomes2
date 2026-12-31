@@ -1,4 +1,4 @@
-int run_boss_test() {
+int run_boss_test(const engine::TestRun&) {
     std::remove("build/boss_test.txt");
     FILE* f = std::fopen("build/boss_test.txt", "w");
     if (!f) return 1;

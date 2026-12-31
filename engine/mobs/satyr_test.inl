@@ -4,7 +4,7 @@
 // stared at; out of the cone; lost, searched for, given up; by moonlight
 // and by torchlight; a chase through a save. build/satyr_test.txt and the
 // stare from behind the player, build/satyr_stare.bmp.
-int run_satyr_test() {
+int run_satyr_test(const engine::TestRun&) {
     std::remove("build/satyr_test.txt");
     FILE* f = std::fopen("build/satyr_test.txt", "w");
     if (!f) return 1;

@@ -2,7 +2,8 @@
 // the blow that goes through it, and one asked for in the middle of a swing.
 // `--dodge-stills <n>` instead draws n moments of one, build/move_dodge_side_<nn>
 // and _play_, for tools/profile/move_strip.py. build/dodge_test.txt.
-int run_dodge_test(const std::string& cl) {
+int run_dodge_test(const engine::TestRun& args) {
+    const std::string& cl = args.hl;
     int stills = 0;
     const size_t sat = cl.find("--dodge-stills");
     if (sat != std::string::npos) std::sscanf(cl.c_str() + sat + 14, " %d", &stills);

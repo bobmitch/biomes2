@@ -57,7 +57,8 @@ SeaStats measure_sea(const WwSea& sea, float depth, bool invert) {
 }
 }  // namespace
 
-static int run_sea_report(const char* path) {
+int run_sea_report(const engine::TestRun&) {
+    const char* path = "build/sea_report.txt";
     FILE* f = std::fopen(path, "w");
     if (!f) return 1;
     engine::Weather weather;

@@ -15,7 +15,8 @@
 //      (two worlds of one seed, two folders) and then ACROSS SEEDS, in a
 //      second process this one starts (--progress-carry --seed 1), whose
 //      character comes back with both worlds' marks.
-int run_progress_test(const char* cmdline) {
+int run_progress_test(const engine::TestRun& args) {
+    const char* cmdline = args.cmdline;
     FILE* f = std::fopen("build/progress_test.txt", "w");
     if (!f) return 1;
     ProgressCheck check{f};
@@ -512,7 +513,8 @@ int run_progress_test(const char* cmdline) {
 // this world's own history, saves it, then loads the character the first
 // process saved and checks it brought its bag and held set and nothing of
 // its world. build/progress_carry.txt; the exit code is the failures.
-int run_progress_carry(const char* cmdline) {
+int run_progress_carry(const engine::TestRun& args) {
+    const char* cmdline = args.cmdline;
     FILE* f = std::fopen("build/progress_carry.txt", "w");
     if (!f) return 1;
     ProgressCheck check{f};

@@ -7,7 +7,8 @@
 // copy of it is mirrored, so the still is read back and compared, point by
 // point, against the painted image looked up through that arithmetic -- and
 // against the same image MIRRORED, which must agree far worse.
-int run_map_test(HWND hwnd) {
+int run_map_test(const engine::TestRun& args) {
+    const HWND hwnd = args.hwnd;
     namespace mp = engine::map;
     std::remove("build/map_test.txt");
     FILE* f = std::fopen("build/map_test.txt", "w");

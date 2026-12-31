@@ -4,7 +4,7 @@
 // that can catch a typo in the data everybody actually plays.
 // build/craft_test.txt says PASS or FAIL per check; the exit code is the
 // number of failures. No device, no window, no world: pure CPU.
-int run_craft_test() {
+int run_craft_test(const engine::TestRun&) {
     using namespace engine::player;
     std::remove("build/craft_test.txt");
     FILE* f = std::fopen("build/craft_test.txt", "w");

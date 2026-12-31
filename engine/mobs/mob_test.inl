@@ -2,7 +2,7 @@
 // against the shipping creatures.json at the spawn. build/mob_test.txt, and
 // build/mob_test.bmp (the nearest creature from 5 m); the exit code is the
 // number of failures.
-int run_mob_test() {
+int run_mob_test(const engine::TestRun&) {
     std::remove("build/mob_test.txt");
     FILE* f = std::fopen("build/mob_test.txt", "w");
     if (!f) return 1;

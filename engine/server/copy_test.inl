@@ -4,7 +4,7 @@
 // felled, digging, and waking elsewhere, at 0 and at 150 ms with 2% lost: what is seen
 // against what the host did. build/copy_test.txt, exit code = failures; stills
 // build/copy_host.bmp, copy_copy.bmp, copy_fight_<ms>.bmp, copy_fall_<ms>.bmp.
-int run_copy_test() {
+int run_copy_world() {
     FILE* f = std::fopen("build/copy_test.txt", "w");
     if (!f) return 1;
     int fails = 0;

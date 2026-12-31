@@ -1,7 +1,7 @@
 // --players-test (docs/adr-036-multiplayer.md, phase 1): a SECOND PLAYER in the world,
 // put where the test wants them, and creatures minding both. Through creatures_frame,
 // the window's own path, wherever there is ground under it. build/players_test.txt.
-int run_players_test() {
+int run_players_test(const engine::TestRun&) {
     std::remove("build/players_test.txt");
     FILE* f = std::fopen("build/players_test.txt", "w");
     if (!f) return 1;

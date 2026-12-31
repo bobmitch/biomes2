@@ -5,7 +5,8 @@
 // move_strip.py to lay out as strips and slow GIFs, and build/move_sheet[_<id>].txt
 // -- where the fist and the point are, what the joints were asked for, and how
 // near the hand a throw lets go. Exit code = what is out of reach or bounds.
-int run_move_sheet(const std::string& cl) {
+int run_move_sheet(const engine::TestRun& args) {
+    const std::string& cl = args.hl;
     char tok[96] = {};
     std::string only;
     if (std::sscanf(cl.c_str() + cl.find("--move-sheet") + 12, " %95s", tok) == 1 && tok[0] != '-') only = tok;

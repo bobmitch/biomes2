@@ -4,7 +4,7 @@
 // but E takes it back; C, a blow; D, a save; E, what it lay on taken away;
 // F, the sea. build/throw_test.txt, stills build/throw_arc.bmp,
 // throw_torch.bmp. Exit code = failures.
-int run_throw_test() {
+int run_throw_test(const engine::TestRun&) {
     // BIOMES_THROW_SWEEP="<runs> <speed m/s> <fps>": that sweep alone (section
     // S), into a report of its own, so several can run side by side.
     int sw_runs = 0;

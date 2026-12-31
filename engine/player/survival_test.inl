@@ -11,7 +11,8 @@
 //      build/forage_picked.bmp), and the HUD and the inventory over the
 //      world with a few foods eaten (build/survival_hud.bmp,
 //      build/survival_inventory.bmp).
-int run_survival_test(HWND hwnd) {
+int run_survival_test(const engine::TestRun& args) {
+    const HWND hwnd = args.hwnd;
     using namespace engine::player;
     std::remove("build/survival_test.txt");
     FILE* f = std::fopen("build/survival_test.txt", "w");

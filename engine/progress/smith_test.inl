@@ -2,7 +2,7 @@
 // the shipping data and script -- the metal locked, the stranger's memory, the
 // camp chosen and put up, the warden, the cage, and Hephaestus at the furnace.
 // build/smith_test.txt, exit code = failures; stills build/smith_*.bmp.
-int run_smith_test() {
+int run_smith_test(const engine::TestRun&) {
     std::remove("build/smith_test.txt");
     FILE* f = std::fopen("build/smith_test.txt", "w");
     if (!f) return 1;

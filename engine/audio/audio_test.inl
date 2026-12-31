@@ -89,7 +89,7 @@ void mono_stats(engine::audio::Audio& a, uint64_t frames, double& rms_out, doubl
 
 }  // namespace audio_test
 
-int run_audio_test() {
+int run_audio_test(const engine::TestRun&) {
     using namespace audio_test;
     using engine::audio::AudioTable;
     using engine::audio::Audio;

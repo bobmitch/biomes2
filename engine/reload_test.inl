@@ -42,7 +42,9 @@ struct SwappedFile {
     }
 };
 
-int run_reload_test() {
+}  // namespace
+
+int run_reload_test(const engine::TestRun&) {
     FILE* f = std::fopen("build/reload_test.txt", "w");
     if (!f) return 1;
     int fails = 0;
@@ -414,5 +416,3 @@ int run_reload_test() {
     std::fclose(f);
     return fails;
 }
-
-}  // namespace

@@ -6,7 +6,7 @@
 // takes health off them; the player swings back until it dies; and a satyr
 // left half dead is still half dead after a freeze and a thaw.
 // build/combat_test.txt, still build/combat_hit.bmp. Exit code = failures.
-int run_combat_test() {
+int run_combat_test(const engine::TestRun&) {
     std::remove("build/combat_test.txt");
     FILE* f = std::fopen("build/combat_test.txt", "w");
     if (!f) return 1;

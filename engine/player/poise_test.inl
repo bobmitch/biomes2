@@ -2,7 +2,8 @@
 // window's own blows. `--poise-stills <kind|player> [behind]` instead draws eight
 // moments of one's stagger, build/move_stagger_<who>_side_<nn>.bmp and _front_, for
 // tools/profile/move_strip.py. build/poise_test.txt.
-int run_poise_test(const std::string& cl) {
+int run_poise_test(const engine::TestRun& args) {
+    const std::string& cl = args.hl;
     char who[64] = {}, from[16] = {};
     const size_t sat = cl.find("--poise-stills");
     if (sat != std::string::npos) std::sscanf(cl.c_str() + sat + 14, " %63s %15s", who, from);

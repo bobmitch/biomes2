@@ -5,7 +5,7 @@
 // the stealth model; F. the shipping tables agree with each other. The
 // swing, the crit and pick-up reach go through the window's own paths in
 // --wildlife-test W14, and woodcutting through --fell.
-int run_skills_test() {
+int run_skills_test(const engine::TestRun&) {
     using namespace engine::player;
     std::remove("build/skills_test.txt");
     FILE* f = std::fopen("build/skills_test.txt", "w");

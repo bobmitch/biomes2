@@ -13,7 +13,7 @@
 // elements are attributed to the nearest one. Two campfires sixty metres
 // either side of the camera are the GUST pair; a torch and a STEADY light
 // are the other two.
-int run_smoke_test() {
+int run_smoke_test(const engine::TestRun&) {
     std::remove("build/smoke_test.txt");
     FILE* f = std::fopen("build/smoke_test.txt", "w");
     if (!f) return 1;

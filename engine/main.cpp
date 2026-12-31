@@ -13670,10 +13670,9 @@ void breach_frame() { g_deeds.run_digs(); }
 
 }  // namespace
 
-#include "engine/render/sea_report.inl"
-
-// The tests that were written in WinMain (test_list.h).
+// The rest of the tests, and what shuts down after one (test_list.h).
 namespace {
+#include "engine/render/sea_report.inl"
 #include "engine/render/shot.inl"
 #include "engine/field/field_reports.inl"
 #include "engine/world/dig_test.inl"
@@ -13694,6 +13693,16 @@ namespace {
 #include "engine/character/pose_sheet.inl"
 #include "engine/player/walk_report.inl"
 #include "engine/streaming/flight_report.inl"
+
+void test_over() {
+    g_progress.shutdown();
+    g_minds.shutdown();
+    g_loco.clear();
+    g_nav.shutdown();
+    g_map_draw.shutdown();
+    g_renderer.shutdown();
+    g_physics.shutdown();
+}
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
@@ -13727,16 +13736,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         }
     }
     cmdline = &full_cmdline[0];
-    // --sky-report (ADR-004 L2): the atmosphere model against published
-    // clear-sky references. CPU only -- no device, no window, no world.
-    if (std::string(cmdline ? cmdline : "").find("--sky-report") != std::string::npos) {
-        std::string err;
-        const bool ok = engine::write_sky_report("build/sky_report.txt", err);
-        if (!ok) {
-            if (FILE* ef = std::fopen("build/engine_error.txt", "w")) { std::fputs(err.c_str(), ef); std::fclose(ef); }
-        }
-        return ok ? 0 : 1;
-    }
+    // THE TEST that was asked for, if any was: test_list.h.
+    const engine::TestDef* const asked = engine::test_asked(full_cmdline);
     // --shot <path> renders one frame at a fixed camera and writes it out
     // without showing the window, with residency filled first so the image is
     // the finished world rather than eight chunks of it.
@@ -13754,7 +13755,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     double swim_seconds = 0.0;
     double overhang_seconds = 0.0;
     double dig_seconds = 0.0;
-    bool mode_dig_save = false, mode_dig_verify = false, mode_dig_stress = false;
+    bool mode_dig_save = false, mode_dig_verify = false;
     bool flight_vsync = false;
     double shot_altitude = 0.0;
     bool   sea_shot = false;
@@ -13778,7 +13779,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         if (cl.find("--overhang") != std::string::npos) overhang_seconds = 22.0;
         if (cl.find("--dig-save") != std::string::npos) mode_dig_save = true;
         else if (cl.find("--dig-verify") != std::string::npos) mode_dig_verify = true;
-        else if (cl.find("--dig-stress") != std::string::npos) mode_dig_stress = true;
         else {
             // --dig alone: --dig-row and --dig-settle contain it too.
             for (size_t at = cl.find("--dig"); at != std::string::npos; at = cl.find("--dig", at + 5)) {
@@ -13973,55 +13973,30 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         debug_layer = cl.find("--debuglayer") != std::string::npos;
     }
 
-    // --check-dialect answers ADR-001's central question and nothing else:
-    // does the real field function compile as HLSL? It needs no device, no
-    // window and no world, so it runs before any of them exist.
-    if (std::string(cmdline ? cmdline : "").find("--sea-report") != std::string::npos) {
-        return run_sea_report("build/sea_report.txt");
-    }
-
     if (std::string(cmdline ? cmdline : "").find("--no-shader-cache") != std::string::npos) {
         engine::shader_cache_enabled() = false;
     }
 
-    if (std::string(cmdline ? cmdline : "").find("--check-dialect") != std::string::npos) {
-        // Always a real compile: a cache hit would answer "did it compile
-        // last time", which is not the question.
-        engine::shader_cache_enabled() = false;
-        engine::ComPtr<ID3DBlob> blob;
-        std::string err;
-        const bool ok = engine::compile_shader("engine/field/dialect_probe.hlsl",
-                                               "cs_probe", "cs_5_1", blob, err);
-        if (FILE* f = std::fopen("build/dialect_check.txt", "w")) {
-            std::fprintf(f, "compiling worldgen/shaders/field.h as HLSL: %s\n",
-                         ok ? "OK" : "FAILED");
-            if (ok) {
-                std::fprintf(f, "bytecode: %zu bytes\n",
-                             size_t(blob->GetBufferSize()));
-            } else {
-                std::fprintf(f, "\n%s\n", err.c_str());
-            }
-            std::fclose(f);
-        }
-        return ok ? 0 : 1;
-    }
-
-    // --env-probe (ADR-008 phase 1) asks the same question of the particle
-    // substrate that --check-dialect asks of the field: does
-    // engine/particles/environment.h mean the same thing to both compilers?
-    // It runs the shared functions on both sides over one table of cases and
-    // compares with a tolerance. It makes its own bare device -- no window,
-    // no world, no renderer -- so it runs before any of them exist.
-    if (std::string(cmdline ? cmdline : "").find("--env-probe") != std::string::npos) {
-        return engine::run_env_probe("build/env_probe.txt");
-    }
-
-    // --particle-test (ADR-008 phase 2) is the particle table's own rules,
-    // on a table it writes itself so the shipping data cannot move it. No
-    // device, no world: it is JSON and validation.
-    if (std::string(cmdline ? cmdline : "").find("--particle-test") != std::string::npos) {
-        return engine::run_particle_test("build/particle_test.txt");
-    }
+    // What a test is given (test_list.h).
+    engine::TestRun args;
+    args.cmdline = cmdline;
+    args.hl = full_cmdline;
+    args.shot_path = shot_path;
+    args.shot_altitude = shot_altitude;
+    args.sea_shot = sea_shot;
+    args.have_cam = have_cam;
+    for (int k = 0; k < 5; ++k) args.cam[k] = cam_arg[k];
+    args.debug_layer = debug_layer;
+    args.no_lod_hold = no_lod_hold;
+    args.dig_save = mode_dig_save;
+    args.dig_verify = mode_dig_verify;
+    args.dig_seconds = dig_seconds;
+    args.overhang_seconds = overhang_seconds;
+    args.swim_seconds = swim_seconds;
+    args.walk_seconds = walk_seconds;
+    args.flight_seconds = flight_seconds;
+    args.flight_vsync = flight_vsync;
+    if (asked && asked->needs == engine::TestDef::Nothing) return asked->run(args);
 
     {
         const std::string rs = cmdline ? cmdline : "";
@@ -14066,45 +14041,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // the run hung until it was killed -- the trap the comment above names,
     // found again by a [unroll] experiment that did not compile.
     const std::string hl = cmdline ? cmdline : "";
-    const bool report_mode = hl.find("--band-report") != std::string::npos ||
-                             hl.find("--probe-field") != std::string::npos ||
-                             hl.find("--normal-check") != std::string::npos ||
-                             hl.find("--blend-report") != std::string::npos;
-    // --fell-chain holds --fell inside it, and find() does not care
-    // (CLAUDE.md's --ground trap): name the longer one first and exclude it.
-    const bool chain_mode = hl.find("--fell-chain") != std::string::npos;
-    const bool fell_mode = !chain_mode && hl.find("--fell") != std::string::npos;
-    const bool dig_tree_mode = hl.find("--dig-settle") != std::string::npos;
-    const bool lights_mode = hl.find("--lights-report") != std::string::npos;
-    const bool leak_mode = hl.find("--leak-test") != std::string::npos;
-    const bool pit_mode = hl.find("--dig-water") != std::string::npos;
-    const bool survival_mode = hl.find("--survival-test") != std::string::npos;
-    // --bush-test: the undergrowth's placement, and a bush broken through the swing.
-    const bool bush_mode = hl.find("--bush-test") != std::string::npos;
-    // --dive-test (ADR-015 phase 7): the tin bed nearest the spawn, dived to
-    // with and without the Gift, through the real physics.
-    const bool dive_mode = hl.find("--dive-test") != std::string::npos;
-    // --float-test (ADR-026 phase 0): what floats and what sinks, dropped
-    // into deep water near the spawn through the real physics and drops.
-    const bool float_mode = hl.find("--float-test") != std::string::npos;
-    // --wake-test (ADR-026 phase 1): a pressure patch driven across calm deep
-    // water, the wake read back and measured against Kelvin.
-    const bool wake_mode = hl.find("--wake-test") != std::string::npos;
-    // --raft-test (docs/adr-023-raft.md): the raft from its recipe to a
-    // strait crossed, through the window's own build and E paths.
-    const bool raft_mode = hl.find("--raft-test") != std::string::npos;
-    // --ship-test: the holkas, a planked ship on the same vessel layer.
-    const bool ship_mode = hl.find("--ship-test") != std::string::npos;
-    const bool craft_mode = hl.find("--craft-test") != std::string::npos;
-    const bool skills_mode = hl.find("--skills-test") != std::string::npos;
-    const bool audio_mode = hl.find("--audio-test") != std::string::npos;
-    const bool build_mode = hl.find("--build-test") != std::string::npos;
-    // --build-stress [n]: a BIG build -- rooms by the hundred -- for what
-    // the surface cache's bake costs when a player has built something
-    // nobody designed a test around. The cost that matters is ONE BATCH
-    // and the BVH rebuild beside it, so the mode places the pieces, lets
-    // the queue drain, then times a full retrace against an idle frame.
-    const bool stress_mode = hl.find("--build-stress") != std::string::npos;
     int stress_n = 4000;
     {
         const std::string cl = cmdline ? cmdline : "";
@@ -14114,64 +14050,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             if (v > 0) stress_n = v;
         }
     }
-    const bool mob_mode = hl.find("--mob-test") != std::string::npos;
-    const bool nav_mode = hl.find("--nav-report") != std::string::npos;
-    const bool move_mode = hl.find("--move-test") != std::string::npos;
-    const bool satyr_mode = hl.find("--satyr-test") != std::string::npos;
-    const bool combat_mode = hl.find("--combat-test") != std::string::npos;
-    const bool wildlife_mode = hl.find("--wildlife-test") != std::string::npos;
-    // --throw-test (docs/adr-027): throwing what is in the hand.
-    const bool throw_mode = hl.find("--throw-test") != std::string::npos;
-    // --request-test (docs/adr-036): what a player asks of the host, over a bad line.
-    const bool request_mode = hl.find("--request-test") != std::string::npos;
-    // --copy-test (docs/adr-036): a player's copy of the world drawn instead of the host's.
-    const bool copy_mode = hl.find("--copy-test") != std::string::npos;
-    const bool commit_mode = hl.find("--commit-test") != std::string::npos;
-    const bool dodge_mode = hl.find("--dodge-test") != std::string::npos;
-    const bool players_mode = hl.find("--players-test") != std::string::npos;
-    const bool block_mode = hl.find("--block-test") != std::string::npos;
-    const bool bow_mode = hl.find("--bow-test") != std::string::npos;
-    const bool poise_mode = hl.find("--poise-test") != std::string::npos || hl.find("--poise-stills") != std::string::npos;
-    // --smoke-test (docs/adr-014 phase 1): the plume, measured on the
-    // elements' own positions. Headless like every other *-test.
-    const bool smoke_mode = hl.find("--smoke-test") != std::string::npos;
-    // --crater-test (ADR-015's breach spike): one crater-sized dig, timed.
-    const bool crater_mode = hl.find("--crater-test") != std::string::npos;
-    // --reload-test (ADR-015 phase 0): the F12 reload, driven through
-    // reload_data itself. Needs the device and the world: the particle
-    // pool and the build layer are half of what it swaps.
-    const bool reload_mode = hl.find("--reload-test") != std::string::npos;
-    // --progress-test (ADR-015 phase 5): the progression API, sites.json and
-    // the save split; it starts a second process, --progress-carry, on the
-    // next seed for the cross-world half.
-    const bool progress_mode = hl.find("--progress-test") != std::string::npos;
-    // --map-test (ADR-016 phase 1): the map's paint, its orientation, a still.
-    const bool map_mode = hl.find("--map-test") != std::string::npos;
-    // --boss-test (ADR-015 phase 6): the tier-1 loop, end to end.
-    const bool boss_mode = hl.find("--boss-test") != std::string::npos;
-    // --guide-test (ADR-022 phase 1): dialogue, player state, the hermit.
-    const bool guide_mode = hl.find("--guide-test") != std::string::npos;
-    // --smith-test (ADR-028): Hephaestus, from the first ore to the furnace.
-    const bool smith_mode = hl.find("--smith-test") != std::string::npos;
+    args.hwnd = hwnd;
+    args.stress_n = stress_n;
     // --map-reveal: the whole map shown, as map.json's reveal_all does.
     g_map_reveal_cmdline = hl.find("--map-reveal") != std::string::npos;
-    const bool carry_mode = hl.find("--progress-carry") != std::string::npos;
-    // --session-test: the main menu's session, saves and the death.
-    const bool session_mode = hl.find("--session-test") != std::string::npos;
-    const bool session_carry = hl.find("--session-carry") != std::string::npos;
-    const bool headless = session_mode || session_carry || boss_mode || guide_mode || smith_mode || map_mode || progress_mode || carry_mode || report_mode || fell_mode || chain_mode || dig_tree_mode || lights_mode || leak_mode ||
-                          pit_mode || survival_mode || bush_mode || dive_mode || float_mode || wake_mode || raft_mode || ship_mode || mob_mode || nav_mode || move_mode || satyr_mode ||
-                          combat_mode || wildlife_mode || throw_mode || request_mode || copy_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode || crater_mode || reload_mode ||
-                          !shot_path.empty() || flight_seconds > 0.0 ||
-                          walk_seconds > 0.0 || swim_seconds > 0.0 ||
-                          overhang_seconds > 0.0 ||
-                          dig_seconds > 0.0 || mode_dig_save || mode_dig_verify ||
-                          mode_dig_stress || sea_shot ||
-                          std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos ||
-                          craft_mode || skills_mode || audio_mode || build_mode || stress_mode ||
-                          std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos ||
-                          std::string(cmdline ? cmdline : "").find("--move-sheet") != std::string::npos ||
-                          std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos;
+    const bool headless = (asked && asked->needs != engine::TestDef::Opening) || sea_shot;
 
     // THE MAIN MENU: a window opens on it unless it is reproducing a
     // snapshot, standing at a --cam, entering a session (--enter) or told
@@ -14232,22 +14115,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // The join test says it in its own report.
     {
         std::string only, why;
-        const engine::TestDef* asked = engine::test_asked(hl);
         if (!(asked && asked->sections[0]) && !engine::test_only(hl, only, why)) {
             if (FILE* ef = std::fopen("build/engine_error.txt", "w")) { std::fprintf(ef, "%s\n", why.c_str()); std::fclose(ef); }
             return 1;
         }
     }
 
-    // --craft-test wants no device, no physics and no world: it is the item
-    // table, the recipe table and the player's own rules. Out before any of
-    // that is built, so it runs on a machine with no GPU at all.
-    if (craft_mode) return run_craft_test();
-    // Two and more copies of the game, and no world here.
-    if (hl.find("--server-test") != std::string::npos) return run_server_test();
-    if (hl.find("--join-test") != std::string::npos) return run_join_test();
-    if (skills_mode) return run_skills_test();
-    if (audio_mode) return run_audio_test();
+    // Out before any of the device, the physics and the world is built, so it runs on a machine
+    // with no GPU at all.
+    if (asked && (asked->needs == engine::TestDef::Window || asked->needs == engine::TestDef::Opening)) return asked->run(args);
 
     std::string error;
     if (!g_physics.init(error)) {
@@ -14292,7 +14168,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         // to have the wall in frame: 31c already holds the clouds and the
         // ambient field off and this is the same kind of thing.
         if (cl.find("--no-wall-mist") != std::string::npos ||
-            cl.find("--build-test") != std::string::npos)
+            (asked && asked->run == run_build_test))
             engine::FogMap::wall_mist_scale = 0.0f;
     }
     if (g_guest) {
@@ -14318,7 +14194,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     g_renderer.set_world(&g_world);
     init_ok = init_ok && g_renderer.init(hwnd, error, debug_layer);
     // A test on a clock of its own does not wait for the display's (test_list.h).
-    if (const engine::TestDef* asked = engine::test_asked(hl)) g_renderer.set_vsync(asked->clock == engine::TestDef::Wall);
+    if (asked) g_renderer.set_vsync(asked->clock == engine::TestDef::Wall);
     // Dark vision's rays (the ground under the eye, whether a light is in
     // clear view of it): through the physics world -- terrain near the
     // player, edits included, trunks, rocks.
@@ -15410,27 +15286,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         return g_rafts.in_hold(p);
     });
 
-    // What a test is given (test_list.h).
-    engine::TestRun args;
-    args.hwnd = hwnd;
-    args.cmdline = cmdline;
-    args.hl = hl;
-    args.shot_path = shot_path;
-    args.shot_altitude = shot_altitude;
-    args.sea_shot = sea_shot;
-    args.have_cam = have_cam;
-    for (int k = 0; k < 5; ++k) args.cam[k] = cam_arg[k];
-    args.debug_layer = debug_layer;
-    args.no_lod_hold = no_lod_hold;
-    args.dig_save = mode_dig_save;
-    args.dig_verify = mode_dig_verify;
-    args.dig_seconds = dig_seconds;
-    args.overhang_seconds = overhang_seconds;
-    args.swim_seconds = swim_seconds;
-    args.walk_seconds = walk_seconds;
-    args.flight_seconds = flight_seconds;
-    args.flight_vsync = flight_vsync;
-    args.stress_n = stress_n;
 
     if (sea_shot) {
         // Waves are metres tall and the world is twenty kilometres wide,
@@ -15482,15 +15337,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         g_camera.pitch = -0.06f;
     }
 
-    if (!shot_path.empty()) return run_shot(args);
-
-    if (std::string(cmdline ? cmdline : "").find("--normal-check") != std::string::npos) return run_normal_check(args);
-
-    if (std::string(cmdline ? cmdline : "").find("--blend-report") != std::string::npos) return run_blend_report(args);
-
-    if (std::string(cmdline ? cmdline : "").find("--band-report") != std::string::npos) return run_band_report(args);
-
-    if (std::string(cmdline ? cmdline : "").find("--probe-field") != std::string::npos) return run_probe_field(args);
+    if (asked && asked->needs == engine::TestDef::Device) return asked->run(args);
 
     // Never honour SW_HIDE: every mode that genuinely wants no window has
     // already returned above this line, so there is no caller for whom hidden
@@ -15509,261 +15356,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // The gameplay tests start in a world that has finished loading. Not the
     // modes that measure loading itself (--flight, --tab-test) or that time
     // or photograph a scene of their own.
-    if (survival_mode || bush_mode || dive_mode || float_mode || raft_mode || ship_mode || build_mode || mob_mode ||
-        nav_mode || move_mode || satyr_mode || combat_mode || wildlife_mode || throw_mode || request_mode || copy_mode || commit_mode || dodge_mode || poise_mode || players_mode || block_mode || bow_mode || smoke_mode ||
-        progress_mode || boss_mode || guide_mode || smith_mode || session_mode || fell_mode)
-        load_world_for_test();
-
-    if (mode_dig_save || mode_dig_verify) return run_dig_save(args);
-
-    if (mode_dig_stress) return run_dig_stress(args);
-
-    if (dig_seconds > 0.0) return run_dig(args);
-
-    if (overhang_seconds > 0.0) return run_overhang(args);
-
-    if (leak_mode) return run_leak_test(args);
-
-    if (lights_mode) return run_lights_report(args);
-
-    if (wildlife_mode) {
-        const int r = run_wildlife_test();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (bow_mode) {
-        const int r = run_bow_test(hwnd, hl);
-        g_loco.clear();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (block_mode) {
-        const int r = run_block_test(hwnd, hl);
-        g_loco.clear();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (players_mode) {
-        const int r = run_players_test();
-        g_loco.clear();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (poise_mode) {
-        const int r = run_poise_test(hl);
-        g_loco.clear();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (dodge_mode) {
-        const int r = run_dodge_test(hl);
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (commit_mode) {
-        const int r = run_commit_test();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (request_mode || copy_mode) {
-        // --copy-test world, or people, for the one half of it.
-        const bool halves[2] = {hl.find("--copy-test people") == std::string::npos, hl.find("--copy-test world") == std::string::npos};
-        const int r = request_mode ? run_request_test() : (halves[0] ? run_copy_test() : 0) + (halves[1] ? run_people_test() : 0);
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (throw_mode) {
-        const int r = run_throw_test();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-    if (combat_mode) {
-        const int r = run_combat_test();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (satyr_mode) {
-        const int r = run_satyr_test();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (move_mode) {
-        const int r = run_move_test();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (crater_mode) {
-        const int r = run_crater_test(cmdline);
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (nav_mode) {
-        const int r = run_nav_report(cmdline);
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (mob_mode) {
-        const int r = run_mob_test();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (smoke_mode) {
-        const int r = run_smoke_test();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (session_mode || session_carry) {
-        const int r = session_mode ? run_session_test(hwnd) : run_session_carry(cmdline);
-        g_progress.shutdown();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (progress_mode || carry_mode) {
-        const int r = progress_mode ? run_progress_test(cmdline) : run_progress_carry(cmdline);
-        g_progress.shutdown();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (reload_mode) {
-        const int r = run_reload_test();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (guide_mode || smith_mode) {
-        const int r = guide_mode ? run_guide_test() : run_smith_test();
-        g_progress.shutdown();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (boss_mode) {
-        const int r = run_boss_test();
-        g_progress.shutdown();
-        g_minds.shutdown();
-        g_loco.clear();
-        g_nav.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (map_mode) {
-        const int r = run_map_test(hwnd);
-        g_map_draw.shutdown();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (bush_mode) {
-        const int r = run_bush_test();
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (survival_mode) {
-        const int r = run_survival_test(hwnd);
-        g_renderer.shutdown();
-        g_physics.shutdown();
-        return r;
-    }
-
-    if (stress_mode) return run_build_stress(args);
-
-    if (build_mode) return run_build_test(args);
-
-    if (dig_tree_mode) return run_dig_settle(args);
-
-    if (chain_mode) return run_fell_chain(args);
-
-    if (fell_mode) return run_fell(args);
-
-    if (std::string(cmdline ? cmdline : "").find("--tab-test") != std::string::npos) return run_tab_test(args);
-
-    if (pit_mode) return run_dig_water(args);
-
-    if (swim_seconds > 0.0) return run_swim(args);
-
-    if (ship_mode) return run_ship_test(args);
-
-    if (raft_mode) return run_raft_test(args);
-
-    if (dive_mode) return run_dive_test(args);
-
-    if (wake_mode) return run_wake_test(args);
-
-    if (float_mode) return run_float_test(args);
-
-    if (std::string(cmdline ? cmdline : "").find("--hair-test") != std::string::npos)
-        return hair_test(cmdline ? cmdline : "");
-
-    if (std::string(cmdline ? cmdline : "").find("--move-sheet") != std::string::npos)
-        return run_move_sheet(cmdline ? cmdline : "");
-
-    if (std::string(cmdline ? cmdline : "").find("--pose-sheet") != std::string::npos) return run_pose_sheet(args);
-
-    if (walk_seconds > 0.0) return run_walk(args);
-
-    if (flight_seconds > 0.0) return run_flight(args);
+    if (asked && asked->needs == engine::TestDef::Loaded) load_world_for_test();
+    if (asked) return asked->run(args);
 
     LARGE_INTEGER freq, start;
     QueryPerformanceFrequency(&freq);

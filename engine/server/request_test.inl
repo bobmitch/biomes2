@@ -4,7 +4,7 @@
 // First through memory, then at 150 ms and 2% loss, then 25%. Whatever the line, each thing
 // happens once, the wood in the world is the wood there was, and what is asked for
 // is not there until it is answered. build/request_test.txt; exit code = failures.
-int run_request_test() {
+int run_request_test(const engine::TestRun&) {
     std::remove("build/request_test.txt");
     FILE* f = std::fopen("build/request_test.txt", "w");
     if (!f) return 1;

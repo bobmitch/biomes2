@@ -6,7 +6,7 @@
 // it, an axe's one blow. C, that it is gone for good: after its tile has been
 // dropped and placed again, and through a save. Stills: build/bush_before.bmp,
 // bush_break.bmp (the leaves in the air), bush_after.bmp.
-int run_bush_test() {
+int run_bush_test(const engine::TestRun&) {
     // The share of two stills' middle halves that differ by over 24 levels.
     auto bmp_diff = [](const char* a, const char* b) -> float {
         auto rd = [](const char* p) {

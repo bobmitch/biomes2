@@ -2,7 +2,8 @@
 // and their cost, how much walkable land the mesh covers, trunks kept out, a
 // path across the meadow, a swim, a log laid across that path, a dig under
 // the mesh; build/nav_report.txt and a top-down map, build/nav_report.bmp.
-int run_nav_report(const char* cmdline) {
+int run_nav_report(const engine::TestRun& args) {
+    const char* cmdline = args.cmdline;
     std::remove("build/nav_report.txt");
     FILE* f = std::fopen("build/nav_report.txt", "w");
     if (!f) return 1;

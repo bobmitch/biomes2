@@ -1,7 +1,9 @@
 // --block-test (docs/adr-037): the guard and the parry, through the window's own
 // frames and its own right button. build/block_test.txt, exit code = failures.
 // --block-stills <item> [garment, ...]: how one looks held up and struck, build/move_guard_<item>_*.
-int run_block_test(HWND hwnd, const std::string& cl) {
+int run_block_test(const engine::TestRun& args) {
+    const HWND hwnd = args.hwnd;
+    const std::string& cl = args.hl;
     // The second word is what is worn for it, `rest` a third: the button not pressed.
     char look[64] = {}, with[64] = {}, rest[16] = {};
     const size_t sat = cl.find("--block-stills");

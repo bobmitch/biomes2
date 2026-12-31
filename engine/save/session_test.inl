@@ -43,7 +43,8 @@ int run_child(const std::string& args, const char* report, std::string& text) {
 }
 }  // namespace
 
-int run_session_test(HWND hwnd) {
+int run_session_test(const engine::TestRun& args) {
+    const HWND hwnd = args.hwnd;
     FILE* f = std::fopen("build/session_test.txt", "w");
     if (!f) return 1;
     ProgressCheck check{f};
@@ -643,7 +644,8 @@ int run_session_test(HWND hwnd) {
 // come back -- the clock, the bag, the grave, the place they stood. 3: the
 // same character into a NEW world of this (other) seed: its bag and what it
 // has held come with it, and nothing of the first world does.
-int run_session_carry(const char* cmdline) {
+int run_session_carry(const engine::TestRun& args) {
+    const char* cmdline = args.cmdline;
     FILE* f = std::fopen("build/session_carry.txt", "w");
     if (!f) return 1;
     ProgressCheck check{f};

@@ -14,7 +14,7 @@
 //      pick, a conversation walked away from revealing nothing, the copper
 //      heard to its end and marked, `again` after, the axe and the relations
 //      leaving him alone, and what he told kept through a save.
-int run_guide_test() {
+int run_guide_test(const engine::TestRun&) {
     std::remove("build/guide_test.txt");
     FILE* f = std::fopen("build/guide_test.txt", "w");
     if (!f) return 1;

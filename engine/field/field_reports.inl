@@ -1,3 +1,39 @@
+// --sky-report (ADR-004 L2): the atmosphere model against published
+// clear-sky references. CPU only -- no device, no window, no world.
+int run_sky_report(const engine::TestRun&) {
+    std::string err;
+    const bool ok = engine::write_sky_report("build/sky_report.txt", err);
+    if (!ok) {
+        if (FILE* ef = std::fopen("build/engine_error.txt", "w")) { std::fputs(err.c_str(), ef); std::fclose(ef); }
+    }
+    return ok ? 0 : 1;
+}
+
+// --check-dialect answers ADR-001's central question and nothing else:
+// does the real field function compile as HLSL? It needs no device, no
+// window and no world, so it runs before any of them exist.
+int run_check_dialect(const engine::TestRun&) {
+    // Always a real compile: a cache hit would answer "did it compile
+    // last time", which is not the question.
+    engine::shader_cache_enabled() = false;
+    engine::ComPtr<ID3DBlob> blob;
+    std::string err;
+    const bool ok = engine::compile_shader("engine/field/dialect_probe.hlsl",
+                                           "cs_probe", "cs_5_1", blob, err);
+    if (FILE* f = std::fopen("build/dialect_check.txt", "w")) {
+        std::fprintf(f, "compiling worldgen/shaders/field.h as HLSL: %s\n",
+                     ok ? "OK" : "FAILED");
+        if (ok) {
+            std::fprintf(f, "bytecode: %zu bytes\n",
+                         size_t(blob->GetBufferSize()));
+        } else {
+            std::fprintf(f, "\n%s\n", err.c_str());
+        }
+        std::fclose(f);
+    }
+    return ok ? 0 : 1;
+}
+
 int run_normal_check(const engine::TestRun&) {
     g_renderer.normal_check("build/normal_check.txt");
     g_renderer.shutdown();

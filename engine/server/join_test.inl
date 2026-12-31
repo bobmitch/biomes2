@@ -1856,7 +1856,7 @@ struct Copy {
     ~Copy() { end(); if (started) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); } }
 };
 
-int run_join_test() {
+int run_join_test(const engine::TestRun&) {
     std::remove("build/join_test.txt");
     FILE* f = std::fopen("build/join_test.txt", "w");
     if (!f) return 1;

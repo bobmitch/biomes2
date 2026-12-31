@@ -5,7 +5,7 @@
 // it, a sheep runs from a goat that leaves it alone, and a creature
 // killed by a creature leaves its loot. build/wildlife_test.txt; exit code
 // = failures.
-int run_wildlife_test() {
+int run_wildlife_test(const engine::TestRun&) {
     std::remove("build/wildlife_test.txt");
     FILE* f = std::fopen("build/wildlife_test.txt", "w");
     if (!f) return 1;
