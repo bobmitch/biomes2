@@ -627,6 +627,15 @@ second machine: **`--friends <n>`** (or Network in the tuning panel) puts up to 
 - `--copy-test people` (`engine/server/people_test.inl`; `BIOMES_PEOPLE_LINE=0..3` one of its four alone; stills
   `build/people_*.bmp`) and `server --self-test people` are the guards.
 
+**WHAT OTHERS DO IS SEEN AND HEARD** (2026-12-30, not yet played; `engine/server/onlook.*`): nothing is sent for it.
+- **What an act throws up and sounds like is a method of `Shows`**, called by who does it (`g_shows`) and by who sees it
+  (`g_onlook.shows`). A new one goes there, never as an `emit_particles` or `sound` where the thing is done.
+- **`Onlook` works out when**, from a drawn person's `Act` and its clock, by the swinger's own wedge through the world
+  here. A guest takes the outcome from what the world is told (`Mirror::before`); a host from the requests (`Host::did`).
+- A new act that others should see: its method in `Shows`, when it is raised in `Onlook::person`, a scene in
+  `tools/server/onlook_test.inl`, which counts the doer's against a bystander's and the host's.
+- `server --self-test onlook` is the guard; `--join-test` and `--server-test` compare two real games.
+
 Until it is built, new gameplay code keeps to
 three of its rules: the player being hit judges the blow, a new attack has at least
 0.4 s of windup, and state that is a player's goes beside that player's other state,
