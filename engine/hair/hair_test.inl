@@ -171,7 +171,10 @@ bool hair_in_body(uint64_t id, const engine::CharacterModel& model, const engine
     return true;
 }
 
-int hair_test(const std::string& cl) {
+}  // namespace
+
+int run_hair_test(const engine::TestRun& args) {
+    const std::string& cl = args.hl;
     int fails = 0;
     FILE* f = nullptr;
     auto check = [&](bool ok, const char* fmt, auto... a) {
@@ -902,5 +905,3 @@ int hair_test(const std::string& cl) {
     g_physics.shutdown();
     return fails;
 }
-
-}  // namespace

@@ -6,7 +6,7 @@
 // build/people_test.txt, exit code = failures; stills build/people_<host|copy>_<ms>_<what>.bmp.
 // Included by main.cpp.
 
-int run_people_test() {
+int run_copy_people() {
     using engine::player::Player;
     // BIOMES_PEOPLE_LINE=0..3: that one of the four alone, into a report of its own, so that
     // they can be run beside each other.
@@ -394,4 +394,11 @@ int run_people_test() {
     std::fprintf(f, "\n%s: %d failed; %zu frames, %zu stills\n", fails ? "FAILURES" : "ALL PASSED", fails, frames, shots);
     std::fclose(f);
     return fails;
+}
+
+int run_copy_test(const engine::TestRun& args) {
+    const std::string& hl = args.hl;
+    // --copy-test world, or people, for the one half of it.
+    const bool halves[2] = {hl.find("--copy-test people") == std::string::npos, hl.find("--copy-test world") == std::string::npos};
+    return (halves[0] ? run_copy_world() : 0) + (halves[1] ? run_copy_people() : 0);
 }

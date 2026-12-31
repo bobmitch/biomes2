@@ -2,7 +2,9 @@
 // ends up, through the window's own frames and its own left button.
 // build/bow_test.txt, exit code = failures.
 // --bow-stills: how it looks at rest, drawn and loosed, build/move_bow_*.
-int run_bow_test(HWND hwnd, const std::string& cl) {
+int run_bow_test(const engine::TestRun& args) {
+    const HWND hwnd = args.hwnd;
+    const std::string& cl = args.hl;
     const bool look = cl.find("--bow-stills") != std::string::npos;
     FILE* f = std::fopen(look ? "build/bow_stills.txt" : "build/bow_test.txt", "w");
     if (!f) return 1;

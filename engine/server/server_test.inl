@@ -106,7 +106,7 @@ void script_serves(std::vector<ScriptStep>& s) {
     s.push_back({60.0f, nothing, nullptr, nullptr});
 }
 
-int run_server_test() {
+int run_server_test(const engine::TestRun&) {
     auto whole = [](const std::string& path) {
         std::string s;
         if (FILE* q = std::fopen(path.c_str(), "rb")) { char b[4096]; for (size_t n; (n = std::fread(b, 1, sizeof b, q)) > 0;) s.append(b, n); std::fclose(q); }
