@@ -1,17 +1,33 @@
 // TWO COPIES OF THE GAME, and somebody at the keys of each (docs/adr-036-multiplayer.md
 // phase 4). Included by main.cpp.
 //
-//   engine.exe --join-test [ping]      starts them itself: build/join_test.txt, the exit
+//   engine.exe --join-test [ping] [--only <section>[,<section>]]
+//                                      starts them itself: build/join_test.txt, the exit
 //                                      code the failures. Both are the ordinary window loop,
 //                                      so what is tested is what is played. `ping` runs the
 //                                      line of that many ms alone (0 or 150).
-//   --script menu|host|guest|again|last|back --script-dir <dir>
+//   --script menu|host|guest|again|last|back --script-dir <dir> [--script-only <sections>]
+//
+// The sections (test_list.h), in the order the whole of it takes them. Each stands by itself
+// under --only, with what the ones before would have left it put there first (script_part):
+//   door     those who are refused, the way in by the main menu, and the menu once inside
+//   plays    walks, digs, builds, drops, throws and chops, against what the other saw of it
+//   fights   a satyr, a tree on the head, a death and a grave
+//   company  no harm between friends, the map, the pings, a night in bed
+//   sails    a ship launched, steered by each, and ridden
+//   logs     one pushed ashore and one afloat
+//   story    the hermit, the eagle, the shrine, the smith
+//   forages  what grows, near the host and, on a second visit, far from him
+//   returns  gone and back again, a line lost at the tiller, and the host gone
+// Whatever is asked for ends with both worlds compared.
 //
 // They have no word for one another but the game's own line: what the test itself wants
 // said is a file in the folder they share. At the end the host's world is held still, each
 // writes down all it has (things.h `facts`), and the two lists are compared.
 
-std::string g_script, g_script_dir;
+std::string g_script, g_script_dir, g_script_only;
+// Whether this section is run: every one is, unless some are asked for.
+bool script_part(const char* section) { return g_script_only.empty() || engine::test_has(engine::test_words(g_script_only, ','), section); }
 float g_script_ahead = 0.0f;
 bool  g_script_sprint = false;
 bool  g_script_held = false;
@@ -566,20 +582,24 @@ void script_at_ship() {
     if (r) script_look_at(r->pos[0], r->pos[1] + 0.4f, r->pos[2]);
 }
 void script_jumps(std::vector<ScriptStep>& s, const std::string& jump);
+// The nearest water with room to sail in: where a swimmer's feet are.
+bool script_open_water(float sea[3]) {
+    const engine::SeedGround& G = g_world.ground();
+    const float lvl = raft_sea_level();
+    for (float r = 60.0f; r < 3000.0f; r += 30.0f)
+        for (int i = 0; i < 24; ++i) {
+            const float a = 0.2618f * float(i), x = g_spawn.x + r * std::cos(a), z = g_spawn.z + r * std::sin(a);
+            bool open = true;
+            for (float q = 0.0f; q <= 120.0f && open; q += 20.0f)
+                for (int k = 0; k < 12 && open; ++k) open = G.height(x + q * std::cos(0.5236f * float(k)), z + q * std::sin(0.5236f * float(k))) < lvl - 2.5f;
+            if (open) { sea[0] = x; sea[1] = lvl - 1.2f; sea[2] = z; return true; }
+        }
+    return false;
+}
 void script_sails(std::vector<ScriptStep>& s) {
     static float sea[3];
     s.push_back({0.1f, [] {
-        const engine::SeedGround& G = g_world.ground();
-        const float lvl = raft_sea_level();
-        bool found = false;
-        for (float r = 60.0f; r < 3000.0f && !found; r += 30.0f)
-            for (int i = 0; i < 24 && !found; ++i) {
-                const float a = 0.2618f * float(i), x = g_spawn.x + r * std::cos(a), z = g_spawn.z + r * std::sin(a);
-                bool open = true;
-                for (float q = 0.0f; q <= 120.0f && open; q += 20.0f)
-                    for (int k = 0; k < 12 && open; ++k) open = G.height(x + q * std::cos(0.5236f * float(k)), z + q * std::sin(0.5236f * float(k))) < lvl - 2.5f;
-                if (open) { sea[0] = x; sea[1] = lvl - 1.2f; sea[2] = z; found = true; }
-            }
+        const bool found = script_open_water(sea);
         script_check(found, "there is open water, " + std::to_string(int(std::hypot(sea[0] - g_spawn.x, sea[2] - g_spawn.z))) + " m off");
         for (int k = 0; k < 3; ++k) g_snap_feet[k] = sea[k];
         script_place("sea", sea);
@@ -903,7 +923,7 @@ void script_logs_host(std::vector<ScriptStep>& s) {
         script_check(d < 0.05f && went > 0.05f && g_lent.lent() == 0, b);
         // The other in the sea, off to one side of where the ship went.
         float sea[3] = {0, 0, 0};
-        script_placed("sea", sea);
+        if (!script_placed("sea", sea)) script_check(script_open_water(sea), "there is open water for the other");   // nobody has sailed
         const float lvl = raft_sea_level();
         script_lays(g_logs.key[1], sea[0] + 25.0f, lvl - 0.3f, sea[2] - 40.0f);
     }, nullptr, nullptr});
@@ -937,11 +957,6 @@ void script_logs_host(std::vector<ScriptStep>& s) {
     }, nullptr, nullptr});
     script_lets_jump_once(s, "_dry");
 }
-
-// The ship's part of it and the logs' alone (`BIOMES_JOIN_SHIP=1`), or with the story's (`BIOMES_JOIN_STORY=1`),
-// for working on those.
-bool script_story_only() { static const bool b = std::getenv("BIOMES_JOIN_STORY") != nullptr; return b; }
-bool script_ship_only() { static const bool b = std::getenv("BIOMES_JOIN_SHIP") != nullptr || script_story_only(); return b; }
 
 // --- the story (story.h) ----------------------------------------------------------------
 // The guest comes on the hermit's hut, far from the host, and it is there; the host joins him,
@@ -1050,7 +1065,7 @@ void script_tells(std::vector<ScriptStep>& s) {
     // THE EAGLE, who has been waiting.
     for (const char* visit : {"first_morning", "hermit", "copper", "rested"}) {
         const std::string v = visit;
-        if (v != "first_morning" && script_story_only()) continue;   // no night has been slept, and one is enough
+        if (v != "first_morning" && !script_part("company")) continue;   // no night has been slept, and one is enough
         s.push_back({120.0f, [] { g_script_eagle = true; }, [] { g_surv.rest(); }, [] { return guide_can_listen(); }});
         s.push_back({3.0f, [v] {
             script_check(g_guide.visit_id() == v, "the eagle is down beside it, with " + g_guide.visit_id());
@@ -1520,6 +1535,8 @@ void script_say_who() {
 }
 bool script_serving();                       // server_test.inl
 void script_serves(std::vector<ScriptStep>& s);
+// A second visit, for what is far off and for what is there when they are back.
+bool script_comes_again() { return script_part("forages") || script_part("returns"); }
 void script_make() {
     std::vector<ScriptStep>& s = g_run.steps;
     auto nothing = std::function<void()>();
@@ -1538,9 +1555,9 @@ void script_make() {
             }
         }, nullptr, nullptr});
         s.push_back({90.0f, [] { script_mark("up"); }, nullptr, [] { return script_there("guest_in"); }});
-        if (!script_ship_only()) script_menu(s);
+        if (script_part("door")) script_menu(s);
         // A tree comes down between them and the sheep, the way it leans.
-        if (!script_ship_only()) s.push_back({0.5f, [] {
+        s.push_back({0.5f, [] {
             const worldgen::TreeInstance* t = nullptr;
             float best = 1.0e9f;
             for (const worldgen::TreeInstance& k : g_world.tree_field().standing()) {
@@ -1553,38 +1570,59 @@ void script_make() {
             const float lean[3] = {2.0f * (q[0] * q[1] - q[2] * q[3]), 0.0f, 2.0f * (q[1] * q[2] + q[0] * q[3])};
             script_check(g_felling.fell_toward(t->id, lean, false), "fells a tree");
         }, nullptr, nullptr});
-        if (!script_ship_only()) {
-            script_plays(s, 3.1415926f);
-            script_fights_host(s);
-            script_company_host(s);
-        }
-        script_sails_host(s);
-        if (!script_story_only()) script_logs_host(s);
-        if (script_story_only() || !script_ship_only()) script_tells_host(s);
+        if (script_part("plays")) script_plays(s, 3.1415926f);
+        if (script_part("fights")) script_fights_host(s);
+        if (script_part("company")) script_company_host(s);
+        if (script_part("sails")) script_sails_host(s);
+        if (script_part("logs")) script_logs_host(s);
+        if (script_part("story")) script_tells_host(s);
+        // What they come back to, if nobody has built or sailed.
+        if (script_part("returns")) s.push_back({0.5f, [] {
+            if (!script_part("plays")) {
+                g_surv.give(g_items.find("wood"), 60);
+                const float q[4] = {0, 0, 0, 1};
+                for (int i = 0; i < 5; ++i) {
+                    float at[3] = {g_spawn.x + (i ? 4.0f : -2.5f), 0.0f, g_spawn.z + 2.0f * float(i)};
+                    at[1] = g_world.ground_below(at[0], at[2], g_spawn.ground + 4.0f);
+                    g_structures.place(g_pieces.find(i ? "wood_floor_2x2" : "workbench"), at, q, g_clock.seconds());
+                }
+                build_world_changed();
+            }
+            if (!script_part("sails")) {
+                float sea[3] = {0, 0, 0};
+                script_check(script_open_water(sea), "there is open water for a ship");
+                sea[1] = raft_sea_level();
+                g_rafts.add(g_pieces.find("holkas"), sea, 0.0f);
+            }
+        }, nullptr, nullptr});
         script_lets_jump(s, "guest_done");
         script_saves_host(s, "saved1");
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("has_saved1"); }});
         s.push_back({2.0f, nothing, nullptr, nullptr});
         // THE COMPARISON, and again when they have come back.
+        auto gone = [&] {
+            s.push_back({30.0f, nothing, nullptr, [] { return g_joined.empty(); }});
+            s.push_back({0.5f, [] { script_check(g_joined.empty() && g_players.size() == 1, "they left, and are gone from the world"); g_run.seen = false; }, nullptr, nullptr});
+        };
         for (const char* n : {"1", "2"}) {
             const std::string k = n;
             if (k == "2") {
-                s.push_back({30.0f, nothing, nullptr, [] { return g_joined.empty(); }});
-                s.push_back({0.5f, [] { script_check(g_joined.empty() && g_players.size() == 1, "they left, and are gone from the world"); g_run.seen = false; }, nullptr, nullptr});
+                gone();
+                if (!script_comes_again()) { s.push_back({0.1f, leave, nullptr, nullptr}); return; }
                 // Built while nobody is told.
                 s.push_back({0.5f, [] { script_build("wood_floor_2x2", 0.0f, -3.0f); }, nullptr, nullptr});
                 s.push_back({1.0f, [] { g_want_build = true; }, nullptr, nullptr});
                 s.push_back({90.0f, [] { script_mark("come_again"); }, nullptr, [] { return script_there("again_in"); }});
                 // Off where the host's own ground is not, and what they throw there comes to rest on it.
-                if (!script_ship_only()) s.push_back({60.0f, nothing, nullptr, [] { return script_there("far"); }});
-                if (!script_ship_only()) s.push_back({0.1f, [] {
+                if (script_part("forages")) s.push_back({60.0f, nothing, nullptr, [] { return script_there("far"); }});
+                if (script_part("forages")) s.push_back({0.1f, [] {
                     float at[3] = {0, 0, 0};
                     if (FILE* f = std::fopen((g_script_dir + "/far").c_str(), "r")) { (void)std::fscanf(f, "%f %f %f", &at[0], &at[1], &at[2]); std::fclose(f); }
                     if (!g_joined.empty()) g_feed.let_jump(g_joined[0]->id, at);
                     script_mark("far_ok");
                 }, nullptr, nullptr});
-                if (!script_ship_only()) s.push_back({60.0f, nothing, nullptr, [] { return script_there("far_done"); }});
-                if (!script_ship_only()) s.push_back({0.1f, [] {
+                if (script_part("forages")) s.push_back({60.0f, nothing, nullptr, [] { return script_there("far_done"); }});
+                if (script_part("forages")) s.push_back({0.1f, [] {
                     if (g_joined.empty()) return;
                     const float* p = g_joined[0]->feet;
                     const float away = std::hypot(p[0] - g_feet[0], p[2] - g_feet[2]);
@@ -1596,14 +1634,15 @@ void script_make() {
                     std::snprintf(b, sizeof b, "%.0f m off they stand on ground of the server's making, and their spear lies %.2f m from it", double(away), double(off));
                     script_check(away > 100.0f && far_ground_at(p[0], p[2]) && off < 1.5f, b);
                 }, nullptr, nullptr});
-                if (!script_ship_only()) script_lets_jump(s, "foraged");
+                if (script_part("forages")) script_lets_jump(s, "foraged");
             }
             s.push_back({3.5f, [] { g_script_held = true; }, nullptr, nullptr});
             s.push_back({1.0f, [k] { script_mark(("hold" + k).c_str()); }, nullptr, nullptr});
-            s.push_back({30.0f, [k] { script_facts("host" + k + ".facts"); if (k == "1" && !script_ship_only()) script_seen("the guest"); }, nullptr, [k] { return script_there(("told" + k).c_str()); }});
+            s.push_back({30.0f, [k] { script_facts("host" + k + ".facts"); if (k == "1" && script_part("plays")) script_seen("the guest"); }, nullptr, [k] { return script_there(("told" + k).c_str()); }});
             s.push_back({0.5f, [] { g_script_held = false; }, nullptr, nullptr});
             s.push_back({0.1f, [k] { script_mark(("go" + k).c_str()); }, nullptr, nullptr});
         }
+        if (!script_part("returns")) { gone(); s.push_back({0.1f, leave, nullptr, nullptr}); return; }
         // The second time their program is ended with no word, at the tiller: the line is lost.
         script_lets_jump_once(s, "_ship");
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("end_me"); }});
@@ -1659,7 +1698,7 @@ void script_make() {
         s.push_back({4.0f, [] { script_say_who(); }, nullptr, nullptr});
         s.push_back({0.5f, [] {
             // Through a line lost and a crash of its own.
-            if (script_story_only() || !script_ship_only())
+            if (script_part("story"))
                 script_check(script_has("naiads_breath") == 1 && script_has("satyr_horns") == 1 && script_noted("told.hermit") && script_marks("Copper") == 3,
                              "what the story gave it, it still has, and once: " + std::to_string(script_has("naiads_breath")) + " Gift, " + std::to_string(script_marks("Copper")) + " seams of copper");
             script_mark("last_in");
@@ -1671,22 +1710,18 @@ void script_make() {
         s.push_back({0.5f, [again] {
             script_say_who();
             script_check(g_mirror->mirror.ready(), "the world it is in was there before it stood in it");
-            if (again && !script_ship_only()) {
+            if (again && script_part("returns")) {
                 script_check(g_structures.pieces().size() >= 5, "what was built is there, " + std::to_string(g_structures.pieces().size()) + " pieces, and what was while it was away");
                 script_check(g_surv.inventory().count_of(g_items.find("hammer")) > 0, "with what its character had");
             }
             script_mark(again ? "again_in" : "guest_in");
         }, nullptr, nullptr});
-        if (!again && script_ship_only()) {
-            script_sails(s);
-            if (script_story_only()) script_tells(s); else script_logs(s);
-            s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
-            script_saves(s, "saved1");
-            s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
-        } else if (!again) {
-            script_menu(s);
+        if (!again) {
+            if (script_part("door")) script_menu(s);
             // Not on top of the host: off to one side of where both began.
-            script_plays(s, 0.0f);
+            if (script_part("plays")) script_plays(s, 0.0f);
+            else for (const char* w : {"leather_cap", "leather_tunic", "leather_boots"}) s.push_back({0.3f, [w] { script_hold(w); }, nullptr, nullptr});
+            if (script_part("fights")) {
             script_fights(s);
             // Dead: what it had lies in a grave, and it wakes where it began, which has to be believed.
             s.push_back({0.2f, [] { g_surv.damage(10000.0f); }, nullptr, nullptr});
@@ -1700,16 +1735,21 @@ void script_make() {
                 g_script_ahead = 1.0f;
             }, nullptr, nullptr});
             s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); }, nullptr, nullptr});
-            script_company(s);
-            script_sails(s);
-            script_logs(s);
-            script_tells(s);
-            script_forages(s, false);
+            } else {
+                // A step from the host, the hammer in the bag. Not in the hand, where its prompt is the only one.
+                s.push_back({1.0f, [] { g_camera.yaw = 1.2f; g_script_ahead = 1.0f; }, nullptr, nullptr});
+                s.push_back({1.0f, [] { g_script_ahead = 0.0f; script_hold("hammer"); script_hold("stone_axe"); }, nullptr, nullptr});
+            }
+            if (script_part("company")) script_company(s);
+            if (script_part("sails")) script_sails(s);
+            if (script_part("logs")) script_logs(s);
+            if (script_part("story")) script_tells(s);
+            if (script_part("forages")) script_forages(s, false);
             s.push_back({0.1f, [] { script_mark("guest_done"); }, nullptr, nullptr});
             script_saves(s, "saved1");
             s.push_back({0.1f, [] { script_mark("has_saved1"); }, nullptr, nullptr});
         }
-        else if (!script_ship_only()) {
+        else if (script_part("forages")) {
             s.push_back({0.1f, [] {
                 float at[3] = {0, 0, 0};
                 for (int i = 0; i < 256; ++i) {
@@ -1740,7 +1780,7 @@ void script_make() {
         s.push_back({120.0f, nothing, nullptr, [k] { return script_there(("hold" + k).c_str()); }});
         s.push_back({30.0f, [k, again] {
             script_facts("guest" + k + ".facts");
-            if (!again && !script_ship_only()) script_seen("the host");
+            if (!again && script_part("plays")) script_seen("the host");
             const sv::Mirror::Tally& t = g_mirror->mirror.tally;
             script_check(t.refused == 0, "refused nothing it was told (" + std::to_string(t.amiss) + " things asked for again by the marks)");
             script_check(g_link.tally.bad == 0, "and had nothing that could not be sent");
@@ -1748,7 +1788,7 @@ void script_make() {
             script_still(g_script + "_end.bmp");
             script_mark(("told" + k).c_str());
         }, nullptr, [k] { return script_there(("go" + k).c_str()); }});
-        if (!again) s.push_back({0.1f, leave, nullptr, nullptr});
+        if (!again || !script_part("returns")) s.push_back({0.1f, leave, nullptr, nullptr});
         else {
             s.push_back({0.1f, [] {
                 script_check(g_rafts.list().size() == 1, "the ship is there");
@@ -1840,6 +1880,9 @@ int run_join_test() {
         return v;
     };
     const std::string all = GetCommandLineA();
+    std::string wrong;
+    if (!engine::test_only(all, g_script_only, wrong)) { check(false, wrong); std::fclose(f); return 1; }
+    if (!g_script_only.empty()) std::fprintf(f, "ONLY %s, not the whole of it\n", g_script_only.c_str());
     const size_t which = all.find("--join-test ");
     const int only = which == std::string::npos ? -1 : (std::isdigit(uint8_t(all[which + 12])) ? std::atoi(all.c_str() + which + 12) : -1);
     for (const int ping : {0, 150}) {
@@ -1851,7 +1894,7 @@ int run_join_test() {
         engine::saves::make_dirs(dir + "/saves");
         std::fprintf(f, "\n%s\n", ping ? "150 ms and 2% of messages lost" : "One computer, as it is");
         const std::string at = "127.0.0.1:" + std::to_string(7650 + (ping ? 1 : 0));
-        const std::string both = " --no-menu --no-audio --res 1280 720 --sea-state 0.2 --wind 7 --wind-dir 40 --script-dir " + dir;
+        const std::string both = " --no-menu --no-audio --res 1280 720 --sea-state 0.2 --wind 7 --wind-dir 40 --script-dir " + dir + (g_script_only.empty() ? "" : " --script-only " + g_script_only);
         auto there = [&](const char* n) { return engine::saves::file_exists(dir + "/" + n); };
         auto wait_for = [&](const char* n, Copy& by, float s) {
             const double t0 = engine::startup_now_ms();
@@ -1873,7 +1916,7 @@ int run_join_test() {
         if (!there("up")) { for (const std::string& s : lines("build/engine_error.txt")) std::fprintf(f, "      %s\n", s.c_str()); continue; }
         const std::string join = "--join " + at + both + " --saves-root " + dir + "/saves_guest --char-name Friend";
         // Those who are not the same are told so, by name, and build no world.
-        if (!ping && !script_ship_only()) for (const char* as : {"protocol", "generator", "pieces.json"}) {
+        if (!ping && script_part("door")) for (const char* as : {"protocol", "generator", "pieces.json"}) {
             Copy no;
             const double t0 = engine::startup_now_ms();
             no.start(join + " --script guest --join-as " + as);
@@ -1899,40 +1942,46 @@ int run_join_test() {
         };
         // Refused as anybody would be, with nobody's script to end it: at the main menu, told why.
         auto write = [&](const char* n, const std::string& s) { if (FILE* q = std::fopen((dir + "/" + n).c_str(), "w")) { std::fputs(s.c_str(), q); std::fclose(q); } };
-        if (!ping && !script_ship_only()) {
+        if (!ping && script_part("door")) {
             write("want", "game files differ");
             Copy no;
             no.start(join + " --script back --join-as pieces.json");
             check(no.over(90000) && told("back") && no.code() == 0, "refused, the game stands at its main menu");
         }
-        // In by the menu, whose next program is started here.
-        write("address", at);
-        const std::string rest = " --no-audio --res 1280 720 --sea-state 0.2 --wind 7 --wind-dir 40 --script-dir " + dir;
-        {
-            Copy menu;
-            menu.start("--menu" + rest + " --saves-root " + dir + "/saves_guest --script menu");
-            check(menu.over(90000) && told("menu"), "the host lets it in from the menu");
+        // In by the menu, whose next program is started here; or straight in.
+        const std::string rest = " --no-audio --res 1280 720 --sea-state 0.2 --wind 7 --wind-dir 40 --script-dir " + dir + (g_script_only.empty() ? "" : " --script-only " + g_script_only);
+        std::vector<std::string> next;
+        if (script_part("door")) {
+            write("address", at);
+            {
+                Copy menu;
+                menu.start("--menu" + rest + " --saves-root " + dir + "/saves_guest --script menu");
+                check(menu.over(90000) && told("menu"), "the host lets it in from the menu");
+            }
+            next = lines(dir + "/next_menu");
+            check(next.size() == 1 && next[0].find("--join " + at + " --char-name Friend") == 0, "and the game starts again to join: " + (next.empty() ? std::string("not") : next[0]));
         }
-        const std::vector<std::string> next = lines(dir + "/next_menu");
-        check(next.size() == 1 && next[0].find("--join " + at + " --char-name Friend") == 0, "and the game starts again to join: " + (next.empty() ? std::string("not") : next[0]));
         {
             Copy guest;
-            guest.start((next.empty() ? join : next[0]) + rest + rough + " --script guest");
+            guest.start((next.empty() ? join : next[0] + rest) + rough + " --script guest");
             check(wait_for("told1", guest, 900.0f), "the guest played it through");
             const bool over = guest.over(60000);
             check(told("guest") && over && guest.code() == 0, "and left of its own accord");
             compare("1");
         }
-        if (wait_for("come_again", host, 60.0f)) {
+        const bool returns = script_part("returns");
+        if (!script_comes_again()) {}
+        else if (wait_for("come_again", host, 60.0f)) {
             Copy again;
             again.start(join + rough + " --script again");
-            check(wait_for("end_me", again, 300.0f), "it came back");
+            check(wait_for(returns ? "end_me" : "told2", again, 300.0f), "it came back");
+            if (!returns) again.over(60000);
             told("again");
             compare("2");
             again.end();
         } else check(false, "the host waits for it to come back");
         // The host goes: his program ended with no word, or as he quits.
-        const bool crash = ping == 0;
+        const bool crash = returns && ping == 0;
         if (crash) write("crash", "1");
         auto stones = [&](const std::string& path) {
             int n = 0, slot = 0, k = 0;
@@ -1940,7 +1989,8 @@ int run_join_test() {
             for (const std::string& s : lines(path)) if (std::sscanf(s.c_str(), "slot %d %95s %d", &slot, id, &k) == 3 && std::string(id) == "stone") n += k;
             return n;
         };
-        if (wait_for("come_last", host, 60.0f)) {
+        if (!returns) {}
+        else if (wait_for("come_last", host, 60.0f)) {
             Copy last;
             last.start(join + rough + " --script last");
             check(wait_for("has_saved2", last, 120.0f), "it comes a last time");

@@ -660,7 +660,7 @@ Each phase leaves the game playable and every existing test passing.
      - **Measured.** `server --self-test story` runs the game's own script for two friends at no delay and at 150 ms with a
        quarter of everything lost: visits, a night, both at the hermit, an offering, the Gifts with one of them cut off as
        they are given, come back, crashed and come back saved, and what no machine should say. `--join-test` does it with
-       two real copies (`BIOMES_JOIN_STORY=1` that part and the ship's alone): the hut goes up 800 m from the host, both
+       two real copies (`--only story` that part alone): the hut goes up 800 m from the host, both
        talk at once, the eagle lands beside the guest four times, a shrine is answered, the warden dies, the smith is let out
        and comes to live by the guest's furnace; after a lost line and a crash it still has one Gift.
        Alone at 4K on a copy of a played save, by turns, three runs each, the median of a frame turning: 15.32 to 15.41 ms

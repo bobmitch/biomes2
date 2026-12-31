@@ -1,0 +1,83 @@
+name: world
+
+# THE 200-SEED GATE, on both systems: twenty-six minutes on Windows, so it runs
+# for what can move the world and not for every change to the engine
+# (docs/fastertests.md). `validate` is built from worldgen/, tools/validate/ and
+# tools/shared/ and from nothing else; if it ever includes more, add it here.
+#
+# Every night as well, whatever has changed: a list of paths can be wrong.
+#
+# The eight pinned seeds are NOT only here. They are part of every build, so
+# validate.yml checks them on both systems for an engine change too.
+#
+# It never checks out a submodule -- it does not link the engine, and keeping it
+# that way is what makes a submodule outage unable to touch it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worldgen/**'
+      - 'tools/validate/**'
+      - 'tools/shared/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/world.yml'
+  pull_request:
+    paths:
+      - 'worldgen/**'
+      - 'tools/validate/**'
+      - 'tools/shared/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/world.yml'
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: world-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    # Both platforms deliberately. The golden hashes are supposed to be stable
+    # across runs AND platforms; running one compiler would let that claim rot
+    # untested. If these two ever disagree, the determinism requirement is not
+    # met and the result is worth more than a green tick.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
+
+      # M2: the golden gate is part of this step, not a separate one. Eight
+      # seeds, under a second, and a non-zero exit fails the build -- so a
+      # commit that moves the world without bumping kGeneratorVersion cannot
+      # reach the 200-seed run below, let alone main.
+      - name: Build (runs the golden gate)
+        run: cmake --build build/cmake --config Release
+
+      - name: Validate 200 seeds
+        shell: bash
+        run: ./build/validate --seeds 200 --grid 1024
+
+      - name: Render shaded relief
+        if: always()
+        shell: bash
+        run: ./build/validate --contact-sheet --relief --grid 512 --tile 220 --out build/relief.bmp
+
+      - name: Upload contact sheets
+        # Automated checks cannot tell you whether a world is interesting, and
+        # they cannot tell you whether the relief reads as terrain either.
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: contact-sheets-${{ matrix.os }}
+          path: |
+            build/contact_sheet.bmp
+            build/relief.bmp
+          if-no-files-found: warn

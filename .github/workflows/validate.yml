@@ -1,21 +1,16 @@
 name: validate
 
-# Path-filtered, as the design doc asks: a change to the generator runs the
-# 200-seed gate, and a change to tools/mapview does not.
+# The engine and the server built, and the server run. The 200-seed gate is
+# world.yml's, and runs only for what can move the world.
 #
-# Three jobs, because they answer different questions and must be able to fail
-# independently. `gate` is the determinism authority and never checks out the
-# Jolt submodule -- it does not link the engine, and keeping it that way is
-# what makes it cheap and what makes a submodule outage unable to touch it.
-# `engine` compiles Track B, which needs the submodules and only exists on
-# Windows. `server` compiles the world without graphics on Linux, and runs it.
-#
-# That separation is not theoretical. The commit that added Jolt made
-# CMakeLists fail to CONFIGURE without the submodule, and since
-# actions/checkout does not fetch submodules by default, the windows-latest
-# half of `gate` died for nine commits while the Linux half stayed green. The
-# two-OS matrix is the only thing that catches the libm divergence invariant 9
-# exists for, so half of it being gone was not a cosmetic failure.
+# Two jobs, because they answer different questions and must be able to fail
+# independently. `engine` compiles Track B, which needs the submodules and only
+# exists on Windows. `server` compiles the world without graphics on Linux, and
+# runs it. Between them they check the eight pinned seeds on both systems: the
+# two-OS pair is the only thing that catches the libm divergence invariant 9
+# exists for. (The commit that added Jolt made CMakeLists fail to configure
+# without the submodule, and half of that pair was dead for nine commits with
+# the other half green.)
 
 on:
   push:
@@ -23,6 +18,7 @@ on:
     paths:
       - 'worldgen/**'
       - 'tools/validate/**'
+      - 'tools/shared/**'
       - 'tools/view/**'
       - 'tools/server/**'
       - 'engine/**'
@@ -32,6 +28,7 @@ on:
     paths:
       - 'worldgen/**'
       - 'tools/validate/**'
+      - 'tools/shared/**'
       - 'tools/view/**'
       - 'tools/server/**'
       - 'engine/**'
@@ -44,50 +41,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gate:
-    # Both platforms deliberately. The golden hashes are supposed to be stable
-    # across runs AND platforms; running one compiler would let that claim rot
-    # untested. If these two ever disagree, the determinism requirement is not
-    # met and the result is worth more than a green tick.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Configure
-        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
-
-      # M2: the golden gate is part of this step, not a separate one. Eight
-      # seeds, under a second, and a non-zero exit fails the build -- so a
-      # commit that moves the world without bumping kGeneratorVersion cannot
-      # reach the 200-seed run below, let alone main.
-      - name: Build (runs the golden gate)
-        run: cmake --build build/cmake --config Release
-
-      - name: Validate 200 seeds
-        shell: bash
-        run: ./build/validate --seeds 200 --grid 1024
-
-      - name: Render shaded relief
-        if: always()
-        shell: bash
-        run: ./build/validate --contact-sheet --relief --grid 512 --tile 220 --out build/relief.bmp
-
-      - name: Upload contact sheets
-        # Automated checks cannot tell you whether a world is interesting, and
-        # they cannot tell you whether the relief reads as terrain either.
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: contact-sheets-${{ matrix.os }}
-          path: |
-            build/contact_sheet.bmp
-            build/relief.bmp
-          if-no-files-found: warn
-
   # The windowless server (ADR-036 phase 3), on Linux: no windows.h and no
   # D3D12 here, so this is what keeps the world's code out of the renderer's.
   # It needs a few submodules and no GPU, so unlike the engine it also RUNS.
@@ -107,8 +60,9 @@ jobs:
       - name: Configure
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build the server
-        run: cmake --build build/cmake --target server --parallel
+      # golden_gate: the eight pinned seeds, and a failed build if they have moved.
+      - name: Build the server (runs the golden gate)
+        run: cmake --build build/cmake --target server golden_gate --parallel
 
       - name: A world made, saved and opened again
         run: ./build/server --self-test
@@ -140,8 +94,7 @@ jobs:
 
   # Track B. Compile only: the runners have no GPU, so nothing here can run
   # the engine -- but nothing was checking that engine/ even builds anywhere
-  # except one developer's machine, which is the same hole the gate above was
-  # just dug out of.
+  # except one developer's machine.
   engine:
     runs-on: windows-latest
     steps:
@@ -156,5 +109,5 @@ jobs:
       - name: Configure
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build
+      - name: Build (runs the golden gate)
         run: cmake --build build/cmake --config Release
