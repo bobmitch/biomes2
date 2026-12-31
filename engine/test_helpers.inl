@@ -176,3 +176,13 @@ bool read_bmp24(const char* path, int& w, int& h, std::vector<uint8_t>& rgb) {
     std::fclose(f);
     return true;
 }
+
+// Drop the character just above the real ground rather than at a literal
+// height. The literal was the trivial field's: against the generated world
+// it put the capsule 180 m in the air over one spot and inside a hill over
+// another, and every measurement downstream was then of a long fall.
+struct Spawn {
+    static float above(float x, float z) {
+        return g_world.ground().height(x, z) + 2.0f;
+    }
+};

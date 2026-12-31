@@ -14,6 +14,22 @@
 
 namespace engine {
 
+// What a test is given: the window, the command line, and what WinMain has already read out of it.
+struct TestRun {
+    HWND hwnd = nullptr;
+    const char* cmdline = "";
+    std::string hl;                 // the command line again, as a string
+    std::string shot_path;          // --shot's
+    double shot_altitude = 0.0;
+    bool   sea_shot = false, have_cam = false;
+    float  cam[5] = {0, 0, 0, 0, 0};   // --cam's: x y z yaw pitch
+    bool   debug_layer = false, no_lod_hold = false;
+    bool   dig_save = false, dig_verify = false;
+    double dig_seconds = 0.0, overhang_seconds = 0.0, swim_seconds = 0.0, walk_seconds = 0.0, flight_seconds = 0.0;
+    bool   flight_vsync = false;
+    int    stress_n = 0;            // --build-stress's pieces
+};
+
 struct TestDef {
     // FIXED: every step is so much simulated time, so it may run as fast as it can and does not
     // wait for the display. WALL: it is timed by the clock, and presents as it always did.
