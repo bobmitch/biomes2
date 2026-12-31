@@ -73,6 +73,9 @@ public:
     Night night;
     std::function<void(int player, const float at[3])> pinged;
     float start[3] = {0, 0, 0};                            // where somebody with no bed wakes
+    // Whatever anybody asks for, before it is done and after (onlook.h). Neither need be set.
+    std::function<void(const Request&)> asked;
+    std::function<void(const Request&, const Answer&)> did;
     std::function<void(const Answer&)> answered;           // every answer as it is given (a test's to look at)
 
     // One has arrived. Answers now ready, this one's and any it was holding up. `far_off`: from

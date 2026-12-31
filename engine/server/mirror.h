@@ -33,6 +33,8 @@ public:
     void init(const Stores& s) { s_ = s; }
     // An event of the world's: false for one that is something else (Tell::Arrived).
     bool hear(const Event& e);
+    // Told of each word of the world's before it is done here (onlook.h).
+    std::function<void(const Event&)> before;
     // Places have come.
     void hear(const Places& p) { tracks.hear(p); }
     Tracks tracks;

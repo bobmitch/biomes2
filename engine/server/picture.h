@@ -126,6 +126,7 @@ public:
 
     // THOSE THAT DIED since they were last asked for, as they were drawn last.
     struct Death { mobs::Mob dead; float vel[3] = {0, 0, 0}; };
+    const std::vector<Death>& deaths() const { return deaths_; }
     std::vector<Death> take_deaths() { std::vector<Death> d; d.swap(deaths_); return d; }
 
     // Everybody there is, this machine's own player among them.

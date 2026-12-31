@@ -12,6 +12,7 @@ namespace engine {
 namespace server {
 
 bool Mirror::hear(const Event& e) {
+    if (before && whole_) before(e);
     switch (e.tell) {
     case Tell::Clock: {
         set_clock(e.clock);

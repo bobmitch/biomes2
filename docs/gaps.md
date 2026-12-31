@@ -4038,8 +4038,7 @@ seconds, so nobody has seen it.
 
 - **A death leaves no body.** They are gone from where they fell, a grave is there, and they stand where they
   woke. A ragdoll would be each machine's own, as a creature's is.
-- **Only their picture is there**: no wake or splash from their swimming, no footsteps, no grit off their boots,
-  and no sound. They press the grass.
+- **Their swimming leaves no wake**: its strokes splash, and that is all.
 - **The first time anybody wears a combination of clothes** its outfit is made in that frame, 60 to 120 ms.
 - **Everybody is the local player's body and hair**: which pack and which groom a friend has is not sent.
 - **Their shadow in a fire's or a torch's cached faces** is redrawn only when the face is, as a creature's is.
@@ -4069,7 +4068,8 @@ seconds, so nobody has seen it.
   about a sixth of a second later (0.4 s at 150 ms). Played at 150 ms, it was playable.
 - **A blow judged more than a second after it landed on the host's side counts there as a miss**, though it has hurt
   the guest. Only a very bad line does it: at 150 ms and 20% loss an answer took at most 0.45 s there and back.
-- **A blow met by one guest's guard is heard and seen by them and the host**, not by a third player.
+- **Whether a friend's guard parried or only blocked is a guess on a third player's machine**: by how long it had
+  been up when the blow met it. The host is told, and is right.
 - **A log that rolls on after its guest has judged it stays judged by its peak**, as the host's does, but its speed is
   worked out from how it was drawn: 49 against 50 damage with no delay, 59 against 68 at 150 ms.
 - **Only the host can** dig with Zeus' bolt and move the clock.
@@ -4081,8 +4081,8 @@ seconds, so nobody has seen it.
   - A changed program could lift a light log slowly: what it may put into one is bounded each second, not in all.
   - Loose drops and things thrown are still the host's alone to move: a guest's push does nothing to them.
   - `server --self-test logs` does not notice a log that snaps instead of easing as it changes hands.
-- **Not seen of each other**: arrows in flight or standing, broken bushes, picked cave mushrooms (each
-  machine has its own, so both can take the same one), and leaves shaken from a tree.
+- **Not seen of each other**: broken bushes and picked cave mushrooms (each
+  machine has its own, so both can take the same one).
 - **What a guest carries is his word.** The host checks reach, speed and what an item can do, not that he has it.
 - **The host's F9 and F12 are refused while a friend is there**: a joined copy cannot be told of another world yet.
 - **A guest whose own game crashes goes back to the host's last save, and the world does not**: what he put down
@@ -4134,8 +4134,20 @@ seconds, so nobody has seen it.
 
 - **Played on a real Linux server** (2026-12-30). What was missing: a struck tree did not shake for a guest, and felled
   wood came down without dust, soil, leaves, chips or a sound, as nobody was there to see it on the server. A copy now
-  raises them from what it sees (`TreeFelling::fall_on`, `Picture::felled`); nothing is sent for it. Still not heard or
-  seen by anybody but whoever swung: the chips and the knock of an axe, and `tree_fall`.
+  raises them from what it sees (`TreeFelling::fall_on`, `Picture::felled`); nothing is sent for it.
+- **What others do, seen and heard** (`engine/server/onlook.*`, 2026-12-30, not yet played). Left out, and why:
+  - **A bush a friend breaks only rustles here, and stands.** Which bushes are broken is each machine's own; telling it
+    is a kind of thing of its own in the world's changes, and would need the server's update.
+  - **An arrow a friend looses is drawn from where they look, not from its real flight**, and in a creature it does not
+    stay standing. Sending arrows would be a message each for something gone in a second.
+  - **A critical hit, a clean bite and a sneak attack look like plain ones** to others: they are rolled where they are made.
+  - **A friend hurt while they swing makes no sound on a third player's machine**: the swing is what is told of them.
+  - **A tree that comes down on a friend draws no blood here.**
+  - **Out of 90 m nothing is raised**, though a falling tree might carry further.
+  - **With one's own blow and a friend's at the same tree in the same moment**, whose felled it can be put down wrong, and
+    `tree_fall` then sounds twice or not at all. The tree falls once.
+- **Nothing to be seen or heard by anybody, whoever does it**: a tree or a creature breaking what is built, eating,
+  feeding and lighting a fire, picking up (a tick for the taker alone), dying. They want an effect first.
 - **Only tried with two real games at once**, and with eight callers that have no game behind them. Eight people drawn
   together in one place has been tried by nobody: hair is for eight heads at once, bodies for 31.
 - **What a guest says of their own blows, tools, bag and payments is believed** (decision 4). Somebody with the password

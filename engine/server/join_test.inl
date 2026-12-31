@@ -157,6 +157,7 @@ struct ScriptFight {
     int samples = 0;
     uint64_t met[4] = {0, 0, 0, 0}, dodged = 0;
 } g_fight;
+int g_flesh_heard = 0;                       // of the other's blows at creatures, before this one
 // How it stands with it, and always face to face.
 void script_foe() {
     ScriptFight& F = g_fight;
@@ -312,6 +313,7 @@ void script_fights_host(std::vector<ScriptStep>& s) {
         char b[200];
         std::snprintf(b, sizeof b, "the satyr's blows at the guest: %d missed, %d landed, %d met a guard, %d were parried; no word of %d", int(m[0] - g_fight.met[0]), int(m[1] - g_fight.met[1]), int(m[2] - g_fight.met[2]),
                       int(m[3] - g_fight.met[3]), int(g_sim.tally.unanswered));
+        script_check(g_onlook.shows.tally["hit_creature"] > g_flesh_heard && g_onlook.shows.tally["blood"] > 0, "it hears the guest's axe bite, " + std::to_string(g_onlook.shows.tally["hit_creature"] - g_flesh_heard) + " times, and sees the blood");
         script_check(m[0] > g_fight.met[0] && m[1] > g_fight.met[1] && m[3] > g_fight.met[3] && g_sim.tally.unanswered == 0 && g_surv.health() >= g_surv.max_health() - 0.01f, b);
     }, nullptr, nullptr});
     s.push_back({60.0f, nullptr, nullptr, [] { return script_there("under"); }});
@@ -1382,11 +1384,71 @@ void script_saves(std::vector<ScriptStep>& s, const std::string& mark) {
     s.push_back({0.1f, [] { script_check(script_kept_bag() != script_bag(g_surv), "... and not by itself"); }, nullptr, nullptr});
 }
 
+// WHAT EACH IS SEEN AND HEARD TO DO (onlook.h): what this machine showed of its own player's
+// doings from when both began until both have done, against what the other's showed of them.
+std::string script_other() { return g_script == "host" ? "guest" : g_script == "guest" ? "host" : g_script == "srv_one" ? "srv_two" : "srv_one"; }
+void script_begins(std::vector<ScriptStep>& s) {
+    s.push_back({60.0f, [] { script_mark((g_script + "_begins").c_str()); }, nullptr, [] { return script_there((script_other() + "_begins").c_str()); }});
+    s.push_back({0.1f, [] { g_shows.tally.clear(); g_onlook.shows.tally.clear(); }, nullptr, nullptr});
+}
+void script_compares(std::vector<ScriptStep>& s) {
+    s.push_back({90.0f, [] {
+        const std::string to = g_script_dir + "/" + g_script + "_did";
+        if (FILE* f = std::fopen((to + ".new").c_str(), "w")) { for (const auto& k : g_shows.tally) std::fprintf(f, "%s %d\n", k.first.c_str(), k.second); std::fclose(f); }
+        std::error_code ec;
+        std::filesystem::rename(to + ".new", to, ec);
+    }, nullptr, [] { return script_there((script_other() + "_did").c_str()); }});
+    s.push_back({1.5f, nullptr, nullptr, nullptr});
+    s.push_back({1.0f, [] {
+        std::map<std::string, int> did, &seen = g_onlook.shows.tally;
+        if (FILE* f = std::fopen((g_script_dir + "/" + script_other() + "_did").c_str(), "r")) {
+            char b[64];
+            int n = 0;
+            while (std::fscanf(f, "%63s %d", b, &n) == 2) did[b] = n;
+            std::fclose(f);
+        }
+        std::string all;
+        bool ok = true;
+        for (const char* k : {"axe_swing", "chop_wood", "wood_chip", "leaf", "dig", "dirt", "build_place", "throw"}) {
+            all += (all.empty() ? "" : ", ") + std::string(k) + " " + std::to_string(did[k]) + "/" + std::to_string(seen[k]);
+            ok = ok && did[k] == seen[k];
+        }
+        script_check(ok && did["axe_swing"] >= 5 && did["chop_wood"] >= 2 && did["dig"] >= 1 && did["build_place"] >= 2 && did["throw"] == 1, "of what the other did it saw and heard, theirs/here: " + all);
+        const int steps = did["footstep"] + did["footstep_wood"], heard = seen["footstep"] + seen["footstep_wood"];
+        script_check(steps > 5 && std::abs(heard - steps) <= 2 + steps / 4 && seen["throw_land"] >= 1, "... " + std::to_string(heard) + " footsteps of their " + std::to_string(steps) + ", and their spear land");
+        g_flesh_heard = seen["hit_creature"];
+    }, nullptr, nullptr});
+}
+// The nearest tree walked to, struck twice, and back again.
+void script_chops(std::vector<ScriptStep>& s) {
+    static float tree[3], back[3];
+    auto walks = [](const float* to, float near_by) {
+        const float d = std::hypot(to[0] - g_feet[0], to[2] - g_feet[2]);
+        script_look_at(to[0], to[1] + 1.2f, to[2]);
+        g_script_ahead = d > near_by ? 1.0f : 0.0f;
+        return d <= near_by;
+    };
+    s.push_back({0.5f, [] {
+        script_hold("stone_axe");
+        float best = 1.0e9f;
+        for (int k = 0; k < 3; ++k) back[k] = tree[k] = g_feet[k];
+        for (const worldgen::TreeInstance& t : g_world.tree_field().standing()) {
+            const float d = std::hypot(t.x - g_feet[0], t.z - g_feet[2]);
+            if (d < best && g_sim.props.species[size_t(t.species)].hardness <= 2) { best = d; tree[0] = t.x; tree[1] = t.y; tree[2] = t.z; }
+        }
+    }, nullptr, nullptr});
+    s.push_back({20.0f, nullptr, [walks] { walks(tree, 1.5f); }, [] { return std::hypot(tree[0] - g_feet[0], tree[2] - g_feet[2]) <= 1.5f; }});
+    s.push_back({0.5f, [] { g_script_ahead = 0.0f; g_surv.rest(); }, [walks] { walks(tree, 9.0e9f); }, nullptr});
+    for (int i = 0; i < 2; ++i) s.push_back({1.4f, [] { g_want_chop = true; }, nullptr, nullptr});
+    s.push_back({20.0f, nullptr, [walks] { walks(back, 1.0f); }, [] { return std::hypot(back[0] - g_feet[0], back[2] - g_feet[2]) <= 1.0f; }});
+    s.push_back({0.5f, [] { g_script_ahead = 0.0f; }, nullptr, nullptr});
+}
 // What either does with their hands: walks, dresses, swings, digs and builds.
 void script_plays(std::vector<ScriptStep>& s, float yaw) {
     static size_t bricks = 0, pieces = 0;
     static float from[3];
     auto still = [] { g_script_ahead = 0.0f; g_script_sprint = false; };
+    script_begins(s);
     s.push_back({2.0f, [yaw] { for (int k = 0; k < 3; ++k) from[k] = g_feet[k]; g_camera.yaw = yaw; g_camera.pitch = -0.2f; g_script_ahead = 1.0f; }, nullptr, nullptr});
     s.push_back({1.0f, [] { g_script_sprint = true; }, nullptr, nullptr});
     s.push_back({0.5f, [still] {
@@ -1407,7 +1469,14 @@ void script_plays(std::vector<ScriptStep>& s, float yaw) {
         const float x = g_feet[0] + std::sin(yaw) * 1.5f, z = g_feet[2] + std::cos(yaw) * 1.5f;
         script_look_at(x, g_world.ground_below(x, z, g_feet[1] + 2.0f), z);
     }, nullptr, nullptr});
-    for (int i = 0; i < 3; ++i) s.push_back({1.6f, [] { g_want_chop = true; }, nullptr, nullptr});
+    for (int i = 0; i < 3; ++i) {
+        // Side by side: at the bottom of one hole the third would be out of reach, or not, by a hair.
+        s.push_back({0.2f, [yaw, i] {
+            const float side = 0.8f * float(i - 1), x = g_feet[0] + std::sin(yaw) * 1.4f + std::cos(yaw) * side, z = g_feet[2] + std::cos(yaw) * 1.4f - std::sin(yaw) * side;
+            script_look_at(x, g_world.ground_below(x, z, g_feet[1] + 2.0f), z);
+        }, nullptr, nullptr});
+        s.push_back({1.4f, [] { g_want_chop = true; }, nullptr, nullptr});
+    }
     s.push_back({1.0f, [] { script_check(g_world.edits().brick_count() > bricks, "digs"); }, nullptr, nullptr});
     // A bench and a floor by it.
     s.push_back({0.5f, [] { pieces = g_structures.pieces().size(); g_surv.give(g_items.find("wood"), 60); script_build("workbench", -2.5f, 0.0f); }, nullptr, nullptr});
@@ -1443,6 +1512,8 @@ void script_plays(std::vector<ScriptStep>& s, float yaw) {
     s.push_back({0.8f, [yaw] { script_hold("spear"); g_surv.rest(); g_camera.yaw = yaw; g_camera.pitch = 0.1f; place_walk_camera(0.0f); }, nullptr, nullptr});
     s.push_back({2.5f, [] { g_want_quick = true; }, nullptr, nullptr});
     s.push_back({0.1f, [] { script_check(g_surv.inventory().count_of(g_items.find("spear")) == 0, "throws the spear in hand"); }, nullptr, nullptr});
+    script_chops(s);
+    script_compares(s);
 }
 void script_say_who() {
     script_check(true, "in the world " + std::string(g_guest ? "as " + std::to_string(g_me.id) : "as its host") + ", " + std::to_string(int((engine::startup_now_ms() - g_run.first_ms) * 0.001)) + " s after its first frame");

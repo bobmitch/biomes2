@@ -772,6 +772,59 @@ Each phase leaves the game playable and every existing test passing.
    the same class. **What it needs from the user**: a Steamworks account with its fee paid, an app id, the SDK
    downloaded under that account, and for a server on Steam's own list a second app id for the server.
 
+## Seen and heard of others (2026-12-30, not yet played)
+
+What another player does is seen and heard by everybody within 90 m of them, on a dedicated server and in a game
+somebody hosts. **Nothing is sent for it**, so no protocol was changed and a server that is running needs no update.
+
+- **`Shows`** (`engine/server/onlook.*`) is what one act throws up and sounds like. The one who does it calls it
+  (`g_shows`), and so does everybody who sees it done (`g_onlook.shows`): there is one place that says what a blow looks
+  like. **A new act that is seen or heard goes there**, never as an `emit_particles` or a `sound` where it is done.
+- **`Onlook`** works out when. A body's place already carries what it is at and since when, so the moment a friend's axe
+  lands is known here. The same wedge the swinger had is swept through the world as it is here, from where they stand
+  and look, and what it meets is what flies.
+  - **A guest** then takes what the world is told of it for the rest: that the tree goes, that ore broke off, that a blow
+    which from here seemed to miss did land. A word usually comes before the blow is drawn (what moves is drawn 0.15 s
+    ago), and is held until it is. What is gone by then is still there to be struck.
+  - **The host** is asked for every blow, so he knows exactly what was struck and where. That too waits for the body.
+- **Nobody is shown their own doings twice**: what this machine has asked for is known (`Onlook::mine`), and a change
+  that is put down to it raises nothing.
+- **Nothing plays for what was over before**: a guest hears of changes only once the world is whole, a body first seen
+  half way through a swing that has landed is not heard to land it, and a change nobody is seen to have made is let go.
+
+What was looked at, and what there was before (seen and heard by somebody beside them):
+
+| What they do | A guest, on a server or hosted | The host, of a guest | Now |
+| --- | --- | --- | --- |
+| Axe on tree or log: knock, chips, leaves, `tree_fall` | the tree shook; felled wood's dust | the same | all, in both |
+| Swing through the air, a weapon on a trunk or rock | the body alone | the body alone | heard, sparks and all |
+| Pick on ore: grit, ring, lumps breaking off | the node smaller | the same | all |
+| Fist or tool on a sapling | the branch lying there | the same | leaves, and it whips |
+| A bush struck | nothing | nothing | rustles and sheds leaves; not broken (gaps.md) |
+| A built piece struck or taken down, put up | it changed | the same | chips, knock, both sounds |
+| A creature struck: blood, sound | it flinched | it flinched | all |
+| A creature thrown off balance, or bitten by another | the body alone | seen and heard | all |
+| Digging: dirt, dust, pebbles, sound; ground too deep | the hole | the hole | all |
+| A throw, and its landing | seen in the air | the landing | all |
+| A bow drawn and loosed, its arrow | the body alone | the body alone | heard, and an arrow flies |
+| Guard, parry, being hurt, stagger | the body alone | seen and heard | all |
+| Dodge, jump, landing, footsteps, grit, swimming | the body alone | the body alone | all |
+| A vessel launched, hauled out, striking land | it changed | the last | all |
+| Lightning, craters, fires lit, burning, bleeding, leaping creatures | there already | there already | unchanged |
+
+Eating, feeding a fire, picking things up, and a tree or a creature breaking what is built have nothing to be seen or heard
+for whoever does them either, so there is nothing to pass on (gaps.md).
+
+**The guards.** `server --self-test onlook` has one player do all of it, counts what their own machine raises and holds it
+against what a bystander's and the host's raise: at no delay, at 150 ms with 2% lost, and with 15%. The counts
+are the same in all of them. With the onlookers left out (`BIOMES_ONLOOK=0`) 120 of its checks fail. It found one fault
+as it was written: a creature killed by a blow bled twice for a guest. `--join-test` and `--server-test` have two real
+copies count what the other did, and `--server-test` passes as well against a server built before any of this.
+`BIOMES_NO_ONLOOK=1` leaves it out of the game.
+
+**Measured**: eight at one tree, all their blows in the same frame: under 0.01 ms a frame, and 0.4 ms in the frame they
+all land.
+
 ## Phase 0, as measured
 
 `build\ground_bench.exe` (`tools/ground_bench`, `engine/server/ground_tile`), windowless

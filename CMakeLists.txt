@@ -254,6 +254,7 @@ if(BIOMES2_SERVER)
     engine/server/feed.cpp
     engine/server/mirror.cpp
     engine/server/picture.cpp
+    engine/server/onlook.cpp
     engine/server/places.cpp
     engine/server/logs.cpp
     engine/server/ground_world.cpp
