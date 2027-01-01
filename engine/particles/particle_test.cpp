@@ -22,10 +22,12 @@
 
 #include "engine/particles/particle_table.h"
 #include "engine/particles/particles.h"
+#include "engine/particles/smoke.h"
 #include "engine/particles/test_device.h"
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -437,6 +439,59 @@ int run_particle_test(const char* path) {
               "the per-kind budgets fit inside the global cap");
     }
 
+
+    // --- B2: smoke keeps what it knows about each element with THAT element --
+    // A room at x < 0 (a built roof over everything in it) and the open at x > 0.
+    // An element looks round on its first step, before it asks for the wind, so
+    // the wind is never asked for in the room and always in the open -- unless
+    // what was found out about one element is read for another.
+    {
+        SmokeField::Env env;
+        int in_room = 0, in_open = 0;
+        env.piece_blocked = [](const float from[3], const float[3]) { return from[0] < 0.0f; };
+        env.wind = [&](float x, float, float, float out[3]) {
+            ++(x < 0.0f ? in_room : in_open);
+            out[0] = out[1] = out[2] = 0.0f;
+        };
+        ParticleKind row;
+        row.size_m = {1.0f, 1.0f};
+        row.emit.speed = {0.0f, 0.0f};
+        const float room[3] = {-5.0f, 0.0f, 0.0f}, open[3] = {5.0f, 0.0f, 0.0f};
+        // Steps with a puff each, every `nth` in the open and the rest in the room;
+        // how often the wind was asked for wrongly, either way.
+        auto wrong = [&](SmokeField& field, int steps, int nth) {
+            int bad = 0;
+            for (int i = 0; i < steps; ++i) {
+                field.emit(i % nth ? room : open, 0.1f, 1.0f, 1, unsigned(i) * 7919u);
+                in_room = in_open = 0;
+                field.step(1.0f / 60.0f, env);
+                int open_n = 0;
+                for (const SmokeField::Element& e : field.elements()) open_n += e.pos[0] > 0.0f;
+                bad += in_room + std::abs(in_open - open_n);
+            }
+            return bad;
+        };
+        SmokeField over_f, clear_f, die_f;
+        row.life_s = {100.0f, 100.0f};
+        row.budget = 8;
+        over_f.configure(0, row, 0, 0);
+        const int over = wrong(over_f, 200, 3);
+        const bool full = over_f.size() == 8;
+        clear_f.configure(0, row, 0, 0);
+        wrong(clear_f, 6, 1000);      // in the room, all but the first
+        clear_f.clear();
+        const int cleared = wrong(clear_f, 6, 1);   // and then all in the open
+        row.life_s = {0.05f, 0.6f};
+        row.budget = 400;
+        die_f.configure(0, row, 0, 0);
+        const int dying = wrong(die_f, 300, 3);
+        REPORT("\nsmoke   wind asked for wrongly: %d over the budget, %d after a clear, %d as they die\n",
+               over, cleared, dying);
+        check(full, "smoke: the budget holds");
+        check(over == 0, "smoke: over its budget, each element keeps its own roof");
+        check(cleared == 0, "smoke: after a clear, nothing of the last ones is left");
+        check(dying == 0, "smoke: as elements die, each keeps its own roof");
+    }
 
     // --- C: spawn and integrate, on the GPU --------------------------------
     REPORT("\n--- C: the simulation, on a world of known shape ---\n\n");

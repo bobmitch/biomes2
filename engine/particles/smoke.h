@@ -81,11 +81,11 @@ public:
     // A burst at `pos`, scattered over `radius`, `scale` on the row's size.
     void emit(const float pos[3], float radius, float scale, int count, unsigned seed);
     void step(float dt, const Env& env);
-    void clear() { el_.clear(); }
+    void clear() { el_.clear(); mind_.clear(); }
     // ...and forget which kind it was, so the next tick configures itself
     // against whatever particles.json now says. The F12 reload: the kind
     // INDEX and the packed words both move when the table does.
-    void forget() { el_.clear(); kind_ = -1; }
+    void forget() { clear(); kind_ = -1; }
 
     const std::vector<Element>& elements() const { return el_; }
     size_t size() const { return el_.size(); }
@@ -103,13 +103,20 @@ private:
     particles::ParticleKind row_;
     size_t budget_ = 0;
     std::vector<Element> el_;
-    std::vector<float> think_;   // seconds until this element looks around
-    std::vector<float> esc_;     // the escape direction it last found, 3 each
-    // Under something BUILT: what shelters it from the open wind. The
-    // flood does that for terrain by reading 0 only where there is sky
-    // straight above; a hut stands in the OPEN, so its inside reads 0
-    // and the wind would blow straight through the room.
-    std::vector<unsigned char> under_;
+    // What an element has found out about where it is. ONE record beside each
+    // element (el_ itself is the GPU's layout), so that whatever drops or moves
+    // an element has one other list to do the same to. As three lists, one was
+    // forgotten where the oldest goes and all three by `clear`.
+    struct Mind {
+        float think = 0.0f;              // seconds until it looks around: at once, when new
+        float esc[3] = {0, 0, 0};        // the escape direction it last found
+        // Under something BUILT: what shelters it from the open wind. The
+        // flood does that for terrain by reading 0 only where there is sky
+        // straight above; a hut stands in the OPEN, so its inside reads 0
+        // and the wind would blow straight through the room.
+        bool under = false;
+    };
+    std::vector<Mind> mind_;             // as long as el_, in its order
     int blocked_ = 0, sealed_ = 0, roofed_ = 0;
 };
 
