@@ -60,8 +60,7 @@ void SmokeField::emit(const float pos[3], float radius, float scale, int count, 
         // budget means the same thing on both sides of the handover.
         if (el_.size() >= budget_) {
             el_.erase(el_.begin());
-            think_.erase(think_.begin());
-            esc_.erase(esc_.begin(), esc_.begin() + 3);
+            mind_.erase(mind_.begin());
         }
         unsigned s = seed + unsigned(i) * 2654435761u + unsigned(el_.size()) * 40503u;
         Element e = {};
@@ -90,9 +89,7 @@ void SmokeField::emit(const float pos[3], float radius, float scale, int count, 
         e.colour = packed_colour_;
         e.seed = s;
         el_.push_back(e);
-        think_.push_back(0.0f);          // look around on the first tick
-        under_.push_back(0);
-        esc_.insert(esc_.end(), 3, 0.0f);
+        mind_.push_back(Mind{});
     }
 }
 
@@ -114,18 +111,16 @@ void SmokeField::step(float dt, const Env& env) {
             // Decision 4 -- this is what makes a sealed room terminate
             // without a density field to settle.
             el_[i] = el_.back(); el_.pop_back();
-            think_[i] = think_.back(); think_.pop_back();
-            under_[i] = under_.back(); under_.pop_back();
-            for (int k = 0; k < 3; ++k) esc_[i * 3 + k] = esc_[(el_.size()) * 3 + k];
-            esc_.resize(el_.size() * 3);
+            mind_[i] = mind_.back(); mind_.pop_back();
             continue;
         }
 
         // --- the think tick: WHICH RULE IS THIS ELEMENT UNDER? ------------
-        think_[i] -= dt;
-        if (think_[i] <= 0.0f) {
-            think_[i] = kThink;
-            float* esc = &esc_[i * 3];
+        Mind& m = mind_[i];
+        m.think -= dt;
+        if (m.think <= 0.0f) {
+            m.think = kThink;
+            float* esc = m.esc;
             esc[0] = esc[1] = esc[2] = 0.0f;
             // --- UNDER SOMETHING BUILT? (phase 3) ---------------------
             // Asked FIRST, because the flood cannot answer it: a hut
@@ -133,7 +128,7 @@ void SmokeField::step(float dt, const Env& env) {
             // sky straight above -- and the terrain rule would send the
             // plume happily up through the roof. The pieces are rays.
             bool roofed = false;
-            under_[i] = 0;
+            m.under = false;
             if (dbg_ && i == 0)
                 std::fprintf(stderr, "smoke tick at (%.2f %.2f %.2f) piece_fn %d\n",
                              double(e.pos[0]), double(e.pos[1]), double(e.pos[2]),
@@ -193,7 +188,7 @@ void SmokeField::step(float dt, const Env& env) {
                 // element fills the room and expires on its clock,
                 // which is decisions 2 and 4 together.
                 ++roofed_;
-                under_[i] = 1;
+                m.under = true;
                 if (dbg_ && i == 0)
                     std::fprintf(stderr, "smoke ROOFED at (%.2f %.2f %.2f) ways out %d esc (%5.2f %5.2f %5.2f)\n",
                                  double(e.pos[0]), double(e.pos[1]), double(e.pos[2]), found,
@@ -242,7 +237,7 @@ void SmokeField::step(float dt, const Env& env) {
                                  double(esc[0]), double(esc[1]), double(esc[2]));
             }
         }
-        const float* esc = &esc_[i * 3];
+        const float* esc = m.esc;
         const bool steering = esc[0] != 0.0f || esc[1] != 0.0f || esc[2] != 0.0f;
         if (steering) ++blocked_;
 
@@ -253,7 +248,7 @@ void SmokeField::step(float dt, const Env& env) {
         // sky -- and 7.6 m/s of drag drives every element at the walls
         // whatever the escape rule has decided.
         float air[3] = {0, 0, 0};
-        if (env.wind && !under_[i]) env.wind(e.pos[0], e.pos[1], e.pos[2], air);
+        if (env.wind && !m.under) env.wind(e.pos[0], e.pos[1], e.pos[2], air);
         const float a = (std::min)(1.0f, drag * dt);
         for (int k = 0; k < 3; ++k) e.vel[k] += (air[k] - e.vel[k]) * a;
         // RISE WHILE IT CAN -- decision 2's first word, and the `while it
