@@ -142,8 +142,7 @@ struct Server {
         this->seed = seed;
         clock.set_day_length(items.day_length_s);
         world.drops().set_tuning(items.drops);
-        for (int i = 0; i < items.size(); ++i)
-            world.drops().set_shape(items[i].id, engine::Drops::Shape(items[i].drop_shape));
+        engine::server::drop_kinds(items, world.drops());
         world.drops().set_ground([this](float x, float z, float y) { return world.ground_below(x, z, y); });
         const worldgen::SpawnPoint& s = world.ground().world().spawn;
         at[0] = s.x;
@@ -479,6 +478,7 @@ struct Server {
             m.at[1] += 0.94f;
             to.push_back(m);
         }
+        host.tend(float(dt));
         host.carry(float(dt), to, [this](int id, const engine::server::Event& e) { link.tell(id, e); });
         feed.update(float(dt), clock.rate());
     }
@@ -1166,7 +1166,12 @@ bool same_request(const engine::server::Request& a, const engine::server::Reques
     case Ask::StrikeOre: return to && at && way && hard && a.tier == b.tier;
     case Ask::StrikePiece: return to && at && hard;
     case Ask::Dig: return at && way && v3(a.hit, b.hit) && a.radius == b.radius && a.fill == b.fill && a.item == b.item;
-    case Ask::Place: return at && a.type == b.type && a.turn[0] == b.turn[0] && a.turn[1] == b.turn[1];
+    case Ask::Place: return at && a.type == b.type && a.turn[0] == b.turn[0] && a.turn[1] == b.turn[1] && stacks();
+    case Ask::Toss: return at && v3(a.vel, b.vel) && stacks();
+    case Ask::Chest: return to && a.count == b.count;
+    case Ask::StorePut: case Ask::StoreTake: return to && a.slot == b.slot && stacks();
+    case Ask::StoreMove: return to && a.slot == b.slot && a.into == b.into && a.count == b.count;
+    case Ask::Draw: return stacks();
     case Ask::PickUp: return to && at && a.count == b.count && a.by == b.by;
     case Ask::Take: case Ask::Fire: return to && a.count == b.count;
     case Ask::TakeGrave: return to && stacks();
@@ -1219,13 +1224,13 @@ bool same_answer(const engine::server::Answer& a, const engine::server::Answer& 
     case Ask::StrikeOre: return a.gone == b.gone && a.broken == b.broken && health;
     case Ask::StrikePiece: return a.gone == b.gone && health;
     case Ask::Dig: return a.voxels == b.voxels && a.broken == b.broken;
-    case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: return a.target == b.target;
-    case Ask::Take: return a.held == b.held && a.by == b.by && gives;
+    case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: case Ask::Toss: return a.target == b.target;
+    case Ask::Take: return a.held == b.held && a.again == b.again && a.by == b.by && gives;
     case Ask::Fire: return a.result == b.result;
     case Ask::CookPut: return a.lit == b.lit;
     case Ask::Ram: return health;
     case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: case Ask::Hold: case Ask::Lean: return true;
-    case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: return true;
+    case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: case Ask::Chest: case Ask::StoreMove: case Ask::Draw: return true;
     default: return gives;
     }
 }
@@ -1256,7 +1261,9 @@ bool all_of_it(const Event& a, const Event& b) {
     const auto &p = a.piece, &q = b.piece;
     if (!(p.type == q.type && are(p.pos, q.pos, 3) && are(p.turn, q.turn, 2) && p.health == q.health && p.placed_s == q.placed_s &&
           p.grounded == q.grounded && p.world == q.world && p.out == q.out && p.doused == q.doused && p.burns_until == q.burns_until &&
-          p.doused_at == q.doused_at && p.cooked_at == q.cooked_at && are(p.rule, q.rule, 4) && are(p.cooked, q.cooked, 4))) return false;
+          p.doused_at == q.doused_at && p.cooked_at == q.cooked_at && are(p.rule, q.rule, 4) && are(p.cooked, q.cooked, 4) && p.store.size() == q.store.size() && p.used == q.used)) return false;
+    for (size_t i = 0; i < p.store.size(); ++i)
+        if (p.store[i].item != q.store[i].item || p.store[i].count != q.store[i].count || p.store[i].wear != q.store[i].wear) return false;
     const auto &t = a.tree, &u = b.tree;
     if (!(t.damage == u.damage && t.felled == u.felled && t.stump == u.stump && t.model == u.model && t.scale == u.scale &&
           are(t.base, u.base, 3) && are(t.rot, u.rot, 4))) return false;
@@ -1267,7 +1274,7 @@ bool all_of_it(const Event& a, const Event& b) {
           a.plant.blows == b.plant.blows)) return false;
     const auto &x = a.lying, &y = b.lying;
     if (!(x.item == y.item && x.count == y.count && x.shape == y.shape && are(x.pos, y.pos, 3) && are(x.rot, y.rot, 4) && x.spawn_s == y.spawn_s &&
-          x.wear == y.wear && x.flying == y.flying && x.lit == y.lit && x.stuck == y.stuck && x.pulled == y.pulled && x.thrower == y.thrower &&
+          x.wear == y.wear && x.flying == y.flying && x.lit == y.lit && x.stuck == y.stuck && x.tossed == y.tossed && x.pulled == y.pulled && x.thrower == y.thrower &&
           x.puller == y.puller && x.by == y.by && x.owner == y.owner && x.contents.size() == y.contents.size())) return false;
     if (!(a.person == b.person)) return false;
     const auto &v = a.vessel, &w = b.vessel;
@@ -1366,6 +1373,8 @@ std::vector<Event> one_of_each() {
         e.piece.grounded = e.piece.world = e.piece.out = e.piece.doused = true;
         e.piece.burns_until = 90000.0; e.piece.doused_at = 5000.25; e.piece.cooked_at = 5100.5;
         for (int k = 0; k < 4; ++k) { e.piece.rule[k] = k - 1; e.piece.cooked[k] = 1.5f * float(k); }
+        e.piece.store = {{4, 12, 0.0f}, {}, {9, 1, 0.625f}};
+        e.piece.used = 3;
     }
     { Event& e = add(Tell::Thing, What::Tree); e.tree.damage = 12.5f; e.tree.felled = e.tree.stump = true; e.tree.model = 21; e.tree.scale = 1.25f; pose(e.tree.base, e.tree.rot); }
     {
@@ -1379,7 +1388,7 @@ std::vector<Event> one_of_each() {
         Event& e = add(Tell::Thing, What::Drop);
         pose(e.lying.pos, e.lying.rot);
         e.lying.count = 13; e.lying.shape = int(engine::Drops::Shape::Grave); e.lying.spawn_s = 55.5; e.lying.wear = 0.5f;
-        e.lying.flying = e.lying.lit = e.lying.stuck = e.lying.pulled = true; e.lying.thrower = 2; e.lying.puller = 3; e.lying.by = 2;
+        e.lying.flying = e.lying.lit = e.lying.stuck = e.lying.tossed = e.lying.pulled = true; e.lying.thrower = 2; e.lying.puller = 3; e.lying.by = 2;
         e.lying.owner = "Odysseus"; e.lying.contents = {{4, 12, 0.0f}, {9, 1, 0.625f}};
     }
     {
@@ -1653,6 +1662,34 @@ void changes_test(const std::function<void(bool, const char*)>& check) {
         step(20);
         if (along > 0.0f) done["lit again"] += s->builds.relight(fire, s->clock.seconds()) ? 1 : 0;
         done["fed"] += s->builds.add_fuel(hearth, s->clock.seconds(), 1);
+        // A chest filled, sorted and drawn on, and something thrown down by it.
+        const uint32_t chest = place(s->pieces.find("chest"), x0 - 3.5f, z0 + 1.0f);
+        const int logs = s->items.find("wood"), worn = s->items.find("stone_axe");
+        q = s->asking(me(), Ask::Chest);
+        q.target = chest;
+        q.count = 1;
+        ask(q, "opened");
+        step(20);
+        for (const engine::server::Stack& k : {engine::server::Stack{logs, 30, 0.0f}, engine::server::Stack{worn, 1, 0.625f}}) {
+            q = s->asking(me(), Ask::StorePut);
+            q.target = chest;
+            q.stacks = {k};
+            ask(q, "stored");
+        }
+        step(20);
+        q = s->asking(me(), Ask::StoreMove);
+        q.target = chest;
+        q.slot = 1;
+        q.into = 6;
+        ask(q, "sorted");
+        q = s->asking(me(), Ask::Draw);
+        q.stacks = {{logs, 11, 0.0f}};
+        ask(q, "drawn on");
+        q = s->asking(me(), Ask::Toss);
+        for (int k = 0; k < 3; ++k) q.point[k] = me().feet[k] + (k == 1 ? 1.0f : 0.0f);
+        q.stacks = {{worn, 1, 0.25f}};
+        ask(q, "thrown down");
+        step(20);
         if (midway) midway();
         // Trees: one struck and left, one felled and cut up, one torn out.
         TreeInstance a, b;
@@ -4009,6 +4046,8 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         q.turn[0] = 0.6f;
         q.turn[1] = -0.8f;
         q.item = 21;
+        q.slot = 3;
+        q.into = 9;
         q.count = 1;
         q.by = 2;
         q.stacks = {{4, 50, 0.0f}, {7, 1, 0.625f}};
@@ -4046,7 +4085,7 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
         r.answer.left = 12.5f;
         r.answer.whole = 80.0f;
         r.answer.gives = {{11, 3, 0.25f}};
-        r.answer.died = r.answer.sneak = r.answer.npc = r.answer.piece = r.answer.gone = r.answer.held = r.answer.lit = true;
+        r.answer.died = r.answer.sneak = r.answer.npc = r.answer.piece = r.answer.gone = r.answer.held = r.answer.again = r.answer.lit = true;
         r.answer.through = 0.8f;
         r.answer.tree = 77;
         r.answer.stage = 1;
@@ -4502,6 +4541,66 @@ void messages_test(const std::function<void(bool, const char*)>& check) {
             int axes = 0;
             for (const Drops::Drop& d : s->world.drops().drops()) axes += d.item == "stone_axe" && d.wear == 0.5f ? d.count : 0;
             want(down.ok && axes == 1, "a worn axe was not set down as worn");
+        }
+        // Thrown down for somebody else; and into a chest and out of it, and built with.
+        {
+            s->world.drops().clear();
+            Request q = asking(Ask::Toss);
+            q.stacks = {{axe, 1, 0.5f}};
+            for (int k = 0; k < 3; ++k) q.point[k] = me().feet[k] + (k == 1 ? 1.1f : 0.0f);
+            q.vel[2] = 2.5f;
+            const Answer down = act(q);
+            const Drops::Drop* d = s->world.drops().find(uint32_t(down.target));
+            want(down.ok && d && d->tossed && d->wear == 0.5f && lying("stone_axe") == 1, "the axe was not thrown down once");
+            q.vel[2] = 15.0f;
+            want(!act(q).ok && lying("stone_axe") == 1, "something was thrown down harder than anybody throws");
+            const int chest_t = s->pieces.find("chest");
+            const Answer bench = act(place(bench_t, 2.0f, 2.0f)), box = act(place(chest_t, -1.5f, 1.0f));
+            q = asking(Ask::StorePut, box.target);
+            q.slot = 2;
+            q.stacks = {{wood, 30, 0.0f}};
+            want(!act(q).ok, "something was put in a chest that was not open");
+            Request lift = asking(Ask::Chest, box.target);
+            lift.count = 1;
+            want(act(lift).ok, "a chest was not opened");
+            const Answer in = act(q);
+            q = asking(Ask::StorePut, box.target);
+            q.slot = 2;
+            q.stacks = {{axe, 1, 0.5f}};
+            const Answer swap = act(q);
+            want(box.ok && in.ok && in.gives.empty() && swap.ok && swap.gives.size() == 1 && swap.gives[0].count == 30, "an axe put where the wood was did not change places with it");
+            q = asking(Ask::StorePut, box.target);
+            q.slot = -1;
+            q.stacks = {{wood, 30, 0.0f}};
+            act(q);
+            q = asking(Ask::StoreTake, box.target);
+            q.slot = 2;
+            q.stacks = {{axe, 1, 0.5f}};
+            const Answer out = act(q), twice = act(q);
+            want(out.ok && out.gives.size() == 1 && out.gives[0].wear == 0.5f && !twice.ok, "the axe did not come out once");
+            q = asking(Ask::StoreMove, box.target);
+            q.slot = 0;
+            q.into = 5;
+            q.count = 10;
+            act(q);
+            const auto holds = [&] { int n = 0; for (const auto& c : by_id(box.target)->store) n += c.item == "wood" ? c.count : 0; return n; };
+            want(by_id(box.target) && by_id(box.target)->store.size() == 10 && by_id(box.target)->store[5].count == 10 && holds() == 30, "ten of thirty were not moved over within it");
+            q = place(floor_t, 3.0f, 0.0f);
+            q.stacks = {{wood, 4, 0.0f}};
+            const Answer deck = act(q);
+            want(deck.ok && holds() == 26, "a floor was not built with four wood out of the chest");
+            q = asking(Ask::Draw);
+            q.stacks = {{wood, 27, 0.0f}};
+            const Answer much = act(q);
+            q.stacks = {{wood, 20, 0.0f}, {wood, 6, 0.0f}};
+            const Answer all = act(q);
+            want(!much.ok && all.ok && holds() == 0, "more came out of the chest than was in it, or not all of it did");
+            q = place(floor_t, -3.0f, -1.0f);
+            q.stacks = {{wood, 4, 0.0f}};
+            const size_t had = s->builds.pieces().size();
+            want(!act(q).ok && s->builds.pieces().size() == had, "a floor went up with wood that is not there");
+            for (uint64_t k : {deck.target, box.target, bench.target}) act(asking(Ask::TakeDown, k));
+            s->world.drops().clear();
         }
         std::snprintf(line, sizeof line, "%s: struck, chopped, mined, dug, built, fed, cooked, picked up, each once (the slowest answer %.2f s)%s%s", L.how, double(slowest),
                       wrong.empty() ? "" : " -- ", wrong.c_str());
@@ -5338,6 +5437,7 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
     People host;
     std::function<void()> each;
     float went = 0.0f;                       // seconds run
+    int frozen = 0;                          // steps the host's game stands still for
     auto run = [&](float secs) {
         for (float t = 0.0f; t < secs; t += float(kStep)) {
             went += float(kStep);
@@ -5350,7 +5450,7 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
                 Place hers;
                 if (Helm::place(F.vessels, hers)) F.mirror.voice.vessel(hers); else F.mirror.voice.no_vessel();
             }
-            s->step(kStep);
+            if (frozen > 0) --frozen; else s->step(kStep);
             for (auto& f : friends) {
                 Friend& F = *f.second;
                 F.mirror.update(float(kStep));
@@ -5572,6 +5672,28 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
         // Well after the last word there was of her, which had her where she struck.
         run(4.0f);
         each = nullptr;
+        // THE HOST'S GAME STANDS STILL for a fifth of a second, as it goes and again as the
+        // tiller is given back: she does not stop dead under whoever is aboard.
+        float start = 0.0f, pace[2] = {-1.0f, -1.0f}, at_[2][2] = {{0, 0}, {0, 0}};
+        bool seen_ = false;
+        auto starts = [&](bool both) {
+            const Raft* of[2] = {M.vessels.find(ship), P.vessels.find(ship)};
+            for (int e = 0; e < (both ? 2 : 1); ++e) {
+                const float v = std::hypot(of[e]->pos[0] - at_[e][0], of[e]->pos[2] - at_[e][1]) / float(kStep);
+                if (seen_ && pace[e] >= 0.0f) start = (std::max)(start, std::fabs(v - pace[e]));
+                pace[e] = seen_ ? v : -1.0f;
+                at_[e][0] = of[e]->pos[0]; at_[e][1] = of[e]->pos[2];
+            }
+            seen_ = true;
+        };
+        each = [&] { starts(false); };
+        frozen = 12;
+        run(3.0f);
+        each = nullptr;
+        const float stood = start;
+        start = 0.0f;
+        seen_ = false;
+        pace[0] = pace[1] = -1.0f;
         const Raft last = *P.vessels.find(ship);
         give(pilot);
         swims(pilot);
@@ -5579,6 +5701,7 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
         float jerk = 0.0f, was[2][2] = {{0, 0}, {0, 0}};
         bool any = false;
         each = [&] {
+            starts(true);
             const Raft* of[2] = {P.vessels.find(ship), M.vessels.find(ship)};
             for (int e = 0; e < 2; ++e) {
                 if (any) jerk = (std::max)(jerk, std::hypot(of[e]->pos[0] - was[e][0], of[e]->pos[2] - was[e][1]) / float(kStep));
@@ -5586,8 +5709,15 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
             }
             any = true;
         };
+        run(0.1f + L.ping);
+        frozen = 12;
         run(25.0f);
         each = nullptr;
+        {
+            const float v0 = std::hypot(last.vel[0], last.vel[1]);
+            std::snprintf(line, sizeof line, "the host's game stands for 0.2 s: at %.1f m/s her speed changes by %.2f m/s at most from one frame to the next as she sails, and by %.2f as she is given back", double(v0), double(stood), double(start));
+            check(stood < 0.25f * v0 && start < 0.25f * v0, line);
+        }
         {
             const Raft& r = *s->vessels.find(ship);
             const float on = std::hypot(r.pos[0] - last.pos[0], r.pos[2] - last.pos[2]), v0 = std::hypot(last.vel[0], last.vel[1]);
@@ -5698,6 +5828,7 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
 }
 
 #include "logs_test.inl"
+#include "chests_test.inl"
 
 int join_it(Server& s) {
     std::string err;
@@ -5744,7 +5875,7 @@ int join_it(Server& s) {
 // the game's; tools/tests/run.py reads both).
 const struct Part { const char* name; void (*run)(const std::function<void(bool, const char*)>&); } kParts[] = {
     {"world", world_test}, {"plants", plants_test}, {"creatures", creatures_test}, {"felling", felling_test}, {"hits", hits_test}, {"messages", messages_test},
-    {"vessels", vessels_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test},
+    {"vessels", vessels_test}, {"chests", chests_test}, {"logs", logs_test}, {"sockets", sockets_test}, {"changes", changes_test}, {"moving", moving_test}, {"picture", picture_test}, {"people", people_test},
     {"judged", judged_test}, {"company", company_test}, {"story", story_test}, {"bandwidth", bandwidth_test}, {"dedicated", dedicated_test}, {"same", same_test}, {"onlook", onlook_test}};
 
 int list_tests() {

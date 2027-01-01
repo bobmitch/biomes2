@@ -1035,7 +1035,16 @@ int run_map_test(const engine::TestRun& args) {
                         drag(at("is1"), at("is10"));
                         check(bag.at(9).count == 7 && bag.at(0).empty(), "and onto its own kind, it joins them");
                         drag(at("is10"), {6.0f, mid_y});
-                        check(bag.at(9).count == 7 && is_open(), "let go beside the panel, it goes back and the bag stays open");
+                        auto lies = [&] { int n = 0; for (const engine::Drops::Drop& d : g_world.drops().drops()) n += d.tossed && d.item == "wood" ? d.count : 0; return n; };
+                        check(bag.at(9).empty() && lies() == 7 && is_open(), "let go beside the panel, it is thrown down and the bag stays open");
+                        bag.add_at(9, wood, 7);
+                        tick();
+                        drag(at("is10"), {6.0f, mid_y}, VK_SHIFT);
+                        check(bag.at(9).count == 3 && lies() == 11, "... with Shift, half of it");
+                        bag.add_at(9, wood, 4);
+                        tick();
+                        drag(at("is10"), at("crafttitle"));
+                        check(bag.at(9).count == 7 && is_open(), "let go on the panel but on no slot, it goes back");
                         g_ui.run("inventory.assign(3)");
                         check(bag.at(9).count == 7, "... with nothing left in the hand");
                         // A shaky click is a click: taken, and the next one places it.

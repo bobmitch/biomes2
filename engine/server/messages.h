@@ -31,10 +31,11 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 13;           // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 15;           // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
+const size_t  kMaxStore = 40;           // slots in one chest
 const float   kFarthest = 20000.0f;     // of any point, from the middle of the world, metres
 
 // `count` of an item, so worn.
@@ -65,7 +66,7 @@ enum class Ask : uint8_t {
     StrikeOre,        // target (a rock), point, dir, damage, tier
     StrikePiece,      // target, point, damage
     Dig,              // point the centre, radius, fill, item the tool, dir and hit for what it throws up
-    Place,            // type, point, turn
+    Place,            // type, point, turn; stacks: what of its cost comes out of chests by them
     TakeDown,         // target
     PickUp,           // target (a drop), count (0 all), by, point the middle of the body: it flies to them
     Take,             // target (a drop that has arrived), count of it that fits the bag
@@ -102,6 +103,14 @@ enum class Ask : uint8_t {
     Visited,          // name: the eagle's visit has been heard out
     Site,             // target the site, item laid down there, -1: it is read; stacks
     Got,              // item, count: it has come into their bag
+    // Out of a bag on purpose, and chests (store.h). What it was has left the bag already.
+    Toss,             // stacks (one), point, vel: thrown down
+    Chest,            // target; count 1 they open it, and say so again while they have it open: it is
+                      // theirs alone. 0 they have shut it
+    StorePut,         // target, stacks (one), slot it goes in, -1 wherever there is room
+    StoreTake,        // target, slot, stacks (one): so many of what they saw in it
+    StoreMove,        // target, slot, into, count (0 all): within one chest
+    Draw,             // stacks: materials out of whatever chests are by them, all of it or none
     kCount
 };
 const char* ask_name(Ask a);
@@ -168,6 +177,7 @@ struct Request {
     bool  fill = false;
     int   type = -1;                     // a piece or a vessel, in the piece table
     float turn[2] = {0.0f, 1.0f};        // y and w of its rotation: every pose is a yaw
+    int   slot = -1, into = -1;          // of a chest
     int   item = -1;                     // Take: the asker's own note, not sent
     int   count = 0;
     uint8_t by = 0;                      // Drops::PullBy. Judge: Combat::Met
@@ -205,6 +215,7 @@ struct Answer {
     int  broken = 0;                     // StrikeOre: chunks off with this blow. Dig: stones thrown out of it
     int  voxels = 0;                     // Dig
     bool held = false;                   // Take: it was thrown from a hand
+    bool again = false;                  // ... or tossed out of a bag: no find
     uint8_t by = 0;                      // Take: how it was picked up
     bool lit = false;                    // CookPut: there is a fire under it
     std::vector<Stack> gives;            // for the bag, and nothing that lies on the ground
@@ -248,6 +259,8 @@ struct PieceState {
     int    rule[4] = {-1, -1, -1, -1};   // what a spit has on it, and for how long it has cooked
     float  cooked[4] = {0, 0, 0, 0};
     double cooked_at = 0.0;              // ... as of this moment of the world's clock
+    std::vector<Stack> store;            // a chest's slots, item -1 an empty one; none, nothing in it
+    int    used = 0;                     // ... and who has it open
 };
 struct TreeState {
     float damage = 0.0f;
@@ -271,7 +284,7 @@ struct DropState {
     float  pos[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1};
     double spawn_s = 0.0;
     float  wear = 0.0f;
-    bool   flying = false, lit = false, stuck = false, pulled = false;
+    bool   flying = false, lit = false, stuck = false, pulled = false, tossed = false;
     int    thrower = 0, puller = 0;      // players
     uint8_t by = 0;                      // Drops::PullBy
     std::string owner;                   // a grave's: at most kMaxName, and nothing unprintable

@@ -264,7 +264,7 @@ void Dedicated::joins() {
     clock.set_day_length(items.day_length_s);
     Drops& D = world.drops();
     D.set_tuning(items.drops);
-    for (int i = 0; i < items.size(); ++i) D.set_shape(items[i].id, Drops::Shape(items[i].drop_shape));
+    drop_kinds(items, D);
     D.set_ground([this](float x, float z, float y) { return world.ground_below(x, z, y); });
     D.set_physics(&physics);
     held_bodies(items, D);
@@ -590,6 +590,7 @@ void Dedicated::step(float dt) {
     sim.step_bodies(dt, dt);
     thrown.step(dt, stood);
     sim.felling.clear_player_hits();             // a tree on somebody is theirs to feel, as a blow is
+    host.tend(dt);
     host.carry(dt, to, [this](int id, const Event& e) { link.tell(id, e); });
     feed.update(dt, host.night.passing() ? 0.0f : clock.rate());
 }

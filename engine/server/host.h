@@ -95,6 +95,12 @@ public:
     Answer answer(const Request& q);
     void forget(int player);               // they have left
 
+    // A CHEST IS FREE AGAIN however whoever had it open went: shut, gone (`forget`), dead or
+    // walked off, or not heard from for kChestSilent, which is sooner than a line that has
+    // gone quiet is given up. Once a step.
+    void tend(float dt);
+    static constexpr float kChestSilent = 8.0f, kChestAgain = 2.0f;   // ... and how often they say they still have it
+
     // What has been picked up flies to whoever it is for, a bit more of the way;
     // for one that has reached them, `tell` has their machine asked what fits.
     void carry(float dt, const std::vector<Drops::Target>& to, const std::function<void(int player, const Event&)>& tell);
@@ -137,6 +143,11 @@ private:
     Why take_round(const Request& q, const Body& b, Answer& r);
     Why take_grave(const Request& q, const Body& b, Answer& r);
     Why set_down(const Request& q, const Body& b, Answer& r);
+    Why toss(const Request& q, const Body& b, Answer& r);
+    Why chest(const Request& q, const Body& b);
+    Why store(const Request& q, Answer& r);
+    void shut(int player);                 // whichever they have open
+    float draws_from() const;              // how far off a chest may be to make things out of
     Why fire(const Request& q, const Body& b, Answer& r);
     Why cook(const Request& q, const Body& b, Answer& r);
     Why looks(const Request& q);
@@ -151,6 +162,8 @@ private:
     Why ram(const Request& q, Answer& r);
     Why haul(const Request& q, const Body& b, Answer& r);
     void cost_of(int type, float fuel_left, Answer& r) const;
+    struct Open { int player = 0; float left = 0.0f; };
+    std::map<uint32_t, Open> open_;        // the chests somebody has open
     std::map<int, std::string> names_;     // as they last said how they look
 };
 

@@ -49,7 +49,7 @@ TestFn run_sky_report, run_sea_report, run_check_dialect,
        run_move_test, run_crater_test, run_nav_report, run_mob_test, run_smoke_test, run_session_test,
        run_session_carry, run_progress_test, run_progress_carry, run_reload_test, run_guide_test,
        run_smith_test, run_boss_test, run_map_test, run_bush_test, run_survival_test,
-       run_build_stress, run_build_test, run_dig_settle, run_fell_chain, run_fell, run_tab_test,
+       run_build_stress, run_build_test, run_chest_test, run_dig_settle, run_fell_chain, run_fell, run_tab_test,
        run_dig_water, run_swim, run_ship_test, run_raft_test, run_dive_test, run_wake_test,
        run_float_test, run_hair_test, run_move_sheet, run_pose_sheet, run_walk, run_flight;
 
@@ -183,6 +183,7 @@ inline const TestDef* test_list(size_t& n) {
         {"survival-test",  "", T::Loaded,  T::Wall,  T::Check,  over<run_survival_test>},
         {"build-stress",   "", T::Shown,   T::Wall,  T::Report, run_build_stress},
         {"build-test",     "", T::Loaded,  T::Fixed, T::Check,  run_build_test},
+        {"chest-test",     "", T::Loaded,  T::Wall,  T::Check,  over<run_chest_test>},
         {"dig-settle",     "", T::Shown,   T::Fixed, T::Check,  run_dig_settle},
         {"fell-chain",     "", T::Shown,   T::Fixed, T::Check,  run_fell_chain},
         {"fell",           "", T::Loaded,  T::Fixed, T::Check,  run_fell},

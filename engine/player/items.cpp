@@ -659,6 +659,7 @@ bool ItemTable::load(const char* path, std::string& error) {
                 d.pull_shrink <= 0.0f || d.pull_shrink > 1.0f)
                 throw std::runtime_error("drops: pull_s > 0, pull_s_per_m and pull_lift_m >= 0, pull_max_s >= pull_s, "
                                          "0 < pull_shrink <= 1");
+            if (p.has("keep_by")) d.keep_by = p.string("keep_by");
             if (p.has("max_thrown")) d.max_thrown = int(p.number("max_thrown"));
             if (d.merge_m < 0.0f || d.despawn_days <= 0.0f || d.size <= 0.02f || d.fade_s <= 0.0f)
                 throw std::runtime_error("drops: merge_m >= 0, despawn_days, size and fade_s > 0");
@@ -670,14 +671,14 @@ bool ItemTable::load(const char* path, std::string& error) {
             // A closed vocabulary, refused on a typo: a misspelt shape
             // would leave it floating at the default in silence.
             if (p.has("float_kg_m3")) {
-                static const char* kNames[10] = {"bundle", "branch", "haunch", "fleece", "gib_meat", "gib_bone",
-                                                 "gib_fleece", "grave", "lump", "gib_pebble"};
+                static const char* kNames[DropTuning::kFloats] = {"bundle", "branch", "haunch", "fleece", "gib_meat", "gib_bone",
+                                                 "gib_fleece", "grave", "lump", "gib_pebble", "held", "pouch"};
                 const jsonlite::Value& fl = p.at("float_kg_m3");
                 for (const auto& kv : fl.obj) {
                     const std::string& k = kv.first;
                     if (!k.empty() && k[0] == '_') continue;
                     int at = -1;
-                    for (int s = 0; s < 10; ++s) if (k == kNames[s]) at = s;
+                    for (int s = 0; s < DropTuning::kFloats; ++s) if (k == kNames[s]) at = s;
                     if (at < 0) throw std::runtime_error("drops.float_kg_m3: no drop shape '" + k + "'");
                     const float v = float(fl.number(k));
                     if (v < 10.0f || v > 20000.0f)
@@ -909,9 +910,12 @@ bool ItemTable::load(const char* path, std::string& error) {
                 d.drop_shape = -1;
                 for (int k = 0; k < 4; ++k) if (sh == kShapes[k]) d.drop_shape = k;
                 if (sh == "lump") d.drop_shape = 8;
+                if (sh == "pouch") d.drop_shape = 11;
                 if (d.drop_shape < 0)
                     throw std::runtime_error(d.id + ": drop_shape '" + sh +
-                                             "' is not bundle, branch, haunch, fleece or lump");
+                                             "' is not bundle, branch, haunch, fleece, lump or pouch");
+            } else if (d.id == logs.wood_item) {
+                d.drop_shape = 0;
             }
             if (e.has("grants")) {
                 const jsonlite::Array& g = e.array("grants");

@@ -213,18 +213,34 @@ const Raft* Rafts::steered_by(int player) const {
 void Rafts::put_at(uint32_t id, const float at[3], int ladder, bool cut, float dt) {
     Raft* r = find(id);
     if (!r) return;
+    const float* v = r->told && !r->fresh ? r->seen_v : r->vel;
+    const bool went = r->told && !cut && !r->fresh && dt > 0.0f;
+    r->fresh = false;
     // Where she would be by now, going on as she was: she does not stand for a frame.
-    const float is[3] = {r->pos[0] + r->vel[0] * dt, r->pos[2] + r->vel[1] * dt, r->yaw + r->yaw_rate * dt};
+    const float is[3] = {r->pos[0] + v[0] * dt, r->pos[2] + v[1] * dt, r->yaw + r->yaw_rate * dt};
     if (!r->told) {
         for (int k = 0; k < 3; ++k) r->owed[k] = at[k] - is[k];
         r->owed[2] = std::remainder(r->owed[2], 2.0f * kPi);
         for (float& v : r->paid) v = 0.0f;
         r->told = true;
     }
+    // No hull changes her way so fast. While word of her is late she would stop dead under
+    // whoever is on her deck, and a game that stood still for a moment says afterwards that
+    // she went all of it in one: what is past that is owed, as above.
+    if (went) {
+        const float to[2] = {at[0] - r->told_at[0], at[1] - r->told_at[1]};
+        float d[2] = {to[0] / dt - r->told_v[0], to[1] / dt - r->told_v[1]};
+        const float much = std::hypot(d[0], d[1]), most = 20.0f * dt, part = much > most ? most / much : 1.0f;
+        for (int k = 0; k < 2; ++k) {
+            r->told_v[k] += d[k] * part;
+            r->owed[k] += to[k] - r->told_v[k] * dt;
+        }
+    } else for (int k = 0; k < 2; ++k) r->told_v[k] = v[k];
     if (cut || std::hypot(r->owed[0], r->owed[1]) > 12.0f) {
         for (int k = 0; k < 3; ++k) r->owed[k] = r->paid[k] = 0.0f;
         r->pos[0] = at[0]; r->pos[2] = at[1]; r->yaw = at[2];
         r->vel[0] = r->vel[1] = r->yaw_rate = 0.0f;
+        r->told_v[0] = r->told_v[1] = r->seen_v[0] = r->seen_v[1] = 0.0f;
     }
     for (int k = 0; k < 3; ++k) r->told_at[k] = at[k];
     r->ladder = (std::max)(kLadderMin, (std::min)(kLadderMax, ladder));
@@ -267,7 +283,7 @@ bool Rafts::put(const Raft& as) {
         n.yaw = as.lay[2];
         n.water_y = as.pos[1];
         n.ladder = as.lay_ladder;
-        n.told = true;
+        n.told = n.fresh = true;
         for (int k = 0; k < 3; ++k) n.told_at[k] = as.lay[k];
         rafts_.push_back(n);
         r = &rafts_.back();
@@ -328,8 +344,9 @@ void Rafts::bring(Raft& r, float dt) {
     r.yaw = was[2] + std::remainder(r.told_at[2] - r.owed[2] - was[2], 2.0f * kPi);
     // How fast she goes is seen, not said: her wake and her bow want it.
     const float e = 1.0f - std::exp(-dt / 0.1f);
-    r.vel[0] += ((r.pos[0] - was[0]) / dt - r.vel[0]) * e;
-    r.vel[1] += ((r.pos[2] - was[1]) / dt - r.vel[1]) * e;
+    r.seen_v[0] = (r.pos[0] - was[0]) / dt;
+    r.seen_v[1] = (r.pos[2] - was[1]) / dt;
+    for (int k = 0; k < 2; ++k) r.vel[k] += (r.seen_v[k] - r.vel[k]) * e;
     r.yaw_rate += ((r.yaw - was[2]) / dt - r.yaw_rate) * e;
     if (r.ram_cd > 0.0f) r.ram_cd -= dt;
 }

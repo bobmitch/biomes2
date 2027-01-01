@@ -381,7 +381,9 @@ bool script_on_map(const char* name) {
     const std::vector<engine::ui::FriendView> all = g_host.friends();
     return all.size() == 1 && all[0].name == name;
 }
+void script_shares(std::vector<ScriptStep>& s, bool host);
 void script_company(std::vector<ScriptStep>& s) {
+    script_shares(s, false);
     s.push_back({0.5f, [] {
         script_hold("hammer");
         g_surv.rest();
@@ -450,6 +452,7 @@ void script_company(std::vector<ScriptStep>& s) {
 }
 void script_company_host(std::vector<ScriptStep>& s) {
     static float hit[3], home[3];
+    script_shares(s, true);
     s.push_back({240.0f, nullptr, nullptr, [] { return script_there("hit_me"); }});
     // Two metres from them, looking at them.
     s.push_back({0.8f, [] {
@@ -538,6 +541,18 @@ void script_aboard() {
     if (Q.any && Q.was[2] >= 0.0f) Q.lurch = (std::max)(Q.lurch, std::fabs(v - Q.was[2]));
     Q.fast = (std::max)(Q.fast, v);
     Q.was[0] = r->pos[0]; Q.was[1] = r->pos[2]; Q.was[2] = Q.any ? v : -1.0f;
+    // Frame by frame, so that one that fails has what was seen of it: build/join_test/sail_<who>.txt.
+    static FILE* out = nullptr;
+    if (!out && (out = std::fopen((g_script_dir + (g_guest ? "/sail_guest.txt" : "/sail_host.txt")).c_str(), "w")) != nullptr)
+        std::fprintf(out, "t dt v x z told told_x told_z owed_x owed_z paid_x paid_z vel_x vel_z ladder helm word drawn_at said gap cut now\n");
+    if (out) {
+        sv::Tracks::Seen w;
+        const bool word = vessel_told(Q.ship, w);
+        std::fprintf(out, "%.4f %.4f %.2f %.3f %.3f %d %.3f %.3f %.3f %.3f %.3f %.3f %.2f %.2f %d %d %d %.4f %.4f %.4f %d %.4f\n", t, t - Q.t, double(v), double(r->pos[0]), double(r->pos[2]),
+                     r->told ? 1 : 0, double(r->told_at[0]), double(r->told_at[1]), double(r->owed[0]), double(r->owed[1]), double(r->paid[0]), double(r->paid[1]), double(r->vel[0]), double(r->vel[1]),
+                     r->ladder, r->helm, word ? 1 : 0, w.at, w.said, double(w.gap), w.cut ? 1 : 0, host_moment());
+        std::fflush(out);
+    }
     Q.any = true;
     Q.t = t;
     if (g_me.deck == Q.ship) {
@@ -586,6 +601,49 @@ void script_at_ship() {
     if (r) script_look_at(r->pos[0], r->pos[1] + 0.4f, r->pos[2]);
 }
 void script_jumps(std::vector<ScriptStep>& s, const std::string& jump);
+// The last chest put up, 0 none.
+uint32_t script_chest() {
+    uint32_t id = 0;
+    for (const engine::build::Placed& q : g_structures.pieces()) if (g_pieces[int(q.type)].stores()) id = (std::max)(id, q.id);
+    return id;
+}
+// ONE CHEST, and both of them at it: the guest has it open, the host is told so and sees its
+// lid up; shut, it is the host's.
+void script_shares(std::vector<ScriptStep>& s, bool host) {
+    static const auto up = [] { const auto it = g_lids_drawn.find(script_chest()); return it != g_lids_drawn.end() && it->second.now > 1.0f; };
+    if (host) {
+        static float by[3];
+        s.push_back({240.0f, nullptr, nullptr, [] { return script_there("chest_want"); }});
+        s.push_back({0.8f, [] {
+            script_placed("chest_want", by);
+            float to[3] = {by[0] + 3.0f, 0.0f, by[2]};
+            to[1] = g_world.ground_below(to[0], to[2], by[1] + 2.0f) + 0.05f;
+            g_physics.place_character(to[0], to[1], to[2]);
+            g_feed.let_jump(g_me.id);
+        }, nullptr, nullptr});
+        s.push_back({60.0f, [] {
+            const float q[4] = {0, 0, 0, 1};
+            float at[3] = {by[0] + 1.5f, 0.0f, by[2] + 0.5f};
+            at[1] = g_world.ground_below(at[0], at[2], g_feet[1] + 4.0f);
+            g_structures.place(g_pieces.find("chest"), at, q, g_clock.seconds());
+            build_world_changed();
+            script_mark("chest_up");
+        }, nullptr, [] { return script_there("chest_open"); }});
+        s.push_back({1.5f, [] { open_chest(script_chest()); }, nullptr, nullptr});
+        s.push_back({30.0f, [] {
+            script_check(!chest_open() && up(), "a chest the guest has open is not the host's to open, and its lid is up here");
+            script_mark("chest_tried");
+        }, nullptr, [] { return script_there("chest_shut"); }});
+        s.push_back({5.0f, [] { open_chest(script_chest()); }, nullptr, [] { return chest_open() != nullptr; }});
+        s.push_back({0.5f, [] { script_check(chest_open() != nullptr, "shut, it is"); if (g_ui.ready()) g_ui.run("inventory.close()"); leave_chest(); }, nullptr, nullptr});
+        return;
+    }
+    s.push_back({60.0f, [] { script_place("chest_want", g_feet); }, nullptr, [] { return script_there("chest_up") && script_chest() != 0; }});
+    s.push_back({5.0f, [] { open_chest(script_chest()); }, nullptr, [] { return chest_open() && up(); }});
+    s.push_back({30.0f, [] { script_check(chest_open() && up(), "it opens the chest the host put up, and the lid goes up"); script_mark("chest_open"); }, nullptr, [] { return script_there("chest_tried"); }});
+    s.push_back({1.0f, [] { script_check(chest_open() != nullptr, "and still has it"); g_ui.run("inventory.close()"); leave_chest(); }, nullptr, nullptr});
+    s.push_back({0.1f, [] { script_mark("chest_shut"); }, nullptr, nullptr});
+}
 // The nearest water with room to sail in: where a swimmer's feet are.
 bool script_open_water(float sea[3]) {
     const engine::SeedGround& G = g_world.ground();
@@ -722,9 +780,10 @@ void script_sails_host(std::vector<ScriptStep>& s) {
     s.push_back({9.0f, script_aboard_from, script_aboard, nullptr});
     s.push_back({30.0f, [] { script_aboard_check("as a passenger", 12.0f); script_aboard_still("host_rides.bmp"); script_mark("host_rode"); }, nullptr, [] { return script_there("helm_free"); }});
     s.push_back({6.0f, nullptr, [] {
+        script_aboard();
         if (g_rafts.find(g_sail.ship)->helm == 0 && !raft_aboard()) raft_take_helm(g_sail.ship);
     }, [] { return raft_aboard() != nullptr; }});
-    s.push_back({1.5f, [] { script_check(raft_aboard() != nullptr, "given back, she is the host's to steer"); g_rafts.step_ladder(1); script_mark("host_steers"); }, nullptr, nullptr});
+    s.push_back({1.5f, [] { script_check(raft_aboard() != nullptr, "given back, she is the host's to steer"); g_rafts.step_ladder(1); script_mark("host_steers"); }, script_aboard, nullptr});
     s.push_back({6.0f, script_aboard_from, script_aboard, nullptr});
     s.push_back({30.0f, [] { script_aboard_check("at the tiller", 8.0f); script_mark("host_sailed"); script_aboard_still("host_steers.bmp"); }, nullptr, [] { return script_there("rode"); }});
     s.push_back({0.1f, [] {
@@ -1656,11 +1715,22 @@ void script_make() {
         if (!script_part("returns")) { gone(); s.push_back({0.1f, leave, nullptr, nullptr}); return; }
         // The second time their program is ended with no word, at the tiller: the line is lost.
         script_lets_jump_once(s, "_ship");
+        s.push_back({60.0f, nothing, nullptr, [] { return script_there("want_chest"); }});
+        s.push_back({0.1f, [] {
+            if (g_joined.empty()) return;
+            const float* p = g_joined[0]->feet, q[4] = {0, 0, 0, 1}, at[3] = {p[0] + 1.0f, p[1], p[2]};
+            g_structures.place(g_pieces.find("chest"), at, q, g_clock.seconds());
+            build_world_changed();
+        }, nullptr, nullptr});
         s.push_back({60.0f, nothing, nullptr, [] { return script_there("end_me"); }});
-        s.push_back({40.0f, [] { script_check(g_rafts.list().size() == 1 && g_rafts.list()[0].helm > 1, "the guest has the tiller again"); }, nullptr, [] { return g_joined.empty(); }});
+        s.push_back({40.0f, [] { script_check(g_rafts.list().size() == 1 && g_rafts.list()[0].helm > 1, "the guest has the tiller again");
+            const engine::build::Placed* q = g_structures.find(script_chest());
+            script_check(q && q->used_by > 1, "and a chest open"); }, nullptr, [] { return g_joined.empty(); }});
         s.push_back({0.2f, [] {
             script_check(g_joined.empty(), "a guest whose program ends is noticed, and gone");
             script_check(g_rafts.list().size() == 1 && g_rafts.list()[0].helm == 0 && !g_rafts.list()[0].told, "and the ship it steered is the host's again");
+            const engine::build::Placed* q = g_structures.find(script_chest());
+            script_check(q && q->used_by == 0, "and the chest it had open is anybody's");
         }, nullptr, nullptr});
         // And the third time it is the host who goes: without a word, or as he should.
         s.push_back({120.0f, [] { script_mark("come_last"); }, nullptr, [] { return script_there("last_in"); }});
@@ -1813,6 +1883,13 @@ void script_make() {
             script_jumps(s, "_ship");
             s.push_back({8.0f, [] { script_at_ship(); g_want_pick = true; }, nullptr, [] { return raft_aboard() != nullptr; }});
             s.push_back({3.0f, [] { script_check(raft_aboard() != nullptr, "and it is at her tiller"); g_rafts.step_ladder(1); }, nullptr, nullptr});
+            // And with a chest open, for the host to have back.
+            s.push_back({20.0f, [] { script_mark("want_chest"); }, nullptr, [] {
+                const engine::build::Placed* q = g_structures.find(script_chest());
+                return q && std::hypot(q->pos[0] - g_feet[0], q->pos[2] - g_feet[2]) < 4.0f;
+            }});
+            s.push_back({8.0f, [] { open_chest(script_chest()); }, nullptr, [] { const engine::build::Placed* q = chest_open(); return q && q->used_by == g_me.id; }});
+            s.push_back({0.1f, [] { script_check(chest_open() != nullptr, "with a chest open beside it"); }, nullptr, nullptr});
             s.push_back({60.0f, [] { script_check(true, "waits to be ended"); script_mark("end_me"); }, nullptr, nullptr});
         }
     }

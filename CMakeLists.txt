@@ -242,6 +242,7 @@ if(BIOMES2_SERVER)
     engine/server/messages.cpp
     engine/server/host.cpp
     engine/server/story.cpp
+    engine/server/store.cpp
     engine/server/company.cpp
     engine/server/keep.cpp
     engine/server/deeds.cpp

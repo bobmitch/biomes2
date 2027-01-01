@@ -422,6 +422,24 @@ creature it hit, on a joint (`g_body_arrows`). The streak behind it is `Trails`
 (`engine/render/trails.h`, fed by `trails_frame`). `held_item_now` is the arrow while drawing; the bow is in the left hand
 (`place_bow`). `--bow-test` is the guard.
 
+**ADR-038 (`docs/adr-038-tossing-and-chests.md`, 2026-12-31) is TOSSING AND CHESTS**, built and
+played. Dragged off the panel, a stack is thrown down (`toss_from`, `Ask::Toss`, `Drops::toss`).
+- **`Drop::tossed`: reach and the touch catch leave it, for everybody**; E takes it.
+- **What lies within a workbench's range never despawns** (`drops.keep_by`, `Drops::set_keep`), nor
+  does gear or what does not stack anywhere (`ItemDef::lasts`).
+- **An item with no model is a leather POUCH, clothes too, for good**, its cord in the item's colour; a tool, shield or bow lies as its held mesh.
+- **A piece with a `store` is a chest** (10 slots, 10 wood). What goes where is `engine/server/store.*`;
+  `Structures::set_store` is the one way one is written. Broken or taken down, it spills.
+- **Making, building and mending count the chests within `storage.craft_m`** (10 m): ask
+  `Survival::at_hand`, never the bag alone, for what something can be made of. The bag is spent
+  first; the rest is the host's to take, with the piece (`Place`'s `stacks`) or before it (`Draw`).
+- What comes OUT OF A CHEST or back off the ground is no find (`give`'s `again`).
+- **ONE PERSON HAS A CHEST OPEN AT A TIME** (2027-01-01, `Placed::used_by`, the host's: `Host::chest`,
+  `tend`): freed by shutting it, by leaving, by distance and by 8 s of silence. Any new way to reach
+  into one checks it, and any new way a player can go is covered by `Host::forget` or `tend`. The lid,
+  its sounds and the pouches in it follow from that and the store (`lids_frame`): nothing is sent for them.
+- `--chest-test`, `server --self-test chests` are the guards.
+
 **ADR-033 (`docs/adr-033-armour-weight-poise.md`, 2026-12-25) is POISE AND
 STAGGER, built and played 2026-12-25 (a solid opening; may be retuned soon)**; its neck slot and BRONZE armour (no copper armour: decided 2026-12-26) are only proposed, and wait (feet built and played 2026-12-26; no hands slot).
 - **WEIGHT PICKS A LOAD** (phase 3, 2026-12-26, played): what is WORN, never the bag
@@ -7619,6 +7637,13 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   go by the TRUE wind while the sail is set**, as the speed map does: by the
   apparent wind a holkas making 5.8 m/s in light air was in irons on every
   heading.
+- **STEERED BY ANOTHER MACHINE, she takes no sudden change of speed** (2027-01-01; `Rafts::put_at`, 20 m/s a second;
+  the rest is `owed`). The host's game standing still for a tenth of a second had her stop dead under a
+  guest, then make it all up in one frame. `server --self-test vessels` freezes the host for 0.2 s. What had
+  stopped it was the sailing gauge, laid out and painted on the frame somebody took a tiller: `rehearse`
+  (map.lua) shows it once behind the loading screen, and small UI geometry shares pages
+  (`RenderD3D12::take_slot`) in place of a D3D12 resource each, which was a third of a millisecond apiece.
+  `--join-test` writes her frame by frame to `join_test/<n>/sail_guest.txt` and `sail_host.txt`.
 - **The second and third passes** (after play): a player standing on a moving raft
   CARRIED by it (`character_ground_body`, `carry_character`); the hull a Jolt KINEMATIC box
   (`add_kinematic_box`, `raft_bodies`) to stand on and SHOVE (`push_n`,

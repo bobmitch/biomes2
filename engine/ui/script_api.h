@@ -57,7 +57,11 @@
 //                         what is MADE in the inventory: never a piece
 //   engine.craft(id) -> ok, message
 //   engine.station() -> name, id   the station being used (E on it), or "", ""
-//   engine.leave_station()         back to the hands
+//   engine.leave_station()         back to the hands, and any chest shut
+//   engine.chest() -> name, { as inventory's } or nil      the chest that is open
+//   engine.chest_put(slot, to, n), chest_take(slot, to, n), chest_move(slot, to, n) -> bool
+//                                  bag to chest, chest to bag, within it: n 0 all of it, to 0 anywhere
+//   engine.toss(slot, n) -> bool   thrown down in front of them, n 0 all of it
 //   engine.repairs() -> { {place, worn, id, name, condition, after, cost = {id, name, need, have}}, ... }
 //                                  what the station in use would mend, or nil if it mends nothing
 //   engine.repair(place) -> ok, message
@@ -263,7 +267,15 @@ struct ItemView {
 // show "Wood 2 / 3" without asking about the inventory itself.
 struct RecipeCostView {
     std::string id, name;
-    int need = 1, have = 0;
+    int need = 1, have = 0;     // in the bag and the chests in reach together
+    int stored = 0;             // ... of which in chests
+};
+
+// The chest that is open, its slots empty or not.
+struct ChestView {
+    bool open = false;
+    std::string name;
+    std::vector<SlotView> slots;
 };
 
 struct RecipeView {
@@ -491,7 +503,11 @@ struct Host {
     // closed, or opened with Tab).
     std::function<std::string()> station;
     std::function<std::string()> station_id;   // ... and what recipes call it ("workbench")
-    std::function<void()> leave_station;
+    std::function<void()> leave_station;       // and whatever chest is open
+    // A chest: 0-based slots, of the bag and of it; `n` 0 the whole stack; `to` -1 anywhere.
+    std::function<ChestView()> chest;
+    std::function<bool(int from, int to, int n)> chest_put, chest_take, chest_move;
+    std::function<bool(int slot, int n)> toss;         // onto the ground
     // The build menu: the piece recipes, and which one the hammer holds.
     std::function<std::vector<RecipeView>()> build_recipes;
     std::function<void(const std::string&)> build_select;

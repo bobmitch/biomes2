@@ -149,6 +149,9 @@ void RenderD3D12::shutdown() {
     delete white_;
     white_ = nullptr;
     retired_.clear();
+    freed_.clear();
+    for (auto& s : slots_) s.clear();
+    pages_.clear();
     pso_.Reset();
     root_.Reset();
     heap_.Reset();
@@ -156,6 +159,33 @@ void RenderD3D12::shutdown() {
 
 void RenderD3D12::retire(ComPtr<ID3D12Resource> r) {
     if (r) retired_.push_back({frame_, std::move(r)});
+}
+
+bool RenderD3D12::take_slot(UINT64 bytes, Slot& out) {
+    if (bytes > kPageBytes) return false;
+    int size = 0;
+    while (UINT64(kSlotMin) << size < bytes) ++size;
+    std::vector<Slot>& have = slots_[size];
+    if (have.empty()) {
+        ComPtr<ID3D12Resource> page;
+        D3D12_HEAP_PROPERTIES uh = heap_props(D3D12_HEAP_TYPE_UPLOAD);
+        D3D12_RESOURCE_DESC bd = buffer_desc(kPageBytes);
+        uint8_t* p = nullptr;
+        D3D12_RANGE none = {0, 0};
+        if (FAILED(device_->CreateCommittedResource(&uh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&page))) ||
+            FAILED(page->Map(0, &none, reinterpret_cast<void**>(&p)))) return false;
+        for (UINT at = 0; at < kPageBytes; at += kSlotMin << size) {
+            Slot s;
+            s.size = size;
+            s.at = p + at;
+            s.va = page->GetGPUVirtualAddress() + at;
+            have.push_back(s);
+        }
+        pages_.push_back(std::move(page));
+    }
+    out = have.back();
+    have.pop_back();
+    return true;
 }
 
 RenderD3D12::Texture* RenderD3D12::make_texture(const uint8_t* rgba, int w, int h) {
@@ -242,6 +272,12 @@ void RenderD3D12::begin_frame(ID3D12GraphicsCommandList* cmd, D3D12_CPU_DESCRIPT
     for (size_t i = 0; i < retired_.size(); ++i)
         if (retired_[i].frame + kRetireFrames > frame_) retired_[keep++] = std::move(retired_[i]);
     retired_.resize(keep);
+    keep = 0;
+    for (const Freed& f : freed_) {
+        if (f.frame + kRetireFrames > frame_) freed_[keep++] = f;
+        else slots_[f.s.size].push_back(f.s);
+    }
+    freed_.resize(keep);
 
     cmd_ = cmd;
     width_ = width ? width : 1;
@@ -284,20 +320,26 @@ Rml::CompiledGeometryHandle RenderD3D12::CompileGeometry(Rml::Span<const Rml::Ve
     const UINT64 vb = UINT64(vertices.size()) * sizeof(Rml::Vertex);
     const UINT64 ib = UINT64(indices.size()) * sizeof(int);
     Geometry* g = new Geometry();
-    D3D12_HEAP_PROPERTIES uh = heap_props(D3D12_HEAP_TYPE_UPLOAD);
-    D3D12_RESOURCE_DESC bd = buffer_desc(vb + ib);
-    if (FAILED(device_->CreateCommittedResource(&uh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                nullptr, IID_PPV_ARGS(&g->buf)))) {
-        delete g;
-        return 0;
-    }
     uint8_t* p = nullptr;
-    D3D12_RANGE none = {0, 0};
-    g->buf->Map(0, &none, reinterpret_cast<void**>(&p));
+    D3D12_GPU_VIRTUAL_ADDRESS va = 0;
+    if (take_slot(vb + ib, g->slot)) {
+        p = g->slot.at;
+        va = g->slot.va;
+    } else {
+        D3D12_HEAP_PROPERTIES uh = heap_props(D3D12_HEAP_TYPE_UPLOAD);
+        D3D12_RESOURCE_DESC bd = buffer_desc(vb + ib);
+        D3D12_RANGE none = {0, 0};
+        if (FAILED(device_->CreateCommittedResource(&uh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                    nullptr, IID_PPV_ARGS(&g->buf))) ||
+            FAILED(g->buf->Map(0, &none, reinterpret_cast<void**>(&p)))) {
+            delete g;
+            return 0;
+        }
+        va = g->buf->GetGPUVirtualAddress();
+    }
     std::memcpy(p, vertices.data(), size_t(vb));
     std::memcpy(p + vb, indices.data(), size_t(ib));
-    g->buf->Unmap(0, nullptr);
-    const D3D12_GPU_VIRTUAL_ADDRESS va = g->buf->GetGPUVirtualAddress();
+    if (g->buf) g->buf->Unmap(0, nullptr);
     g->vbv.BufferLocation = va;
     g->vbv.SizeInBytes = UINT(vb);
     g->vbv.StrideInBytes = sizeof(Rml::Vertex);
@@ -334,6 +376,7 @@ void RenderD3D12::ReleaseGeometry(Rml::CompiledGeometryHandle handle) {
     Geometry* g = reinterpret_cast<Geometry*>(handle);
     if (!g) return;
     if (g->buf) retire(std::move(g->buf));   // an empty geometry has none
+    if (g->slot.size >= 0) freed_.push_back({frame_, g->slot});
     delete g;
 }
 

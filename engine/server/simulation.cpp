@@ -59,6 +59,11 @@ void Simulation::init_bodies(GameWorld& world, PhysicsWorld& physics) {
     world_ = &world;
     physics_ = &physics;
     felling.init(&world, &props, &physics);
+    // WHAT LIES BY A WORKBENCH STAYS: that is somebody's camp.
+    world.drops().set_keep([this](const float at[3]) {
+        int level = 0;
+        return built() && !world_->drops().tuning().keep_by.empty() && builds_->station_for(world_->drops().tuning().keep_by, at, at, level) != 0;
+    });
     cover_.set_solid([this](const float p[3]) { return world_->edited_density(p[0], p[1], p[2]) > 0.0f; });
     // WHAT A CREATURE'S BLOW MEETS FIRST (ADR-009 decision 12): one at somebody
     // behind a door breaks the door, with no line in any script. One swing, one

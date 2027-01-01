@@ -5,6 +5,7 @@
 #include "engine/player/items.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/simulation.h"
+#include "engine/server/store.h"
 #include "engine/trees/felling.h"
 #include "engine/world/game_world.h"
 
@@ -58,6 +59,8 @@ bool read_piece(const Stores& s, uint64_t key, PieceState& p) {
         p.cooked[k] = q->cook_rule[k] >= 0 ? q->cook_t[k] : 0.0f;
         if (q->cook_rule[k] >= 0) p.cooked_at = s.world->game_time();
     }
+    p.used = q->used_by;
+    if (s.items) stored(q->store, *s.items, p.store);
     return true;
 }
 
@@ -75,6 +78,7 @@ bool read_drop(const Stores& s, const Drops::Drop& d, DropState& o) {
     o.flying = d.flying;
     o.lit = d.lit;
     o.stuck = d.stuck;
+    o.tossed = d.tossed;
     o.thrower = d.thrower;
     o.pulled = d.pulled;
     if (d.pulled) { o.puller = d.puller; o.by = uint8_t(d.by); }
@@ -320,6 +324,14 @@ bool put(const Stores& s, const Event& e) {
             q.cook_rule[k] = int8_t(p.rule[k]);
             q.cook_t[k] = p.cooked[k];
         }
+        q.used_by = p.used;
+        if (!p.store.empty()) {
+            if (!s.items || int(p.store.size()) > (*s.builds->table())[p.type].store_slots) return false;
+            for (const Stack& k : p.store) {
+                if (k.item >= 0 && !s.items->valid(k.item)) return false;
+                q.store.push_back(k.item < 0 ? player::Carried() : player::Carried{(*s.items)[k.item].id, k.count, k.wear});
+            }
+        }
         // It has cooked on while this was on its way.
         const double since = s.world->game_time() - p.cooked_at;
         if (p.cooked_at > 0.0 && since > 0.0 && s.items && s.builds->cook_fire(q))
@@ -392,6 +404,7 @@ bool put(const Stores& s, const Event& e) {
         d.flying = o.flying;
         d.lit = o.lit;
         d.stuck = o.stuck;
+        d.tossed = o.tossed;
         d.thrower = o.thrower;
         d.pulled = o.pulled;
         d.puller = o.puller;
@@ -750,6 +763,11 @@ size_t compare(const Stores& a, const Stores& b, const float near_to[2], float r
             l.is("meat", p.cook_rule[k], q.cook_rule[k]);
             if (p.cook_rule[k] >= 0 && q.cook_rule[k] >= 0) l.about("how done", p.cook_t[k], q.cook_t[k], 1.0f);
         }
+        bool same = p.store.size() == q.store.size();
+        for (size_t i = 0; same && i < p.store.size(); ++i)
+            same = p.store[i].item == q.store[i].item && p.store[i].count == q.store[i].count && p.store[i].wear == q.store[i].wear;
+        l.is("stored", same, true);
+        l.is("open", p.used_by, q.used_by);
     });
     each(What::Tree, [&](uint64_t key, Look& l) {
         TreeFelling::TreeState p, q;
@@ -805,6 +823,7 @@ size_t compare(const Stores& a, const Stores& b, const float near_to[2], float r
         l.is("wear", p.wear, q.wear);
         l.is("lit", p.lit, q.lit);
         l.is("stuck", p.stuck, q.stuck);
+        l.is("tossed", p.tossed, q.tossed);
         l.is("thrower", p.thrower, q.thrower);
         l.is("owner", p.owner, q.owner);
         bool same = p.contents.size() == q.contents.size();

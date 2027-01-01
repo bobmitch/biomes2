@@ -241,13 +241,21 @@ void Hulls::follow(const build::Rafts& R, PhysicsWorld& p, float dt) {
 
 // --- things from a hand ---------------------------------------------------------------------------
 
+void drop_kinds(const player::ItemTable& items, Drops& drops) {
+    for (int i = 0; i < items.size(); ++i) drops.set_shape(items[i].id, Drops::Shape(items[i].drop_shape), items[i].lasts());
+}
+
 void held_bodies(const player::ItemTable& items, Drops& drops,
                  const std::function<void(int item, CharacterModel&, const float mid[3])>& made) {
     for (int i = 0; i < items.size(); ++i) {
         const player::ItemDef& d = items[i];
-        if (!d.thrown.has || !d.held.has) continue;
+        // Thrown or not: any of them can be tossed out of a bag, and lies as what it is.
+        const bool shaped = d.wear.shield.has || d.bow.has;      // no haft: one hull of all of it
+        if (!shaped && !d.held.has) continue;
         CharacterModel m;
-        build_held(d.held, m);
+        if (d.wear.shield.has) build_shield(d.wear.shield, m);
+        else if (d.bow.has) build_bow(d.bow, m);
+        else build_held(d.held, m);
         if (m.vertices.empty()) continue;
         float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
         for (const CharacterVertex& v : m.vertices)
@@ -269,7 +277,12 @@ void held_bodies(const player::ItemTable& items, Drops& drops,
             hulls[0].pts.insert(hulls[0].pts.end(), {r * std::cos(a), n < 6 ? -H.butt_m : H.length_m, r * std::sin(a)});
         }
         hulls[1].density = density(H.head_part.material);
-        for (const CharacterVertex& v : m.vertices)
+        if (shaped) {
+            hulls[0].pts.clear();
+            hulls[0].density = 650.0f;
+            const size_t step = (std::max)(size_t(1), m.vertices.size() / 120);
+            for (size_t n = 0; n < m.vertices.size(); n += step) hulls[0].pts.insert(hulls[0].pts.end(), m.vertices[n].pos, m.vertices[n].pos + 3);
+        } else for (const CharacterVertex& v : m.vertices)
             if (v.pos[1] > H.length_m + 0.001f || std::hypot(v.pos[0], v.pos[2]) > 1.6f * H.radius_m)
                 hulls[1].pts.insert(hulls[1].pts.end(), v.pos, v.pos + 3);
         if (hulls[1].pts.size() < 12) hulls.pop_back();

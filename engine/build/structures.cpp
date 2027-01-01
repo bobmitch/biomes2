@@ -1086,6 +1086,38 @@ bool Structures::tick_fuel(double now) {
     return changed;
 }
 
+// --- chests -------------------------------------------------------------------------
+
+bool Structures::set_store(uint32_t id, std::vector<player::Carried> store) {
+    const Placed* q = find(id);
+    if (!q || !(*table_)[int(q->type)].stores() || int(store.size()) > (*table_)[int(q->type)].store_slots) return false;
+    bool any = false;
+    for (const player::Carried& c : store) any = any || c.count > 0;
+    if (!any) store.clear();
+    write(id)->store = std::move(store);
+    return true;
+}
+
+bool Structures::set_used(uint32_t id, int player) {
+    const Placed* q = find(id);
+    if (!q || !(*table_)[int(q->type)].stores()) return false;
+    if (q->used_by != player) write(id)->used_by = player;
+    return true;
+}
+
+void Structures::stores_near(const float at[3], float r, std::vector<uint32_t>& out) const {
+    out.clear();
+    std::vector<std::pair<float, uint32_t> > got;
+    for (const Placed& q : p_) {
+        if (!(*table_)[int(q.type)].stores()) continue;
+        const float dx = q.pos[0] - at[0], dy = q.pos[1] - at[1], dz = q.pos[2] - at[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= r * r) got.push_back(std::make_pair(d2, q.id));
+    }
+    std::sort(got.begin(), got.end());
+    for (const auto& g : got) out.push_back(g.second);
+}
+
 // --- cooking (ADR-017 decision 6) ----------------------------------------------
 
 bool Structures::cook_fire(const Placed& q) const {
@@ -1183,8 +1215,9 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
     // 002 added the fuel's burns_until after `grounded`; 003 what a spit
     // has on it (per slot its RAW item's id, by name, and the seconds it
     // has cooked); 004 a flags byte after it (bit 0: the world's, ADR-022);
-    // 005 when rain put it out (bit 1: doused). 001 to 004 still load.
-    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '5'};
+    // 005 when rain put it out (bit 1: doused); 006 what is in a chest: how many
+    // slots, and each one's item by name ('' empty), count and wear. 001 on still load.
+    const char magic[8] = {'B', 'U', 'I', 'L', 'D', '0', '0', '6'};
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&field_id, 8, 1, f);
     const uint32_t n = uint32_t(p_.size());
@@ -1214,6 +1247,17 @@ bool Structures::save(const char* path, uint64_t field_id, std::string& error) c
         const uint8_t flags = uint8_t((q.world ? 1 : 0) | (q.doused ? 2 : 0));
         std::fwrite(&flags, 1, 1, f);
         std::fwrite(&q.doused_at, 8, 1, f);
+        const uint8_t slots = uint8_t(q.store.size());
+        std::fwrite(&slots, 1, 1, f);
+        for (const player::Carried& c : q.store) {
+            const uint8_t il = uint8_t(c.count > 0 && c.item.size() < 255 ? c.item.size() : 0);
+            std::fwrite(&il, 1, 1, f);
+            if (!il) continue;
+            const int32_t n_of = c.count;
+            std::fwrite(c.item.data(), 1, il, f);
+            std::fwrite(&n_of, 4, 1, f);
+            std::fwrite(&c.wear, 4, 1, f);
+        }
     }
     std::fclose(f);
     return true;
@@ -1227,7 +1271,8 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
     uint64_t id = 0;
     uint32_t n = 0;
     const bool v1 = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "BUILD001", 8) == 0;
-    const bool v5 = std::memcmp(magic, "BUILD005", 8) == 0;
+    const bool v6 = std::memcmp(magic, "BUILD006", 8) == 0;
+    const bool v5 = v6 || std::memcmp(magic, "BUILD005", 8) == 0;
     const bool v4 = v5 || std::memcmp(magic, "BUILD004", 8) == 0;
     const bool v3 = v4 || std::memcmp(magic, "BUILD003", 8) == 0;
     if (!v1 && !v3 && std::memcmp(magic, "BUILD002", 8) != 0) {
@@ -1280,6 +1325,22 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
         if (v4 && std::fread(&flags, 1, 1, f) != 1) break;
         double doused_at = 0.0;
         if (v5 && std::fread(&doused_at, 8, 1, f) != 1) break;
+        std::vector<player::Carried> store;
+        uint8_t slots = 0;
+        bool store_ok = !v6 || std::fread(&slots, 1, 1, f) == 1;
+        for (int k = 0; k < int(slots) && store_ok; ++k) {
+            player::Carried c;
+            uint8_t il = 0;
+            store_ok = std::fread(&il, 1, 1, f) == 1;
+            if (store_ok && il) {
+                int32_t n_of = 0;
+                c.item.assign(il, '\0');
+                store_ok = std::fread(&c.item[0], 1, il, f) == il && std::fread(&n_of, 4, 1, f) == 1 && std::fread(&c.wear, 4, 1, f) == 1;
+                c.count = n_of;
+            }
+            store.push_back(c);
+        }
+        if (!store_ok) break;
         ++whole;
         const int type = table_->find(pid);
         if (type < 0) continue;      // a piece the table no longer has
@@ -1304,6 +1365,9 @@ bool Structures::load(const char* path, uint64_t field_id, std::string& error, b
             p_[it->second].doused = (flags & 2) != 0;
             p_[it->second].doused_at = doused_at;
             if (p_[it->second].doused) p_[it->second].out = true;
+            // A row that has fewer slots now: what was past them is gone.
+            if (int(store.size()) > d.store_slots) store.resize(size_t(d.store_slots));
+            p_[it->second].store = std::move(store);
         }
     }
     std::fclose(f);

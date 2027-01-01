@@ -396,6 +396,48 @@ void build_lump(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
     lumpy(v, idx, c1, r1, 0.25f, 709u, 8.0f, 6, 9);
 }
 
+// A surface of revolution about +y, its outline (radius, height) pairs from the foot
+// up, with `fold` of radius gathered into `folds` pleats towards the top.
+void turned(std::vector<Vertex>& v, std::vector<uint32_t>& idx, const float (*out)[2], int n, float fold, int folds, float mat) {
+    const int kSegs = 30;
+    const uint32_t base = uint32_t(v.size());
+    for (int i = 0; i < n; ++i) {
+        const int a = std::max(0, i - 1), b = std::min(n - 1, i + 1);
+        const float dr = out[b][0] - out[a][0], dy = out[b][1] - out[a][1];
+        const float l = std::max(1e-5f, std::sqrt(dr * dr + dy * dy));
+        const float up = float(i) / float(n - 1);
+        for (int j = 0; j <= kSegs; ++j) {
+            const float ph = 6.2831853f * float(j) / float(kSegs);
+            const float r = out[i][0] * (1.0f + fold * up * up * std::cos(ph * float(folds)) + 0.05f * std::sin(ph * 2.0f + 1.0f));
+            Vertex x = {};
+            x.pos[0] = r * std::cos(ph);
+            x.pos[1] = out[i][1];
+            x.pos[2] = r * std::sin(ph);
+            x.nrm[0] = dy / l * std::cos(ph);
+            x.nrm[1] = -dr / l;
+            x.nrm[2] = dy / l * std::sin(ph);
+            x.mat = mat;
+            v.push_back(x);
+        }
+    }
+    for (int i = 0; i + 1 < n; ++i)
+        for (int j = 0; j < kSegs; ++j) {
+            const uint32_t a = base + uint32_t(i * (kSegs + 1) + j), b = a + uint32_t(kSegs + 1);
+            idx.push_back(a); idx.push_back(b); idx.push_back(a + 1);
+            idx.push_back(a + 1); idx.push_back(b); idx.push_back(b + 1);
+        }
+}
+
+// A POUCH: soft leather (mat 10) drawn up at the neck, its mouth flaring over the cord,
+// which is the item's colour (mat 0). A unit tall, base at y = 0.
+void build_pouch(std::vector<Vertex>& v, std::vector<uint32_t>& idx) {
+    const float out[][2] = {{0.02f, 0.01f}, {0.26f, 0.0f}, {0.37f, 0.07f}, {0.42f, 0.20f}, {0.41f, 0.34f}, {0.34f, 0.48f},
+                            {0.22f, 0.60f}, {0.11f, 0.67f}, {0.085f, 0.71f}, {0.13f, 0.78f}, {0.20f, 0.88f}, {0.17f, 0.90f}, {0.03f, 0.76f}};
+    turned(v, idx, out, int(sizeof out / sizeof out[0]), 0.16f, 9, 10.0f);
+    const float cord[][2] = {{0.10f, 0.645f}, {0.155f, 0.66f}, {0.17f, 0.70f}, {0.155f, 0.74f}, {0.10f, 0.755f}};
+    turned(v, idx, cord, 5, 0.0f, 1, 0.0f);
+}
+
 DropMesh build_all() {
     DropMesh m;
     for (int sh = 0; sh < Drops::kShapes; ++sh) {
@@ -412,6 +454,7 @@ DropMesh build_all() {
             case Drops::Shape::Grave: build_grave(m.v, m.idx); break;
             case Drops::Shape::Lump: build_lump(m.v, m.idx); break;
             case Drops::Shape::GibPebble: build_gib(3, m.v, m.idx); break;
+            case Drops::Shape::Pouch: build_pouch(m.v, m.idx); break;
             case Drops::Shape::Held: break;   // drawn by the character renderer
         }
         m.count[sh] = uint32_t(m.idx.size()) - m.first[sh];

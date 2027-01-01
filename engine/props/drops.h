@@ -72,8 +72,11 @@ public:
     // up, caught, merged or saved -- a gib is a moment, not a thing.
     enum class Shape : uint8_t { Bundle = 0, Branch = 1, Haunch = 2, Fleece = 3,
                                  GibMeat = 4, GibBone = 5, GibFleece = 6, Grave = 7, Lump = 8,
-                                 GibPebble = 9, Held = 10 };
-    static const int kShapes = 11;
+                                 GibPebble = 9, Held = 10,
+                                 Pouch = 11 };
+    static const int kShapes = 12;
+    // A POUCH is anything with no model of its own, clothes too: leather, its cord in the
+    // item's colour. It merges as a haunch does, and has no collider.
     // HELD (docs/adr-027): a thing THROWN from the hand, lying there as its
     // own held mesh -- drawn by the character renderer, not here (main.cpp's
     // publish_creatures), its hull the item's (set_held_body). It is the
@@ -83,6 +86,7 @@ public:
     static constexpr float kHaunchSize = 0.36f;    // metres, end to end
     static constexpr float kFleeceSize = 0.34f;    // metres across
     static constexpr float kLumpSize = 0.28f;      // a chunk of ore, metres across
+    static constexpr float kPouchSize = 0.38f;     // ... and a pouch, as tall
     // A thrown drop is AIRBORNE while it has touched nothing for this long:
     // what the touch catch asks (ADR-018 decision 3).
     static constexpr float kAirborneGap = 0.1f;
@@ -145,6 +149,10 @@ public:
         // A HELD thing's: burning (a torch), and whether its blow is spent.
         bool  lit = false;
         float wear = 0.0f;            // Slot::wear, kept through the air
+        // TOSSED out of a bag on purpose: pick-up reach and the touch catch leave it, for
+        // everybody, or it would jump straight back. E takes it. Never one pile with
+        // what was not.
+        bool  tossed = false;
         bool  struck = false;
         float fly_v[3] = {0, 0, 0};   // its velocity last frame, untouched in the air
         // POINT FIRST (a spear): on its own path with no body, its point's
@@ -181,7 +189,17 @@ public:
     void set_tuning(const player::DropTuning& t) { tune_ = t; }
     const player::DropTuning& tuning() const { return tune_; }
     // Its shape there (items.json `drop_shape`); anything not named is a bundle.
-    void set_shape(const std::string& item, Shape shape);
+    // `lasts`: nobody would forgive losing it (gear, what the story gives): it never
+    // despawns, and lies as itself where it has a held body (set_held_body).
+    void set_shape(const std::string& item, Shape shape, bool lasts = false);
+    bool lasts(const std::string& item) const;
+    // Whether one whose days are up stays after all, by where it lies (near a
+    // workbench: Simulation::init_bodies). It is asked again when as many have gone by.
+    void set_keep(const std::function<bool(const float at[3])>& f) { keep_ = f; }
+    // OUT OF A BAG, or a chest: one object at `pos`, going `vel`. A tool lies as what it
+    // is, anything else in its item's shape; it has no blow to strike. `by`: who tossed it
+    // on purpose, 0 nobody (Drop::tossed).
+    uint32_t toss(const std::string& item, int count, float wear, const float pos[3], const float vel[3], int by, double game_s);
     // A NEW BUNDLE POPS IN: it is set down at 80% of its size and swells
     // past full and back over kPopS, so it reads as revealed rather than
     // as appearing -- and a pile topped up by another bundle gives a
@@ -343,7 +361,7 @@ public:
         int count = 0;
         float dist = 0.0f;
         bool branch = false;          // Shape::Branch: a loose stick, not a pile
-        bool held = false;            // Shape::Held: thrown from a hand
+        bool held = false;            // Shape::Held: thrown from a hand, or tossed: one thing
         bool grave = false;           // Shape::Grave: `count` things, `owner`'s
         std::string owner;
     };
@@ -363,7 +381,7 @@ public:
     bool load(const char* path, uint64_t field_id, std::string& error, bool& mismatch);
 
 private:
-    struct ShapeOf { std::string item; Shape shape; };
+    struct ShapeOf { std::string item; Shape shape; bool lasts; };
     struct HeldBody {
         std::vector<PhysicsWorld::HullPart> hulls;
         float mass = 1.0f, kg_m3 = 600.0f, reach = 0.0f, friction = 0.65f, bounce = 0.12f;
@@ -383,6 +401,7 @@ private:
     bool ready_ = false;
     PhysicsWorld* physics_ = nullptr;
     GroundFn ground_;
+    std::function<bool(const float at[3])> keep_;
     player::DropTuning tune_;
     std::vector<Drop> d_;
     std::vector<ShapeOf> shapes_;

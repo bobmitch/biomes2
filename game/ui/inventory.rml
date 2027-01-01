@@ -67,6 +67,14 @@
 			display: flex;
 			flex-direction: column;
 		}
+		/* ---- a chest, in the crafting column's place (inventory.lua) ---- */
+		#chest { display: none; width: 348dp; margin-left: 16dp; flex-direction: column; }
+		#chestgrid { display: flex; flex-direction: row; flex-wrap: wrap; width: 348dp; }
+		#chestbtns { display: flex; flex-direction: row; margin-top: 8dp; }
+		#chestbtns div { padding: 5dp 14dp; margin-right: 8dp; font-family: "Marcellus SC"; font-size: 16dp; color: #cbbd9f; background-color: #e8c98c0c; border: 1dp #e8c98c18; }
+		#chestbtns div:hover { border-color: #f6ecd870; color: #f3e2bd; }
+		#panel.chest #chest { display: flex; }
+		#panel.chest #craft { display: none; }
 		#craftlist {
 			height: 352dp;
 			overflow-y: auto;
@@ -127,6 +135,7 @@
 		#loadbar .fill { position: absolute; left: 0; top: 0; height: 8dp; background-color: #dca94f; }
 		#loadbar .line { position: absolute; top: -3dp; width: 2dp; height: 14dp; background-color: #f6ecd8b0; }
 		#loadtext span { color: #e8b860; }
+		#chesthint { margin-top: 10dp; font-size: 16dp; color: #f6ecd890; }
 		#hint { margin-top: 8dp; font-size: 16dp; color: #f6ecd890; }
 	</style>
 </head>
@@ -138,12 +147,18 @@
 			<div id="wornrow"></div>
 			<div id="headgear" onmousedown="inventory.toggle_headgear()"><div class="box"></div><div>Show headgear</div></div>
 			<div id="load"><div id="loadbar"></div><div id="loadtext"></div></div>
-			<div id="hint"><span class="cap">Click / drag</span> move &nbsp;<span class="cap">Shift</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap">1 - 8</span> hotbar &nbsp;<span class="cap" id="closekey">Tab</span> close</div>
+			<div id="hint"><span class="cap">Drag</span> move &nbsp;<span class="cap">Shift</span> split &nbsp;<span class="cap">Right click</span> use &nbsp;<span class="cap">Drag out</span> drop &nbsp;<span class="cap">1 - 8</span> hotbar &nbsp;<span class="cap" id="closekey">Tab</span> close</div>
 		</div>
 		<div id="craft">
 			<h1 id="crafttitle">Crafting</h1>
 			<div id="tabs"><div id="tabmake" onmousedown="craft.tab('make')">Make</div><div id="tabrepair" onmousedown="craft.tab('repair')">Repair</div></div>
 			<div id="craftlist"></div>
+		</div>
+		<div id="chest">
+			<h1 id="chesttitle">Chest</h1>
+			<div id="chestgrid"></div>
+			<div id="chestbtns"><div onmousedown="inventory.take_all(event)">Take all</div><div onmousedown="inventory.stack_all(event)">Stack alike</div></div>
+			<div id="chesthint"><span class="cap">Ctrl + click</span> across</div>
 		</div>
 		<div id="info"></div>
 	</div>

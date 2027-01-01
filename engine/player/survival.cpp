@@ -370,7 +370,7 @@ std::vector<Survival::Repair> Survival::repairs() const {
         p.condition = condition(item, wear);
         p.material = r.item;
         p.need = std::max(1, int(std::ceil(wear * float(r.units) - 1e-3f)));
-        p.have = free_materials_ ? p.need : inv_.count_of(r.item);
+        p.have = free_materials_ ? p.need : at_hand(r.item);
         const int n = std::min(p.need, p.have);
         p.after = n >= p.need ? 1.0f : p.condition + float(n) / float(r.units);
         out.push_back(p);
@@ -378,18 +378,42 @@ std::vector<Survival::Repair> Survival::repairs() const {
     return out;
 }
 
-CraftResult Survival::repair(int place) {
+namespace {
+int part_of(const Survival::Holding& h, int item) {
+    int n = 0;
+    for (const std::pair<int, int>& p : h) if (p.first == item) n += p.second;
+    return n;
+}
+}  // namespace
+
+Survival::Holding Survival::short_for_repair(int place) const {
+    Holding out;
+    if (free_materials_) return out;
+    for (const Repair& p : repairs()) {
+        const int n = std::min(p.need, p.have) - inv_.count_of(p.material);
+        if (p.place == place && n > 0) out.push_back(std::make_pair(p.material, n));
+    }
+    return out;
+}
+
+CraftResult Survival::repair(int place, const Holding& drawn) {
     if (dead_) return CraftResult::Dead;
     for (const Repair& p : repairs()) {
         if (p.place != place) continue;
-        if (p.have < 1) return CraftResult::Missing;
-        if (!free_materials_) inv_.remove(p.material, std::min(p.need, p.have));
-        const float wear = p.after >= 1.0f ? 0.0f : 1.0f - p.after;
+        const int fetched = part_of(drawn, p.material);
+        const int have = free_materials_ ? p.need : inv_.count_of(p.material) + fetched, n = std::min(p.need, have);
+        if (n < 1) return CraftResult::Missing;
+        if (!free_materials_) {
+            inv_.remove(p.material, std::max(0, n - fetched));
+            if (fetched > n) give(p.material, fetched - n);
+        }
+        const float after = n >= p.need ? 1.0f : p.condition + float(n) / float(repair_rule(p.item).units);
+        const float wear = after >= 1.0f ? 0.0f : 1.0f - after;
         if (place < Inventory::kSlots) inv_.at(place).wear = wear;
         else worn_wear_[place - Inventory::kSlots] = wear;
         const std::string name = lower((*table_)[p.item].name);
         say(wear <= 0.0f ? "Mended the " + name
-                         : "Mended the " + name + " to " + std::to_string(int(p.after * 100.0f + 0.5f)) + "%");
+                         : "Mended the " + name + " to " + std::to_string(int(after * 100.0f + 0.5f)) + "%");
         return CraftResult::Ok;
     }
     return CraftResult::NothingToMend;
@@ -588,13 +612,35 @@ bool Survival::split_slot(int from, int to) {
     return inv_.split(from, to);
 }
 
-int Survival::give(int item, int count, float wear) {
+int Survival::give(int item, int count, float wear, bool again) {
     const int left = inv_.add(item, count, wear);
+    const bool find = !again || (table_->valid(item) && !held((*table_)[item].id));
     // Held only if some of it actually arrived: a pick-up that bounced off
     // a full inventory was never in the player's hands.
     if (left < count) note_held(item, true);
-    if (left < count && on_given_) on_given_(item, count - left);
+    if (left < count && find && on_given_) on_given_(item, count - left);
     return left;
+}
+
+bool Survival::give_at(int slot, int item, int count, float wear) {
+    if (!Inventory::valid(slot) || !table_->valid(item) || !inv_.at(slot).empty() || count > (*table_)[item].stack) return false;
+    const bool find = !held((*table_)[item].id);
+    if (inv_.add_at(slot, item, count, wear) > 0) return false;
+    note_held(item, true);
+    if (find && on_given_) on_given_(item, count);
+    return true;
+}
+
+bool Survival::take_out(int slot, int n, int& item, int& count, float& wear) {
+    if (!Inventory::valid(slot) || inv_.at(slot).empty()) return false;
+    const Slot was = inv_.at(slot);
+    // What is spoken for stays (Inventory::hold).
+    count = inv_.take(slot, n <= 0 ? was.count : n);
+    if (count <= 0) return false;
+    item = was.item;
+    wear = was.wear;
+    fix_slots();
+    return true;
 }
 
 // --- Crafting ---------------------------------------------------------
@@ -710,7 +756,7 @@ void Survival::refresh_known(bool announce, const std::string& because) {
 // real inventory it is take_for_build. One evaluator, as crafting has one,
 // so the build menu's greying and the hammer's click can never disagree.
 // There is no room check: the output goes into the world, not the bag.
-CraftResult Survival::resolve_build(int recipe, Inventory& inv) const {
+CraftResult Survival::resolve_build(int recipe, Inventory& inv, const Holding& more) const {
     if (dead_) return CraftResult::Dead;
     if (!recipes_ || !recipes_->valid(recipe)) return CraftResult::NoRecipe;
     if (!known(recipe)) return CraftResult::Unknown;
@@ -720,31 +766,51 @@ CraftResult Survival::resolve_build(int recipe, Inventory& inv) const {
     if (free_materials_) return CraftResult::Ok;   // nothing wanted, nothing taken
     for (size_t k = 0; k < d.cost.size(); ++k) {
         const int it = table_->find(d.cost[k].item);
-        if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
+        if (it < 0 || inv.count_of(it) + part_of(more, it) < d.cost[k].count) return CraftResult::Missing;
     }
     for (size_t k = 0; k < d.cost.size(); ++k)
-        inv.remove(table_->find(d.cost[k].item), d.cost[k].count);
+        inv.remove(table_->find(d.cost[k].item), d.cost[k].count - part_of(more, table_->find(d.cost[k].item)));
     return CraftResult::Ok;
+}
+
+// What the chests could make up of what the bag is short of.
+Survival::Holding Survival::chests_for(int recipe) const {
+    Holding out = short_of(recipe);
+    for (std::pair<int, int>& p : out) p.second = std::min(p.second, in_chests(p.first));
+    return out;
+}
+
+Survival::Holding Survival::short_of(int recipe) const {
+    Holding out;
+    if (free_materials_ || !recipes_ || !recipes_->valid(recipe)) return out;
+    for (const Ingredient& g : (*recipes_)[recipe].cost) {
+        const int it = table_->find(g.item), n = g.count - inv_.count_of(it);
+        if (it >= 0 && n > 0) out.push_back(std::make_pair(it, n));
+    }
+    return out;
 }
 
 CraftResult Survival::can_build(int recipe) const {
     Inventory copy = inv_;
-    return resolve_build(recipe, copy);
+    return resolve_build(recipe, copy, chests_for(recipe));
 }
 
 CraftResult Survival::take_for_build(int recipe) {
-    const CraftResult r = resolve_build(recipe, inv_);
+    const CraftResult r = resolve_build(recipe, inv_, Holding());
     if (r != CraftResult::Ok) return r;
     // The equipped tool may have just been spent as an ingredient.
     fix_slots();
     return r;
 }
 
-CraftResult Survival::hold_for_build(int recipe, Holding& held) {
+CraftResult Survival::hold_for_build(int recipe, Holding& held, Holding* drawn) {
     held.clear();
     const CraftResult r = can_build(recipe);
     if (r != CraftResult::Ok || free_materials_) return r;
-    for (const auto& c : (*recipes_)[recipe].cost) hold(table_->find(c.item), c.count, held);
+    const Holding more = short_of(recipe);
+    if (!more.empty() && !drawn) return CraftResult::Missing;
+    if (drawn) *drawn = more;
+    for (const auto& c : (*recipes_)[recipe].cost) hold(table_->find(c.item), c.count - part_of(more, table_->find(c.item)), held);
     return r;
 }
 
@@ -809,7 +875,7 @@ std::string Survival::craft_why(int recipe, CraftResult r) const {
     return craft_message(r);
 }
 
-CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
+CraftResult Survival::resolve_craft(int recipe, Inventory& inv, const Holding& more) const {
     if (dead_) return CraftResult::Dead;
     if (!recipes_ || !recipes_->valid(recipe)) return CraftResult::NoRecipe;
     if (!known(recipe)) return CraftResult::Unknown;
@@ -828,10 +894,10 @@ CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
     if (!free_materials_) {
         for (size_t k = 0; k < d.cost.size(); ++k) {
             const int it = table_->find(d.cost[k].item);
-            if (it < 0 || inv.count_of(it) < d.cost[k].count) return CraftResult::Missing;
+            if (it < 0 || inv.count_of(it) + part_of(more, it) < d.cost[k].count) return CraftResult::Missing;
         }
         for (size_t k = 0; k < d.cost.size(); ++k)
-            inv.remove(table_->find(d.cost[k].item), d.cost[k].count);
+            inv.remove(table_->find(d.cost[k].item), d.cost[k].count - part_of(more, table_->find(d.cost[k].item)));
     }
     if (inv.add(out, d.count) > 0) return CraftResult::NoRoom;
     return CraftResult::Ok;
@@ -839,16 +905,17 @@ CraftResult Survival::resolve_craft(int recipe, Inventory& inv) const {
 
 CraftResult Survival::can_craft(int recipe) const {
     Inventory copy = inv_;
-    return resolve_craft(recipe, copy);
+    return resolve_craft(recipe, copy, chests_for(recipe));
 }
 
-CraftResult Survival::craft(int recipe) {
+CraftResult Survival::craft(int recipe, const Holding& drawn) {
     // Ask on a copy first: a craft refused halfway must change nothing, and
     // the only refusal that can arrive late is NoRoom.
-    const CraftResult asked = can_craft(recipe);
+    Inventory copy = inv_;
+    const CraftResult asked = resolve_craft(recipe, copy, drawn);
     if (asked != CraftResult::Ok) return asked;
     const RecipeDef& d = (*recipes_)[recipe];
-    const CraftResult done = resolve_craft(recipe, inv_);
+    const CraftResult done = resolve_craft(recipe, inv_, drawn);
     if (done != CraftResult::Ok) return done;
     // The equipped tool may have just been spent as an ingredient.
     fix_slots();

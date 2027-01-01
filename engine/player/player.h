@@ -120,6 +120,7 @@ struct Player {
     Talk talk;
     std::string station_name;
     uint32_t    station_piece = 0;
+    uint32_t    chest = 0;          // the chest they have open, a piece; 0 none
     // The hotkey each thing was last thrown from, by item id (docs/adr-027).
     std::unordered_map<std::string, int> thrown_from;
     float tree_quiet = 10.0f;       // seconds since a log last hit them

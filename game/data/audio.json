@@ -70,6 +70,12 @@
      "volume": 1.0, "pitch": [0.7, 0.8], "min_m": 2, "max_m": 30, "voices": 2},
     {"id": "build_place", "files": ["kenney/impact/impactWood_medium_000.ogg", "kenney/impact/impactWood_medium_001.ogg", "kenney/impact/impactWood_medium_002.ogg", "kenney/impact/impactWood_medium_003.ogg", "kenney/impact/impactWood_medium_004.ogg"],
      "volume": 0.8, "pitch": [0.92, 1.05], "min_m": 2, "max_m": 50, "voices": 2},
+    {"id": "chest_open", "files": ["kenney/rpg/doorOpen_1.ogg", "kenney/rpg/doorOpen_2.ogg"],
+     "volume": 0.55, "pitch": [1.1, 1.25], "min_m": 1.5, "max_m": 28, "voices": 3},
+    {"id": "chest_creak", "files": ["kenney/rpg/creak1.ogg", "kenney/rpg/creak2.ogg", "kenney/rpg/creak3.ogg"],
+     "volume": 0.28, "pitch": [1.25, 1.45], "min_m": 1, "max_m": 16, "voices": 2},
+    {"id": "chest_close", "files": ["kenney/rpg/doorClose_1.ogg", "kenney/rpg/doorClose_2.ogg", "kenney/rpg/doorClose_3.ogg", "kenney/rpg/doorClose_4.ogg"],
+     "volume": 0.6, "pitch": [1.1, 1.25], "min_m": 1.5, "max_m": 32, "voices": 3},
     {"id": "build_remove", "files": ["kenney/impact/impactWood_light_000.ogg", "kenney/impact/impactWood_light_001.ogg", "kenney/impact/impactWood_light_002.ogg", "kenney/impact/impactWood_light_003.ogg", "kenney/impact/impactWood_light_004.ogg"],
      "volume": 0.7, "pitch": [0.8, 0.92], "min_m": 2, "max_m": 50, "voices": 2},
 

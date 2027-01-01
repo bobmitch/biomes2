@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine {
@@ -111,6 +112,10 @@ public:
 
     // This frame's instances: the built pieces in the frustum, then the
     // ghost if there is one.
+    // Chests' lids, radians up, by the piece's id; one not in it is shut.
+    struct Lid { float now = 0.0f, was = 0.0f; };
+    typedef std::unordered_map<uint32_t, Lid> Lids;
+    void set_lids(const Lids* l) { lids_ = l; }
     void prepare(UINT frame, const Structures& s, const float cam[3], const float view_proj[16],
                  const Ghost* ghost, const BuildLightmap* lm);
     void record(ID3D12GraphicsCommandList* cmd, UINT frame);
@@ -192,6 +197,8 @@ private:
     // The straw masks, a piece's each in the map's order, worked out again
     // when the map's generation moves.
     std::vector<uint16_t> straw_;
+    const Lids* lids_ = nullptr;
+    float lid_of(const PieceDef& d, const Placed& q) const;
     uint64_t straw_gen_ = ~0ull;
     float stone_near_ = kStoneNear;
     std::vector<BuildGpu> mid_;        // in the frustum, past the near mesh's reach

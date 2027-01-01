@@ -3347,9 +3347,6 @@ that stands outside the ring at a fixed bearing would be the cheap version.
   first guesses, the sound chosen by its file's name and measured loudness,
   not by ear. A drop flies through walls, as reach has always taken it
   through them.
-- **A player-DROPPED item** (no such feature yet) would be swept straight
-  back up. It needs a "dropped by the player, not until they walk away"
-  flag on the drop when dropping exists.
 - **Perks are only numbers.** A perk that changes behaviour (a longer
   sprint, a quieter landing, a second jump) needs an effect the engine
   reads first.
@@ -4165,7 +4162,22 @@ seconds, so nobody has seen it.
   compression would make it perhaps a quarter.
 - **`--join-test 0` counted one blow "judged too late" in one fight of six.** Probably the satyr had died with its blow
   still being judged, which is no fault, but it has not been caught at it.
-- **What a chest or a home would need** (who may open what) is not here, as there are no chests.
+- **Nothing is anybody's own**: a chest is open to all (docs/adr-038), as anyone may take down what anyone built.
+
+## Tossing and chests (ADR-038, 2026-12-31)
+
+- **Played once** (2027-01-01, "works well so far"). How far a thing is thrown, the 10 m a chest may be crafted from and its 10 slots are first guesses.
+- **No limit of its own on what lies by workbenches for ever**, nor on gear in the wild. A server refuses more past
+  `lying` (1,500); a game somebody hosts has no limit. To be looked at again.
+- **Only 120-odd bodies are drawn** (`CharacterRenderer::kMaxBodies`), and a tool on the ground is one: a camp with more
+  than that many lying about does not show them all.
+- **Dragging out of a chest and off the panel does nothing**: it must go through the bag to be thrown down.
+- **One person at a chest at a time** is for now; two at one worked before, and every move still says what it saw.
+- **Breaking a chest somebody has open is allowed**, and its contents spill.
+- **The chest's mesh has no coarser one for afar**, and its sounds were picked by length and name, not heard.
+- **Fires and spits take from the bag alone**, not from chests.
+- **No server setting yet for "the bag only"**: pieces.json `storage.craft_m` 0 is it, and the host's table and the
+  guests' must be the same.
 
 ## Multiplayer: to discuss, nothing decided (2026-12-28)
 

@@ -70,10 +70,15 @@ void Drops::init() {
     ready_ = true;
 }
 
-void Drops::set_shape(const std::string& item, Shape shape) {
+void Drops::set_shape(const std::string& item, Shape shape, bool lasts) {
     for (ShapeOf& t : shapes_)
-        if (t.item == item) { t.shape = shape; return; }
-    shapes_.push_back(ShapeOf{item, shape});
+        if (t.item == item) { t.shape = shape; t.lasts = lasts; return; }
+    shapes_.push_back(ShapeOf{item, shape, lasts});
+}
+
+bool Drops::lasts(const std::string& item) const {
+    for (const ShapeOf& t : shapes_) if (t.item == item) return t.lasts;
+    return false;
 }
 
 Drops::Shape Drops::shape_of(const std::string& item) const {
@@ -89,6 +94,7 @@ float Drops::scale_of(Shape s) const {
         case Shape::Haunch: return kHaunchSize;
         case Shape::Fleece: return kFleeceSize;
         case Shape::Lump: return kLumpSize;
+        case Shape::Pouch: return kPouchSize;
         case Shape::Grave: return kGraveScale;
         case Shape::Held: return 1.0f;
         default: return tune_.size;
@@ -102,6 +108,7 @@ float Drops::radius_of(Shape s) const {
         case Shape::Haunch: return 0.2f + kHaunchSize * 0.3f;
         case Shape::Fleece: return 0.2f + kFleeceSize * 0.3f;
         case Shape::Lump: return 0.2f + kLumpSize * 0.3f;
+        case Shape::Pouch: return 0.2f + kPouchSize * 0.3f;
         case Shape::Grave: return 0.6f * kGraveScale;
         case Shape::Held: return 0.45f;
         default: return pick_radius();
@@ -157,7 +164,7 @@ uint32_t Drops::add(const std::string& item, int count, const float pos[3], doub
     const float m2 = tune_.merge_m * tune_.merge_m;
     for (Drop& d : d_) {
         if (shape != Shape::Bundle) break;   // a branch is one stick, never a pile
-        if (d.going || d.pulled || d.item != item || d.shape != Shape::Bundle || d.count > kMostInPile - count) continue;
+        if (d.going || d.pulled || d.tossed || d.wear > 0.0f || d.item != item || d.shape != Shape::Bundle || d.count > kMostInPile - count) continue;
         const float dx = d.pos[0] - pos[0], dy = d.pos[1] - pos[1], dz = d.pos[2] - pos[2];
         if (dx * dx + dy * dy + dz * dz > m2) continue;
         d.count += count;
@@ -369,6 +376,29 @@ void Drops::fly_point(Drop& d, float dt) {
     }
 }
 
+uint32_t Drops::toss(const std::string& item, int count, float wear, const float pos[3], const float vel[3], int by, double game_s) {
+    if (count <= 0 || item.empty()) return 0;
+    const float yaw = hash01(next_id_ * 5u) * 6.2831853f, s = 0.70710678f;
+    uint32_t id = 0;
+    if (count == 1 && lasts(item) && held_.find(item) != held_.end()) {
+        // On its side, its haft any way round.
+        const float rot[4] = {s * std::cos(yaw), 0.0f, s * std::sin(yaw), s}, spin[3] = {0.0f, 1.5f, 0.0f};
+        id = throw_held(item, pos, rot, vel, spin, false, game_s);
+    }
+    if (!id) {
+        const float spin[3] = {2.0f * std::cos(yaw), 0.0f, 2.0f * std::sin(yaw)};
+        id = throw_out(item, count, pos, vel, spin, game_s);
+    }
+    for (Drop& d : d_) {
+        if (d.id != id) continue;
+        d.wear = wear;
+        d.struck = true;
+        d.tossed = by != 0;
+        if (d.tossed) d.thrower = by;
+    }
+    return id;
+}
+
 uint32_t Drops::throw_held(const std::string& item, const float pos[3], const float rot[4], const float vel[3],
                            const float spin[3], bool lit, double game_s) {
     Drop d;
@@ -455,6 +485,7 @@ void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
     else if (d.shape == Shape::Fleece) mass = 0.6f;
     else if (d.shape == Shape::Branch) mass = 0.4f;
     else if (d.shape == Shape::Lump) mass = 4.0f;
+    else if (d.shape == Shape::Pouch) mass = 2.0f;
     if (d.gib) mass = 520.0f * sc * sc * sc;   // flesh: a sphere of it, near enough
     if (d.shape == Shape::GibPebble) mass = 1100.0f * sc * sc * sc;   // rock, a flattened lump of it
     d.body = physics_->add_convex(pts.data(), unsigned(pts.size() / 3), d.pos, d.rot, mass, vel, spin);
@@ -463,7 +494,7 @@ void Drops::add_flying_body(Drop& d, const float vel[3], const float spin[3]) {
         // What it is MADE of, for the sea (ADR-026 phase 0): the mass above
         // is nominal, so the body's own mass over its hull says nothing.
         const int s = int(d.shape);
-        if (s >= 0 && s < 10) physics_->set_float_density(d.body, tune_.float_kg_m3[s]);
+        if (s >= 0 && s < player::DropTuning::kFloats) physics_->set_float_density(d.body, tune_.float_kg_m3[s]);
     }
 }
 
@@ -608,6 +639,7 @@ void Drops::settle(size_t i) {
             if (j == i) continue;
             Drop& o = d_[j];
             if (o.going || o.flying || o.pulled || o.gib || o.item != d.item || o.shape != d.shape || o.count > kMostInPile - d.count) continue;
+            if (o.tossed != d.tossed || o.wear > 0.0f || d.wear > 0.0f) continue;   // how worn each is would be lost
             const float dx = o.pos[0] - d.pos[0], dy = o.pos[1] - d.pos[1], dz = o.pos[2] - d.pos[2];
             if (dx * dx + dy * dy + dz * dz > m2) continue;
             o.count += d.count;
@@ -622,7 +654,7 @@ void Drops::settle(size_t i) {
 
 void Drops::catches(const float a[3], const float b[3], float radius, std::vector<Catch>& out) const {
     for (const Drop& d : d_) {
-        if (!d.flying || d.going || d.gib || d.shape == Shape::Held || d.air_t < tune_.catch_grace_s || d.free_t < kAirborneGap) continue;
+        if (!d.flying || d.going || d.gib || d.tossed || d.shape == Shape::Held || d.air_t < tune_.catch_grace_s || d.free_t < kAirborneGap) continue;
         float c[3], pc[3];
         centre_of(d, c);
         // Swept: last frame's middle to this frame's. A joint of meat at
@@ -672,7 +704,7 @@ float Drops::extent_of(const Drop& d) const {
 
 void Drops::within(const float a[3], const float b[3], float body_r, float reach, std::vector<Catch>& out) const {
     for (const Drop& d : d_) {
-        if (!reachable(d) || d.shape == Shape::Held) continue;   // what they threw is taken with E
+        if (!reachable(d) || d.tossed || d.shape == Shape::Held) continue;   // what they threw is taken with E
         // Still in the air: only once it has left whatever threw it, as
         // the touch catch waits (a kill's loot is not swept out of the
         // body that is throwing it).
@@ -960,7 +992,10 @@ void Drops::update(float dt, double game_s) {
     for (size_t i = 0; i < d_.size();) {
         Drop& d = d_[i];
         if (told_ && lasting(d)) { ++i; continue; }
-        if (!d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at) d.going = true;
+        if (!d.going && !d.pulled && !d.gib && d.shape != Shape::Grave && d.shape != Shape::Held && game_s - d.spawn_s > gone_at && !lasts(d.item)) {
+            if (keep_ && keep_(d.pos)) d.spawn_s = game_s;
+            else d.going = true;
+        }
         if (d.going) {
             d.fade -= dt / (tune_.fade_s > 0.0f ? tune_.fade_s : 1.0f);
             if (d.fade <= 0.0f) {
@@ -1096,7 +1131,7 @@ bool Drops::save(const char* path, uint64_t field_id, std::string& error) const 
         const uint8_t shape = uint8_t(d.shape);
         std::fwrite(&shape, 1, 1, f);
         // On its way into the bag, it is not in it: it loads falling.
-        const uint8_t flags = uint8_t((d.flying || d.pulled ? 1u : 0u) | (d.lit ? 2u : 0u) | (d.stuck ? 4u : 0u));   // 2: a thrown torch, burning; 4: a spear, stuck in
+        const uint8_t flags = uint8_t((d.flying || d.pulled ? 1u : 0u) | (d.lit ? 2u : 0u) | (d.stuck ? 4u : 0u) | (d.tossed ? 8u : 0u));   // 2: a thrown torch, burning; 4: a spear, stuck in
         std::fwrite(&flags, 1, 1, f);
         std::fwrite(&d.wear, 4, 1, f);
         if (d.shape == Shape::Grave) {
@@ -1164,8 +1199,10 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         if (magic[7] >= '2') {
             uint8_t shape = 0;
             if (std::fread(&shape, 1, 1, f) != 1) break;
+            if (shape == 12) shape = uint8_t(Shape::Pouch);   // a garment folded, for a day
             d.shape = shape <= uint8_t(Shape::Fleece) || shape == uint8_t(Shape::Grave) ||
-                              shape == uint8_t(Shape::Lump) || shape == uint8_t(Shape::Held) ? Shape(shape) : Shape::Bundle;
+                              shape == uint8_t(Shape::Lump) || shape == uint8_t(Shape::Held) ||
+                              shape == uint8_t(Shape::Pouch) ? Shape(shape) : Shape::Bundle;
         }
         if (magic[7] >= '3' && std::fread(&flags, 1, 1, f) != 1) break;
         if (magic[7] >= '5' && std::fread(&d.wear, 4, 1, f) != 1) break;
@@ -1199,6 +1236,7 @@ bool Drops::load(const char* path, uint64_t field_id, std::string& error, bool& 
         d.item = item;
         if (d.shape != Shape::Grave && c <= 0) continue;
         d.count = c;
+        d.tossed = (flags & 8u) != 0;
         for (int k = 0; k < 3; ++k) d.prev[k] = d.pos[k];
         if (d.shape == Shape::Held) {
             d.lit = (flags & 2u) != 0;
