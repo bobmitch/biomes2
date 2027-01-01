@@ -98,6 +98,18 @@ uint32_t Rafts::add(int type, const float pos[3], float yaw) {
     return r.id;
 }
 
+void Rafts::drop(uint32_t id) {
+    Raft* r = find(id);
+    if (!r || def(*r).vessel.drop_m <= 0.0f) return;
+    r->pos[1] += def(*r).vessel.drop_m + def(*r).vessel.draft_m;
+    r->vy = 0.0f;
+    // Not quite level, so one end and one side go in first and she rocks.
+    r->pitch = 0.06f;
+    r->roll = (id & 1u) ? 0.045f : -0.045f;
+    r->dropping = true;
+    r->launched = r->wet = 0.0f;
+}
+
 bool Rafts::remove(uint32_t id) {
     for (size_t i = 0; i < rafts_.size(); ++i)
         if (rafts_[i].id == id) {
@@ -112,6 +124,7 @@ void Rafts::clear() {
     rafts_.clear();
     aboard_ = 0;
     rams_.clear();
+    plunges_.clear();
     thrown_.clear();
     sunk_.clear();
 }
@@ -286,6 +299,7 @@ bool Rafts::put(const Raft& as) {
         n.told = n.fresh = true;
         for (int k = 0; k < 3; ++k) n.told_at[k] = as.lay[k];
         rafts_.push_back(n);
+        if (as.launching()) drop(as.id);
         r = &rafts_.back();
         if (as.id >= next_id_) next_id_ = as.id + 1;
     }
@@ -605,6 +619,7 @@ int Rafts::count_aground(const Raft& r, float water_mid) const {
 
 void Rafts::step(float dt) {
     if (!ready() || dt <= 0.0f) return;
+    plunges_.clear();
     stepped += double(dt);
     for (Raft& r : rafts_) {
         bring(r, dt);
@@ -744,9 +759,26 @@ void Rafts::step_one(Raft& r, float dt) {
             pitch_t += 0.25f * k;   // going down by the bow
             roll_t += 0.15f * k;
         }
-        spring(r.pos[1], r.vy, heave, V.heave_hz, 0.8f, dt);
-        spring(r.pitch, r.pitch_rate, clampf(pitch_t, -tmax, tmax), V.tilt_hz, 0.7f, dt);
-        spring(r.roll, r.roll_rate, clampf(roll_t, -tmax, tmax), V.tilt_hz, 0.7f, dt);
+        const float keel = r.pos[1] - V.draft_m;
+        if (r.dropping && keel <= heave) {
+            r.dropping = false;
+            r.launched = 0.0f;
+            plunges_.push_back({r.id, -r.vy});
+        }
+        if (r.dropping) {
+            r.vy -= 9.81f * dt;
+            r.pos[1] += r.vy * dt;
+        } else {
+            // Just launched she bobs: little damped at first, as ever after kLively seconds.
+            const float kLively = 4.0f, calm = clampf(r.launched / kLively, 0.0f, 1.0f);
+            if (r.launched < kLively) {
+                r.wet = (std::max)(r.wet, clampf((heave - keel) / V.draft_m, 0.0f, 1.0f));
+                r.launched += dt;
+            } else r.wet = 1.0f;
+            spring(r.pos[1], r.vy, heave, V.heave_hz, 0.3f + 0.5f * calm, dt);
+            spring(r.pitch, r.pitch_rate, clampf(pitch_t, -tmax, tmax), V.tilt_hz, 0.2f + 0.5f * calm, dt);
+            spring(r.roll, r.roll_rate, clampf(roll_t, -tmax, tmax), V.tilt_hz, 0.2f + 0.5f * calm, dt);
+        }
         // THE CLAMP IS WHAT "IT NEVER CAPSIZES" IS: whatever the springs
         // overshoot by, the tilt is held inside the limit.
         if (std::fabs(r.pitch) > tmax) { r.pitch = clampf(r.pitch, -tmax, tmax); r.pitch_rate = 0.0f; }

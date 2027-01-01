@@ -2189,6 +2189,11 @@ reverb from the voxel queries in phase 3.
   the world at double rate** -- only `--audio-test`'s thunder TIMING caught
   it, so that check guards the mixer's rate. `--build-test` 3 checks the
   room in its hut; `--walk` prints the room outdoors.
+- **WATER IS HEARD** (2027-01-01; recordings in `assets/audio/splashes/`): `splash_small` for what is small
+  and for bodies, off physics' water events; `hull_splash` where a bow throws a sheet of spray (`slam_sounds`: one a slam,
+  3 s apart a vessel) and for a felled trunk; `boat_launch`. **A hull's own water is a PLACED loop** (audio.json `placed`,
+  `Audio::set_placed`, `hull_sounds`), from the point of her nearest the ear, its level `hull_loudness`: her speed against her
+  best, and the sea. A new vessel's is a file, a row in `loops` and her row's `sound` (and `sound_gain`), no code.
 - **Options**: an "Audio" group (master, effects, ambience, interface) on the
   options screen, saved with Graphics in `build/settings.lua`.
 - **Vorbis is stb_vorbis**: miniaudio decodes WAV, FLAC and MP3 itself and
@@ -7620,6 +7625,12 @@ glue in main.cpp's "The raft". `--raft-test` is the guard (59 checks, seed 0).
   EXPLICIT UVs** (`PieceDef::Vertex::uv`, written by the mesh builders;
   `uv_scan` in build.hlsl), never the placed pieces' projection, which is
   offset by where a piece stands and so swam on a thing that bobs.
+- **LAUNCHED, SHE FALLS IN** (2027-01-01, not yet played; `Rafts::drop`, a vessel's `drop_m`, her keel's height
+  over the water, 1 m; 0 sets her down on it): free fall, then four lively seconds on her springs. What it throws up
+  is `launch_plunge` and `launch_splash_frame` (main.cpp): spray all round her and four rings, one a bob. Only
+  `Host::launch` drops one (`add` alone floats her: saves, tests). Each machine drops her for itself
+  (`VesselState::launching`, told for a second, so whoever joins later sees none).
+  `BIOMES_SHIP_BOW_ONLY=launch` with `--ship-test` is section J alone, stills `build/launch_*.bmp`.
 - **Ramming**: 13 hull-bottom points against the edited field under the
   fitted water; a step that closes on land is undone, and the closing speed
   past `ram_safe_ms` is `ram_damage` a m/s. Paddled onto a beach it grounds

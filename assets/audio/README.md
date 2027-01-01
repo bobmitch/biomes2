@@ -30,5 +30,16 @@ table refuse to load and says which.
 | `Forest_Ambience.mp3` | Arcadia's own ambience | its tags: "Forest Ambience", Rick Hoppmann, album "Ludum Dare 29", 2014 | CC0 |
 | `lightrain.mp3`, `heavyrain.mp3` | rain | no tags | CC0 |
 
+## Water
+
+Added by hand, 2027-01-01, in `splashes/`. `hull_water.ogg` is `hull_sound.flac` (not kept here) with its quiet start and its silent
+end cut off (1.3 to 52.6 s), as Ogg Vorbis: `ffmpeg -ss 1.3 -to 52.6 -i hull_sound.flac -c:a libvorbis -q:a 5 hull_water.ogg`.
+
+| file | what | from | licence |
+| --- | --- | --- | --- |
+| `smallsplash.ogg`, `smallsplash2.ogg`, `smallsplash3.ogg` | small things and bodies going in | their tags: rubberduck | CC0 |
+| `boatsplash.ogg`, `boatsplash2.mp3`, `boatsplash3.mp3` | a hull slamming, a vessel launched | no tags | CC0 |
+| `hull_water.ogg` | water along a hull, looped | no tags | CC0 |
+
 The rest of the environment -- wind, surf, fire, thunder -- is not here: it is
 synthesised from the weather (ADR-020 decision 5).

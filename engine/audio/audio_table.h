@@ -47,6 +47,7 @@ struct LoopDef {
     std::string file;
     float volume = 1.0f;   // linear; recordings come at very different levels
     float fade_s = 2.0f;   // how much of its end is laid over its beginning
+    bool  placed = false;  // heard from somewhere (a hull through the water: Audio::set_placed)
 };
 // The loops the engine itself asks for by name.
 constexpr const char* kLoopRainLight = "rain_light";

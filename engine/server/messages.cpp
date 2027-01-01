@@ -575,6 +575,7 @@ template <class A> void fields(A& a, VesselState& v) {
     num(a, v.ladder, -1, 4);
     flag(a, v.moving);
     flag(a, v.sinking);
+    flag(a, v.launching);
     if (a.ok && v.sinking) real(a, v.sink_s, 0.0f, 1.0e6f);
     for (float& x : v.at) real(a, x, -kFarthest, kFarthest);
     real(a, v.yaw, -1.0e4f, 1.0e4f);

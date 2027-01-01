@@ -191,6 +191,9 @@ struct Loop {
     std::unique_ptr<engine::audio::LoopBed> bed;
     Bed snd;
     float want = 0.0f;   // set_soundscapes
+    // ... or a placed one's voices (set_placed), which then has no bed of its own.
+    std::unique_ptr<engine::audio::LoopBed> at[engine::audio::Audio::kPlaced];
+    Bed at_snd[engine::audio::Audio::kPlaced];
 };
 
 }  // namespace
@@ -332,7 +335,7 @@ struct Audio::Impl {
     }
 
     void drop_loops() {
-        for (Loop& l : loops) drop_bed(l.snd);   // off the mixer before its samples go
+        for (Loop& l : loops) { drop_bed(l.snd); for (Bed& b : l.at_snd) drop_bed(b); }   // off the mixer before its samples go
         loops.clear();
     }
 
@@ -355,7 +358,19 @@ struct Audio::Impl {
         drop_loops();
         loops = std::move(fresh);
         const float fs = float(ma_engine_get_sample_rate(&engine));
-        for (Loop& l : loops) {
+        for (size_t i = 0; i < loops.size(); ++i) {
+            Loop& l = loops[i];
+            if (table->loops[i].placed) {
+                const uint32_t n = uint32_t(l.pcm->size() / 2);
+                for (int k = 0; k < Audio::kPlaced; ++k) {
+                    // Two at once are at different places in it, or they would sound as one.
+                    l.at[k].reset(new engine::audio::LoopBed(fs, l.pcm->data(), n, uint32_t(uint64_t(n) * uint64_t(k) / Audio::kPlaced)));
+                    if (!make_bed(BedKind::Loop, l.at[k].get(), 1, true, l.at_snd[k], err)) return false;
+                    ma_sound_set_min_distance(l.at_snd[k].snd.get(), 5.0f);
+                    ma_sound_set_max_distance(l.at_snd[k].snd.get(), 80.0f);
+                }
+                continue;
+            }
             l.bed.reset(new engine::audio::LoopBed(fs, l.pcm->data(), uint32_t(l.pcm->size() / 2)));
             if (!make_bed(BedKind::Loop, l.bed.get(), 2, false, l.snd, err)) return false;
         }
@@ -631,6 +646,7 @@ void Audio::set_ambience(const AmbienceInput& in) {
     rain_mix(in.rain, light, heavy);
     for (size_t i = 0; i < p.loops.size(); ++i) {
         const LoopDef& d = p.table->loops[i];
+        if (!p.loops[i].bed) continue;   // placed
         const float want = d.id == kLoopRainLight ? light : d.id == kLoopRainHeavy ? heavy : p.loops[i].want;
         p.loops[i].bed->set(want * d.volume * o.level, o.muffle);
     }
@@ -638,6 +654,14 @@ void Audio::set_ambience(const AmbienceInput& in) {
 
 void Audio::set_soundscapes(const float* level, int n) {
     for (size_t i = 0; i < p_->loops.size(); ++i) p_->loops[i].want = int(i) < n ? level[i] : 0.0f;
+}
+
+void Audio::set_placed(int loop, int slot, const float pos[3], float level) {
+    Impl& p = *p_;
+    if (!p.engine_ok || loop < 0 || size_t(loop) >= p.loops.size() || slot < 0 || slot >= kPlaced || !p.loops[size_t(loop)].at[slot]) return;
+    Loop& l = p.loops[size_t(loop)];
+    l.at[slot]->set(level * p.table->loops[size_t(loop)].volume, 0.0f);
+    if (level > 0.0f) ma_sound_set_position(l.at_snd[slot].snd.get(), pos[0], pos[1], pos[2]);
 }
 
 void Audio::set_environment(const Environment& env) {

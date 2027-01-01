@@ -1892,6 +1892,64 @@ AmbienceProbe ambience_probe(bool slow) {
     return a;
 }
 
+// HOW LOUD A HULL IS: by her way through the water, against her own best, and by the sea,
+// which slaps at her even where she lies. `hs`: the waves' height.
+float hull_loudness(const engine::build::VesselDef& V, float speed, float hs) {
+    const float u = (std::min)(1.0f, speed / (std::max)(0.5f, 0.85f * V.sail_max_speed));
+    const float sea = (std::min)(1.0f, hs / 2.5f);
+    return V.sound_gain * (0.04f + 0.24f * sea + (0.7f + 0.25f * sea) * std::pow(u, 1.3f));
+}
+
+// Every hull's own water, from the point of her nearest the ear (so under the feet of who is
+// aboard): the loudest Audio::kPlaced of each recording, each keeping its voice.
+void hull_sounds(const float ear[3]) {
+    const int K = engine::audio::Audio::kPlaced;
+    const float kFar = 80.0f;
+    static std::vector<uint32_t> held;             // K to a loop: the vessel on that voice
+    const size_t loops = g_audio_table.loops.size();
+    held.resize(loops * size_t(K), 0);
+    struct Heard { uint32_t id; float at[3], level, near_it; };
+    for (size_t l = 0; l < loops; ++l) {
+        const engine::audio::LoopDef& d = g_audio_table.loops[l];
+        if (!d.placed) continue;
+        std::vector<Heard> all;
+        for (const engine::build::Raft& r : g_rafts.list()) {
+            const engine::build::VesselDef& V = g_rafts.def(r).vessel;
+            if (V.sound != d.id || r.wet <= 0.0f) continue;
+            float lo[3], hi[3], m[3];
+            g_rafts.hull_box(r, lo, hi);
+            g_rafts.to_local(r, ear, m);
+            m[0] = (std::max)(lo[0], (std::min)(hi[0], m[0]));
+            m[1] = 0.0f;
+            m[2] = (std::max)(lo[2], (std::min)(hi[2], m[2]));
+            Heard h;
+            h.id = r.id;
+            g_rafts.to_world(r, m, h.at);
+            const float off = std::sqrt((h.at[0] - ear[0]) * (h.at[0] - ear[0]) + (h.at[1] - ear[1]) * (h.at[1] - ear[1]) + (h.at[2] - ear[2]) * (h.at[2] - ear[2]));
+            if (off >= kFar) continue;
+            h.level = hull_loudness(V, std::hypot(r.vel[0], r.vel[1]), g_amb.sea_hs) * (1.0f - off / kFar);
+            h.near_it = h.level / (std::max)(5.0f, off);
+            all.push_back(h);
+        }
+        std::sort(all.begin(), all.end(), [](const Heard& a, const Heard& b) { return a.near_it > b.near_it; });
+        if (all.size() > size_t(K)) all.resize(size_t(K));
+        uint32_t* slot = &held[l * size_t(K)];
+        for (int k = 0; k < K; ++k) {
+            bool still = false;
+            for (const Heard& h : all) still = still || h.id == slot[k];
+            if (!still) { slot[k] = 0; g_audio.set_placed(int(l), k, ear, 0.0f); }
+        }
+        for (const Heard& h : all) {
+            int k = 0;
+            while (k < K && slot[k] != h.id) ++k;
+            if (k == K) { k = 0; while (k < K && slot[k] != 0) ++k; }
+            if (k == K) continue;
+            slot[k] = h.id;
+            g_audio.set_placed(int(l), k, h.at, h.level);
+        }
+    }
+}
+
 // A strike heard: once per strike, as it begins, delayed by its distance
 // over the speed of sound.
 void thunder_frame() {
@@ -1924,6 +1982,7 @@ void audio_frame() {
     g_amb = ambience_probe(slow);
     g_audio.set_soundscapes(g_amb.scape.data(), int(g_amb.scape.size()));
     g_audio.set_ambience(g_amb.in);
+    hull_sounds(at);
     // Each fire muffled by what stands between it and the ear.
     float muffle[engine::audio::Audio::kFires] = {};
     for (int i = 0; i < g_amb.fires; ++i) muffle[i] = 0.5f * float(sound_occlusion(at, g_amb.fire_pos[i]));
@@ -2486,7 +2545,8 @@ void wake_sources_frame(float dt) {
     // draft's worth of head.
     for (const engine::build::Raft& r : g_rafts.list()) {
         const engine::build::VesselDef& V = g_rafts.def(r).vessel;
-        const float head = (V.wake_pressure >= 0.0f ? V.wake_pressure : T.hull_pressure) * V.draft_m;
+        const float head = (V.wake_pressure >= 0.0f ? V.wake_pressure : T.hull_pressure) * V.draft_m * r.wet;
+        if (r.wet <= 0.0f) continue;   // in the air yet, being launched
         const float sp = std::sqrt(r.vel[0] * r.vel[0] + r.vel[1] * r.vel[1]);
         // A SHIP presses as her waterline does: a CHAIN of sources down her
         // length, each as wide as she is at the water there and pressing as
@@ -2709,8 +2769,152 @@ void bow_frame(float dt) {
     }
 }
 
+// A VESSEL LAUNCHED falls in (Rafts::drop): the water she shoves aside goes up all round
+// her, hardest as she strikes and for as long as she is going down, and comes back white.
+// The rings are the wakes' own: of the hole she makes at once (launch_plunge), and of the
+// water pressed down along her sides then and each time she bobs back, kLaunchRings in all.
+// One wide hole alone makes waves as long as she is, too gentle to see.
+struct LaunchSplash { uint32_t id = 0; float speed = 0.0f, t = 0.0f; int rings = 0; };
+std::vector<LaunchSplash> g_launch_splashes;
+uint64_t g_launch_cards = 0;       // thrown so far, for the reports
+const float kLaunchSplashS = 0.4f;
+const int   kLaunchRings = 4;
+
+void launch_plunge(const engine::build::Raft& r, float speed) {
+    g_launch_splashes.push_back({r.id, speed, 0.0f, 0});
+    const bool big = g_rafts.def(r).vessel.mass_kg > 4000.0f;
+    sound("boat_launch", r.pos, (std::min)(1.0f, speed / 4.4f) * (big ? 1.0f : 0.75f), big ? 0.92f : 1.1f);
+    const engine::Wakes::Tuning& T = g_renderer.wakes().tuning();
+    const engine::build::PieceDef& d = g_rafts.def(r);
+    engine::Wakes::Source s;
+    s.x = r.pos[0];
+    s.z = r.pos[2];
+    s.along = 0.55f * d.h;
+    s.across = 0.6f * d.w;
+    s.heading[0] = std::sin(r.yaw);
+    s.heading[1] = std::cos(r.yaw);
+    s.impulse_m = (std::min)(T.entry_impulse * speed * std::sqrt(d.vessel.mass_kg / 80.0f), T.entry_impulse_max_m);
+    s.stir_now = T.splash_stir * (std::min)(1.0f, speed / 4.0f);
+    g_once_wake_sources.push_back(s);
+}
+
+void launch_splash_frame(float dt) {
+    if (dt <= 0.0f) return;
+    const engine::Wakes::Tuning& T = g_renderer.wakes().tuning();
+    static uint32_t roll = 0x9E3779B9u;
+    auto count = [&](float want) {
+        roll ^= roll << 13; roll ^= roll >> 17; roll ^= roll << 5;
+        const float f = std::floor(want);
+        return int(f) + (float(roll >> 8) / 16777216.0f < want - f ? 1 : 0);
+    };
+    for (size_t i = 0; i < g_launch_splashes.size();) {
+        LaunchSplash& L = g_launch_splashes[i];
+        const engine::build::Raft* r = g_rafts.find(L.id);
+        if (!r || L.rings >= kLaunchRings) { g_launch_splashes.erase(g_launch_splashes.begin() + std::ptrdiff_t(i)); continue; }
+        const engine::build::PieceDef& d = g_rafts.def(*r);
+        const bool ship = d.vessel.form == engine::build::VesselForm::Holkas;
+        const engine::build::HolkasLines H(d.w, d.h);
+        const float fade = (std::max)(0.0f, 1.0f - L.t / kLaunchSplashS);
+        const bool ring = L.t * d.vessel.heave_hz >= float(L.rings);
+        const float press = T.entry_impulse_max_m * (std::min)(1.0f, L.speed / 4.5f) * std::pow(0.6f, float(L.rings));
+        const float s = (std::min)(1.2f, L.speed / 4.5f) * fade;
+        // From `m` on her side at the water, `half` of a span along her, out by `o`.
+        auto throw_up = [&](const float m[3], const float half[3], const float o[3], float len) {
+            float at[3], a2[3], o2[3];
+            g_rafts.to_world(*r, m, at);
+            const float ma[3] = {m[0] + half[0], m[1], m[2] + half[2]}, mo[3] = {m[0] + o[0], m[1], m[2] + o[2]};
+            g_rafts.to_world(*r, ma, a2);
+            g_rafts.to_world(*r, mo, o2);
+            if (ring) {
+                engine::Wakes::Source w;
+                w.x = at[0] + 0.3f * (o2[0] - at[0]);
+                w.z = at[2] + 0.3f * (o2[2] - at[2]);
+                w.heading[0] = a2[0] - at[0];
+                w.heading[1] = a2[2] - at[2];
+                w.along = 0.6f * len;
+                w.across = 0.6f;
+                w.impulse_m = press;
+                w.stir_now = L.rings == 0 ? T.splash_stir : 0.0f;
+                g_once_wake_sources.push_back(w);
+            }
+            if (s <= 0.0f) return;
+            engine::Particles::Jet e;
+            const float up = 1.25f;
+            const float n = 1.0f / std::sqrt(1.0f + up * up);
+            e.size = 0.6f + 0.5f * s;
+            for (int k = 0; k < 3; ++k) {
+                const float out = k == 1 ? 0.0f : o2[k] - at[k];
+                e.pos[k] = k == 1 ? r->water_y + 0.05f : at[k] + out * 0.22f * e.size;
+                e.span[k] = k == 1 ? 0.0f : a2[k] - at[k];
+                e.dir[k] = (k == 1 ? up : out) * n;
+                e.carry[k] = k == 1 ? 0.0f : 0.4f * out;
+            }
+            e.radius = 0.06f;
+            e.speed = (0.55f + 0.45f * fade) * (1.2f + 0.85f * L.speed);
+            e.life = 0.85f + 0.25f * s;
+            const float rate = len * s * dt;
+            e.count = count(75.0f * rate);
+            g_launch_cards += uint64_t(g_renderer.emit_jet("bow_sheet", e));
+            e.count = count(14.0f * rate);
+            e.speed *= 0.8f;
+            g_launch_cards += uint64_t(g_renderer.emit_jet("bow_mist", e));
+            e.speed *= 1.45f;
+            e.size = e.life = 1.0f;
+            e.count = count(600.0f * rate);
+            g_renderer.emit_jet("bow_drop", e);
+        };
+        const int N = ship ? 6 : 3;
+        const float z0 = ship ? 0.9f * H.z_stern : -0.5f * d.h, z1 = ship ? 0.9f * H.z_bow : 0.5f * d.h;
+        const float len = (z1 - z0) / float(N);
+        for (int k = 0; k < N; ++k)
+            for (const float sg : {-1.0f, 1.0f}) {
+                const float z = z0 + len * (float(k) + 0.5f);
+                float x = 0.5f * d.w;
+                if (ship) {
+                    const float u = H.s_of(z);
+                    x = H.half_breadth(u) * H.shape(u, H.keel(u) / (H.keel(u) + H.sheer(u)));
+                }
+                const float m[3] = {sg * x, 0.0f, z}, half[3] = {0.0f, 0.0f, 0.5f * len}, o[3] = {sg, 0.0f, 0.0f};
+                throw_up(m, half, o, len);
+            }
+        // A raft's square ends; a ship's are her stem and her stern.
+        for (const float e : {-1.0f, 1.0f}) {
+            const float w = ship ? 0.4f : 0.5f * d.w;
+            const float m[3] = {0.0f, 0.0f, e > 0.0f ? z1 : z0}, half[3] = {w, 0.0f, 0.0f}, o[3] = {0.0f, 0.0f, e};
+            throw_up(m, half, o, 2.0f * w);
+        }
+        if (ring) ++L.rings;
+        L.t += dt;
+        ++i;
+    }
+}
+
+// A BIG SPLASH HEARD where a bow throws a sheet of water: as it begins, from its hardest
+// stretch, and not again from that vessel for a while -- a slam is one splash, however many
+// stretches throw it, and a storm is not a drum roll.
+void slam_sounds(float dt) {
+    const float kSlam = 0.4f, kOver = 0.2f, kQuiet = 3.0f;
+    struct Slam { bool in = false; float since = 1.0e9f; };
+    static std::unordered_map<uint32_t, Slam> slams;
+    for (auto it = slams.begin(); it != slams.end();) if (!g_rafts.find(it->first)) it = slams.erase(it); else ++it;
+    for (const engine::build::Raft& r : g_rafts.list()) {
+        Slam& s = slams[r.id];
+        s.since += dt;
+        const engine::build::BowJet* hard = nullptr;
+        for (const engine::build::BowJet& j : g_bow.jets()) if (j.id == r.id && (!hard || j.strength > hard->strength)) hard = &j;
+        const float k = hard ? hard->strength : 0.0f;
+        if (k < kOver) s.in = false;
+        if (k < kSlam || s.in) continue;
+        s.in = true;
+        if (s.since < kQuiet || r.launched < 2.0f) continue;      // falling in has its own
+        s.since = 0.0f;
+        sound("hull_splash", hard->at, 0.45f + 0.55f * (std::min)(1.0f, k));
+    }
+}
+
 void splash_frame(float dt) {
     if (!g_renderer.water()) return;
+    slam_sounds(dt);
     const float sea = g_world.ground().params().sea_level;
     const float up[3] = {0.0f, 1.0f, 0.0f};
     for (const engine::PhysicsWorld::WaterEvent& e : g_water_events) {
@@ -2721,6 +2925,9 @@ void splash_frame(float dt) {
         const float m = (std::max)(e.mass, 0.05f);
         const float at[3] = {e.pos[0], sea + 0.05f, e.pos[2]};
         const float hit = (std::min)(1.0f, (vy + 0.3f * vh) / 6.0f);
+        // Heard: small things and bodies by the small splashes; a felled trunk by a hull's.
+        if (m > 150.0f && vy > 2.0f && e.kind == engine::PhysicsWorld::WaterEvent::Prop) sound("hull_splash", at, 0.3f + 0.5f * hit, 1.1f);
+        else sound("splash_small", at, (m < 3.0f ? 0.35f : 0.5f) + 0.5f * hit, m < 3.0f ? 1.2f : 0.95f);
         if (m < 3.0f) {
             g_renderer.emit_particles("splash", at, up, 0.08f, 0.6f, 3 + int(8.0f * hit));
             ++g_splash_tally.plops;
@@ -2748,6 +2955,7 @@ void splash_frame(float dt) {
         }
     }
     bow_frame(dt);
+    launch_splash_frame(dt);
 }
 
 void water_frame(float dt) {
@@ -3508,6 +3716,8 @@ void raft_frame(float dt) {
     if (g_rafts.aboard() && g_physics.character_held()) g_rafts.load(g_rafts.aboard(), g_feet, kDeckKg);
     raft_friends_weigh();
     g_rafts.step(dt);
+    for (const engine::build::Rafts::Plunge& p : g_rafts.plunges())
+        if (const engine::build::Raft* r = g_rafts.find(p.id)) launch_plunge(*r, p.speed);
     if (const engine::build::Raft* r = under ? g_rafts.find(under) : nullptr) {
         const float dyaw = r->yaw - was_yaw;
         const float rx = g_feet[0] - was_pos[0], rz = g_feet[2] - was_pos[2];

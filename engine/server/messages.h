@@ -31,7 +31,7 @@
 namespace engine {
 namespace server {
 
-const uint8_t kProtocol = 15;           // the first byte of every message: a change here changes it
+const uint8_t kProtocol = 16;           // the first byte of every message: a change here changes it
 const size_t  kMaxMessage = 1200;       // bytes: fits one packet anywhere
 const int     kMaxPlayer = 255;
 const size_t  kMaxStacks = 48;          // a bag and everything worn, and room to spare
@@ -307,6 +307,7 @@ struct VesselState {
     float  health = 0.0f;
     int    helm = 0;                     // who steers her: a player, 0 nobody
     bool   sinking = false, moving = false;
+    bool   launching = false;            // just now: who has not seen her yet sees her fall in
     float  sink_s = 0.0f;                // ... for so long
     float  at[2] = {0, 0}, yaw = 0.0f;   // x and z
     int    ladder = 0;                   // Raft::ladder
