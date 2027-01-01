@@ -145,9 +145,10 @@ shaky ones failed: three is the default (`--gpu`).
 - `tools/tests/check_run.py` holds the runner against tests that fail, crash, hang, write nothing, leave a child
   behind or fail once. CI runs it on Linux.
 
-**What failed, and why** (looked into 2026-12-31). **`smoke-test` still does, 2 checks, every time**, and it is right
-to: a fire's smoke stops dead in the air ~32 m downwind of it (docs/gaps.md, "Smoke stops in a wind"). The fix changes
-how a plume looks, so it waits for a decision. The rest were the tests:
+**What failed, and why** (looked into and put right 2026-12-31). One was the game: **a fire's smoke stopped dead in the
+air ~32 m downwind**, where the air is no longer labelled open or sheltered and was taken as sheltered (two checks of
+`smoke-test`). What stands over all the ground there is in the wind now (`smoke_env`, main.cpp), so a plume in a strong
+wind runs to ~70 m. The rest were the tests:
 - `map-test`, `progress-test`: both kept a pointer into the list of sites across `init_progression()`, which makes
   the list again, and then read freed memory.
 - `shot-ambient`: the seed's own weather opens in rain, when there is no pollen. The sky is held clear now, and the

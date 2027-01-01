@@ -398,16 +398,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   run since was clean, before and after the spray. The particles' request
   buffer was then shared by both frames in flight and is not now, but nothing
   ties the two together. [The holkas]
-- **Smoke stops in a wind** (2026-12-31; two checks of `--smoke-test` are red for
-  it). `smoke_env`'s wind takes air as sheltered unless the sky-access flood has
-  labelled it open, and only the air within 24 m of a fire is asked for (whole 8 m
-  blocks: ~32-36 m). Past that nothing answers, so an element blown out of it
-  loses its wind and hangs there: in 7.6 m/s, 0.04 to 0.7 m/s by the end of its
-  life where the wind is 8, and a plume that piles up ~35 m downwind and goes
-  straight up. Taking unlabelled air that stands over all the ground there
-  (`SeedGround::air_above`) as in the wind was tried: every check passes, the
-  drift 2% off the gust field (23% now). It makes plumes long and slanting, up
-  to ~70 m, so it waits for a decision. [Smoke]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the
