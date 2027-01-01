@@ -232,11 +232,19 @@ int run_walk(const engine::TestRun& args) {
             const AmbienceProbe a = ambience_probe(true);
             const engine::audio::AmbienceInput& ai = a.in;
             const bool ok = ai.wind > 0.0f && ai.open > 0.3f;
-            std::fprintf(f, "ambience: wind %.1f m/s at the ear (gust %.2f), rain %.2f, drips %.2f, open %.2f, roof %.0f, "
-                            "%d trees within 18 m, sea %s (Hs %.1f m, surf %.2f, breakers every %.1f s), %d fires; %s\n",
-                         ai.wind, ai.gust, ai.rain, ai.drip, ai.open, ai.roof, a.trees,
-                         a.shore_m < 0.0f ? "none within 160 m" : (std::to_string(int(a.shore_m)) + " m off").c_str(),
-                         a.sea_hs, ai.surf, ai.swell_s, a.fires, ok ? "PASS" : "FAIL -- the beds would hear no wind outdoors");
+            std::string scapes;
+            for (size_t i = 0; i < a.scape.size() && i < g_audio_table.loops.size(); ++i)
+                if (a.scape[i] > 0.0f) {
+                    char sb[96];
+                    std::snprintf(sb, sizeof sb, " %s %.2f", g_audio_table.loops[i].id.c_str(), a.scape[i]);
+                    scapes += sb;
+                }
+            if (scapes.empty()) scapes = " none";
+            std::fprintf(f, "ambience: wind %.1f m/s at the ear (gust %.2f), rain %.2f, open %.2f, roof %.0f, "
+                            "%d trees within 18 m, shore %s (Hs %.1f m, surf %.2f, breakers every %.1f s), %d fires, the biome's own:%s; %s\n",
+                         ai.wind, ai.gust, ai.rain, ai.open, ai.roof, a.trees,
+                         a.shore_m < 0.0f ? "none near" : (std::to_string(int(a.shore_m)) + " m off").c_str(),
+                         a.sea_hs, ai.surf, ai.swell_s, a.fires, scapes.c_str(), ok ? "PASS" : "FAIL -- the beds would hear no wind outdoors");
         }
         std::fprintf(f, "character: %s; camera %.1f m behind (wanted %.1f)%s; speed %.2f m/s, gait phase %.2f, "
                         "run %.2f, planted-foot drop %.3f m\n",

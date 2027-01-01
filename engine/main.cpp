@@ -1680,18 +1680,23 @@ void sound_posts_reset() { g_sound_posts.assign(size_t(g_audio_table.size()), 0)
 //   wind    the weather's mean speed times the GUST FIELD at the ear -- the
 //           field the grass bends in, so a gust crossing a meadow is heard
 //           as it is seen;
-//   rain, drip   the renderer's own precipitation and the crowns' wetness;
+//   rain    the renderer's own precipitation (two recordings);
 //   open    how much of the outside reaches the ear: the heightfield GI's
 //           geometric open sky (caves, pits) times what a building leaves;
 //   roof    something BUILT over the ear, which turns the rain to drumming;
-//   canopy  trees within 18 m (leaves in the wind, drips after the rain);
-//   surf    the breaking sea: how near the shore is (rings of the GENERATED
-//           height round the ear, so a pit dug below sea level is no beach)
-//           and how big the sea is; the swell's period paces the breakers.
+//   canopy  trees within 18 m (leaves in the wind);
+//   surf    the breaking sea: how near the SHORELINE is, from the land or from
+//           the water (rings of the GENERATED height round the ear, so a pit
+//           dug below sea level is no beach), so nothing inland and nothing
+//           out at sea -- and how big the sea is; the swell paces the breakers;
+//   scape   each biome's own recording, by its share of the ground here
+//           (archetypes.json `soundscape`), fading out to sea with the shore.
 // Under water every bed goes quiet; phase 3 gives the sea its own voice.
 struct AmbienceProbe {
     engine::audio::AmbienceInput in;
-    float shore_m = -1.0f;      // to the nearest sea, -1 none within reach
+    float shore_m = -1.0f;      // to the shoreline, from either side of it; -1 none within reach
+    bool over_sea = false;
+    std::vector<float> scape;   // per loop of the audio table, 0..1
     float sea_hs = 0.0f;
     int trees = 0;
     int fires = 0;
@@ -1699,6 +1704,7 @@ struct AmbienceProbe {
     float fire_lm[engine::audio::Audio::kFires] = {};
 };
 AmbienceProbe g_amb;
+std::vector<int> g_soundscape;   // per biome, its loop in the audio table or -1
 uint32_t g_thunder_posted = 0;   // rolls asked for, device or not (the reports)
 
 // WHERE THE PLAYER HEARS FROM: the character's head on foot -- the
@@ -1815,7 +1821,6 @@ AmbienceProbe ambience_probe(bool slow) {
     in.wind = ws.wind_speed * gust;
     in.gust = ws.gust;
     in.rain = g_renderer.rain_on() ? g_renderer.rain_intensity() : 0.0f;
-    in.drip = g_renderer.drips();
     in.open = g_renderer.ear_openness();
     in.roof = 0.0f;
     if (g_build_ok) {
@@ -1825,16 +1830,31 @@ AmbienceProbe ambience_probe(bool slow) {
     }
     if (slow) {
         const engine::SeedGround& wg = g_world.ground();
-        // The nearest sea: rings out to 160 m, sixteen bearings each.
+        // The shoreline: the nearest ring, sixteen bearings each, where the
+        // ground is on the OTHER side of sea level from the ground here.
         a.shore_m = -1.0f;
-        if (wg.height(ear[0], ear[2]) < 0.0f) a.shore_m = 0.0f;
-        const float radii[] = {6.0f, 12.0f, 24.0f, 40.0f, 64.0f, 100.0f, 160.0f};
+        a.over_sea = wg.height(ear[0], ear[2]) < 0.0f;
+        const float radii[] = {4.0f, 8.0f, 13.0f, 19.0f, 26.0f, 34.0f, 43.0f};
         for (float rr : radii) {
             if (a.shore_m >= 0.0f) break;
             for (int k = 0; k < 16; ++k) {
                 const float th = float(k) * 0.3926991f;
-                if (wg.height(ear[0] + rr * std::cos(th), ear[2] + rr * std::sin(th)) < 0.0f) { a.shore_m = rr; break; }
+                const bool sea = wg.height(ear[0] + rr * std::cos(th), ear[2] + rr * std::sin(th)) < 0.0f;
+                if (sea != a.over_sea) { a.shore_m = rr; break; }
             }
+        }
+        // The biomes' recordings: whole well inside one, crossing over along a border.
+        a.scape.assign(g_audio_table.loops.size(), 0.0f);
+        int bio[4];
+        float bw[4];
+        const int nb = worldgen::biome_mix(wg.world(), wg.params(), ear[0], ear[2], bio, bw);
+        for (int k = 0; k < nb; ++k) {
+            const int l = bio[k] >= 0 && size_t(bio[k]) < g_soundscape.size() ? g_soundscape[size_t(bio[k])] : -1;
+            if (l >= 0 && size_t(l) < a.scape.size()) a.scape[size_t(l)] += bw[k];
+        }
+        for (float& s : a.scape) {
+            const float t = (std::max)(0.0f, (std::min)(1.0f, (s - 0.2f) / 0.35f));
+            s = t * t * (3.0f - 2.0f * t) * (a.over_sea ? engine::audio::surf_near(a.shore_m) : 1.0f);
         }
         // Trees round the ear.
         a.trees = 0;
@@ -1849,11 +1869,11 @@ AmbienceProbe ambience_probe(bool slow) {
     const float windsea = (std::min)(4.0f, 0.02f * ws.sea_wind * ws.sea_wind);
     a.sea_hs = std::sqrt(ws.swell_hs * ws.swell_hs + windsea * windsea);
     in.swell_s = (std::min)(13.0f, 5.0f + 1.6f * a.sea_hs);
-    in.surf = a.shore_m < 0.0f ? 0.0f
-                               : (0.35f + 0.3f * (std::min)(a.sea_hs, 3.0f)) /
-                                     (1.0f + std::pow(a.shore_m / 30.0f, 1.5f));
+    // By the real distance to it: a cliff's top or a high camera is not near.
+    const float shore = a.shore_m < 0.0f ? -1.0f : std::hypot(a.shore_m, (std::max)(0.0f, ear[1] - 2.0f));
+    in.surf = (0.35f + 0.3f * (std::min)(a.sea_hs, 3.0f)) * engine::audio::surf_near(shore);
     in.under = ear_underwater() ? 1.0f : 0.0f;
-    if (in.under > 0.0f) { in.wind = in.rain = in.surf = 0.0f; in.drip = 0.0f; }
+    if (in.under > 0.0f) { in.wind = in.rain = in.surf = 0.0f; }
     // Fires: every flame within 30 m, nearest first.
     std::vector<std::pair<float, const engine::LocalLight*> > flames;
     for (const engine::LocalLight& l : g_renderer.lights()) {
@@ -1902,6 +1922,7 @@ void audio_frame() {
     const bool slow = now - slow_t > 0.5;
     if (slow) slow_t = now;
     g_amb = ambience_probe(slow);
+    g_audio.set_soundscapes(g_amb.scape.data(), int(g_amb.scape.size()));
     g_audio.set_ambience(g_amb.in);
     // Each fire muffled by what stands between it and the ear.
     float muffle[engine::audio::Audio::kFires] = {};
@@ -1937,6 +1958,9 @@ engine::player::StealthTuning stealth_tuning(const engine::player::StealthTuning
 }
 bool load_audio_table(engine::audio::AudioTable& into, std::string& err) {
     return into.load("game/data/audio.json", "assets/audio", err);
+}
+bool load_soundscapes(const engine::audio::AudioTable& t, std::vector<int>& into, std::string& err) {
+    return engine::audio::load_soundscapes(t, "worldgen/data/archetypes.json", into, err);
 }
 
 std::string lower_case(std::string t) {
@@ -13250,9 +13274,12 @@ engine::audio::AudioTable g_audio_table_next;
 bool reload_audio(std::string& note) {
     engine::audio::AudioTable fresh;
     std::string err;
-    if (!load_audio_table(fresh, err)) { note = err; return false; }
+    std::vector<int> scapes;
+    if (!load_audio_table(fresh, err) || !load_soundscapes(fresh, scapes, err)) { note = err; return false; }
     g_audio_table_next = fresh;
     if (g_audio.running() && !g_audio.set_table(&g_audio_table_next, err)) { note = err; return false; }
+    g_soundscape = scapes;
+    g_amb.scape.clear();
     g_audio_table = g_audio_table_next;   // into it, not over it: the address the mixer holds stays good
     if (g_audio.running()) g_audio.set_table(&g_audio_table, err);
     g_audio_table_ok = true;
@@ -14474,7 +14501,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
     // read out of them (docs/adr-020-audio.md decision 3).
     g_audio_table_ok = load_audio_table(g_audio_table, g_audio_table_err);
     if (g_audio_table_ok) sound_posts_reset();
+    std::string scape_err;
+    if (g_audio_table_ok && !load_soundscapes(g_audio_table, g_soundscape, scape_err)) g_soundscape.clear();
     if (FILE* sf = std::fopen("build/startup.txt", "a")) {
+        if (!scape_err.empty()) std::fprintf(sf, "           biome soundscapes NOT loaded: %s\n", scape_err.c_str());
         if (g_audio_table_ok) std::fprintf(sf, "           sound events: %d (game/data/audio.json)\n", g_audio_table.size());
         else std::fprintf(sf, "           sound events NOT loaded (silent, stealth on its defaults): %s\n",
                           g_audio_table_err.c_str());

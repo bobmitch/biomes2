@@ -31,7 +31,7 @@ struct EventState {
 // A synthesised bed as a miniaudio data source: the base miniaudio needs
 // first, then which bed and its format. It never ends -- a bed with nothing
 // to say renders silence -- so the sound playing it is started once.
-enum class BedKind { Wind, Rain, Surf, Fire, Thunder, Under };
+enum class BedKind { Wind, Loop, Surf, Fire, Thunder, Under };
 
 // --- THE ENVIRONMENT CHAIN (phase 3) ----------------------------------------
 // Two small nodes of our own rather than miniaudio's filter and reverb
@@ -153,7 +153,7 @@ ma_result bed_read(ma_data_source* ds, void* out, ma_uint64 frames, ma_uint64* g
         float* p = o + done * b->channels;
         switch (b->kind) {
         case BedKind::Wind: static_cast<engine::audio::WindBed*>(b->bed)->render(p, n, int(b->channels)); break;
-        case BedKind::Rain: static_cast<engine::audio::RainBed*>(b->bed)->render(p, n, int(b->channels)); break;
+        case BedKind::Loop: static_cast<engine::audio::LoopBed*>(b->bed)->render(p, n, int(b->channels)); break;
         case BedKind::Surf: static_cast<engine::audio::SurfBed*>(b->bed)->render(p, n, int(b->channels)); break;
         case BedKind::Fire: static_cast<engine::audio::FireVoice*>(b->bed)->render(p, n); break;
         case BedKind::Thunder: static_cast<engine::audio::ThunderVoice*>(b->bed)->render(p, n); break;
@@ -183,6 +183,16 @@ struct Bed {
     std::unique_ptr<ma_sound> snd;
 };
 
+// A looped recording, decoded and its ends joined, and the bed reading it.
+struct Loop {
+    std::string path;
+    float fade_s = 0.0f;
+    std::shared_ptr<std::vector<int16_t> > pcm;   // stereo; shared across a reload
+    std::unique_ptr<engine::audio::LoopBed> bed;
+    Bed snd;
+    float want = 0.0f;   // set_soundscapes
+};
+
 }  // namespace
 
 struct Audio::Impl {
@@ -201,12 +211,13 @@ struct Audio::Impl {
     float listener[3] = {0.0f, 0.0f, 0.0f};
     // The environment (decision 5).
     std::unique_ptr<engine::audio::WindBed> wind;
-    std::unique_ptr<engine::audio::RainBed> rain;
     std::unique_ptr<engine::audio::SurfBed> surf;
     std::unique_ptr<engine::audio::ThunderVoice> thunder;
     std::unique_ptr<engine::audio::FireVoice> fire[Audio::kFires];
     std::unique_ptr<engine::audio::UnderwaterBed> under;
-    std::vector<Bed> beds;   // wind, rain, surf, thunder, the fires, then under water
+    static const int kWindBed = 0, kSurfBed = 1, kFireBed = 3;
+    std::vector<Bed> beds;   // wind, surf, thunder, the fires, then under water
+    std::vector<Loop> loops; // the table's, in its order
 
     // The environment chain (phase 3): the world and ambience buses, and two
     // OCCLUDED routes (each through its own fixed low-pass), all into the
@@ -259,6 +270,12 @@ struct Audio::Impl {
 
     bool add_bed(BedKind kind, void* bed, ma_uint32 channels, bool spatial, std::string& err) {
         Bed b;
+        if (!make_bed(kind, bed, channels, spatial, b, err)) return false;
+        beds.push_back(std::move(b));
+        return true;
+    }
+
+    bool make_bed(BedKind kind, void* bed, ma_uint32 channels, bool spatial, Bed& b, std::string& err) {
         b.src.reset(new BedSource);
         b.src->kind = kind;
         b.src->bed = bed;
@@ -281,18 +298,83 @@ struct Audio::Impl {
             ma_sound_set_doppler_factor(b.snd.get(), 0.0f);
         }
         ma_sound_start(b.snd.get());
-        beds.push_back(std::move(b));
         return true;
+    }
+
+    static void drop_bed(Bed& b) {
+        if (!b.snd) return;
+        ma_sound_uninit(b.snd.get());
+        ma_data_source_uninit(&b.src->base);
+        b.snd.reset();
+        b.src.reset();
+    }
+
+    // The whole recording into memory, its end crossfaded over its start.
+    bool decode_loop(const std::string& path, float fade_s, std::vector<int16_t>& out, std::string& err) {
+        const ma_uint32 rate = ma_engine_get_sample_rate(&engine);
+        ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 2, rate);
+        ma_uint64 n = 0;
+        void* mem = nullptr;
+        const ma_result r = ma_decode_file(path.c_str(), &dc, &n, &mem);
+        if (r != MA_SUCCESS || n < 64 || n > 0x7FFFFFFFu) {
+            if (mem) ma_free(mem, nullptr);
+            err = "cannot decode " + path + " (" + ma_result_description(r) + ")";
+            return false;
+        }
+        const float* f = static_cast<const float*>(mem);
+        std::vector<float> s(f, f + size_t(n) * 2);
+        ma_free(mem, nullptr);
+        engine::audio::close_loop(s, ma_uint32(fade_s * float(rate)));
+        out.resize(s.size());
+        for (size_t i = 0; i < s.size(); ++i)
+            out[i] = int16_t(std::lround((std::max)(-1.0f, (std::min)(s[i], 1.0f)) * 32767.0f));
+        return true;
+    }
+
+    void drop_loops() {
+        for (Loop& l : loops) drop_bed(l.snd);   // off the mixer before its samples go
+        loops.clear();
+    }
+
+    // The table's loops. The new set is decoded before the old one goes, and
+    // a file already decoded is not decoded again.
+    bool build_loops(std::string& err) {
+        std::vector<Loop> fresh;
+        for (const LoopDef& d : table->loops) {
+            Loop l;
+            l.path = table->path_of(d.file);
+            l.fade_s = d.fade_s;
+            for (const Loop& o : loops)
+                if (o.path == l.path && o.fade_s == l.fade_s) l.pcm = o.pcm;
+            if (!l.pcm) {
+                l.pcm.reset(new std::vector<int16_t>);
+                if (!decode_loop(l.path, l.fade_s, *l.pcm, err)) return false;
+            }
+            fresh.push_back(std::move(l));
+        }
+        drop_loops();
+        loops = std::move(fresh);
+        const float fs = float(ma_engine_get_sample_rate(&engine));
+        for (Loop& l : loops) {
+            l.bed.reset(new engine::audio::LoopBed(fs, l.pcm->data(), uint32_t(l.pcm->size() / 2)));
+            if (!make_bed(BedKind::Loop, l.bed.get(), 2, false, l.snd, err)) return false;
+        }
+        return true;
+    }
+
+    void apply_synth_volumes() {
+        if (beds.empty() || !table) return;
+        ma_sound_set_volume(beds[size_t(kWindBed)].snd.get(), table->wind_volume);
+        ma_sound_set_volume(beds[size_t(kSurfBed)].snd.get(), table->surf_volume);
     }
 
     bool build_beds(std::string& err) {
         const float fs = float(ma_engine_get_sample_rate(&engine));
         wind.reset(new engine::audio::WindBed(fs));
-        rain.reset(new engine::audio::RainBed(fs));
         surf.reset(new engine::audio::SurfBed(fs));
         thunder.reset(new engine::audio::ThunderVoice(fs));
-        if (!add_bed(BedKind::Wind, wind.get(), 2, false, err) || !add_bed(BedKind::Rain, rain.get(), 2, false, err) ||
-            !add_bed(BedKind::Surf, surf.get(), 2, false, err) || !add_bed(BedKind::Thunder, thunder.get(), 1, false, err))
+        if (!add_bed(BedKind::Wind, wind.get(), 2, false, err) || !add_bed(BedKind::Surf, surf.get(), 2, false, err) ||
+            !add_bed(BedKind::Thunder, thunder.get(), 1, false, err))
             return false;
         for (int i = 0; i < Audio::kFires; ++i) {
             fire[i].reset(new engine::audio::FireVoice(fs, 0xF14E0000u + uint32_t(i) * 7919u));
@@ -303,10 +385,8 @@ struct Audio::Impl {
     }
 
     void drop_beds() {
-        for (Bed& b : beds) {
-            ma_sound_uninit(b.snd.get());
-            ma_data_source_uninit(&b.src->base);
-        }
+        drop_loops();
+        for (Bed& b : beds) drop_bed(b);
         beds.clear();
     }
 
@@ -414,10 +494,11 @@ bool Audio::init(const AudioTable* table, bool device, std::string& err, uint32_
     }
     for (int b = 0; b < kBusCount; ++b) p.apply_bus(b);
     ma_engine_set_volume(&p.engine, p.master);
-    if (!p.build_voices(err) || !p.build_beds(err)) {
+    if (!p.build_voices(err) || !p.build_beds(err) || !p.build_loops(err)) {
         shutdown();
         return false;
     }
+    p.apply_synth_volumes();
     return true;
 }
 
@@ -443,11 +524,13 @@ bool Audio::set_table(const AudioTable* table, std::string& err) {
     if (!p.engine_ok) return false;
     const AudioTable* old = p.table;
     p.table = table;
-    if (p.build_voices(err)) return true;
+    if (p.build_voices(err) && p.build_loops(err)) { p.apply_synth_volumes(); return true; }
     // The old table back, so a bad reload leaves the game sounding as it did.
     p.table = old;
     std::string ignore;
     p.build_voices(ignore);
+    p.build_loops(ignore);
+    p.apply_synth_volumes();
     return false;
 }
 
@@ -540,9 +623,21 @@ void Audio::set_ambience(const AmbienceInput& in) {
     Impl& p = *p_;
     if (!p.engine_ok) return;
     p.wind->set(in);
-    p.rain->set(in);
     p.surf->set(in);
     p.under->set(in);
+    // The recordings, each at its own level, as the ear's shelter lets them in.
+    const Outside o = outside_at_ear(in);
+    float light, heavy;
+    rain_mix(in.rain, light, heavy);
+    for (size_t i = 0; i < p.loops.size(); ++i) {
+        const LoopDef& d = p.table->loops[i];
+        const float want = d.id == kLoopRainLight ? light : d.id == kLoopRainHeavy ? heavy : p.loops[i].want;
+        p.loops[i].bed->set(want * d.volume * o.level, o.muffle);
+    }
+}
+
+void Audio::set_soundscapes(const float* level, int n) {
+    for (size_t i = 0; i < p_->loops.size(); ++i) p_->loops[i].want = int(i) < n ? level[i] : 0.0f;
 }
 
 void Audio::set_environment(const Environment& env) {
@@ -561,7 +656,7 @@ void Audio::set_fires(const float pos[][3], const float* lumens, int n, const fl
         const bool on = i < n && lumens[i] > 0.0f;
         p.fire[i]->set_size(on ? lumens[i] : 0.0f);
         p.fire[i]->set_muffle(on && muffle ? muffle[i] : 0.0f);
-        if (on) ma_sound_set_position(p.beds[size_t(4 + i)].snd.get(), pos[i][0], pos[i][1], pos[i][2]);
+        if (on) ma_sound_set_position(p.beds[size_t(Impl::kFireBed + i)].snd.get(), pos[i][0], pos[i][1], pos[i][2]);
     }
 }
 

@@ -1,5 +1,12 @@
 {
   "_note": "Sound EVENTS (docs/adr-020-audio.md). The engine names events, never files. A row: files (under assets/audio/, one picked at random, never the same twice running), volume (linear, what is PLAYED), pitch [lo, hi], min_m / max_m (full level inside min_m, inverse distance out to max_m, nothing started past it), cooldown_s, voices (at most this many at once; the oldest is stolen), bus (world | ambience | ui) and spatial. db is what CREATURES hear, dB at 1 m: jump, land, axe_swing, punch and dig must carry one, and the stealth model raises its spike to it -- ONE TABLE for what the player hears and what a satyr hears. A row with only a _note is a comment. F12 reloads it.",
+  "_note_loops": "RECORDINGS that loop (rain, and the biomes' own ambience). id, file (under assets/audio/), volume (linear, 0..16: recordings come at very different levels), fade_s (how much of the end is laid over the beginning, so any file loops without a seam; 2 by default). rain_light and rain_heavy are the engine's, mixed by how hard it rains. Any other is a biome's: its row in worldgen/data/archetypes.json names one with soundscape.",
+  "loops": [
+    {"id": "rain_light", "file": "lightrain.mp3", "volume": 1.8},
+    {"id": "rain_heavy", "file": "heavyrain.mp3", "volume": 1.6},
+    {"id": "forest_ambience", "file": "Forest_Ambience.mp3", "volume": 5.0}
+  ],
+  "synth": {"_note": "How loud the synthesised beds are, over their own levels (engine/audio/synth.cpp).", "wind": 0.5, "surf": 0.5},
   "events": [
     {"_note": "The body."},
     {"id": "footstep", "files": ["kenney/impact/footstep_grass_000.ogg", "kenney/impact/footstep_grass_001.ogg", "kenney/impact/footstep_grass_002.ogg", "kenney/impact/footstep_grass_003.ogg", "kenney/impact/footstep_grass_004.ogg"],

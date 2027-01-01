@@ -61,12 +61,16 @@ public:
     // Paused: the world and the ambience drop to a murmur, the interface not.
     void set_ducked(bool on);
 
-    // THE ENVIRONMENT (decision 5), synthesised: the beds follow `in` from
+    // THE ENVIRONMENT (decision 5): the beds and the rain follow `in` from
     // the next block on, easing so nothing clicks. Fires are placed voices
     // (at most kFires, nearest first; `lumens` 0 for none). A thunder roll
     // begins `delay_s` from now -- the caller's distance / 343.
     static const int kFires = 4;
     void set_ambience(const AmbienceInput& in);
+    // The biomes' own recordings: how much of each of the table's loops is
+    // wanted here, 0..1 (`n` of them; the rain's are set_ambience's). Call it
+    // before set_ambience, which applies the shelter round the ear to both.
+    void set_soundscapes(const float* level, int n);
     void set_fires(const float pos[][3], const float* lumens, int n, const float* muffle = nullptr);
     // THE SPACE ROUND THE EAR (phase 3): `cutoff_hz` on everything but the
     // interface (under water ~450, open 20000), and the room's reverb --

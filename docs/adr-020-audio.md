@@ -168,6 +168,15 @@ plays.
   interface at 1.00; an axe at 90 dB is heard from 631 m by a 34 dB ear
   where 82 dB reaches 251 m.
 
+## Recordings for the rain and the biomes (2027-01-01)
+
+The synthesised rain (hiss, drumming, drips) read as noise in play and is
+removed. Rain is two recordings, light and heavy, mixed by the precipitation;
+a biome may name a recording of its own (`soundscape`), the first being
+Arcadia's. Both are audio.json `loops`. Wind and surf keep their synthesis at
+half its level (`synth`), and surf is heard only within 45 m of the shoreline,
+from either side of it. What follows is phase 2 as it was first built.
+
 ## Phase 2 as built: the beds
 
 - `engine/audio/synth.{h,cpp}`: plain C++ DSP (xorshift white, Kellet pink,

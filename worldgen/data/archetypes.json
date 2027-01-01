@@ -348,7 +348,7 @@
       "fog": {"density": 0.0012, "height": 90.0}, "detail_fine": 0.75, "rough": [0.35, 2.8], "material_id": 0, "water_level_offset": 0.0,
       "rocks": {"cover": 0.25, "kinds": {"boulder": 0.04, "outcrop": 0.05, "copper_outcrop": 0.30, "shrine_stone": 1.00, "ruin_block": 0.50, "tablet_stone": 1.00}},
       "forage": {"strawberry": 0.5, "sapling": 0.6, "fallen_branch": 0.7, "stone": 0.55},
-      "ambient": {"pollen": 1.0},
+      "ambient": {"pollen": 1.0}, "soundscape": "forest_ambience",
       "ground": {"grass": 1.00, "cover": 0.85, "height": [0.25, 0.60], "color": [0.28, 0.44, 0.11], "dry_color": [0.58, 0.52, 0.26], "dry": 0.15, "narrow": 0},
       "undergrowth": {"hazel": 0.0035, "box": 0.0035, "dog_rose": 0.006, "cranesbill": 0.1, "dandelion": 0.2, "oxeye": 0.32, "poppy": 0.35, "foxglove": 0.02, "dock": 0.05, "seed_grass": 0.22, "brome": 0.2, "fern": 0.03},
       "trees": {"density": 0.30, "cover": 0.85, "species": {"oak": 1, "birch": 3, "maple": 1, "apple": 2}},
