@@ -5,7 +5,8 @@
 // B. the mix: left and right are the VIEW's, distance attenuates, the range,
 // the cooldown, the voice cap, the buses and the pause duck; C. ONE TABLE:
 // an event's db is what stealth raises its spike to; D. the shipping table
-// loads and every file in it decodes, and the spikes it gives stealth are
+// loads and every file in it decodes, its looped RECORDINGS (rain, the
+// biomes' own) are heard when asked for, and the spikes it gives stealth are
 // the levels items.json used to carry; E. items.json refuses a spike key
 // left behind. That the GAME POSTS its sounds is asserted by the callers'
 // own modes (--fell, --walk), through the window's paths.
@@ -282,23 +283,22 @@ int run_audio_test(const engine::TestRun&) {
         std::snprintf(buf, sizeof buf, "trees round the ear add leaves: brighter (%.0f against %.0f crossings/s) and louder (%.4f against %.4f)",
                       zl1, zl0, rl1, rl0);
         check(zl1 > 1.5 * zl0 && rl1 > rl0, buf);
-        engine::audio::AmbienceInput rn;
-        double rr3, zr3, rr10, zr10;
-        rn.rain = 0.3f; bed(rn, rr3, zr3);
-        rn.rain = 1.0f; bed(rn, rr10, zr10);
-        std::snprintf(buf, sizeof buf, "rain rises with the downpour (%.4f, %.4f) and is far brighter than wind (%.0f against %.0f crossings/s)",
-                      rr3, rr10, zr10, zw18);
-        check(rr3 > 1e-4 && rr10 > 1.3 * rr3 && zr10 > 3.0 * zw18, buf);
-        rn.roof = 1.0f;
-        double rrf, zrf;
-        bed(rn, rrf, zrf);
-        std::snprintf(buf, sizeof buf, "under a roof the rain drums duller: %.0f crossings/s against %.0f in the open, rms %.4f", zrf, zr10, rrf);
-        check(zrf < 0.6 * zr10 && rrf > 1e-3, buf);
-        rn.roof = 0.0f; rn.rain = 0.0f; rn.drip = 1.0f; rn.canopy = 1.0f;
-        double rd, zd;
-        bed(rn, rd, zd, 1.5, 4.0);
-        std::snprintf(buf, sizeof buf, "drips off the crowns after the rain: rms %.4f", rd);
-        check(rd > 1e-4, buf);
+        {
+            engine::audio::AmbienceInput rn;
+            rn.rain = 1.0f; rn.canopy = 1.0f;
+            double rr, zr;
+            bed(rn, rr, zr);
+            std::snprintf(buf, sizeof buf, "no rain is synthesised: a downpour with no recordings in the table is silent, rms %.6f", rr);
+            check(rr < 1e-5, buf);
+        }
+        // How near the sea is: nothing inland, nothing out at sea.
+        {
+            using engine::audio::surf_near;
+            std::snprintf(buf, sizeof buf, "surf by the shoreline's distance: %.2f at 4 m, %.2f at 19, %.2f at 34, %.2f at 50, %.2f with none near",
+                          surf_near(4.0f), surf_near(19.0f), surf_near(34.0f), surf_near(50.0f), surf_near(-1.0f));
+            check(surf_near(4.0f) > 0.99f && surf_near(19.0f) > surf_near(34.0f) && surf_near(34.0f) > 0.0f &&
+                      surf_near(50.0f) == 0.0f && surf_near(-1.0f) == 0.0f, buf);
+        }
         // Surf: breakers come and go. RMS in quarter-second windows over
         // three periods of a 4 s swell.
         {
@@ -367,7 +367,7 @@ int run_audio_test(const engine::TestRun&) {
         {
             fresh();
             engine::audio::AmbienceInput all;
-            all.wind = 16.0f; all.gust = 0.8f; all.rain = 1.0f; all.drip = 1.0f; all.canopy = 1.0f;
+            all.wind = 16.0f; all.gust = 0.8f; all.rain = 1.0f; all.canopy = 1.0f;
             all.roof = 0.5f; all.surf = 1.2f; all.swell_s = 6.0f;
             E.set_ambience(all);
             const float fp[4][3] = {{2, 0, 0}, {-3, 0, 1}, {0, 0, 4}, {5, 0, -2}};
@@ -515,12 +515,90 @@ int run_audio_test(const engine::TestRun&) {
         check(sok, "audio.json loads " + err);
         if (sok) {
             Audio D;
+            const double td = sound_clock();
             const bool dok = D.init(&S, false, err);
+            const double dms = (sound_clock() - td) * 1000.0;
             int files = 0;
             for (const engine::audio::EventDef& e : S.events) files += int(e.files.size());
-            std::snprintf(buf, sizeof buf, "every one of its %d files decodes (%d events) %s", files, S.size(), err.c_str());
+            std::snprintf(buf, sizeof buf, "every one of its %d files decodes, and its %d loops (%d events, %.0f ms) %s", files, int(S.loops.size()), S.size(), dms, err.c_str());
             check(dok, buf);
+            // THE RECORDINGS: each asked for through set_ambience and
+            // set_soundscapes as the window asks, on a fresh mixer.
+            const uint64_t rate = 48000;
+            auto hear = [&](const engine::audio::AmbienceInput& in, const char* scape, double& r, double& z) {
+                D.shutdown();
+                std::string e2;
+                D.init(&S, false, e2);
+                std::vector<float> lv(S.loops.size(), 0.0f);
+                if (scape && S.find_loop(scape) >= 0) lv[size_t(S.find_loop(scape))] = 1.0f;
+                D.set_soundscapes(lv.data(), int(lv.size()));
+                D.set_ambience(in);
+                double ir, iz;
+                mono_stats(D, rate * 4, ir, iz);
+                mono_stats(D, rate * 3, r, z);
+            };
+            engine::audio::AmbienceInput in;
+            double q, zq, lo, zl, hi, zh, ro, zo, cv, zc, fo, zf;
+            hear(in, nullptr, q, zq);
+            in.rain = 0.3f; hear(in, nullptr, lo, zl);
+            in.rain = 1.0f; hear(in, nullptr, hi, zh);
+            in.roof = 1.0f; in.open = 0.0f; hear(in, nullptr, ro, zo);
+            in.roof = 0.0f; hear(in, nullptr, cv, zc);
+            std::snprintf(buf, sizeof buf, "recorded rain: dry %.6f, a light shower %.4f, a downpour %.4f", q, lo, hi);
+            check(q < 1e-5 && lo > 5e-3 && hi > 1.5 * lo, buf);
+            std::snprintf(buf, sizeof buf, "... under a roof quieter and duller (%.4f, %.0f crossings/s against %.0f), down a cave silent (%.6f)", ro, zo, zh, cv);
+            check(ro > 2e-3 && ro < 0.7 * hi && zo < 0.7 * zh && cv < 1e-5, buf);
+            in = engine::audio::AmbienceInput();
+            hear(in, "forest_ambience", fo, zf);
+            std::snprintf(buf, sizeof buf, "the forest's ambience, wanted: %.4f", fo);
+            check(fo > 3e-3, buf);
+            std::vector<int> per;
+            std::string serr;
+            const bool scok = engine::audio::load_soundscapes(S, "worldgen/data/archetypes.json", per, serr);
+            int with = 0;
+            for (int l : per) with += l >= 0 ? 1 : 0;
+            std::snprintf(buf, sizeof buf, "the biomes' soundscapes: %d of %d name one %s", with, int(per.size()), serr.c_str());
+            check(scok && with >= 1, buf);
+            // Half as loud as they were synthesised.
+            float half = 0.0f;
+            {
+                AudioTable F = S;
+                F.wind_volume = 1.0f;
+                engine::audio::AmbienceInput w;
+                w.wind = 9.0f;
+                double a, b, za, zb;
+                hear(w, nullptr, a, za);
+                Audio G;
+                std::string e3;
+                G.init(&F, false, e3);
+                G.set_ambience(w);
+                double ig, igz;
+                mono_stats(G, rate * 4, ig, igz);
+                mono_stats(G, rate * 3, b, zb);
+                half = float(a / (b + 1e-12));
+            }
+            std::snprintf(buf, sizeof buf, "the synth block's wind volume %.2f is heard as %.2f", S.wind_volume, half);
+            check(std::fabs(half - S.wind_volume) < 0.02f, buf);
             D.shutdown();
+            // A loop's join: a file with silence at both ends (an mp3's) goes
+            // round with no step and no gap. Noise, so equal power holds.
+            {
+                const uint32_t n = 48000 * 4, pad = 2400, fade = 48000;
+                std::vector<float> s(size_t(n) * 2, 0.0f);
+                engine::audio::Rng rg;
+                for (uint32_t i = pad; i < n - pad; ++i) s[i * 2] = s[i * 2 + 1] = 0.3f * rg.white();
+                const uint32_t keep = engine::audio::close_loop(s, fade);
+                double least = 1e9, all = 0.0;
+                for (uint32_t k = 0; k + 1200 <= keep; k += 1200) {
+                    double e2 = 0.0;
+                    for (uint32_t i = 0; i < 1200; ++i) e2 += double(s[(k + i) * 2]) * s[(k + i) * 2];
+                    least = (std::min)(least, std::sqrt(e2 / 1200.0));
+                    all += e2;
+                }
+                all = std::sqrt(all / double(keep));
+                std::snprintf(buf, sizeof buf, "a loop joins over its encoder's silence: %u frames kept of %u, quietest 25 ms %.2f of the mean", keep, n, least / all);
+                check(keep == n - fade && least > 0.7 * all, buf);
+            }
             engine::player::StealthTuning was, now;
             engine::audio::apply_to_stealth(S, now);
             std::snprintf(buf, sizeof buf, "the spikes it gives stealth are the ones items.json carried: jump %.0f land %.0f axe %.0f punch %.0f dig %.0f",
@@ -537,6 +615,24 @@ int run_audio_test(const engine::TestRun&) {
                 if (S.find(n) < 0) missing += std::string(" ") + n;
             check(missing.empty(), "every event the game names is in the table" + (missing.empty() ? std::string() : ": missing" + missing));
         }
+    }
+
+    // --- a loop the table or a biome gets wrong ----------------------------
+    {
+        AudioTable B;
+        std::string e1, e2;
+        std::string j = table_json("");
+        const size_t brace = j.find('{') + 1;
+        at_write_text(dir + "/loops.json", std::string(j).insert(brace, " \"loops\": [{\"id\": \"rain_light\", \"file\": \"none.mp3\"}],"));
+        const bool r1 = !B.load(dir + "/loops.json", dir, e1);
+        at_write_text(dir + "/loops.json", std::string(j).insert(brace, " \"synth\": {\"wnd\": 0.5},"));
+        const bool r2 = !B.load(dir + "/loops.json", dir, e2);
+        check(r1 && r2, "a loop with no file and an unknown synth key are refused: " + e1 + "; " + e2);
+        at_write_text(dir + "/biomes.json", "{\"biomes\": [{\"name\": \"a\", \"soundscape\": \"nope\"}]}");
+        std::vector<int> per;
+        std::string e3;
+        const bool r3 = !engine::audio::load_soundscapes(B, dir + "/biomes.json", per, e3);
+        check(r3, "a biome naming no loop is refused: " + e3);
     }
 
     // --- E. items.json refuses a spike key left behind --------------------

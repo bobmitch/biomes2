@@ -742,7 +742,7 @@ golden gate is unmoved. See "The shoreline" for both.
 | `tools/view/` | Native world viewer (Win32), Windows only: seeds as maps plus their gameplay numbers. See "The world viewer". |
 | `tools/shared/` | Presentation (`render.h`) and gameplay measures of a seed (`seed_metrics.h`), shared by the harness and the viewer. |
 | `assets/textures/` | `scans.json`, the CC0 surface scans' manifest. Downloads and packs are fetched, never committed. |
-| `assets/audio/` | The sound files, COMMITTED (CC0, 2.1 MB): Kenney's RPG Audio and Impact Sounds under `kenney/`. `README.md` says where each came from. |
+| `assets/audio/` | The sound files, COMMITTED (CC0, 4.8 MB): Kenney's RPG Audio and Impact Sounds under `kenney/`, and the looped recordings (rain, biome ambience). `README.md` says where each came from. |
 | `engine/audio/` | ADR-020, sound: `audio_table.h` (`game/data/audio.json`, the EVENTS -- no device) and `audio.h` (miniaudio's `ma_engine`, three buses, a voice pool per event). `miniaudio_impl.c` is miniaudio's and stb_vorbis's implementation, compiled once as C. miniaudio is the `third_party/miniaudio` submodule (0.11.26, public domain / MIT-0). |
 | `tools/textures/` | `fetch_scans.py`: downloads the scans and packs them for the engine. `build_foliage.py`: the same for the undergrowth's leaf cards. |
 | `engine/` | Track B runtime (D3D12, `docs/adr-003-*`). Since M1 it evaluates the REAL field: `engine/field/real_field.hlsl` is the caller's side of ADR-001's line (which cells, rivers and shafts are near a point), and `world_gpu.{h,cpp}` uploads them. |
@@ -2161,16 +2161,24 @@ reverb from the voxel queries in phase 3.
   asserts the handedness through `Camera::basis`; `--walk` that the ear is
   at the head with the camera 4.5 m back). Paused, the world and
   ambience buses duck to a quarter; the interface does not.
-- **The environment is SYNTHESISED, not recorded** (`engine/audio/synth.h`,
+- **Wind, surf, fire and thunder are SYNTHESISED** (`engine/audio/synth.h`,
   phase 2): wind (pink noise, its band rising with the gust field's speed AT
-  THE EAR, leaves where trees stand), rain (hiss and drops; drumming under
-  anything built overhead; drips under wet crowns), surf (breakers at the
-  swell's period, as loud as the generated shore is near), fire (crackle at
-  the four nearest flames, placed) and thunder (every strike, distance / 343
-  s late). Each is a miniaudio data source the mixer pulls; the main thread
-  only sets targets (`ambience_probe` in main.cpp, which `--walk` prints).
-  Everything scales by `Renderer::ear_openness` (caves, pits, huts). 1.2%
-  of a core with every bed at full. `--audio-test` F renders each one.
+  THE EAR, leaves where trees stand), surf (breakers at the swell's period),
+  fire (crackle at the four nearest flames, placed) and thunder (every strike,
+  distance / 343 s late). Each is a miniaudio data source the mixer pulls; the
+  main thread only sets targets (`ambience_probe` in main.cpp, which `--walk`
+  prints). Everything scales by `Renderer::ear_openness` (caves, pits, huts).
+  1% of a core with every bed at full. `--audio-test` F renders each one.
+  audio.json's `synth` block is how loud wind and surf are (both 0.5).
+- **Surf is heard only near the SHORELINE**, from the land or the water
+  (`surf_near`: whole to 6 m, gone by 45): nothing inland, nothing out at sea.
+- **RAIN AND EACH BIOME'S AMBIENCE ARE RECORDINGS THAT LOOP** (2027-01-01;
+  audio.json's `loops`, `LoopBed`). `rain_light` and `rain_heavy` are mixed by
+  how hard it rains; a biome's row in archetypes.json names its own with
+  `soundscape` (Arcadia's `forest_ambience`). **A new biome's is a file, a row in
+  `loops` and that key, no code.** Any file loops without a seam (its end is laid
+  over its beginning, `fade_s`); set `volume` by its level, since recordings
+  differ by 20 dB. Under a roof they are quieter and dull, down a cave silent.
 - **The space round the ear** (phase 3): a placed sound behind something is
   quieter and darker by one of two OCCLUDED routes (the line to it against
   the static bodies, then a line over the top); sixteen rays from the ear

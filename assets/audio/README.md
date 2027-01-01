@@ -21,5 +21,14 @@ it from the page, unzip, copy `Audio/*.ogg` and `License.txt` into a folder
 here, and name its files in `audio.json`. A name that does not exist makes the
 table refuse to load and says which.
 
-The environment -- wind, rain, surf, fire, thunder -- is not here and will not
-be: it is synthesised from the weather (ADR-020 decision 5).
+## Recordings that loop
+
+`audio.json`'s `loops`. Added by hand, 2027-01-01.
+
+| file | what | from | licence |
+| --- | --- | --- | --- |
+| `Forest_Ambience.mp3` | Arcadia's own ambience | its tags: "Forest Ambience", Rick Hoppmann, album "Ludum Dare 29", 2014 | CC0 |
+| `lightrain.mp3`, `heavyrain.mp3` | rain | no tags | CC0 |
+
+The rest of the environment -- wind, surf, fire, thunder -- is not here: it is
+synthesised from the weather (ADR-020 decision 5).

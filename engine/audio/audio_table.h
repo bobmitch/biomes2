@@ -39,6 +39,19 @@ struct EventDef {
     bool  spatial = true;             // false: at the listener, no panning
 };
 
+// A RECORDING that loops while the world asks for it: the rain's two, and a
+// biome's own ambience (a biome's row in archetypes.json names one with
+// `soundscape`, so which biome sounds like what is data).
+struct LoopDef {
+    std::string id;
+    std::string file;
+    float volume = 1.0f;   // linear; recordings come at very different levels
+    float fade_s = 2.0f;   // how much of its end is laid over its beginning
+};
+// The loops the engine itself asks for by name.
+constexpr const char* kLoopRainLight = "rain_light";
+constexpr const char* kLoopRainHeavy = "rain_heavy";
+
 class AudioTable {
 public:
     // Reads `path`; every file named must exist under `root`. A table that
@@ -54,6 +67,9 @@ public:
     std::string path_of(const std::string& file) const { return root_ + "/" + file; }
 
     std::vector<EventDef> events;
+    std::vector<LoopDef> loops;
+    int find_loop(const std::string& id) const;   // -1 if none
+    float wind_volume = 1.0f, surf_volume = 1.0f;   // the `synth` block
 
 private:
     std::string root_;
@@ -64,6 +80,10 @@ private:
 // tuning, which is the ONLY place the spike levels come from.
 struct StealthEvents { const char* jump; const char* land; const char* swing; const char* punch; const char* dig; };
 constexpr StealthEvents kStealthEvents = {"jump", "land", "axe_swing", "punch", "dig"};
+// Each biome's loop (an index into `t.loops`, -1 none), in the biomes' own
+// order, from archetypes.json's `soundscape` keys. False and `err` on a name
+// the table has no loop for.
+bool load_soundscapes(const AudioTable& t, const std::string& archetypes, std::vector<int>& out, std::string& err);
 void apply_to_stealth(const AudioTable& t, player::StealthTuning& s);
 
 }  // namespace audio

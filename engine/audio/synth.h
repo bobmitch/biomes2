@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
-// The environment, SYNTHESISED (docs/adr-020-audio.md decision 5): wind,
-// rain, surf, fire and thunder made live from the numbers the world already
-// has -- the gust at the ear, the precipitation, the sea's height, a fire's
-// lumens, a strike's distance -- rather than from recordings, so they follow
-// the weather exactly and never loop. Kenney's packs are foley only and none
-// of this is in them.
+// The environment (docs/adr-020-audio.md decision 5): wind, surf, fire and
+// thunder SYNTHESISED live from the numbers the world already has -- the gust
+// at the ear, the sea's height, a fire's lumens, a strike's distance -- so
+// they follow the weather exactly and never loop. The RAIN and each biome's
+// own ambience are RECORDINGS, looped (LoopBed); the rain was synthesised
+// until 2027-01-01.
 //
 // Plain C++, no miniaudio: each bed renders float frames into a buffer, so a
 // test can render one directly and audio.cpp wraps it as a data source. The
@@ -27,11 +27,10 @@ struct AmbienceInput {
     float wind = 0.0f;       // m/s at the ear: the mean times the gust field there
     float gust = 0.0f;       // 0..1 how gusty (the swell of the wind's level)
     float rain = 0.0f;       // 0..1 now
-    float drip = 0.0f;       // 0..1 how wet the crowns are (drips after the rain)
-    float canopy = 0.0f;     // 0..1 trees round the ear (leaves in the wind, drips)
+    float canopy = 0.0f;     // 0..1 trees round the ear (leaves in the wind)
     float roof = 0.0f;       // 0..1 something built over the ear (rain on boards)
     float open = 1.0f;       // 0..1 how much of the outside reaches the ear
-    float surf = 0.0f;       // 0..~1.5 how near and how big the breaking sea is
+    float surf = 0.0f;       // 0..~1.3 how near and how big the breaking sea is
     float swell_s = 8.0f;    // s between breakers
     float under = 0.0f;      // 0..1 the ear is under water (phase 3)
 };
@@ -91,7 +90,7 @@ struct Param {
     float step(float dt, float tau);
 };
 
-// A short decaying burst: a raindrop, a crackle, a drip.
+// A short decaying burst: a crackle, a bubble.
 struct Burst {
     float amp = 0, decay = 0, phase = 0, inc = 0;   // a decaying sine at `inc`, plus noise
     float noise = 0;
@@ -119,20 +118,42 @@ private:
     float flutter_ = 0, flutter_target_ = 0, flutter_t_ = 0;
 };
 
-class RainBed {
+// A RECORDING looped for ever: interleaved stereo frames that somebody else
+// owns (audio.cpp decodes them and has already crossfaded the end into the
+// beginning, so wrapping is seamless). Its level and its muffle are eased; at
+// nothing it is silent, costs nothing and holds its place.
+class LoopBed {
 public:
-    explicit RainBed(float fs) : fs_(fs) { rng_.s = 0x51F15EEDu; }
-    void set(const AmbienceInput& in);
+    LoopBed(float fs, const int16_t* frames, uint32_t n) : fs_(fs), data_(frames), n_(n) {}
+    void set(float level, float muffle) { level_.set(level); muffle_.set(muffle); }
     void render(float* out, int frames, int ch);
 private:
     float fs_;
-    Param rain_, open_, roof_, drip_, canopy_;
-    Rng rng_;
-    Svf hiss_[2], board_[2];
-    static const int kDrops = 24;
-    Burst drop_[kDrops];
-    int drop_ch_[kDrops] = {};
+    const int16_t* data_;
+    uint32_t n_, at_ = 0;
+    Param level_, muffle_;
+    OnePole dull_[2];
 };
+
+// Lays the last `fade` frames of a recording over its first and drops them
+// from the end, at equal power: what is left wraps without a seam, whatever
+// silence the encoder put at either end. Returns the frames left.
+uint32_t close_loop(std::vector<float>& stereo, uint32_t fade);
+
+// How much of what falls or sings OUTSIDE reaches the ear, and how dull: in
+// the open all of it; under something built, never less than a part of it --
+// through the boards -- and muffled; down a cave none.
+struct Outside { float level = 1.0f, muffle = 0.0f; };
+Outside outside_at_ear(const AmbienceInput& in);
+
+// The rain's two recordings by how hard it falls (0..1): the light one alone
+// in a drizzle, handing over at equal power to the heavy one in a downpour.
+void rain_mix(float rain, float& light, float& heavy);
+
+// How near the breaking sea is: whole within a few metres of the waterline,
+// gone by kSurfReach, on the land side and the sea side alike.
+constexpr float kSurfReach = 45.0f;
+float surf_near(float shore_m);
 
 class SurfBed {
 public:
