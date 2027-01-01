@@ -62,7 +62,10 @@ enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
                        // A BLOCK OF ASHLAR (ADR-028): w across, h up, thickness deep, a
                        // solid box to everything but the eye, which is drawn dressed
                        // stones in half-metre courses (build_block).
-                       Block };
+                       Block,
+                       // A CHEST: w long, h to the top of its lid, thickness deep, drawn in
+                       // planks (build_chest).
+                       Chest };
 
 // HOW A RAFT SAILS (pieces.json `vessel`, ADR-023). Every speed is data,
 // because they get tuned in play. Forces in newtons, speeds in m/s, the
@@ -634,9 +637,12 @@ struct PieceDef {
         return -1;
     }
     StationDef station;
+    // WHAT IT HOLDS (pieces.json `store`): so many slots, for anybody to use.
+    int   store_slots = 0;
+    bool  stores() const { return store_slots > 0; }
     // Something the player USES (E or a station): a workbench, a bed, a
     // campfire, a spit. Derived by the loader from the blocks above (a
-    // station, `bed`, `fuel`, `cook`); pieces.json's `"interactable"`
+    // station, `bed`, `fuel`, `cook`, `store`); pieces.json's `"interactable"`
     // overrides. Creatures do not spawn near one (creatures.json
     // `zones.clear_of_build_m`).
     bool interactable = false;
@@ -891,6 +897,10 @@ struct MaterialDef {
     float albedo_srgb[3] = {0.45f, 0.31f, 0.18f};   // as typed, for retinting a scan
 };
 
+// A CHEST'S LID meets its box this high, and turns on a line there along its back.
+inline float chest_rim(const PieceDef& d) { return 0.60f * d.h; }
+inline float chest_hinge(const PieceDef& d) { return 0.5f * d.thickness - 0.004f; }
+
 class PieceTable {
 public:
     bool load(const char* path, std::string& error);
@@ -907,6 +917,9 @@ public:
     // load before the pieces themselves are known to it.
     std::vector<std::string> scan_names() const;
     const CoverRule& cover() const { return cover_; }
+    // How far off a chest may stand for what is in it to be crafted, built and
+    // mended with (pieces.json `storage.craft_m`), metres; 0: only the bag.
+    float craft_from_m() const { return craft_from_m_; }
 
 private:
     void build_geometry(PieceDef& d);
@@ -918,6 +931,7 @@ private:
     std::vector<PieceDef> p_;
     std::vector<MaterialDef> m_;
     CoverRule cover_;
+    float craft_from_m_ = 10.0f;
 };
 
 }  // namespace build

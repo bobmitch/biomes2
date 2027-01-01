@@ -123,8 +123,8 @@ function craft.info_rml()
 			local out = {"<h2>" .. esc(r.name) .. "</h2>"}
 			if r.description ~= "" then out[#out + 1] = "<p>" .. esc(r.description) .. "</p>" end
 			for _, c in ipairs(r.cost) do
-				out[#out + 1] = string.format('<div class="stat">%s <span>%d</span> &nbsp; in the bag: %d</div>',
-					esc(c.name), c.need, c.have)
+				out[#out + 1] = string.format('<div class="stat">%s <span>%d</span> &nbsp; in the bag: %d%s</div>',
+					esc(c.name), c.need, c.have - c.stored, c.stored > 0 and string.format(", in chests: %d", c.stored) or "")
 			end
 			if r.station ~= "" then
 				out[#out + 1] = string.format('<div class="stat">Made at a <span>%s</span></div>',

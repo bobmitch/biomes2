@@ -504,6 +504,7 @@ public:
     // The built pieces' scans, for A/B (--no-build-scans): off draws the
     // procedural grain the layer had before.
     void set_build_scans(bool on) { builds_.set_scans(on); }
+    void set_build_lids(const build::BuildRenderer::Lids* l) { builds_.set_lids(l); }
     bool build_scans() const { return builds_.scans(); }
     // This frame's ghost, or null: the piece about to be placed.
     void set_ghost(const build::Ghost* g) { ghost_ = g; have_ghost_ = g != nullptr; if (g) ghost_copy_ = *g; }

@@ -33,6 +33,7 @@
 #define ENGINE_BUILD_STRUCTURES_H
 
 #include "engine/build/piece_table.h"
+#include "engine/player/items.h"
 #include "engine/world/touched.h"
 
 #include <array>
@@ -91,6 +92,12 @@ struct Placed {
     // hammer will not take it back and nothing refunds it, so a hut cannot
     // be stripped for free wood; a world-owned fire never burns down. Saved.
     bool   world = false;
+    // WHAT IS IN A CHEST (PieceDef::stores), by slot: no item, an empty one. Shorter
+    // than its slots, the rest are empty. Written by set_store alone. Saved.
+    std::vector<player::Carried> store;
+    // WHO HAS IT OPEN, a player's id, 0 nobody: nobody else may then reach into it. The
+    // host's to say (server/host.h, `tend`), and never saved.
+    int used_by = 0;
 };
 
 class BuildBvh;
@@ -138,6 +145,13 @@ public:
     // Brings every fuelled piece's `out` up to `now`; true if any changed.
     bool tick_fuel(double now);
     uint64_t fuel_generation() const { return fuel_gen_; }
+    // --- a chest (PieceDef::stores; what goes where is server/store.h's)
+    // Not a generation change: nothing about the building has moved.
+    bool set_store(uint32_t id, std::vector<player::Carried> store);
+    bool set_used(uint32_t id, int player);
+    // The chests whose middle is within `r` of `at`, nearest first.
+    void stores_near(const float at[3], float r, std::vector<uint32_t>& out) const;
+
     // --- cooking (a spit, ADR-017 decision 6). Not a generation change
     // either: meat on a bar moves nothing else.
     // Whether a LIT fire (a fuelled piece not out) stands within the

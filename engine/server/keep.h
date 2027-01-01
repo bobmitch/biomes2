@@ -78,6 +78,8 @@ public:
 };
 
 // --- things from a hand ---------------------------------------------------------------------------
+// WHAT EACH ITEM IS ON THE GROUND (items.json `drop_shape`), and whether it stays there.
+void drop_kinds(const player::ItemTable& items, Drops& drops);
 // THE BODY OF ONE THROWN OR DROPPED is the thing's own shape: the haft, a six-sided stick (a
 // round one never stops rolling: felling.h's logs), and the head, the hull of what stands out
 // of it, each as heavy as what it is made of. So it lands on its head or its butt, turns about

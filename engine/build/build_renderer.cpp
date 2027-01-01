@@ -101,6 +101,7 @@ static float look_kind(PieceKind k) {
         case PieceKind::RoofHip:
         case PieceKind::RoofValley: return float(int(PieceKind::Roof45));
         case PieceKind::Gable: return 7.0f;
+        case PieceKind::Chest:
         case PieceKind::Block:
         case PieceKind::Raft: return float(int(PieceKind::Campfire));   // drawn detail only
         default: return float(int(k));
@@ -114,6 +115,9 @@ static float piece_look(const PieceDef& d) {
     if (d.kind == PieceKind::Stair) {
         a = float(int(d.h * 100.0f + 0.5f));
         b = float(int((d.rise > 0.0f ? d.rise : d.h) * 100.0f + 0.5f));
+    } else if (d.kind == PieceKind::Chest) {               // where its lid turns, half centimetres
+        a = float(int(chest_rim(d) * 200.0f + 0.5f));
+        b = float(int(chest_hinge(d) * 200.0f + 0.5f));
     } else if (d.kind == PieceKind::Gable) {
         a = float(int(d.w * 100.0f + 0.5f));
         b = float(int(d.h * 100.0f + 0.5f));
@@ -357,6 +361,17 @@ bool BuildRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue,
     return true;
 }
 
+// How far its lid is up, and was last frame, ten bits each, and how full it is, 0 to 3.
+float BuildRenderer::lid_of(const PieceDef& d, const Placed& q) const {
+    int full = 0;
+    for (const player::Carried& c : q.store) full += c.count > 0 ? 1 : 0;
+    const int level = full == 0 ? 0 : 1 + (std::min)(2, 3 * full / (std::max)(1, d.store_slots + 1));
+    Lid l;
+    if (lids_) { const auto it = lids_->find(q.id); if (it != lids_->end()) l = it->second; }
+    const auto code = [](float a) { return float(int((std::max)(0.0f, (std::min)(1.0f, a * 0.5f)) * 1023.0f + 0.5f)); };
+    return code(l.now) + 1024.0f * (code(l.was) + 1024.0f * float(level));
+}
+
 void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
                             const float view_proj[16], const Ghost* ghost,
                             const BuildLightmap* lm) {
@@ -405,6 +420,7 @@ void BuildRenderer::prepare(UINT frame, const Structures& s, const float cam[3],
             for (int k = 0; k < 3; ++k) g.tint[k] = srgb_to_linear(d.colour[k]);
             g.look = piece_look(d);
             g.straw = float(straw_[pi]);
+            if (d.stores()) g.straw = lid_of(d, q);
             // A scanned type says which row of the scan table it wears.
             g.mode = 0.0f;
             if (scans_on_ && m < scan_rows_.size() && scan_rows_[m] >= 0)

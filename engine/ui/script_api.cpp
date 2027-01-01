@@ -282,11 +282,8 @@ int l_player(lua_State* L) {
     return 1;
 }
 
-int l_inventory(lua_State* L) {
-    Host* h = host_of(L);
+void push_slots(lua_State* L, const std::vector<SlotView>& v) {
     lua_newtable(L);
-    if (!h || !h->inventory) return 1;
-    const std::vector<SlotView> v = h->inventory();
     for (size_t i = 0; i < v.size(); ++i) {
         lua_newtable(L);
         set_str(L, "id", v[i].id);
@@ -296,6 +293,37 @@ int l_inventory(lua_State* L) {
         set_num(L, "strength", v[i].strength);
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
+}
+
+int l_inventory(lua_State* L) {
+    Host* h = host_of(L);
+    push_slots(L, h && h->inventory ? h->inventory() : std::vector<SlotView>());
+    return 1;
+}
+
+// The chest open: its name, and its slots as the bag's are.
+int l_chest(lua_State* L) {
+    Host* h = host_of(L);
+    const ChestView c = h && h->chest ? h->chest() : ChestView();
+    if (!c.open) { lua_pushnil(L); return 1; }
+    lua_pushstring(L, c.name.c_str());
+    push_slots(L, c.slots);
+    return 2;
+}
+// Two places and a count, 1-based in Lua and 0 for anywhere.
+int chest_moves(lua_State* L, std::function<bool(int, int, int)> Host::*what) {
+    Host* h = host_of(L);
+    const int a = int(luaL_checkinteger(L, 1)), b = int(luaL_checkinteger(L, 2)), n = int(luaL_optinteger(L, 3, 0));
+    lua_pushboolean(L, h && h->*what && (h->*what)(a - 1, b - 1, n));
+    return 1;
+}
+int l_chest_put(lua_State* L) { return chest_moves(L, &Host::chest_put); }
+int l_chest_take(lua_State* L) { return chest_moves(L, &Host::chest_take); }
+int l_chest_move(lua_State* L) { return chest_moves(L, &Host::chest_move); }
+int l_toss(lua_State* L) {
+    Host* h = host_of(L);
+    const int i = int(luaL_checkinteger(L, 1)), n = int(luaL_optinteger(L, 2, 0));
+    lua_pushboolean(L, h && h->toss && h->toss(i - 1, n));
     return 1;
 }
 
@@ -421,6 +449,7 @@ void push_recipes(lua_State* L, const std::vector<RecipeView>& v) {
             set_str(L, "name", r.cost[k].name);
             set_num(L, "need", r.cost[k].need);
             set_num(L, "have", r.cost[k].have);
+            set_num(L, "stored", r.cost[k].stored);
             lua_rawseti(L, -2, lua_Integer(k + 1));
         }
         lua_setfield(L, -2, "cost");
@@ -496,6 +525,7 @@ int l_repairs(lua_State* L) {
         set_str(L, "name", v[i].cost.name);
         set_num(L, "need", v[i].cost.need);
         set_num(L, "have", v[i].cost.have);
+        set_num(L, "stored", v[i].cost.stored);
         lua_setfield(L, -2, "cost");
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
@@ -1078,6 +1108,11 @@ void open_engine_module(lua_State* L, Host* host) {
         {"time", l_time},
         {"player", l_player},
         {"inventory", l_inventory},
+        {"chest", l_chest},
+        {"chest_put", l_chest_put},
+        {"chest_take", l_chest_take},
+        {"chest_move", l_chest_move},
+        {"toss", l_toss},
         {"item", l_item},
         {"set_look", l_set_look},
         {"take_off", l_take_off},

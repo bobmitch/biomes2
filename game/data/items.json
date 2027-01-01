@@ -92,10 +92,12 @@
     "debris_rest_s": 2.5,
     "debris_fade_s": 2.5
   },
-  "_note_drops": "An item lying on the ground (engine/props/drops.h, ADR-009 decision 12b): what a log billeted into firewood leaves, and later what a destroyed building piece refunds. A bundle is drawn the same whatever made it, so wood is wood. merge_m: a new bundle within this of one of the same item joins it instead of becoming a body of its own -- a wall coming down must not leave forty of them. despawn_days: game days before it is gone, compared against the clock, never a timer. A bundle is SET DOWN on the ground with a STATIC collider -- it never falls and cannot be shoved. LOOT FROM A KILL IS THROWN instead (docs/adr-018 decision 1): out of the body at pop_up_ms up and pop_out_ms out on a bearing of its own, tumbling at pop_spin rad/s, as up to max_thrown separate objects with the count split between them. A flying drop is never merged; it is at rest once under settle_speed m/s for settle_s, or after air_max_s, and is then an ordinary drop. A drop still in the air that hits the player is CAUGHT, once it is older than catch_grace_s. An item's drop_shape (bundle, branch, haunch, fleece) is what it looks like on the ground and what its flying body is.",
+  "_note_drops": "An item lying on the ground (engine/props/drops.h, ADR-009 decision 12b): what a log billeted into firewood leaves, and later what a destroyed building piece refunds. A bundle is drawn the same whatever made it, so wood is wood. merge_m: a new bundle within this of one of the same item joins it instead of becoming a body of its own -- a wall coming down must not leave forty of them. despawn_days: game days before it is gone, compared against the clock, never a timer. A bundle is SET DOWN on the ground with a STATIC collider -- it never falls and cannot be shoved. LOOT FROM A KILL IS THROWN instead (docs/adr-018 decision 1): out of the body at pop_up_ms up and pop_out_ms out on a bearing of its own, tumbling at pop_spin rad/s, as up to max_thrown separate objects with the count split between them. A flying drop is never merged; it is at rest once under settle_speed m/s for settle_s, or after air_max_s, and is then an ordinary drop. A drop still in the air that hits the player is CAUGHT, once it is older than catch_grace_s. An item's drop_shape (bundle, branch, haunch, fleece, lump, pouch) is what it looks like on the ground and what its flying body is. Not given: the logs' wood a bundle, and anything else, clothes too, a leather POUCH with its cord in the item's drop_colour. A tool, a shield and a bow lie as what they are, whatever it says.",
   "drops": {
     "merge_m": 0.8,
     "despawn_days": 3.0,
+    "keep_by": "workbench",
+    "_note_keep": "What lies within build range of one of these stations never despawns: it is somebody's camp. Nor, anywhere, does what ItemDef::lasts says: a tool, a garment, and anything that does not stack.",
     "size": 0.85,
     "fade_s": 1.0,
     "pop_up_ms": 3.6,
@@ -169,7 +171,7 @@
        {"e": [0.70, 0.40, 0.18, 0.14], "c": "#55524c"},
        {"e": [0.69, 0.37, 0.16, 0.11], "c": "#7a766e"}
      ]},
-    {"id": "strawberry", "name": "Strawberries", "world": true, "kind": "food", "stack": 50,
+    {"id": "strawberry", "drop_colour": "#a8423a", "name": "Strawberries", "world": true, "kind": "food", "stack": 50,
      "description": "Small, sweet and red. A little health, a good deal of stamina.",
      "food": {"health": 8, "stamina": 22, "regen": 1, "duration_s": 600},
      "icon": [
@@ -294,7 +296,7 @@
        {"e": [0.46, 0.52, 0.24, 0.16], "rot": -20, "c": "#2e2622"},
        {"e": [0.36, 0.48, 0.05, 0.04], "c": "#5a4a40"}
      ]},
-    {"id": "glow_mushroom", "name": "Glowing mushroom", "world": true, "kind": "food", "stack": 50,
+    {"id": "glow_mushroom", "drop_colour": "#5a86b0", "name": "Glowing mushroom", "world": true, "kind": "food", "stack": 50,
      "description": "A pale blue cap that glows in the dark of the caves. Filling, and it lasts.",
      "food": {"health": 14, "stamina": 14, "regen": 1, "duration_s": 900},
      "icon": [
@@ -419,7 +421,7 @@
      "wear": {"takes": {"fire": 1.4, "blunt": 0.85, "pierce": 1.1}, "slot": "head", "armor": 0.5, "poise": 0.8, "weight_kg": 0.8,
        "garment": {"cut": "hood", "cloth": "wool", "hem_m": 1.40, "ease_m": 0.026, "smooth_m": 0.026, "fold_m": 0.012, "thick_m": 0.006,
                    "colour": "#a79a80", "cord": "#5e4a36"}},
-     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "drop_colour": "#d8d0bc",
      "icon": [
        {"e": [0.50, 0.48, 0.30, 0.32], "c": "#bcb39f"},
        {"e": [0.50, 0.50, 0.24, 0.26], "c": "#d8d0bc"},
@@ -432,7 +434,7 @@
        "garment": {"cut": "tunic", "cloth": "wool", "hem_m": 0.69, "sleeve_m": 0.43, "ease_m": 0.021, "smooth_m": 0.042, "flare_m": 0.055, "slit_m": 0.0, "neck_m": 0.024, "open_m": 0.07,
                    "fold_m": 0.014, "thick_m": 0.006, "belt_y": 1.065, "belt_h": 0.034,
                    "colour": "#cbbfa4", "cord": "#5e4a36", "belt": "#6b4a3a"}},
-     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "drop_colour": "#d8d0bc",
      "icon": [
        {"p": [0.30, 0.16, 0.70, 0.16, 0.92, 0.36, 0.80, 0.46, 0.72, 0.38, 0.72, 0.88, 0.28, 0.88, 0.28, 0.38, 0.20, 0.46, 0.08, 0.36], "c": "#bcb39f"},
        {"p": [0.33, 0.20, 0.67, 0.20, 0.86, 0.36, 0.80, 0.41, 0.68, 0.32, 0.68, 0.84, 0.32, 0.84, 0.32, 0.32, 0.20, 0.41, 0.14, 0.36], "c": "#d8d0bc"},
@@ -443,7 +445,7 @@
      "wear": {"takes": {"fire": 1.4, "blunt": 0.85, "pierce": 1.1}, "slot": "legs", "armor": 0.625, "poise": 1, "weight_kg": 1.0,
        "garment": {"cut": "trousers", "cloth": "wool", "hem_m": 0.115, "ease_m": 0.014, "smooth_m": 0.034, "flare_m": 0.008, "fold_m": 0.010, "thick_m": 0.005, "bind_m": 0.45,
                    "colour": "#8f8268", "cord": "#5a4028"}},
-     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "drop_colour": "#d8d0bc",
      "icon": [
        {"p": [0.28, 0.12, 0.72, 0.12, 0.74, 0.90, 0.54, 0.90, 0.50, 0.40, 0.46, 0.90, 0.26, 0.90], "c": "#bcb39f"},
        {"p": [0.32, 0.16, 0.68, 0.16, 0.70, 0.86, 0.57, 0.86, 0.50, 0.34, 0.43, 0.86, 0.30, 0.86], "c": "#d8d0bc"},
@@ -454,7 +456,7 @@
      "wear": {"takes": {"fire": 0.8, "slash": 0.8, "pierce": 0.95}, "slot": "head", "armor": 1.2, "poise": 3.2, "weight_kg": 2.0, "noise_db": 0.4,
        "garment": {"cut": "cap", "cloth": "leather", "hem_m": 1.748, "ease_m": 0.014, "smooth_m": 0.018, "fold_m": 0.004, "thick_m": 0.005,
                    "colour": "#5c3f29", "cord": "#b89a6c"}},
-     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "drop_colour": "#9a6a3c",
      "icon": [
        {"e": [0.50, 0.56, 0.32, 0.28], "c": "#6e4424"},
        {"e": [0.50, 0.54, 0.27, 0.23], "c": "#9a6a3c"},
@@ -468,7 +470,7 @@
        "garment": {"hem_m": 0.74, "sleeve_m": 0.35, "ease_m": 0.017, "smooth_m": 0.036, "flare_m": 0.045, "slit_m": 0.17, "open_m": 0.13,
                    "fold_m": 0.010, "thick_m": 0.005, "belt_y": 1.065, "belt_h": 0.042,
                    "colour": "#664830", "cord": "#b89a6c", "belt": "#4a2e1b"}},
-     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "drop_colour": "#9a6a3c",
      "icon": [
        {"p": [0.30, 0.16, 0.70, 0.16, 0.92, 0.36, 0.80, 0.46, 0.72, 0.38, 0.72, 0.88, 0.28, 0.88, 0.28, 0.38, 0.20, 0.46, 0.08, 0.36], "c": "#6e4424"},
        {"p": [0.33, 0.20, 0.67, 0.20, 0.86, 0.36, 0.80, 0.41, 0.68, 0.32, 0.68, 0.84, 0.32, 0.84, 0.32, 0.32, 0.20, 0.41, 0.14, 0.36], "c": "#9a6a3c"},
@@ -480,7 +482,7 @@
      "wear": {"takes": {"fire": 0.8, "slash": 0.8, "pierce": 0.95}, "slot": "legs", "armor": 1.5, "poise": 4, "weight_kg": 2.5, "noise_db": 0.5,
        "garment": {"cut": "trousers", "cloth": "leather", "hem_m": 0.115, "ease_m": 0.014, "smooth_m": 0.034, "flare_m": 0.014, "fold_m": 0.009, "thick_m": 0.005,
                    "colour": "#523a28", "cord": "#b89a6c"}},
-     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "drop_colour": "#9a6a3c",
      "icon": [
        {"p": [0.28, 0.12, 0.72, 0.12, 0.74, 0.90, 0.54, 0.90, 0.50, 0.40, 0.46, 0.90, 0.26, 0.90], "c": "#6e4424"},
        {"p": [0.32, 0.16, 0.68, 0.16, 0.70, 0.86, 0.57, 0.86, 0.50, 0.34, 0.43, 0.86, 0.30, 0.86], "c": "#9a6a3c"},
@@ -491,7 +493,7 @@
      "wear": {"takes": {"fire": 1.4, "blunt": 0.85, "pierce": 1.1}, "slot": "feet", "armor": 0.375, "poise": 0.6, "weight_kg": 0.6,
        "garment": {"cut": "wraps", "cloth": "wool", "hem_m": 0.20, "ease_m": 0.003, "smooth_m": 0.010, "flare_m": 0.0, "fold_m": 0.002, "thick_m": 0.004,
                    "colour": "#b3a68b", "cord": "#5a4028"}},
-     "drop_colour": "#d8d0bc", "drop_shape": "fleece",
+     "drop_colour": "#d8d0bc",
      "icon": [
        {"p": [0.28, 0.10, 0.56, 0.10, 0.58, 0.54, 0.90, 0.70, 0.92, 0.88, 0.28, 0.88], "c": "#bcb39f"},
        {"p": [0.28, 0.24, 0.57, 0.16, 0.57, 0.22, 0.28, 0.31], "c": "#8a7f6a"},
@@ -505,7 +507,7 @@
      "wear": {"slot": "shield", "weight_kg": 4.0,
        "shield": {"guard": {"damage": 0.1, "poise": 0.35, "parry": 40, "stamina": 0.6}, "radius_m": 0.33, "thick_m": 0.018,
                   "wood": "#8a6238", "rim": "#4a2f1b", "boss": "#6b4a2a", "move": "shield_guard"}},
-     "drop_colour": "#8a6238", "drop_shape": "fleece",
+     "drop_colour": "#8a6238",
      "icon": [
        {"e": [0.5, 0.5, 0.42, 0.42], "c": "#4a2f1b"},
        {"e": [0.5, 0.5, 0.37, 0.37], "c": "#8a6238"},
@@ -520,7 +522,7 @@
      "wear": {"takes": {"fire": 0.8, "slash": 0.8, "pierce": 0.95}, "slot": "feet", "armor": 0.9, "poise": 2.4, "weight_kg": 1.5, "noise_db": 0.3,
        "garment": {"cut": "boots", "cloth": "leather", "hem_m": 0.31, "sole_m": 0.012, "ease_m": 0.007, "smooth_m": 0.010, "flare_m": 0.012, "fold_m": 0.005, "thick_m": 0.005,
                    "colour": "#4e3522", "cord": "#b89a6c", "belt": "#2e1d12"}},
-     "drop_colour": "#9a6a3c", "drop_shape": "fleece",
+     "drop_colour": "#9a6a3c",
      "icon": [
        {"p": [0.26, 0.08, 0.58, 0.08, 0.58, 0.54, 0.90, 0.68, 0.94, 0.84, 0.26, 0.84], "c": "#6e4424"},
        {"p": [0.30, 0.12, 0.54, 0.12, 0.54, 0.56, 0.84, 0.70, 0.88, 0.80, 0.30, 0.80], "c": "#9a6a3c"},
@@ -535,7 +537,7 @@
        {"p": [0.30, 0.16, 0.70, 0.16, 0.76, 0.88, 0.24, 0.88], "c": "#3e4248"},
        {"p": [0.34, 0.20, 0.66, 0.20, 0.71, 0.84, 0.29, 0.84], "c": "#6a7078"}
      ]},
-    {"id": "satyr_offering", "name": "Wine-and-horn offering", "kind": "resource", "stack": 10,
+    {"id": "satyr_offering", "drop_colour": "#6a3050", "name": "Wine-and-horn offering", "kind": "resource", "stack": 10,
      "description": "Wine poured into a satyr's horn. Laid at a satyr shrine, something answers.",
      "icon": [
        {"p": [0.22, 0.30, 0.40, 0.22, 0.62, 0.40, 0.78, 0.78, 0.66, 0.84, 0.50, 0.52, 0.30, 0.40], "c": "#d8c9a4"},
@@ -543,7 +545,7 @@
        {"e": [0.31, 0.31, 0.10, 0.07], "rot": -30, "c": "#6e1f3a"},
        {"e": [0.31, 0.31, 0.07, 0.045], "rot": -30, "c": "#8f2a4c"}
      ]},
-    {"id": "shrine_map_scrap", "name": "Scrap of an old map", "kind": "resource", "stack": 10,
+    {"id": "shrine_map_scrap", "drop_colour": "#c8b88a", "name": "Scrap of an old map", "kind": "resource", "stack": 10,
      "description": "A torn corner of a map, a shrine inked on it. Holding it marks a satyr shrine on your own.",
      "clue": {"kind": "satyr_shrine", "pick": "seeded"},
      "icon": [
@@ -553,19 +555,19 @@
        {"r": [0.26, 0.44, 0.52, 0.48], "c": "#7a6440"},
        {"p": [0.58, 0.56, 0.62, 0.52, 0.68, 0.58, 0.74, 0.52, 0.78, 0.56, 0.72, 0.62, 0.78, 0.68, 0.74, 0.72, 0.68, 0.66, 0.62, 0.72, 0.58, 0.68, 0.64, 0.62], "c": "#b02a1a"}
      ]},
-    {"id": "cage_key", "name": "Cage key", "kind": "resource", "stack": 1,
+    {"id": "cage_key", "drop_colour": "#7a7468", "name": "Cage key", "kind": "resource", "stack": 1,
      "description": "A heavy key off the warden's belt. It is for the cage in the smith's camp.",
      "icon": [{"e": [0.3, 0.32, 0.2, 0.2], "c": "#6a5a3a"}, {"e": [0.3, 0.32, 0.11, 0.11], "c": "#231d14"},
               {"p": [0.4, 0.46, 0.47, 0.39, 0.86, 0.78, 0.79, 0.85], "c": "#8a7648"},
               {"p": [0.66, 0.72, 0.72, 0.66, 0.62, 0.56, 0.56, 0.62], "c": "#8a7648"},
               {"p": [0.72, 0.9, 0.79, 0.83, 0.7, 0.74, 0.63, 0.81], "c": "#8a7648"}]},
-    {"id": "hephaestus_tongs", "name": "Hephaestus' tongs", "kind": "resource", "stack": 1, "grants": ["forge"],
+    {"id": "hephaestus_tongs", "drop_colour": "#5e5a58", "name": "Hephaestus' tongs", "kind": "resource", "stack": 1, "grants": ["forge"],
      "description": "The smith's own tongs, given for his freedom, and with them what he knows: how a furnace is built and how metal is worked. Held once, never forgotten.",
      "icon": [{"p": [0.2, 0.9, 0.28, 0.94, 0.58, 0.44, 0.5, 0.4], "c": "#4c4a48"}, {"p": [0.8, 0.9, 0.72, 0.94, 0.42, 0.44, 0.5, 0.4], "c": "#605c58"},
               {"e": [0.5, 0.43, 0.06, 0.06], "c": "#98928a"},
               {"p": [0.42, 0.42, 0.5, 0.42, 0.44, 0.12, 0.34, 0.16], "c": "#605c58"}, {"p": [0.58, 0.42, 0.5, 0.42, 0.56, 0.12, 0.66, 0.16], "c": "#4c4a48"},
               {"r": [0.42, 0.08, 0.58, 0.18], "c": "#ff8a3c"}]},
-    {"id": "naiads_breath", "name": "Naiad's Breath", "kind": "resource", "stack": 1, "grants": ["dive"],
+    {"id": "naiads_breath", "drop_colour": "#5aa0a8", "name": "Naiad's Breath", "kind": "resource", "stack": 1, "grants": ["dive"],
      "description": "The Satyr Lord's gift, a breath of the river nymphs. A Gift is HELD, never spent: it is what lets you dive long and mine under water.",
      "icon": [
        {"e": [0.5, 0.5, 0.40, 0.40], "c": "#1e5a7a"},
@@ -574,7 +576,7 @@
        {"e": [0.60, 0.56, 0.07, 0.07], "c": "#bfeaf6"},
        {"e": [0.48, 0.66, 0.05, 0.05], "c": "#bfeaf6"}
      ]},
-    {"id": "satyr_horns", "name": "Satyr Lord's horns", "kind": "resource", "stack": 1,
+    {"id": "satyr_horns", "drop_colour": "#8a7458", "name": "Satyr Lord's horns", "kind": "resource", "stack": 1,
      "description": "A trophy. The horns of the Satyr Lord, still warm.",
      "icon": [
        {"p": [0.20, 0.80, 0.12, 0.44, 0.26, 0.16, 0.36, 0.20, 0.28, 0.46, 0.34, 0.80], "c": "#d8c9a4"},
@@ -592,7 +594,7 @@
     {"id": "fulgurite", "name": "Fulgurite", "world": true, "kind": "resource", "stack": 30, "description": "Sand fused to glass where lightning struck. Only a warded hand can work it.", "drop_colour": "#d8d0b0", "drop_shape": "lump", "icon": [{"e": [0.5, 0.58, 0.36, 0.26], "c": "#3a3734"}, {"e": [0.46, 0.54, 0.32, 0.22], "c": "#55514c"}, {"e": [0.36, 0.5, 0.07, 0.05], "rot": -20, "c": "#d8d0b0"}, {"e": [0.58, 0.62, 0.09, 0.05], "rot": 15, "c": "#d8d0b0"}, {"e": [0.52, 0.44, 0.05, 0.04], "c": "#fffbe0"}, {"e": [0.66, 0.5, 0.04, 0.03], "c": "#d8d0b0"}]},
     {"id": "aether_ore", "name": "Aether ore", "world": true, "kind": "resource", "stack": 30, "description": "Rock shot through with something that is not quite light. Only a warded hand can work it.", "drop_colour": "#7fd8ff", "drop_shape": "lump", "icon": [{"e": [0.5, 0.58, 0.36, 0.26], "c": "#3a3734"}, {"e": [0.46, 0.54, 0.32, 0.22], "c": "#55514c"}, {"e": [0.36, 0.5, 0.07, 0.05], "rot": -20, "c": "#7fd8ff"}, {"e": [0.58, 0.62, 0.09, 0.05], "rot": 15, "c": "#7fd8ff"}, {"e": [0.52, 0.44, 0.05, 0.04], "c": "#e0f8ff"}, {"e": [0.66, 0.5, 0.04, 0.03], "c": "#7fd8ff"}]},
     {"id": "meteoric_iron_ore", "name": "Meteoric iron", "world": true, "kind": "resource", "stack": 30, "description": "Iron that fell out of the sky, pitted and heavy, from the floor of a crater.", "drop_colour": "#6a6a70", "drop_shape": "lump", "icon": [{"e": [0.5, 0.58, 0.36, 0.26], "c": "#3a3734"}, {"e": [0.46, 0.54, 0.32, 0.22], "c": "#55514c"}, {"e": [0.36, 0.5, 0.07, 0.05], "rot": -20, "c": "#6a6a70"}, {"e": [0.58, 0.62, 0.09, 0.05], "rot": 15, "c": "#6a6a70"}, {"e": [0.52, 0.44, 0.05, 0.04], "c": "#b0b0b8"}, {"e": [0.66, 0.5, 0.04, 0.03], "c": "#6a6a70"}]},
-    {"id": "copper",
+    {"id": "copper", "drop_shape": "lump",
       "grants": ["forge"],
       "_note": "Whoever has held a bar of it knows the forge: nobody comes by copper without Hephaestus, and a character from before ADR-028 keeps what they could already do.", "name": "Copper", "kind": "resource", "stack": 30, "description": "Smelted copper, poured into a rough bar. Soft, bright, and the first metal a tool can be made of.", "drop_colour": "#c8743c", "icon": [{"p": [0.16, 0.66, 0.84, 0.66, 0.74, 0.4, 0.26, 0.4], "c": "#8a4a22"}, {"p": [0.2, 0.62, 0.8, 0.62, 0.71, 0.44, 0.29, 0.44], "c": "#c8743c"}, {"r": [0.3, 0.46, 0.6, 0.5], "c": "#f0b080"}]},
     {"id": "horn_pick", "name": "Horn pick", "kind": "tool", "durability": 150, "hands": "two", "use": "pick", "held": {"haft": {"length_m": 0.55, "radius_m": 0.017, "colour": "#8a5a2b"}, "head": {"kind": "pick", "at_m": 0.49, "length_m": 0.2, "width_m": 0.045, "thick_m": 0.045, "curve_m": 0.06, "material": "horn", "colour": "#d8c9a4"}, "wraps": [{"at_m": 0.49, "length_m": 0.07, "colour": "#5c3f27"}]}, "description": "The Satyr Lord's horn bound to a haft: hard enough to break copper out of the rock. It fights, after a fashion; it fells nothing.", "_note": "A PICK (tool use `pick`): it breaks ore nodes whose harvest tool_tier is at most its own tier (archetypes.json rocks.kinds), fights, and fells no tree. Tier 1: copper and tin. Damage 22 takes a copper node of the mean size (160 health) in 8 swings.", "tool": {"builds": {"bleed": 6}, "types": {"pierce": 0.7, "blunt": 0.3}, "skill": "pickaxes", "use_skill": "two_handed", "damage": 22, "creature_damage": 16, "poise": 14, "tier": 1, "reach_m": 2.5, "arc_deg": 80, "arc_v_deg": 60, "impact_s": 0.5, "recover_s": 0.4, "anim": "Sword_Attack", "anim_s": 0.78, "dig": {"depth_m": 4, "radius_m": 0.5, "xp": 0.25, "yield": {"item": "stone", "chance": 0.15, "below_m": 1}}}, "icon": [{"p": [0.2, 0.88, 0.27, 0.92, 0.7, 0.3, 0.63, 0.25], "c": "#8a5a2b"}, {"p": [0.22, 0.89, 0.25, 0.91, 0.68, 0.29, 0.65, 0.26], "c": "#a87440"}, {"p": [0.3, 0.2, 0.5, 0.12, 0.72, 0.14, 0.9, 0.36, 0.84, 0.4, 0.68, 0.26, 0.5, 0.24, 0.34, 0.28], "c": "#d8c9a4"}, {"p": [0.5, 0.13, 0.72, 0.15, 0.74, 0.19, 0.52, 0.18], "c": "#f2e8cc"}]},

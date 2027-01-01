@@ -5,9 +5,13 @@
 -- slot puts it there -- onto a stack of the same item, or swapping. Shift +
 -- click splits the taken stack in half into an empty slot. Or press, DRAG and
 -- let go over a slot, by the same rules (Shift too), the worn slots included;
--- let go anywhere else, it goes back. What is taken follows the mouse. A right click
+-- let go elsewhere on the panel, it goes back, and OUTSIDE it, it is thrown down
+-- (Shift: half). What is taken follows the mouse. A right click
 -- uses a slot: eats a food, equips or puts away a tool, puts on a garment.
 -- 1-8 send what is under the mouse to that slot of the hotbar.
+-- A CHEST open (E on one) has its slots in the crafting column's place, used just
+-- as the bag's: here they are numbered from CHEST + 1. Ctrl + click sends a stack
+-- across, either way.
 -- What is worn has slots of its own under the bag, one a part. The rules are the
 -- engine's (engine/player/survival.h); this only says which slots.
 --
@@ -20,7 +24,8 @@ inventory = {}
 
 local doc
 local open = false
-local held = nil        -- the slot taken, 1..32
+local CHEST = 100       -- a chest's slot k is CHEST + k
+local held = nil        -- the slot taken, 1..32 or a chest's
 local held_part = nil   -- a worn part being pressed or dragged, 1..5
 local press = nil       -- where the left button went down to take it; .drag once it has moved
 local kDragShare = 0.1  -- of a slot's width: a hand's shake on a click is no drag
@@ -58,18 +63,90 @@ function inventory.init(ctx)
 	return true
 end
 
+-- The chest's own slots, as many as it has: laid out when it is opened.
+local chest_shown = 0
+local function chest_grid(n)
+	if n == chest_shown then return end
+	chest_shown = n
+	local rows = {}
+	for k = 1, n do
+		local i = CHEST + k
+		shown[i], shown["c" .. i] = nil, nil
+		rows[k] = string.format(
+			'<div class="islot" id="is%d" onmousedown="inventory.down(event, %d)" onmouseover="inventory.hover(%d)" onmouseout="inventory.unhover(event, %d)"></div>',
+			i, i, i, i)
+	end
+	doc:GetElementById("chestgrid").inner_rml = table.concat(rows)
+end
+
+-- What is in slot `i`, the bag's or a chest's, or nil.
+local function slot_at(i)
+	if not i then return nil end
+	if i <= CHEST then return engine.inventory()[i] end
+	local _, slots = engine.chest()
+	return slots and slots[i - CHEST]
+end
+
 function inventory.is_open() return open end
+
+local function is_down(event, key)
+	local s = event and event.parameters and event.parameters[key]
+	return s == true or s == 1 or s == "1"
+end
+local function is_shift(event) return is_down(event, "shift_key") end
+local function is_ctrl(event) return is_down(event, "ctrl_key") end
+
+-- What is taken, onto the ground in front of them. Out of a chest it is not thrown.
+local function throw_down(half)
+	local s = slot_at(held)
+	if s and held <= CHEST then engine.toss(held, half and math.ceil(s.count / 2) or 0) end
+	let_go()
+	inventory.refresh()
+end
+
+-- To the other side: out of the bag into the chest, or out of it.
+local function across(i)
+	local s = slot_at(i)
+	if not s or s.id == "" then return end
+	if i > CHEST then engine.chest_take(i - CHEST, 0) else engine.chest_put(i, 0) end
+end
+
+function inventory.take_all(event)
+	if not widgets.left(event) then return end
+	engine.sound("ui_click")
+	let_go()
+	local _, slots = engine.chest()
+	for k, s in ipairs(slots or {}) do
+		if s.id ~= "" and not engine.chest_take(k, 0) then break end
+	end
+	inventory.refresh()
+end
+
+-- Everything in the bag that the chest has some of already.
+function inventory.stack_all(event)
+	if not widgets.left(event) then return end
+	engine.sound("ui_click")
+	let_go()
+	local _, slots = engine.chest()
+	local has = {}
+	for _, s in ipairs(slots or {}) do has[s.id] = true end
+	for i, s in ipairs(engine.inventory()) do
+		local it = s.id ~= "" and has[s.id] and engine.item(s.id)
+		if it and it.stack > 1 then engine.chest_put(i, 0) end
+	end
+	inventory.refresh()
+end
 
 -- Is it a station's panel (E), or the bag opened by hand (Tab)?
 function inventory.at_station()
 	local _, id = engine.station()
-	return id ~= nil and id ~= ""
+	return (id ~= nil and id ~= "") or engine.chest() ~= nil
 end
 
--- A press beside the panel: what was taken goes back, else it closes.
+-- A press beside the panel: what was taken is thrown down, else it closes.
 function inventory.outside(event)
 	if not widgets.on_body(event) then return end
-	if held then let_go() inventory.refresh() else inventory.close() end
+	if held then throw_down(is_shift(event)) else inventory.close() end
 end
 
 -- Tab opens it with the HANDS: whatever station was being used is left, so
@@ -117,10 +194,6 @@ function inventory.toggle()
 	if open then inventory.close() else inventory.open() end
 end
 
-local function is_shift(event)
-	local s = event and event.parameters and event.parameters["shift_key"]
-	return s == true or s == 1 or s == "1"
-end
 
 local function mouse(event)
 	at_x = tonumber(event.parameters["mouse_x"]) or at_x
@@ -128,7 +201,7 @@ local function mouse(event)
 end
 
 local function item_at(i)
-	local s = engine.inventory()[i]
+	local s = slot_at(i)
 	return s and s.id ~= "" and engine.item(s.id) or nil
 end
 
@@ -147,6 +220,12 @@ local function put_in(i, shift)
 				return
 			end
 		end
+	elseif held and held ~= i and (held > CHEST or i > CHEST) then
+		-- One side of it a chest's. Half of it, rounded up, as in the bag.
+		local n = shift and math.ceil(slot_at(held).count / 2) or 0
+		if held <= CHEST then engine.chest_put(held, i - CHEST, n)
+		elseif i <= CHEST then engine.chest_take(held - CHEST, i, n)
+		else engine.chest_move(held - CHEST, i - CHEST, n) end
 	elseif held and held ~= i then
 		if shift then engine.split_slot(held, i) else engine.move_slot(held, i) end
 	end
@@ -155,7 +234,7 @@ end
 -- Onto the body: any of the worn slots will do, a garment knows its own.
 local function put_on()
 	local it = held and item_at(held)
-	if it and it.kind == "wear" then engine.use_slot(held) else engine.sound("ui_error") end
+	if it and it.kind == "wear" and held <= CHEST then engine.use_slot(held) else engine.sound("ui_error") end
 end
 
 function inventory.down(event, i)
@@ -164,7 +243,9 @@ function inventory.down(event, i)
 	engine.sound("ui_click")
 	if b == 1 then
 		let_go()
-		engine.use_slot(i)
+		if i > CHEST then across(i) else engine.use_slot(i) end
+	elseif b == 0 and not held and is_ctrl(event) and engine.chest() then
+		across(i)
 	elseif held then
 		put_in(i, is_shift(event))
 		let_go()
@@ -193,7 +274,13 @@ function inventory.up(event)
 	mouse(event)
 	if press.drag then
 		if under then put_in(under, is_shift(event))
-		elseif under_part and held then put_on() end
+		elseif under_part and held then put_on()
+		elseif widgets.on_body(event) then
+			if held_part then engine.sound("ui_error") else throw_down(is_shift(event)) end
+			let_go()
+			inventory.refresh()
+			return
+		end
 		engine.sound("ui_click")
 		let_go()
 	elseif held_part then
@@ -209,7 +296,7 @@ end
 function inventory.draw_held()
 	local g = doc:GetElementById("ghost")
 	local rml = ""
-	local s = held and engine.inventory()[held]
+	local s = slot_at(held)
 	if s and s.id ~= "" then
 		rml = string.format('<img src="icon:%s"/>', s.id) ..
 			(s.count > 1 and string.format('<div class="count">%d</div>', s.count) or "")
@@ -244,7 +331,8 @@ function inventory.assign(n)
 	if held_part then return true end      -- a garment in mid air
 	local from = held or under
 	if not from or from == n then return false end
-	if not engine.move_slot(from, n) then return false end
+	if from > CHEST then engine.chest_take(from - CHEST, n)
+	elseif not engine.move_slot(from, n) then return false end
 	let_go()
 	engine.sound("ui_click")
 	inventory.refresh()
@@ -385,9 +473,20 @@ function inventory.refresh()
 	local inv = engine.inventory()
 	local p = engine.player()
 	local eq = p and p.equipped or 0
-	if held and inv[held].id == "" then let_go() end   -- used up or crafted away
-	for i = 1, 32 do
-		local s = inv[i]
+	local chest, stored = engine.chest()
+	chest_grid(stored and #stored or 0)
+	doc:GetElementById("panel"):SetClass("chest", chest ~= nil)
+	if chest then
+		local t = doc:GetElementById("chesttitle")
+		if t.inner_rml ~= esc(chest) then t.inner_rml = esc(chest) end
+	end
+	local h = slot_at(held)
+	if held and (not h or h.id == "") then let_go() end   -- used up, crafted away, or somebody else's now
+	local all = {}
+	for i = 1, 32 do all[i] = i end
+	for k = 1, chest_shown do all[#all + 1] = CHEST + k end
+	for _, i in ipairs(all) do
+		local s = i <= CHEST and inv[i] or stored[i - CHEST]
 		local inner = ""
 		if i <= 8 then inner = string.format('<div class="key">%d</div>', i) end
 		if s and s.id ~= "" then
@@ -422,7 +521,7 @@ function inventory.refresh()
 	-- A recipe under the mouse wins the info panel; otherwise the slot.
 	local rml = craft.info_rml()
 	local on = hover_part and not held and p and p.worn[hover_part]
-	if not rml then rml = info_rml(on and on ~= "" and {id = on, count = 1, condition = p.worn_condition[hover_part]} or inv[held or hover or 0]) end
+	if not rml then rml = info_rml(on and on ~= "" and {id = on, count = 1, condition = p.worn_condition[hover_part]} or slot_at(held or hover)) end
 	if rml == "" then
 		-- With nothing under the mouse: what they are wearing adds up to.
 		rml = '<p>Nothing here.</p>'

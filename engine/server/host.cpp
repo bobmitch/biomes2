@@ -6,6 +6,7 @@
 #include "engine/build/structures.h"
 #include "engine/rocks/mining.h"
 #include "engine/server/simulation.h"
+#include "engine/server/store.h"
 #include "engine/server/story.h"
 #include "engine/server/things.h"
 #include "engine/world/game_world.h"
@@ -35,7 +36,7 @@ float off(const float a[3], const float b[3]) {
 // Of a purse: what it takes to look into it, whether or not it is then done.
 float price(Ask a) {
     switch (a) {
-    case Ask::Dig: case Ask::Place: case Ask::SetDown: case Ask::Throw: case Ask::Look: case Ask::Talk: return 3.0f;
+    case Ask::Dig: case Ask::Place: case Ask::SetDown: case Ask::Toss: case Ask::Throw: case Ask::Look: case Ask::Talk: return 3.0f;
     case Ask::Ping: return 5.0f;
     case Ask::Grave: case Ask::Site: return 10.0f;
     default: return 1.0f;
@@ -102,6 +103,7 @@ void Host::forget(int player) {
     seats_.erase(player);
     names_.erase(player);
     night.rise(player);
+    shut(player);
     if (logs_) logs_->forget(player);
     // Gone from the tiller, however they went: she lies where they were last seen to have her.
     const build::Raft* r = vessels_ ? vessels_->steered_by(player) : nullptr;
@@ -124,6 +126,7 @@ Answer Host::answer(const Request& q) {
     else if (q.ask == Ask::Judge) r.why = judge(q, b);
     else if (q.ask == Ask::Ping) { if (pinged) pinged(q.player, q.point); else r.why = Why::NotReady; }
     else if (q.ask == Ask::Helm) r.why = helm(q, b);        // to let go of it, from wherever
+    else if (q.ask == Ask::Chest) r.why = chest(q, b);      // and to shut one
     else if (q.ask == Ask::Ram) r.why = ram(q, r);
     else if (q.ask == Ask::Hold && q.count == 0) r.why = logs_ ? logs_->hold(q, b.feet) : Why::NotReady;     // and of a log
     else if (q.ask >= Ask::Know && q.ask <= Ask::Got) r.why = story_ ? story_->serve(q, b.at) : Why::NotReady;
@@ -144,6 +147,12 @@ Answer Host::answer(const Request& q) {
         case Ask::TakeRound:      r.why = take_round(q, b, r); break;
         case Ask::TakeGrave:      r.why = take_grave(q, b, r); break;
         case Ask::SetDown:        r.why = set_down(q, b, r); break;
+        case Ask::Toss:           r.why = toss(q, b, r); break;
+        case Ask::StorePut: case Ask::StoreTake: case Ask::StoreMove: r.why = store(q, r); break;
+        case Ask::Draw:
+            if (!sim_->items) r.why = Why::NotReady;
+            else if (!stores_draw(*builds_, *sim_->items, b.at, draws_from(), q.player, q.stacks)) r.why = Why::NotThere;
+            break;
         case Ask::Fire:           r.why = fire(q, b, r); break;
         case Ask::CookTake: case Ask::CookPut: r.why = cook(q, b, r); break;
         case Ask::Grave:          r.why = grave(q, b, r); break;
@@ -153,7 +162,7 @@ Answer Host::answer(const Request& q) {
         case Ask::Haul:           r.why = haul(q, b, r); break;
         case Ask::Hold:           r.why = logs_ ? logs_->hold(q, b.feet) : Why::NotReady; break;
         case Ask::Lean:           r.why = logs_ ? logs_->lean(q, b.feet) : Why::NotReady; break;
-        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::Helm: case Ask::Ram:
+        case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Ping: case Ask::Helm: case Ask::Chest: case Ask::Ram:
         case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: case Ask::kCount: r.why = Why::Malformed; break;
     }
     r.ok = r.why == Why::None;
@@ -407,7 +416,11 @@ Why Host::place(const Request& q, const Body& b, Answer& r) {
         for (const build::Placed& p : builds_->pieces()) n += std::fabs(p.pos[0] - q.point[0]) < 4.0f && std::fabs(p.pos[1] - q.point[1]) < 4.0f && std::fabs(p.pos[2] - q.point[2]) < 4.0f ? 1 : 0;
         if (n >= limits.pieces_near) return Why::Full;
     }
+    // What the bag had not got, out of the chests by them.
+    const auto chests = [&](bool look) { return q.stacks.empty() || (sim_->items && stores_draw(*builds_, *sim_->items, b.at, draws_from(), q.player, q.stacks, look)); };
+    if (!chests(true)) return Why::NotThere;
     r.target = builds_->place(q.type, q.point, turn, world_->game_time(), grounded);
+    if (r.target) chests(false);
     if (r.target && placed) placed(q.player, q.type, q.point);
     return r.target ? Why::None : Why::Refused;
 }
@@ -418,6 +431,7 @@ Why Host::take_down(const Request& q, const Body&, Answer& r) {
     if (!p) return Why::NotThere;
     if (!reaches(q, p->pos, kBuildReach + kPieceSpan)) return Why::OutOfReach;
     if (p->world) return Why::NotYours;
+    if (p->used_by != 0 && p->used_by != q.player) return Why::Taken;
     cost_of(int(p->type), sim_->fuel_left(id), r);
     sim_->spill(id);                           // what was on a spit goes down beside it
     builds_->remove(id);
@@ -562,7 +576,8 @@ Why Host::take(const Request& q, const Body& b, Answer& r) {
         if (!d.pulled || d.puller != q.player || !d.offered()) return Why::NotYours;
         const int item = sim_->items ? sim_->items->find(d.item) : -1, all = d.count;
         r.by = uint8_t(d.by);
-        r.held = d.shape == Drops::Shape::Held;
+        r.held = d.shape == Drops::Shape::Held && !d.tossed;
+        r.again = d.tossed;
         const float wear = d.wear;
         float at[3];
         D.middle(d, at);
@@ -640,11 +655,91 @@ Why Host::set_down(const Request& q, const Body& b, Answer&) {
     for (const Stack& s : q.stacks) if (!sim_->items->valid(s.item)) return Why::Refused;
     for (const Stack& s : q.stacks) {
         const std::string& item = (*sim_->items)[s.item].id;
-        if (s.wear <= 0.0f) { world_->drops().add(item, s.count, q.point, world_->game_time()); continue; }
-        const float still[3] = {0.0f, 0.5f, 0.0f}, spin[3] = {0, 0, 0};      // never into a pile of others
-        world_->drops().set_wear(world_->drops().throw_out(item, s.count, q.point, still, spin, world_->game_time()), s.wear);
+        if (s.wear <= 0.0f && !world_->drops().lasts(item)) { world_->drops().add(item, s.count, q.point, world_->game_time()); continue; }
+        const float still[3] = {0.0f, 0.5f, 0.0f};      // never into a pile of others
+        world_->drops().toss(item, s.count, s.wear, q.point, still, 0, world_->game_time());
     }
     return Why::None;
+}
+
+// Out of their bag on purpose. Nobody is hurt by it, and it jumps back to nobody.
+Why Host::toss(const Request& q, const Body& b, Answer& r) {
+    if (!world_->drops().ready() || !sim_->items) return Why::NotReady;
+    const Stack& s = q.stacks[0];
+    const float none[3] = {0, 0, 0};
+    if (q.stacks.size() != 1 || !sim_->items->valid(s.item) || s.count > (*sim_->items)[s.item].stack || off(q.vel, none) > 8.0f) return Why::Refused;
+    if (off(q.point, b.at) > kUseReach + kBehind) return Why::OutOfReach;
+    if (crowded(1)) return Why::Full;
+    r.target = world_->drops().toss((*sim_->items)[s.item].id, s.count, s.wear, q.point, q.vel, q.player, world_->game_time());
+    return r.target ? Why::None : Why::Refused;
+}
+
+// A CHEST is anybody's who can reach it, and one person's while they have it open.
+Why Host::chest(const Request& q, const Body& b) {
+    const uint32_t id = uint32_t(q.target);
+    const build::Placed* p = q.target <= 0xFFFFFFFFull ? builds_->find(id) : nullptr;
+    if (!p || !(*builds_->table())[int(p->type)].stores()) return Why::NotThere;
+    if (q.count == 0) {
+        if (p->used_by != q.player) return Why::NotYours;
+        shut(q.player);
+        return Why::None;
+    }
+    if (p->used_by != 0 && p->used_by != q.player) return Why::Taken;
+    if (off(q.from, b.at) > kBehind + 2.0f || !reaches(q, p->pos, kUseReach + 1.5f + kBehind)) return Why::OutOfReach;
+    if (p->used_by == 0) shut(q.player);                   // one at a time
+    builds_->set_used(id, q.player);
+    open_[id] = {q.player, kChestSilent};
+    return Why::None;
+}
+
+void Host::shut(int player) {
+    for (auto it = open_.begin(); it != open_.end();) {
+        if (it->second.player != player) { ++it; continue; }
+        const build::Placed* p = builds_->find(it->first);
+        if (p && p->used_by == player) builds_->set_used(it->first, 0);
+        it = open_.erase(it);
+    }
+}
+
+void Host::tend(float dt) {
+    for (auto it = open_.begin(); it != open_.end();) {
+        Open& o = it->second;
+        const build::Placed* p = builds_->find(it->first);
+        // Broken, or another world loaded in the meantime.
+        if (!p || p->used_by != o.player) { it = open_.erase(it); continue; }
+        Body b;
+        o.left -= dt;
+        if (o.left > 0.0f && body && body(o.player, b) && off(p->pos, b.feet) < kUseReach + 1.5f + 2.0f * kBehind) { ++it; continue; }
+        builds_->set_used(it->first, 0);
+        it = open_.erase(it);
+    }
+}
+
+Why Host::store(const Request& q, Answer& r) {
+    const build::Placed* p = q.target <= 0xFFFFFFFFull ? builds_->find(uint32_t(q.target)) : nullptr;
+    if (!p || !(*builds_->table())[int(p->type)].stores()) return Why::NotThere;
+    if (!sim_->items) return Why::NotReady;
+    if (p->used_by != q.player) return Why::Taken;         // theirs to have opened first
+    if (!reaches(q, p->pos, kUseReach + 1.5f + kBehind)) return Why::OutOfReach;
+    const int slots = (*builds_->table())[int(p->type)].store_slots;
+    Store s = p->store;
+    if (q.ask == Ask::StoreMove) {
+        if (!store_move(s, slots, *sim_->items, q.slot, q.into, q.count)) return Why::Refused;
+    } else if (q.stacks.size() != 1) {
+        return Why::Malformed;
+    } else if (q.ask == Ask::StorePut) {
+        if (!store_put(s, slots, *sim_->items, q.slot, q.stacks[0], r.gives)) { r.gives.clear(); return Why::Full; }
+    } else {
+        if (!store_take(s, *sim_->items, q.slot, q.stacks[0])) return Why::NotThere;      // somebody has been at it since
+        r.gives = q.stacks;
+    }
+    builds_->set_store(p->id, std::move(s));
+    return Why::None;
+}
+
+float Host::draws_from() const {
+    const float m = builds_->table() ? builds_->table()->craft_from_m() : 0.0f;
+    return m > 0.0f ? m + kBehind : 0.0f;
 }
 
 // --- fires --------------------------------------------------------------------------------

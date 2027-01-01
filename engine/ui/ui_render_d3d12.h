@@ -57,8 +57,18 @@ public:
 
 private:
     std::function<bool(const std::string&, std::vector<unsigned char>&, int&, int&)> image_source_;
+    // SMALL GEOMETRY SHARES PAGES. A resource of its own took a third of a millisecond to make
+    // and 64 KB to hold, and a panel's first frame makes dozens. Slots are powers of two, a
+    // page is cut into slots of one size, and a freed one waits as a retired resource does.
+    static constexpr UINT kPageBytes = 64 * 1024, kSlotMin = 256, kSlotSizes = 9;     // 256 B to 64 KB
+    struct Slot {
+        int size = -1;                 // which of the sizes; -1 none
+        uint8_t* at = nullptr;
+        D3D12_GPU_VIRTUAL_ADDRESS va = 0;
+    };
     struct Geometry {
-        ComPtr<ID3D12Resource> buf;    // upload heap: vertices, then indices
+        ComPtr<ID3D12Resource> buf;    // upload heap: vertices, then indices; none of its own if `slot` holds them
+        Slot slot;
         D3D12_VERTEX_BUFFER_VIEW vbv = {};
         D3D12_INDEX_BUFFER_VIEW ibv = {};
         UINT index_count = 0;
@@ -90,6 +100,11 @@ private:
     // flight. Freed this many frames later.
     struct Retired { uint64_t frame; ComPtr<ID3D12Resource> r; };
     std::vector<Retired> retired_;
+    bool take_slot(UINT64 bytes, Slot& out);
+    struct Freed { uint64_t frame; Slot s; };
+    std::vector<Freed> freed_;
+    std::vector<Slot> slots_[kSlotSizes];
+    std::vector<ComPtr<ID3D12Resource> > pages_;       // mapped for as long as they live
     uint64_t frame_ = 0;
 
     ID3D12GraphicsCommandList* cmd_ = nullptr;

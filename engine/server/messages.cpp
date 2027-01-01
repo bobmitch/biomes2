@@ -15,7 +15,8 @@ const char* ask_name(Ask a) {
         "empty a grave",
         "set down", "tend a fire", "take off a spit", "put on a spit", "look otherwise", "wake", "leave a grave", "throw", "judge a blow",
         "go to bed", "point something out", "take or leave the tiller", "shove a vessel", "ram the shore", "take a vessel back", "take hold of a log", "push a log",
-        "say what they know", "talk", "have heard", "have been visited", "use a site", "have got"};
+        "say what they know", "talk", "have heard", "have been visited", "use a site", "have got",
+        "throw down", "open or shut a chest", "put in a chest", "take out of a chest", "sort a chest", "draw on chests"};
     return a < Ask::kCount ? k[size_t(a)] : "?";
 }
 const char* why_text(Why w) {
@@ -279,7 +280,7 @@ template <class A> void fields(A& a, Request& q) {
         point(a, q.point); point(a, q.hit); way(a, q.dir); real(a, q.radius, 0.05f, 16.0f); flag(a, q.fill); num(a, q.item, 0, 65535);
         break;
     case Ask::Place:
-        num(a, q.type, 0, 65535); point(a, q.point); turn_of(a, q.turn);
+        num(a, q.type, 0, 65535); point(a, q.point); turn_of(a, q.turn); stacks(a, q.stacks, 0);
         break;
     case Ask::Helm:
         u64(a, q.target, 1); num(a, q.count, 0, 1);
@@ -366,6 +367,18 @@ template <class A> void fields(A& a, Request& q) {
     case Ask::Got:
         num(a, q.item, 0, 65535); num(a, q.count, 1, 65535);
         break;
+    case Ask::Toss:
+        stacks(a, q.stacks, 1); point(a, q.point);
+        for (float& v : q.vel) real(a, v, -20.0f, 20.0f);
+        break;
+    case Ask::Chest: u64(a, q.target, 1); num(a, q.count, 0, 1); break;
+    case Ask::StorePut: case Ask::StoreTake:
+        u64(a, q.target, 1); stacks(a, q.stacks, 1); num(a, q.slot, q.ask == Ask::StorePut ? -1 : 0, int(kMaxStore) - 1);
+        break;
+    case Ask::StoreMove:
+        u64(a, q.target, 1); num(a, q.slot, 0, int(kMaxStore) - 1); num(a, q.into, 0, int(kMaxStore) - 1); num(a, q.count, 0, 65535);
+        break;
+    case Ask::Draw: stacks(a, q.stacks, 1); break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -396,14 +409,15 @@ template <class A> void fields(A& a, Answer& r) {
         flag(a, r.gone); real(a, r.left, -most, most); real(a, r.whole, 0.0f, most);
         break;
     case Ask::Dig: num(a, r.voxels, 0, 1 << 30); num(a, r.broken, 0, 255); break;
-    case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: u64(a, r.target); break;
-    case Ask::Take: flag(a, r.held); byte(a, r.by, 3); stacks(a, r.gives, 0); break;
-    case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: case Ask::Haul: stacks(a, r.gives, 0); break;
+    case Ask::Place: case Ask::PickUp: case Ask::Throw: case Ask::Grave: case Ask::Toss: u64(a, r.target); break;
+    case Ask::Take: flag(a, r.held); flag(a, r.again); byte(a, r.by, 3); stacks(a, r.gives, 0); break;
+    case Ask::TakeDown: case Ask::PickPlant: case Ask::TakeRound: case Ask::TakeGrave: case Ask::CookTake: case Ask::Haul:
+    case Ask::StorePut: case Ask::StoreTake: stacks(a, r.gives, 0); break;
     case Ask::Ram: real(a, r.left, 0.0f, most); real(a, r.whole, 0.0f, most); break;
     case Ask::Fire: num(a, r.result, 0, 2); break;
     case Ask::CookPut: flag(a, r.lit); break;
     case Ask::SetDown: case Ask::Look: case Ask::Wake: case Ask::Judge: case Ask::Sleep: case Ask::Ping: case Ask::Helm: case Ask::Shove: case Ask::Hold: case Ask::Lean: break;
-    case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: break;
+    case Ask::Know: case Ask::Talk: case Ask::Heard: case Ask::Visited: case Ask::Site: case Ask::Got: case Ask::Chest: case Ask::StoreMove: case Ask::Draw: break;
     case Ask::kCount: a.ok = false; break;
     }
 }
@@ -488,6 +502,13 @@ template <class A> void fields(A& a, PieceState& p) {
         real64(a, p.cooked_at, 0.0, kLongest);
         for (int k = 0; k < 4; ++k) { num(a, p.rule[k], -1, 100); real(a, p.cooked[k], 0.0f, 1.0e9f); }
     }
+    num(a, p.used, 0, kMaxPlayer);
+    if (!a.ok || !many(a, p.store, 0, kMaxStore)) return;
+    for (Stack& s : p.store) {
+        num(a, s.item, -1, 65535);
+        if (!a.ok) return;
+        if (s.item >= 0) { num(a, s.count, 1, 65535); real(a, s.wear, 0.0f, 1.0f); }
+    }
 }
 template <class A> void fields(A& a, TreeState& t) {
     real(a, t.damage, 0.0f, 1.0e9f);
@@ -516,7 +537,7 @@ template <class A> void fields(A& a, LogState& l) {
 template <class A> void fields(A& a, DropState& d) {
     num(a, d.item, -1, 65535);
     num(a, d.count, 0, 1 << 30);
-    num(a, d.shape, 0, 10);
+    num(a, d.shape, 0, 11);
     point(a, d.pos);
     turned(a, d.rot);
     real64(a, d.spawn_s, -kLongest, kLongest);
@@ -524,6 +545,7 @@ template <class A> void fields(A& a, DropState& d) {
     flag(a, d.flying);
     flag(a, d.lit);
     flag(a, d.stuck);
+    flag(a, d.tossed);
     num(a, d.thrower, 0, kMaxPlayer);
     flag(a, d.pulled);
     if (a.ok && d.pulled) { num(a, d.puller, 0, kMaxPlayer); byte(a, d.by, 3); }

@@ -124,6 +124,9 @@ float3 qrot_build(float4 q, float3 v) {
 // THATCH SHOWS AN EAVE, A VERGE AND A RIDGE ONLY WHERE THE ROOF ENDS
 // (thatch.h): those vertices carry a group, and an instance whose edge another
 // roof carries on from collapses them to a point outside the view.
+bool is_stone(float mat) { return mat > 17.5f && mat < 18.5f; }
+bool is_chest(float mat) { return mat > 19.5f; }
+
 bool straw_hidden(float mat, float group, float mask) {
     if (!((mat > 3.5f && mat < 4.5f) || (mat > 5.5f && mat < 7.5f))) return false;
     return ((uint(mask + 0.5f) >> uint(group + 0.5f)) & 1u) == 0u;
@@ -221,6 +224,24 @@ void worn_stone(BuildInst b, inout float3 p, inout float3 n, inout float3 tan, i
     tan = float3(h, joint * lerp(0.6f, 1.0f, saturate(raked)), rimmed);
 }
 
+// A CHEST (build_chest, piece_table.cpp): its lid's vertices turn about the hinge, whose
+// place is in `look`, by the instance's `straw` -- which also says how full it is, and so
+// which of the pouches in it are there: none of them while it is shut.
+bool chest_hidden(float mat, float level, float straw) {
+    return is_chest(mat) && level > 0.5f && (level > floor(straw / 1048576.0f) + 0.5f || fmod(straw, 1024.0f) < 0.5f);
+}
+void chest_lid(float mat, float look, float straw, bool was, inout float3 p, inout float3 n) {
+    if (mat < 20.9f) return;
+    const float packed = floor(look / 8.0f);
+    const float y = fmod(packed, 512.0f) / 200.0f, z = -fmod(floor(packed / 512.0f), 512.0f) / 200.0f;
+    const float a = fmod(was ? floor(straw / 1024.0f) : straw, 1024.0f) * (2.0f / 1023.0f);
+    float sn, cs;
+    sincos(a, sn, cs);
+    const float2 d = float2(p.y - y, p.z - z);
+    p.yz = float2(y + d.x * cs + d.y * sn, z + d.y * cs - d.x * sn);
+    n.yz = float2(n.y * cs + n.z * sn, n.z * cs - n.y * sn);
+}
+
 VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     const BuildInst b = g_build[iid];
     VSOut o;
@@ -228,13 +249,16 @@ VSOut vs_build(VSIn v, uint iid : SV_InstanceID) {
     // other mode draws its model as it is.
     float3 p = b.mode > 2.5f ? v.pos * b.tint : v.pos;
     o.lm2 = -1.0f;
-    if (v.mat > 17.5f) worn_stone(b, p, v.nrm, v.tan, v.uv, o.lm2);
+    float3 before = p, unused = v.nrm;
+    chest_lid(v.mat, b.look, b.straw, true, before, unused);
+    chest_lid(v.mat, b.look, b.straw, false, p, v.nrm);
+    if (is_stone(v.mat)) { worn_stone(b, p, v.nrm, v.tan, v.uv, o.lm2); before = p; }
     o.world = b.pos + qrot_build(b.rot, p);
     o.nrm = qrot_build(b.rot, v.nrm);
     o.clip = mul(float4(o.world, 1.0f), view_proj);
-    if (straw_hidden(v.mat, v.tan.z, b.straw)) o.clip = float4(2.0f, 2.0f, 2.0f, 1.0f);
+    if (straw_hidden(v.mat, v.tan.z, b.straw) || chest_hidden(v.mat, v.tan.z, b.straw)) o.clip = float4(2.0f, 2.0f, 2.0f, 1.0f);
     o.mv_now = motion_clip_now(o.world - cam_pos);
-    o.mv_prev = motion_clip_prev(b.prev_pos + qrot_build(b.prev_rot, p) - cam_pos);
+    o.mv_prev = motion_clip_prev(b.prev_pos + qrot_build(b.prev_rot, before) - cam_pos);
     o.tint = b.tint;
     o.emit = b.emit;
     o.mode = b.mode;
@@ -268,8 +292,9 @@ struct ShadowOut {
 ShadowOut vs_build_shadow(VSIn v, uint iid : SV_InstanceID) {
     const BuildInst b = g_build[iid];
     ShadowOut o;
+    chest_lid(v.mat, b.look, b.straw, false, v.pos, v.nrm);
     o.clip = mul(float4(b.pos + qrot_build(b.rot, v.pos), 1.0f), view_proj);
-    if (straw_hidden(v.mat, v.tan.z, b.straw)) o.clip = float4(2.0f, 2.0f, 2.0f, 1.0f);
+    if (straw_hidden(v.mat, v.tan.z, b.straw) || chest_hidden(v.mat, v.tan.z, b.straw)) o.clip = float4(2.0f, 2.0f, 2.0f, 1.0f);
     o.local = v.pos;
     o.lnrm = v.nrm;
     o.look = b.look;
@@ -1110,8 +1135,8 @@ SceneOut build_pixel(VSOut i) {
         float3 fn = face_eye(normalize(i.nrm), v, card);
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
-        float stone_joint = i.mat > 17.5f ? saturate(i.ltan.y) : 0.0f;
-        if (i.mat > 17.5f) {
+        float stone_joint = is_stone(i.mat) ? saturate(i.ltan.y) : 0.0f;
+        if (is_stone(i.mat)) {
             // ASHLAR (build_block, piece_table.cpp): dressed limestone in the
             // row's first scan by its explicit uv, every stone its own tone --
             // shifted by where the piece stands, so a wall of one block does not
@@ -1144,6 +1169,41 @@ SceneOut build_pixel(VSOut i) {
             falb = lerp(falb, dot(falb, float3(0.3f, 0.6f, 0.1f)) * float3(0.62f, 0.66f, 0.55f), 0.65f * lichen);
             const float streak = fire_noise(float3(i.world.x * 5.0f, i.world.y * 0.35f, i.world.z * 5.0f));
             falb *= 1.0f - 0.22f * smoothstep(0.5f, 0.85f, streak) * saturate(1.0f - abs(i.nrm.y) * 2.0f);
+        } else if (is_chest(i.mat)) {
+            // A CHEST (build_chest): every board its own stretch of the timber scan and its
+            // own tone, its arrises worn pale, its sawn ends dark and ringed, handled smooth
+            // where hands go and grimed along the ground. Or a pouch in it, of leather.
+            fao = saturate(i.ltan.x);
+            const float n1 = fire_noise(i.local * 7.0f + 3.0f), n2 = fire_noise(i.local * float3(23.0f, 31.0f, 27.0f));
+            if (frac(i.mat) > 0.25f && frac(i.mat) < 0.75f) {
+                falb = lerp(float3(0.13f, 0.062f, 0.028f), float3(0.30f, 0.165f, 0.08f), 0.6f * n1 + 0.4f * n2) * (0.75f + 0.5f * i.ltan.y);
+                frough = 0.65f;
+            } else {
+                const bool sawn = i.ltan.y < 0.0f, worn = i.ltan.y > 1.0f;
+                const float tone = frac(abs(i.ltan.y) + (sawn ? 0.9f : 0.0f));
+                falb = i.tint * (0.7f + 0.5f * n2);
+                frough = 0.72f;
+                if (i.mode < -0.5f) {
+                    const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+                    const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+                    float3 rn;
+                    float sao = 1.0f;
+                    if (uv_scan(-i.mode - 1.0f, false, i.uv + i.uvoff, 1.6f, duvx * 1.0f, duvy * 1.0f, nl, dlx, dly, falb, frough, rn, sao))
+                        fn = face_eye(normalize(qrot_build(i.qrot, rn)), v, false);
+                    fao *= sao;
+                }
+                falb *= lerp(0.66f, 1.22f, tone) * lerp(float3(1.05f, 1.0f, 0.92f), float3(0.95f, 1.0f, 1.04f), frac(tone * 5.0f));
+                if (sawn) {
+                    const float ring = 0.5f + 0.5f * sin(length((i.uv - floor(i.uv)) * float2(1.0f, 1.0f)) * 420.0f + 4.0f * n1);
+                    falb *= 0.58f + 0.16f * ring;
+                    frough = 0.9f;
+                } else if (worn) {
+                    falb *= 1.0f + 0.35f * smoothstep(0.3f, 0.7f, n2);
+                }
+                const float grime = (1.0f - smoothstep(0.02f, 0.20f, i.local.y + 0.10f * (n1 - 0.5f))) * (i.mat < 20.5f ? 1.0f : 0.0f);
+                falb *= 1.0f - 0.38f * grime;
+                frough = clamp(frough - 0.10f * n1, 0.35f, 0.95f);
+            }
         } else if (i.mat > 10.5f) {
             // A SHIP (build_holkas, piece_table.cpp): its planking (11), its
             // deck (12), its amphorae (13), its linen sail (14) and its paint
@@ -1305,7 +1365,7 @@ SceneOut build_pixel(VSOut i) {
         float3 flamp = 0.0f;
         if (i.lm.x >= 0.0f) {
             float4 ft = g_build_lm.SampleLevel(g_gi_linear, i.lm / float2(kLmW, kLmH), 0.0f);
-            if (i.mat > 17.5f) {
+            if (is_stone(i.mat)) {
                 // THE ARRIS TAKES THE LIGHT OF THE FACE ROUND IT where that is
                 // the brighter: in a joint between two pieces the side seen is a
                 // BURIED face's, with no light in its texels, and it drew a
@@ -1320,9 +1380,9 @@ SceneOut build_pixel(VSOut i) {
             }
             flm = ft.a;
             // A stone room is lit by its lamps as a timber one is.
-            if (i.mat > 17.5f) flamp = ft.rgb;
+            if (is_stone(i.mat) || is_chest(i.mat)) flamp = ft.rgb;
         }
-        if (i.mat > 17.5f) {
+        if (is_stone(i.mat)) {
             // Lime and dirt in the joint: matt, a little darker than the stone.
             const float grit = fire_noise(i.world * 60.0f);
             falb = lerp(falb, i.tint * float3(0.74f, 0.71f, 0.66f) * (0.75f + 0.4f * grit), 0.8f * stone_joint);

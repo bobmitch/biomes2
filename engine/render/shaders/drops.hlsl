@@ -130,7 +130,13 @@ SceneOut ps_drop(VSOut i) {
     // per vertex, so the branch below is not uniform across a pixel quad,
     // and a derivative inside it is undefined (CLAUDE.md, the cloud mode).
     const float2 dux = ddx(i.uv), duy = ddy(i.uv);
-    if (i.mat > 8.5f) {
+    if (i.mat > 9.5f) {
+        // LEATHER, a pouch's: brown hide, scuffed pale where it bulges, its grain fine.
+        const float m = drop_noise(i.local * 6.0f) * 0.6f + drop_noise(i.local * 22.0f) * 0.4f;
+        const float grain = drop_noise(i.local * 90.0f);
+        albedo = lerp(float3(0.13f, 0.062f, 0.028f), float3(0.30f, 0.165f, 0.08f), m) * lerp(0.82f, 1.1f, grain);
+        rough = lerp(0.55f, 0.72f, grain);
+    } else if (i.mat > 8.5f) {
         // A PEBBLE a pick knocked loose: the tint (the rock it came out
         // of), mottled and speckled, a little earth in its hollows.
         const float m = drop_noise(i.local * 9.0f) * 0.6f + drop_noise(i.local * 31.0f) * 0.4f;

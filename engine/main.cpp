@@ -96,6 +96,7 @@
 #include "engine/server/helm.h"
 #include "engine/server/logs.h"
 #include "engine/server/link.h"
+#include "engine/server/store.h"
 #include "engine/server/story.h"
 #include "engine/server/mirror.h"
 #include "engine/server/simulation.h"
@@ -1991,12 +1992,13 @@ void ask(const sv::Request& q, const sv::Link::Then& then, const engine::player:
 }
 // What an answer brought, into their bag. What there is no room for goes down, at
 // `beside` or where they stand: how many that was.
-int pocket(engine::player::Player& p, const std::vector<sv::Stack>& gives, const float* beside = nullptr) {
+// `again`: it has been in a bag before (Survival::give).
+int pocket(engine::player::Player& p, const std::vector<sv::Stack>& gives, const float* beside = nullptr, bool again = false) {
     sv::Request down = asking(sv::Ask::SetDown, 0, p);
     int over = 0;
     for (const sv::Stack& s : gives) {
         if (!g_surv_ok || !g_items.valid(s.item)) continue;
-        const int left = p.surv.give(s.item, s.count, s.wear);
+        const int left = p.surv.give(s.item, s.count, s.wear, again);
         if (left > 0) down.stacks.push_back({s.item, left, s.wear});
         over += left;
     }
@@ -2116,7 +2118,8 @@ std::vector<engine::ui::RecipeView> recipe_views(bool want_builds) {
             cv.need = g.count;
             const int it = g_items.find(g.item);
             cv.name = it >= 0 ? g_items[it].name : g.item;
-            cv.have = it >= 0 ? g_surv.inventory().count_of(it) : 0;
+            cv.have = it >= 0 ? g_surv.at_hand(it) : 0;
+            cv.stored = g_surv.in_chests(it);
             v.cost.push_back(cv);
         }
         out.push_back(v);
@@ -2338,6 +2341,7 @@ void drops_reach() {
 // A frame of everything on its way.
 void drops_pulls(float dt) {
     if (!g_surv_ok || g_guest) return;                   // the host carries them
+    g_server.tend(dt);
     std::vector<engine::Drops::Target> to(g_players.size());
     for (size_t i = 0; i < to.size(); ++i) { to[i].player = g_players[i]->id; pull_target(*g_players[i], to[i].at); }
     g_server.carry(dt, to, [](int player, const sv::Event& e) { g_link.tell(player, e); });
@@ -2360,7 +2364,7 @@ void drop_arrived(int player, const sv::Event& e) {
         if (!who || !a.ok || a.gives.empty()) return;
         const int item = a.gives[0].item, n = a.gives[0].count;
         const By by = By(a.by);
-        pocket(*who, a.gives);
+        pocket(*who, a.gives, nullptr, a.again);
         const std::string what = (n > 1 ? std::to_string(n) + " " : std::string()) + g_items[item].name;
         if (by == By::Key) tell(*who, "+" + std::to_string(n) + " " + g_items[item].name);
         else tell(*who, (by == By::Catch ? "Caught: " : "Picked up: ") + what);
@@ -2874,6 +2878,10 @@ void build_frame(float dt) {
         std::vector<std::pair<std::string, int> > st;
         g_structures.stations_near(at, st);
         g_surv.set_stations(st);
+        // ... and what is in the chests in reach, to make things of.
+        std::vector<int> held;
+        sv::stores_hold(g_structures, g_items, at, g_pieces.craft_from_m(), g_me.id, held);
+        g_surv.set_chests(std::move(held));
         for (engine::player::Player* p : g_players)
             if (p != &g_me) {
                 g_structures.stations_near(p->feet, st);
@@ -2915,8 +2923,8 @@ void build_place() {
     }
     // A RAFT IS LAUNCHED, not placed (ADR-023), but it is asked for alike.
     const bool vessel = g_pieces[g_ghost.type].is_vessel();
-    engine::player::Survival::Holding cost;
-    const engine::player::CraftResult c = g_surv.hold_for_build(r, cost);
+    engine::player::Survival::Holding cost, drawn;
+    const engine::player::CraftResult c = g_surv.hold_for_build(r, cost, &drawn);
     if (c != engine::player::CraftResult::Ok) {
         hud_say(engine::player::Survival::craft_message(c));
         return;
@@ -2927,6 +2935,7 @@ void build_place() {
     for (int k = 0; k < 3; ++k) q.point[k] = g_ghost.pos[k];
     q.turn[0] = g_ghost.rot[1];
     q.turn[1] = g_ghost.rot[3];
+    for (const auto& p : drawn) q.stacks.push_back({p.first, p.second, 0.0f});      // out of the chests by them
     bool twice = false;            // a second click before the first is answered
     g_link.waiting(g_me.id, [&](const sv::Request& w) {
         twice = twice || (w.ask == sv::Ask::Place && w.type == q.type && std::fabs(w.point[0] - q.point[0]) < 0.05f &&
@@ -2996,7 +3005,7 @@ void build_remove() {
     const std::string name = q ? g_pieces[q->type].name : std::string("piece");
     if (q) g_shows.taken_down(q->pos);
     ask(asking(sv::Ask::TakeDown, id), [name](const sv::Answer& a) {
-        if (!a.ok) { hud_say(a.why == sv::Why::NotYours ? "That is not yours to take down" : "Nothing of yours in reach"); return; }
+        if (!a.ok) { hud_say(a.why == sv::Why::NotYours ? "That is not yours to take down" : a.why == sv::Why::Taken ? "Somebody is using it" : "Nothing of yours in reach"); return; }
         if (!g_surv.free_materials()) pocket(g_me, a.gives);
         hud_say("Took back the " + lower_case(name));
     });
@@ -3986,6 +3995,275 @@ void station_frame() {
     }
 }
 
+// --- chests (a piece with a `store` block; server/store.h) ----------------------------
+uint32_t& g_chest = g_me.chest;            // the one open, 0 none
+
+bool aim_chest(uint32_t& id, const engine::build::PieceDef** def) {
+    if (!g_build_ok) return false;
+    float fwd[3], right[3], up[3];
+    g_camera.basis(fwd, right, up);
+    const float eye[3] = {g_camera.x, g_camera.y, g_camera.z};
+    float hand[3];
+    chop_origin(hand);
+    float dist = 0.0f;
+    if (!g_structures.aim(eye, fwd, hand, kPickReach + 0.5f, id, dist)) return false;
+    const engine::build::Placed* q = g_structures.find(id);
+    if (!q || int(q->type) >= g_pieces.size() || !g_pieces[int(q->type)].stores()) return false;
+    if (def) *def = &g_pieces[int(q->type)];
+    return true;
+}
+
+// ONE PERSON AT A TIME (server/host.h, `tend`): it is the host's to say who has it, and
+// said again while they do, so that one who is not heard from does not keep it.
+float g_chest_said = 0.0f;                 // seconds since it was
+bool  g_chest_ours = false;                // ... and the chest itself has said so here
+void leave_chest() {
+    if (!g_chest) return;
+    sv::Request q = asking(sv::Ask::Chest, g_chest);
+    g_chest = 0;
+    ask(q, nullptr);
+}
+std::string chest_user(const engine::build::Placed& q) {
+    if (q.used_by == 0 || q.used_by == g_me.id) return std::string();
+    for (const sv::Person& p : drawn_people()) if (p.id == q.used_by && !p.is.name.empty()) return p.is.name;
+    return "somebody";
+}
+void open_chest(uint32_t id) {
+    if (!g_surv_ok || g_link.waiting(g_me.id, sv::Ask::Chest, id)) return;
+    sv::Request q = asking(sv::Ask::Chest, id);
+    q.count = 1;
+    ask(q, [id](const sv::Answer& a) {
+        if (!a.ok) { hud_say(a.why == sv::Why::Taken ? "Somebody is using it" : "It is out of reach"); return; }
+        leave_station();
+        g_chest = id;
+        g_chest_said = 0.0f;
+        g_chest_ours = false;
+        // They may have died or gone off while it was asked.
+        if (!g_walk || g_surv.dead() || abed()) { leave_chest(); return; }
+        if (g_ui.ready()) g_ui.run("inventory.open_station()");
+    });
+}
+
+// The chest open, or null: gone, or walked away from.
+const engine::build::Placed* chest_open() {
+    const engine::build::Placed* q = g_build_ok && g_chest ? g_structures.find(g_chest) : nullptr;
+    return q && g_pieces[int(q->type)].stores() ? q : nullptr;
+}
+void chest_frame(float dt) {
+    if (!g_chest) return;
+    const engine::build::Placed* q = chest_open();
+    const float dx = q ? q->pos[0] - g_feet[0] : 1e9f, dz = q ? q->pos[2] - g_feet[2] : 1e9f;
+    g_chest_said += dt;
+    g_chest_ours = g_chest_ours || (q && q->used_by == g_me.id);
+    const bool lost = q && q->used_by != g_me.id && (g_chest_ours || q->used_by != 0);
+    if (q && !lost && g_walk && !g_surv.dead() && dx * dx + dz * dz <= kStationLeaveM * kStationLeaveM) {
+        if (g_chest_said < sv::Host::kChestAgain || g_link.waiting(g_me.id, sv::Ask::Chest, g_chest)) return;
+        g_chest_said = 0.0f;
+        sv::Request again = asking(sv::Ask::Chest, g_chest);
+        again.count = 1;
+        ask(again, nullptr);
+        return;
+    }
+    leave_chest();
+    if (g_ui.ready()) g_ui.run("inventory.close()");
+}
+
+// THE LIDS, by nothing but who has each chest open as it is DRAWN: so everybody sees and
+// hears one opened and shut, whoever does it, and nothing is sent for it.
+struct LidState { float u = 0.0f; bool up = false; };
+std::unordered_map<uint32_t, LidState> g_lids;
+engine::build::BuildRenderer::Lids g_lids_drawn;
+void lids_frame(float dt) {
+    if (!g_build_ok) return;
+    const float kUp = 1.82f, kOpenS = 0.5f, kShutS = 0.38f;       // radians; a little past upright
+    static std::unordered_map<uint32_t, LidState> now;
+    now.clear();
+    const engine::build::Structures& S = drawn_builds();
+    for (const engine::build::Placed& q : S.pieces()) {
+        if (int(q.type) >= g_pieces.size() || !g_pieces[int(q.type)].stores()) continue;
+        const auto had = g_lids.find(q.id);
+        LidState l;
+        if (had != g_lids.end()) l = had->second;
+        else { l.up = q.used_by != 0; l.u = l.up ? 1.0f : 0.0f; }          // as it is first seen
+        const float was = l.u, mid[3] = {q.pos[0], q.pos[1] + 0.4f, q.pos[2]};
+        if (l.up != (q.used_by != 0)) {
+            l.up = !l.up;
+            if (l.up) { sound("chest_open", mid); sound("chest_creak", mid); }
+        }
+        l.u = l.up ? (std::min)(1.0f, l.u + dt / kOpenS) : (std::max)(0.0f, l.u - dt / kShutS);
+        if (was > 0.0f && l.u == 0.0f) sound("chest_close", mid);
+        if (l.u != was) {
+            const float lo[3] = {q.pos[0] - 1.2f, q.pos[1], q.pos[2] - 1.2f}, hi[3] = {q.pos[0] + 1.2f, q.pos[1] + 1.6f, q.pos[2] + 1.2f};
+            g_renderer.shadows_changed(lo, hi);
+        }
+        now[q.id] = l;
+        // Up it slows as it gets there; down it falls.
+        const auto angle = [&](float u) { return kUp * u * (2.0f - u); };
+        if (l.u > 0.0f || was > 0.0f) g_lids_drawn[q.id] = {angle(l.u), angle(was)};
+        else g_lids_drawn.erase(q.id);
+    }
+    for (const auto& l : g_lids) if (!now.count(l.first)) g_lids_drawn.erase(l.first);
+    g_lids.swap(now);
+    g_renderer.set_build_lids(&g_lids_drawn);
+}
+
+// `n` out of a slot of the bag, all of it at 0: it has left it, for the host to say
+// where it lies. What comes back goes where it was if that is still empty.
+bool out_of_bag(int slot, int n, sv::Stack& out) {
+    if (!g_surv_ok || body_locked() || !engine::player::Inventory::valid(slot)) return false;
+    return g_surv.take_out(slot, n, out.item, out.count, out.wear);
+}
+void back_in_bag(int slot, const std::vector<sv::Stack>& gives) {
+    std::vector<sv::Stack> rest;
+    for (sv::Stack s : gives) {
+        if (engine::player::Inventory::valid(slot) && g_surv.inventory().at(slot).empty()) s.count = g_surv.inventory().add_at(slot, s.item, s.count, s.wear);
+        if (s.count > 0) rest.push_back(s);
+    }
+    pocket(g_me, rest, nullptr, true);
+}
+
+// Slots from 0. `to` -1: wherever there is room.
+bool chest_put(int from, int to, int n) {
+    const engine::build::Placed* q = chest_open();
+    sv::Stack s;
+    if (!q || !out_of_bag(from, n, s)) return false;
+    sv::Request put = asking(sv::Ask::StorePut, q->id);
+    put.slot = to;
+    put.stacks.push_back(s);
+    ask(put, [from, s](const sv::Answer& a) {
+        if (!a.ok) hud_say(a.why == sv::Why::Full ? "There is no room in it" : "You could not put that in");
+        back_in_bag(from, a.ok ? a.gives : std::vector<sv::Stack>{s});
+    });
+    return true;
+}
+bool chest_take(int from, int to, int n) {
+    const engine::build::Placed* q = chest_open();
+    if (!q || from < 0 || from >= int(q->store.size()) || q->store[size_t(from)].count <= 0 || g_surv.dead()) return false;
+    const engine::player::Carried& c = q->store[size_t(from)];
+    const int item = g_items.find(c.item);
+    if (item < 0) return false;
+    bool asked = false;                    // the same slot, not yet answered
+    g_link.waiting(g_me.id, [&](const sv::Request& w) { asked = asked || (w.ask == sv::Ask::StoreTake && w.target == q->id && w.slot == from); });
+    if (asked) return false;
+    int room = g_surv.inventory().room_for(item);
+    const bool into = engine::player::Inventory::valid(to);
+    if (into) {
+        const engine::player::Slot& t = g_surv.inventory().at(to);
+        // Onto something else: they change places.
+        if (!t.empty() && (t.item != item || t.wear > 0.0f || c.wear > 0.0f)) return n <= 0 && chest_put(to, from, 0);
+        room = g_items[item].stack - (t.empty() ? 0 : t.count);
+    }
+    const int count = (std::min)(room, n <= 0 ? c.count : (std::min)(n, c.count));
+    if (count <= 0) { hud_say("Your inventory is full"); return false; }
+    sv::Request take = asking(sv::Ask::StoreTake, q->id);
+    take.slot = from;
+    take.stacks.push_back({item, count, c.wear});
+    ask(take, [to, into](const sv::Answer& a) {
+        if (!a.ok) { hud_say("It is already gone"); return; }
+        std::vector<sv::Stack> rest;
+        for (sv::Stack s : a.gives) {
+            // Through give, which learns what it teaches; then to the slot it was put down in.
+            if (into && g_surv.inventory().at(to).empty() && g_surv.give_at(to, s.item, s.count, s.wear)) continue;
+            rest.push_back(s);
+        }
+        pocket(g_me, rest, nullptr, true);
+    });
+    return true;
+}
+bool chest_move(int from, int to, int n) {
+    const engine::build::Placed* q = chest_open();
+    if (!q || from == to || from < 0 || to < 0 || from >= int(sv::kMaxStore) || to >= int(sv::kMaxStore)) return false;
+    sv::Request m = asking(sv::Ask::StoreMove, q->id);
+    m.slot = from;
+    m.into = to;
+    m.count = n;
+    ask(m, nullptr);
+    return true;
+}
+
+// THROWN DOWN, a step ahead of them: for somebody else, or only to be rid of it.
+bool toss_from(int slot, int n) {
+    sv::Stack s;
+    if (g_surv_run && g_surv.dead()) return false;
+    if (!g_world.drops().ready() || !out_of_bag(slot, n, s)) return false;
+    sv::Request q = asking(sv::Ask::Toss, 0);
+    // A little to one side or the other each time, so a few thrown down are not one heap.
+    static int thrown = 0;
+    const float aside = 0.9f * (std::fmod(0.618034f * float(++thrown), 1.0f) - 0.5f);
+    const float yaw = (g_walk ? g_char_yaw : g_camera.yaw) + aside, dir[3] = {std::sin(yaw), 0.0f, std::cos(yaw)};
+    const float from[3] = {g_walk ? g_feet[0] : g_camera.x, g_walk ? g_feet[1] + 0.62f * body_height_of(g_me) : g_camera.y - 0.3f, g_walk ? g_feet[2] : g_camera.z};
+    // Not through the wall they are up against.
+    const float clear = g_physics.static_sweep(from, dir, 0.55f, 0.15f), out = clear >= 0.0f ? (std::max)(0.0f, clear - 0.05f) : 0.55f;
+    for (int k = 0; k < 3; ++k) { q.point[k] = from[k] + dir[k] * out; q.vel[k] = dir[k] * (clear >= 0.0f ? 0.3f : 1.7f); }
+    q.vel[1] = 1.2f;
+    q.stacks.push_back(s);
+    ask(q, [slot, s](const sv::Answer& a) {
+        if (a.ok) return;
+        hud_say(a.why == sv::Why::Full ? "There is too much lying about already" : "You could not drop that there");
+        back_in_bag(slot, {s});
+    });
+    sound("throw", nullptr);
+    return true;
+}
+
+// What they are making, short of something that lies in a chest: that much is fetched,
+// and it is made once it has come.
+void with_chests(const engine::player::Survival::Holding& lack, const engine::player::Survival::Holding& bag, const std::function<engine::player::CraftResult(const engine::player::Survival::Holding&)>& make,
+                 const std::function<void(engine::player::CraftResult)>& then) {
+    using engine::player::CraftResult;
+    engine::player::Survival::Holding held;
+    for (const auto& p : bag) g_surv.hold(p.first, p.second, held);
+    sv::Request q = asking(sv::Ask::Draw, 0);
+    for (const auto& p : lack) q.stacks.push_back({p.first, p.second, 0.0f});
+    ask(q, [lack, held, make, then](const sv::Answer& a) {
+        g_surv.settle(held, false);
+        const CraftResult r = a.ok ? make(lack) : CraftResult::Missing;
+        if (a.ok && r != CraftResult::Ok) {            // the bag filled, or they walked off, meanwhile
+            std::vector<sv::Stack> back;
+            for (const auto& p : lack) back.push_back({p.first, p.second, 0.0f});
+            pocket(g_me, back, nullptr, true);
+        }
+        then(r);
+    });
+}
+
+// "" if it is made, or on its way; else why not.
+std::string craft_here(int r) {
+    using engine::player::CraftResult;
+    const auto done = [r](CraftResult c) {
+        if (c == CraftResult::Ok) sound("craft", nullptr);
+        else hud_say(g_surv.craft_why(r, c));
+    };
+    const CraftResult can = g_surv.can_craft(r);
+    if (can != CraftResult::Ok) return g_surv.craft_why(r, can);
+    const auto lack = g_surv.short_of(r);
+    if (lack.empty()) { done(g_surv.craft(r)); return std::string(); }
+    engine::player::Survival::Holding bag;
+    for (const engine::player::Ingredient& g : g_recipes[r].cost) {
+        int n = g.count;
+        for (const auto& p : lack) if (p.first == g_items.find(g.item)) n -= p.second;
+        if (n > 0) bag.push_back(std::make_pair(g_items.find(g.item), n));
+    }
+    with_chests(lack, bag, [r](const engine::player::Survival::Holding& got) { return g_surv.craft(r, got); }, done);
+    return std::string();
+}
+std::string repair_here(int place) {
+    using engine::player::CraftResult;
+    const auto lack = g_surv.short_for_repair(place);
+    if (lack.empty()) {
+        const CraftResult c = g_surv.repair(place);
+        drain_survival_messages();
+        if (c == CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
+        return std::string(engine::player::Survival::craft_message(c));
+    }
+    with_chests(lack, {}, [place](const engine::player::Survival::Holding& got) { return g_surv.repair(place, got); }, [](CraftResult c) {
+        drain_survival_messages();
+        if (c == CraftResult::Ok) sound("craft", nullptr);
+        else hud_say(engine::player::Survival::craft_message(c));
+    });
+    return std::string();
+}
+
 // The first raw food in the bag that this spit cooks: its rule, or -1.
 int cook_raw_in_bag(const engine::build::PieceDef& d) {
     if (!g_surv_ok) return -1;
@@ -4184,6 +4462,7 @@ void pick_up() {
             use_station(st, *stdef);
             return;
         }
+        if (aim_chest(st, nullptr)) { open_chest(st); return; }
     }
     {
         uint32_t bed = 0;
@@ -4358,6 +4637,14 @@ void update_prompt() {
         if (aim_station(st, &stdef)) {
             const std::string wants = station_wants(st, *stdef);
             g_prompt = wants.empty() ? "[E] Use the " + lower_case(stdef->name) : stdef->name + " -- " + wants;
+            return;
+        }
+        if (aim_chest(st, &stdef)) {
+            int full = 0;
+            for (const engine::player::Carried& c : g_structures.find(st)->store) full += c.count > 0 ? 1 : 0;
+            const std::string user = chest_user(*g_structures.find(st));
+            if (!user.empty()) { g_prompt = stdef->name + " -- " + user + " is using it"; return; }
+            g_prompt = "[E] Open the " + lower_case(stdef->name) + "   (" + (full ? std::to_string(full) + " of " + std::to_string(stdef->store_slots) + " full)" : "empty)");
             return;
         }
     }
@@ -6312,9 +6599,8 @@ void set_drop_tints() {
     g_renderer.drop_draw().set_scanned(g_items.logs.wood_item);
     for (int i = 0; i < g_items.size(); ++i) {
         if (g_items[i].has_drop_colour) g_renderer.drop_draw().set_tint(g_items[i].id, g_items[i].drop_colour);
-        // ... and its shape there (ADR-018 decision 2).
-        g_world.drops().set_shape(g_items[i].id, engine::Drops::Shape(g_items[i].drop_shape));
     }
+    sv::drop_kinds(g_items, g_world.drops());       // ... and its shape there (ADR-018 decision 2)
 }
 
 uint64_t& g_creature_drops = g_sim.tally.loot;   // items a kill has set down this session (the reports)
@@ -9660,7 +9946,7 @@ void thrown_reach(engine::player::Player& who) {
                                                                           engine::player::Effect::RadiusM) : 0.0f);
     std::vector<std::pair<uint32_t, int> > got;
     for (const engine::Drops::Drop& d : g_world.drops().drops()) {
-        if (d.shape != engine::Drops::Shape::Held || d.going || d.pulled || engine::Drops::untouched(d)) continue;
+        if (d.shape != engine::Drops::Shape::Held || d.going || d.pulled || d.tossed || engine::Drops::untouched(d)) continue;
         if (d.thrower && d.thrower != who.id && (g_guest || player_of(d.thrower))) continue;   // theirs, to come back for
         const int it = g_items.find(d.item);
         if (it < 0 || !g_items[it].thrown.auto_pickup) continue;
@@ -12493,9 +12779,7 @@ void setup_ui(HWND hwnd) {
         g_host.craft = [](const std::string& id) {
             if (!g_recipes_ok) return std::string("no crafting");
             const int r = g_recipes.find(id);
-            const engine::player::CraftResult c = g_surv.craft(r);
-            if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
-            return g_surv.craft_why(r, c);
+            return craft_here(r);
         };
         g_host.mends_here = [] { return g_surv_ok && g_surv.mends_here(); };
         g_host.repairs = [] {
@@ -12513,19 +12797,41 @@ void setup_ui(HWND hwnd) {
                 v.cost.name = g_items[r.material].name;
                 v.cost.need = r.need;
                 v.cost.have = r.have;
+                v.cost.stored = g_surv.in_chests(r.material);
                 out.push_back(v);
             }
             return out;
         };
         g_host.repair = [](int place) {
-            const engine::player::CraftResult c = g_surv.repair(place - 1);
-            drain_survival_messages();
-            if (c == engine::player::CraftResult::Ok) { sound("craft", nullptr); return std::string(); }
-            return std::string(engine::player::Survival::craft_message(c));
+            return repair_here(place - 1);
         };
         g_host.station = [] { return g_surv_ok && !g_surv.at_station().empty() ? g_station_name : std::string(); };
         g_host.station_id = [] { return g_surv_ok ? g_surv.at_station() : std::string(); };
-        g_host.leave_station = [] { leave_station(); };
+        g_host.leave_station = [] { leave_station(); leave_chest(); };
+        g_host.chest = [] {
+            engine::ui::ChestView v;
+            const engine::build::Placed* q = g_surv_ok ? chest_open() : nullptr;
+            if (!q) return v;
+            const engine::build::PieceDef& d = g_pieces[int(q->type)];
+            v.open = true;
+            v.name = d.name;
+            v.slots.resize(size_t(d.store_slots));
+            for (size_t i = 0; i < q->store.size() && i < v.slots.size(); ++i) {
+                const engine::player::Carried& c = q->store[i];
+                const int item = c.count > 0 ? g_items.find(c.item) : -1;
+                if (item < 0) continue;
+                v.slots[i].id = c.item;
+                v.slots[i].name = g_items[item].name;
+                v.slots[i].count = c.count;
+                v.slots[i].condition = g_surv.condition(item, c.wear);
+                v.slots[i].strength = g_items.wear.strength(v.slots[i].condition);
+            }
+            return v;
+        };
+        g_host.chest_put = [](int from, int to, int n) { return chest_put(from, to, n); };
+        g_host.chest_take = [](int from, int to, int n) { return chest_take(from, to, n); };
+        g_host.chest_move = [](int from, int to, int n) { return chest_move(from, to, n); };
+        g_host.toss = [](int slot, int n) { return toss_from(slot, n); };
         g_host.dialogue = [] {
             engine::ui::DialogueView d;
             const engine::progress::Conversation* c = g_talk.open ? g_dialogue.find(g_talk.id) : nullptr;
@@ -13346,6 +13652,7 @@ void breach_frame() { g_deeds.run_digs(); }
 #include "engine/particles/smoke_test.inl"
 #include "engine/mobs/mob_test.inl"
 #include "engine/player/skills_test.inl"
+#include "engine/build/chest_test.inl"
 #include "engine/audio/audio_test.inl"
 #include "engine/player/craft_test.inl"
 #include "engine/guide/guide_test.inl"
@@ -15228,8 +15535,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
             // follows the camera, so this is also what keeps chunks loading
             // around the character rather than around a detached viewpoint.
             float mx = 0.0f, mz = 0.0f;
-            const bool keys = !loading_blocks();
-            if (keys && g_captured && GetForegroundWindow() == hwnd) {
+            // The keyboard is everybody's: what is typed into another window is not for this
+            // one, nor is anything for a test's (a space typed elsewhere stood it up from a tiller).
+            const bool keys = !loading_blocks() && !company_scripted() && GetForegroundWindow() == hwnd;
+            if (keys && g_captured) {
                 if (GetAsyncKeyState('W') & 0x8000) mz += 1.0f;
                 if (GetAsyncKeyState('S') & 0x8000) mz -= 1.0f;
                 if (GetAsyncKeyState('D') & 0x8000) mx += 1.0f;
@@ -15372,6 +15681,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR cmdline, int show) {
         archer_frame(float(dt));
         throw_frame(float(dt));      // after the hammer's ghost: the arc is drawn as its marks are
         station_frame();
+        chest_frame(float(wall_dt));
+        lids_frame(float(dt));
         talk_frame();
         guide_frame(float(dt));
         cpu.lap("building (ghost, lights, fuel)");

@@ -309,10 +309,23 @@ local function build_gauge(r)
 	shown = {}
 end
 
-local function update_wind()
+-- THE FIRST GAUGE OF A SESSION took a tenth of a second to lay out and paint, on the frame
+-- somebody took a tiller: a stop they saw, and everybody sailing with them. So it is shown
+-- once behind the loading screen, for a vessel that is none.
+local REHEARSE = 4               -- frames of it
+local rehearsed = 0
+local function no_vessel()
+	local polar = {}
+	for i = 1, 37 do polar[i] = i / 37 end
+	return {name = "-", icon = "vessel_holkas", length = 10, beam = 3, mast = 0.1, from_deg = 30, north_deg = 10,
+		dead_deg = 50, polar = polar, polar_best = 1, polar_worst = 0, polar_full = true, best_share = 0.5,
+		sail_share = 1, brace_deg = 10, off_wind_deg = 90, wind_speed = 6, beaufort = "a fresh breeze", point = "beam reach", speed = 1, hull = 1, hull_max = 1, turning = "", tack = "", ladder = rehearsed % 4}
+end
+
+local function update_wind(stand_in)
 	local panel = mini_doc and mini_doc:GetElementById("wind")
 	if not panel then return end
-	local r = engine.raft()
+	local r = stand_in or engine.raft()
 	if not r then
 		if wind_shown then panel.style.display = "none"; wind_shown = false end
 		return
@@ -604,7 +617,21 @@ function map.up(event)
 	dragging = false
 end
 
+local function rehearse()
+	if rehearsed > REHEARSE or not mini_doc or mini_shown then return end
+	rehearsed = rehearsed + 1
+	if rehearsed <= REHEARSE then
+		mini_doc:Show()
+		mini_doc:PushToBack()        -- behind the loading screen
+		update_wind(no_vessel())
+	else
+		update_wind()
+		mini_doc:Hide()
+	end
+end
+
 function map.update(show_mini)
+	if loading.is_open() then rehearse() end
 	update_mini(show_mini and not open)
 	if not open then return end
 	local m = engine.map()

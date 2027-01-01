@@ -18,7 +18,7 @@ namespace engine {
 struct DropMesh {
     // `mat`: 0 the item's tint, 1 bone, 2 fleece, 3 meat, 4 stone, 5 earth,
     // 6 a log's BARK, 7 its CUT END and 8 ORE -- dark stone flecked with
-    // the item's tint (drops.hlsl). `uv` is in metres on
+    // the item's tint; 10 a pouch's LEATHER (drops.hlsl). `uv` is in metres on
     // the surface -- along and around a log's side, across its cut end --
     // and `ax` the log's own axis, the frame a scan's normal map is in.
     struct Vertex { float pos[3]; float nrm[3]; float mat; float uv[2]; float ax[3]; };

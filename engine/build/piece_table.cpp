@@ -2,6 +2,7 @@
 #include "engine/build/thatch.h"
 #include "worldgen/assign/json_lite.h"
 
+#include <functional>
 #include <algorithm>
 #include <cstring>
 #include <cmath>
@@ -1888,6 +1889,218 @@ void add_bar(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const
     }
 }
 
+// A CHEST, all of it wood: corner posts, boards let in between them, a floor, and a lid of
+// staves that turns on a pegged hinge (build.hlsl, `chest_lid`), so it is hollow. A vertex's
+// `mat` is kMatChest, one more on the lid, half more again for a pouch of what is in it;
+// `tan` is its occlusion, its board's tone (negative on a sawn end, past 1 on a worn edge)
+// and how full the chest must be for it to show, 0 always. `uv` runs along the grain.
+const float kMatChest = 20.0f;
+float hash01(uint32_t h) {
+    h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12)) * 0x297A2D39u;
+    return float((h ^ (h >> 15)) & 0xFFFFu) / 65535.0f;
+}
+struct Joiner {
+    std::vector<PieceDef::Vertex>& v;
+    std::vector<uint32_t>& idx;
+    std::function<float(const float p[3], const float n[3])> shade;
+    int made = 0;
+
+    void face(const float (*p)[3], int n, const float nrm[3], const float (*uv)[2], float tone, float mat) {
+        const uint32_t base = uint32_t(v.size());
+        for (int i = 0; i < n; ++i) {
+            PieceDef::Vertex x = {};
+            for (int k = 0; k < 3; ++k) { x.pos[k] = p[i][k]; x.nrm[k] = nrm[k]; }
+            x.mat = mat;
+            x.uv[0] = uv[i][0]; x.uv[1] = uv[i][1];
+            x.tan[0] = shade(x.pos, nrm);
+            x.tan[1] = tone;
+            v.push_back(x);
+        }
+        // Clockwise seen from outside, whichever way round it was given.
+        float e1[3], e2[3], c[3];
+        for (int k = 0; k < 3; ++k) { e1[k] = p[1][k] - p[0][k]; e2[k] = p[2][k] - p[0][k]; }
+        cross3(e1, e2, c);
+        const bool turn = c[0] * nrm[0] + c[1] * nrm[1] + c[2] * nrm[2] > 0.0f;
+        for (int i = 1; i + 1 < n; ++i) {
+            idx.push_back(base);
+            idx.push_back(base + uint32_t(turn ? i + 1 : i));
+            idx.push_back(base + uint32_t(turn ? i : i + 1));
+        }
+    }
+    // A BOARD, its arrises taken off: middle, the way its grain runs, its other two ways, and
+    // half its size along each.
+    void board(const float c[3], const float along[3], const float across[3], float hl, float hw, float ht, float bevel, float mat) {
+        float thick[3];
+        cross3(along, across, thick);
+        ++made;
+        const float tone = 0.06f + 0.88f * hash01(uint32_t(made) * 7919u + 13u), u0 = 3.7f * hash01(uint32_t(made) * 104729u), v0 = 2.9f * hash01(uint32_t(made) * 15485863u);
+        const float b = (std::min)(bevel, 0.45f * (std::min)(hw, ht));
+        // Round the section: corners cut, (w, t) pairs.
+        const float S[8][2] = {{hw - b, ht}, {hw, ht - b}, {hw, -ht + b}, {hw - b, -ht}, {-hw + b, -ht}, {-hw, -ht + b}, {-hw, ht - b}, {-hw + b, ht}};
+        auto at = [&](float l, const float s[2], float in, float o[3]) {
+            const float w = s[0] - (s[0] > 0.0f ? in : -in), t = s[1] - (s[1] > 0.0f ? in : -in);
+            for (int k = 0; k < 3; ++k) o[k] = c[k] + along[k] * l + across[k] * w + thick[k] * t;
+        };
+        float round = 0.0f;
+        for (int i = 0; i < 8; ++i) {
+            const float *s0 = S[i], *s1 = S[(i + 1) % 8];
+            const float dw = s1[0] - s0[0], dt = s1[1] - s0[1], len = std::sqrt(dw * dw + dt * dt);
+            float n[3];
+            for (int k = 0; k < 3; ++k) n[k] = (-across[k] * dt + thick[k] * dw) / len * -1.0f;
+            const float mw = 0.5f * (s0[0] + s1[0]), mt = 0.5f * (s0[1] + s1[1]);
+            float out = 0.0f;
+            for (int k = 0; k < 3; ++k) out += n[k] * (across[k] * mw + thick[k] * mt);
+            if (out < 0.0f) for (float& x : n) x = -x;
+            const bool edge = (i % 2) == 0;                 // a corner taken off
+            float q[4][3];
+            at(-hl + b, s0, 0.0f, q[0]); at(hl - b, s0, 0.0f, q[1]); at(hl - b, s1, 0.0f, q[2]); at(-hl + b, s1, 0.0f, q[3]);
+            const float uv[4][2] = {{u0 - hl, v0 + round}, {u0 + hl, v0 + round}, {u0 + hl, v0 + round + len}, {u0 - hl, v0 + round + len}};
+            face(q, 4, n, uv, edge ? 1.0f + tone : tone, mat);
+            for (int e = -1; e <= 1; e += 2) {              // and the same at its ends
+                float r[4][3], m[3];
+                at(float(e) * (hl - b), s0, 0.0f, r[0]); at(float(e) * hl, s0, b, r[1]); at(float(e) * hl, s1, b, r[2]); at(float(e) * (hl - b), s1, 0.0f, r[3]);
+                for (int k = 0; k < 3; ++k) m[k] = (n[k] + along[k] * float(e)) * 0.70710678f;
+                face(r, 4, m, uv, 1.0f + tone, mat);
+            }
+            round += len;
+        }
+        for (int e = -1; e <= 1; e += 2) {
+            float q[8][3], n[3], uv[8][2];
+            for (int k = 0; k < 3; ++k) n[k] = along[k] * float(e);
+            for (int i = 0; i < 8; ++i) { at(float(e) * hl, S[i], b, q[i]); uv[i][0] = u0 + S[i][0]; uv[i][1] = v0 + S[i][1]; }
+            face(q, 8, n, uv, -0.1f - tone, mat);
+        }
+    }
+};
+void build_chest(PieceDef& d) {
+    const float X = 0.5f * d.w, Z = 0.5f * d.thickness, H = d.h, foot = 0.055f, rim = chest_rim(d), in = 0.045f;
+    Joiner J{d.draw_verts, d.draw_idx, nullptr};
+    // Dark where little sky reaches: down inside it, and along the ground.
+    bool lid = false;
+    J.shade = [&](const float p[3], const float n[3]) {
+        const float side = (std::max)(std::fabs(p[0]) - (X - in - 0.006f), std::fabs(p[2]) - (Z - in - 0.006f));
+        const float away = -(n[0] * p[0] + n[2] * p[2]);
+        if (lid) return p[1] < rim + 0.006f || (side < 0.0f && n[1] < -0.2f) ? 0.55f : 1.0f;
+        if (side <= 0.001f || (away > 0.02f && p[1] > foot)) return 0.22f + 0.6f * (std::max)(0.0f, (std::min)(1.0f, (p[1] - foot) / (rim - foot)));
+        const float up = (std::max)(0.0f, (std::min)(1.0f, p[1] / 0.16f));
+        return (n[1] < -0.5f ? 0.4f : 0.62f + 0.38f * up) * (p[1] > rim - 0.03f ? 0.85f : 1.0f);
+    };
+    const float ex[3] = {1, 0, 0}, ey[3] = {0, 1, 0}, ez[3] = {0, 0, 1};
+    const float kBevel = 0.006f, M = kMatChest;
+    auto put = [&](float x, float y, float z, const float al[3], const float ac[3], float hl, float hw, float ht, float bevel, float mat) {
+        const float c[3] = {x, y, z};
+        J.board(c, al, ac, hl, hw, ht, bevel, mat);
+    };
+    const float post = 0.036f, th = 0.014f;
+    for (int a = -1; a <= 1; a += 2)
+        for (int b = -1; b <= 1; b += 2) put(float(a) * (X - post), 0.5f * (rim - 0.004f), float(b) * (Z - post), ey, ex, 0.5f * (rim - 0.004f), post, post, 0.009f, M);
+    // Three boards a side, no two of a height, and not quite in line.
+    const float cut[4] = {0.0f, 0.37f, 0.66f, 1.0f};
+    for (int r = 0; r < 3; ++r)
+        for (int s = -1; s <= 1; s += 2) {
+            const float top = rim - 0.008f, y0 = foot + cut[r] * (top - foot), y1 = foot + cut[r + 1] * (top - foot), hh = 0.5f * (y1 - y0) - 0.0025f;
+            const float off = 0.0035f * (hash01(uint32_t(r * 2 + s + 41)) - 0.5f);
+            put(0.0f, 0.5f * (y0 + y1), float(s) * (Z - 0.030f + off), ex, ey, X - post, hh, th, kBevel, M);
+            put(float(s) * (X - 0.030f + off), 0.5f * (y0 + y1), 0.0f, ez, ey, Z - post, hh, th, kBevel, M);
+        }
+    for (int i = 0; i < 4; ++i) {
+        const float w = 2.0f * (Z - 0.04f) / 4.0f;
+        put(0.0f, foot + 0.012f, -Z + 0.04f + (float(i) + 0.5f) * w, ex, ez, X - 0.045f, 0.5f * w - 0.0015f, 0.010f, 0.003f, M);
+    }
+    // Battens on the front and the back, pegged to every board, and a rail under each end.
+    const float bx = X - 0.235f;
+    auto peg = [&](float x, float y, float z, const float n[3], float mat) {
+        const float c[3] = {x, y, z};
+        J.board(c, n, ex, 0.010f, 0.0085f, 0.0085f, 0.0035f, mat);
+    };
+    for (int a = -1; a <= 1; a += 2) {
+        for (int s = -1; s <= 1; s += 2) {
+            put(float(a) * bx, 0.5f * (foot + rim) - 0.012f, float(s) * (Z - 0.008f), ey, ex, 0.5f * (rim - foot), 0.034f, 0.011f, 0.005f, M);
+            for (int r = 0; r < 3; ++r) for (int k = -1; k <= 1; k += 2) peg(float(a) * bx + 0.015f * float(k), foot + 0.5f * (cut[r] + cut[r + 1]) * (rim - foot) - 0.012f + 0.012f * float(k), float(s) * (Z + 0.002f), ez, M);
+        }
+        // What it is carried by: a bar on two blocks.
+        const float hy = foot + 0.66f * (rim - foot), hx = float(a) * (X - 0.004f);
+        for (int k = -1; k <= 1; k += 2) put(hx, hy, 0.105f * float(k), ey, ez, 0.030f, 0.020f, 0.014f, 0.005f, M);
+        put(hx + 0.017f * float(a), hy, 0.0f, ez, ey, 0.150f, 0.015f, 0.012f, 0.006f, M);
+    }
+    // The catch on the front the lid's tongue comes down over, and the hinge's two lower eyes.
+    put(0.0f, rim - 0.115f, Z - 0.002f, ex, ey, 0.030f, 0.012f, 0.022f, 0.005f, M);
+    for (int a = -1; a <= 1; a += 2) for (int k = -1; k <= 1; k += 2) put(float(a) * bx + 0.052f * float(k), rim - 0.006f, -Z + 0.004f, ex, ey, 0.015f, 0.016f, 0.016f, 0.007f, M);
+
+    // THE LID.
+    lid = true;
+    const float L = M + 1.0f, base = rim + 0.004f, rail = 0.030f;
+    for (int s = -1; s <= 1; s += 2) {
+        put(0.0f, base + rail, float(s) * (Z - 0.014f), ex, ey, X + 0.004f, rail, 0.014f, kBevel, L);
+        put(float(s) * (X - 0.014f), base + rail, 0.0f, ez, ey, Z - 0.030f, rail, 0.014f, kBevel, L);
+    }
+    const float y0 = base + 2.0f * rail - 0.006f, rise = H - 0.022f - y0, half = Z - 0.006f, R = (half * half + rise * rise) / (2.0f * rise), cy = y0 + rise - R, a0 = std::asin(half / R);
+    const int kStaves = 7;
+    for (int i = 0; i < kStaves; ++i) {
+        const float a = -a0 + 2.0f * a0 * (float(i) + 0.5f) / float(kStaves), r = R - 0.011f + 0.002f * (hash01(uint32_t(i) + 77u) - 0.5f);
+        const float ac[3] = {0.0f, -std::sin(a), std::cos(a)};
+        put(0.0f, cy + r * std::cos(a), r * std::sin(a), ex, ac, X + 0.010f, R * std::tan(a0 / float(kStaves)) - 0.0012f, 0.011f, 0.005f, L);
+    }
+    // Its two ends, one board each, sawn to the curve.
+    for (int s = -1; s <= 1; s += 2)
+        for (int f = 0; f < 2; ++f) {
+            const int kArc = 12;
+            float q[kArc + 1][3], uv[kArc + 1][2];
+            const float x = float(s) * (X - (f ? 0.034f : 0.010f)), nx[3] = {float(s) * (f ? -1.0f : 1.0f), 0.0f, 0.0f};
+            for (int i = 0; i <= kArc; ++i) {
+                const float a = -a0 + 2.0f * a0 * float(i) / float(kArc);
+                q[i][0] = x; q[i][1] = cy + (R - 0.012f) * std::cos(a); q[i][2] = (R - 0.012f) * std::sin(a);
+                uv[i][0] = q[i][2] + 0.9f * float(s); uv[i][1] = q[i][1];
+            }
+            J.face(q, kArc + 1, nx, uv, 0.35f + 0.2f * float(s), L);
+        }
+    for (int a = -1; a <= 1; a += 2) {
+        const int kBends = 8;
+        for (int i = 0; i < kBends; ++i) {
+            const float t = -a0 + 2.0f * a0 * (float(i) + 0.5f) / float(kBends), r = R + 0.007f;
+            const float al[3] = {0.0f, -std::sin(t), std::cos(t)}, n[3] = {0.0f, std::cos(t), std::sin(t)};
+            put(float(a) * bx, cy + r * std::cos(t), r * std::sin(t), al, ex, r * std::tan(a0 / float(kBends)) + 0.001f, 0.034f, 0.010f, 0.004f, L);
+            if (i % 2 == 0) for (int k = -1; k <= 1; k += 2) peg(float(a) * bx + 0.015f * float(k), cy + (r + 0.011f) * std::cos(t), (r + 0.011f) * std::sin(t), n, L);
+        }
+        put(float(a) * bx, rim - 0.006f, -Z + 0.004f, ex, ey, 0.034f, 0.016f, 0.016f, 0.007f, L);      // the eye between the other two
+        put(float(a) * bx, base + rail, -Z - 0.004f, ey, ex, 0.036f, 0.030f, 0.008f, 0.004f, L);
+    }
+    put(0.0f, rim - 0.052f, Z + 0.012f, ey, ex, 0.092f, 0.026f, 0.009f, 0.005f, L);                   // the tongue
+    for (int k = -1; k <= 1; k += 2) peg(0.013f * float(k), rim + 0.022f, Z + 0.020f, ez, L);
+
+    // WHAT IS IN IT, as pouches: how many is how full.
+    const float prof[][2] = {{0.02f, 0.01f}, {0.26f, 0.0f}, {0.38f, 0.08f}, {0.43f, 0.22f}, {0.41f, 0.38f}, {0.33f, 0.52f}, {0.19f, 0.63f}, {0.10f, 0.69f}, {0.15f, 0.78f}, {0.19f, 0.87f}, {0.05f, 0.80f}};
+    const float heap[7][5] = {{-0.28f, 0.0f, -0.05f, 0.27f, 1.0f}, {0.02f, 0.0f, 0.09f, 0.25f, 2.0f}, {0.02f, 0.0f, -0.13f, 0.24f, 2.0f}, {0.29f, 0.0f, 0.02f, 0.28f, 3.0f},
+                              {-0.13f, 0.12f, 0.06f, 0.22f, 3.0f}, {0.16f, 0.13f, -0.06f, 0.21f, 3.0f}, {-0.34f, 0.0f, 0.15f, 0.20f, 3.0f}};
+    const int np = int(sizeof prof / sizeof prof[0]), kSegs = 14;
+    for (const float* b : heap) {
+        const uint32_t from = uint32_t(d.draw_verts.size());
+        for (int i = 0; i < np; ++i)
+            for (int j = 0; j <= kSegs; ++j) {
+                const int lo = (std::max)(0, i - 1), hi = (std::min)(np - 1, i + 1);
+                const float dr = prof[hi][0] - prof[lo][0], dy = prof[hi][1] - prof[lo][1], l = (std::max)(1e-5f, std::sqrt(dr * dr + dy * dy));
+                const float ph = 6.2831853f * float(j) / float(kSegs), up = float(i) / float(np - 1), r = prof[i][0] * (1.0f + 0.14f * up * up * std::cos(7.0f * ph));
+                PieceDef::Vertex x = {};
+                x.pos[0] = b[0] * (X / 0.55f) + b[3] * r * std::cos(ph);
+                x.pos[1] = foot + 0.02f + b[1] + b[3] * prof[i][1];
+                x.pos[2] = b[2] * (Z / 0.32f) + b[3] * r * std::sin(ph);
+                x.nrm[0] = dy / l * std::cos(ph); x.nrm[1] = -dr / l; x.nrm[2] = dy / l * std::sin(ph);
+                x.mat = M + 0.5f;
+                x.tan[0] = 0.30f + 0.6f * (std::max)(0.0f, (std::min)(1.0f, (x.pos[1] - foot) / (rim - foot)));
+                x.tan[1] = hash01(from);
+                x.tan[2] = b[4];
+                x.uv[0] = ph; x.uv[1] = up;
+                d.draw_verts.push_back(x);
+            }
+        for (int i = 0; i + 1 < np; ++i)
+            for (int j = 0; j < kSegs; ++j) {
+                const uint32_t a = from + uint32_t(i * (kSegs + 1) + j), c = a + uint32_t(kSegs + 1);
+                for (uint32_t k : {a, a + 1, c, a + 1, c + 1, c}) d.draw_idx.push_back(k);
+            }
+    }
+}
+
 // A SURFACE OF REVOLUTION about +y at `c`, turned `tilt` about z then `yaw`
 // about y: (radius, height) pairs from the foot up. An amphora's body.
 void add_lathe(std::vector<PieceDef::Vertex>& v, std::vector<uint32_t>& idx, const float* prof, int np,
@@ -3007,6 +3220,14 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_rack(d);
             break;
         }
+        case PieceKind::Chest: {
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
+            add_box(d.verts, d.idx, lo, hi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            build_chest(d);
+            break;
+        }
         // A BLOCK OF ASHLAR: the box, drawn as dressed stones.
         case PieceKind::Block: {
             const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
@@ -3218,6 +3439,10 @@ void PieceTable::build_geometry(PieceDef& d) {
             straw[2] = x.nrm[2];
             nd = straw;
         }
+        // A CHEST is open: what of it faces down is under its lid or in the box, and by its
+        // own normal it would take the face that stands on the floor, which is black.
+        const float sky[3] = {0.0f, 1.0f, 0.0f};
+        if (x.mat > 19.5f && x.nrm[1] < -0.4f) nd = sky;
         int best = 0;
         float bd = -2.0f;
         for (size_t f = 0; f < d.faces.size(); ++f) {
@@ -3368,6 +3593,11 @@ bool PieceTable::load(const char* path, std::string& error) {
                 throw std::runtime_error("cover wants reach_m > 0, walls 0 to 1, rock_m >= 0 and douse_s > 0");
         }
 
+        if (root.has("storage")) {
+            craft_from_m_ = float(root.at("storage").number("craft_m"));
+            if (craft_from_m_ < 0.0f || craft_from_m_ > 50.0f) throw std::runtime_error("storage.craft_m is 0 (only the bag) to 50");
+        }
+
         const jsonlite::Array& list = root.array("pieces");
         for (size_t i = 0; i < list.size(); ++i) {
             const jsonlite::Value& e = list[i];
@@ -3404,6 +3634,7 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "roof_icorner") d.kind = PieceKind::RoofValley;
             else if (kind == "spit") d.kind = PieceKind::Spit;
             else if (kind == "rack") d.kind = PieceKind::Rack;
+            else if (kind == "chest") d.kind = PieceKind::Chest;
             else if (kind == "raft") d.kind = PieceKind::Raft;
             else if (kind == "block") { d.kind = PieceKind::Block; d.lm_texel = kBlockTexel; }
             // A SHIP is a vessel like a raft, drawn and collided as a planked
@@ -3506,6 +3737,10 @@ bool PieceTable::load(const char* path, std::string& error) {
                 for (int k = 0; k < 3; ++k) d.emissive[k] = srgb_to_linear(c[k]) * nits;
             }
             if (e.has("bed")) d.bed = e.boolean("bed");
+            if (e.has("store")) {
+                d.store_slots = int(e.at("store").number("slots"));
+                if (d.store_slots < 1 || d.store_slots > 40) throw std::runtime_error(d.id + ": store.slots is 1 to 40");
+            }
             // WHAT KEEPS IT BURNING: an item a day, until it runs out.
             if (e.has("fuel")) {
                 const jsonlite::Value& fu = e.at("fuel");
@@ -3753,6 +3988,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                         }
                         break;
                     case PieceKind::Post:
+                    case PieceKind::Chest:
                     case PieceKind::Beam: d.scan_primary = d.scan_secondary = timber; break;
                     // A STAIR wears BOTH: its treads and risers are boards
                     // laid across it, its stringers sticks running up it.
@@ -3839,7 +4075,7 @@ bool PieceTable::load(const char* path, std::string& error) {
             // bed, a fire you feed, a spit -- so the next such row needs no
             // flag; `"interactable"` on a row overrides it either way.
             d.interactable = e.has("interactable") ? e.boolean("interactable")
-                                                   : (d.station.is || d.bed || d.fuelled() || d.cooks());
+                                                   : (d.station.is || d.bed || d.fuelled() || d.cooks() || d.stores());
             p_.push_back(d);
             // A RAFT IS DRAWN IN TWO PARTS (the third pass): the hull, and a
             // rig for each sail level and each step of fill, turned about the

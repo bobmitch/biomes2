@@ -1,5 +1,9 @@
 {
   "_note": "What a construction piece IS (engine/build/piece_table.h, docs/adr-009-materials-recipes-construction.md decision 1b). Gameplay data, never in the golden hash. SIZES ARE PARAMETERS: `shape` is a closed-vocabulary kind (wall, floor, roof_45, post, beam, campfire, stair, gable, roof_cap, roof_ocorner, roof_icorner) and its numbers, and the mesh, the collision hull and the SNAP POINTS are all derived from them -- a 3x1 wall is one more row here and no code, and a snap point can never be out of step with the geometry it sits on because nobody typed it twice. EVERY KIND READS ITS NUMBERS THE SAME WAY -- w across, h up, thickness deep -- except a floor and a roof, whose h is DEPTH because they lie down. A post STANDS (2 m of h) and a beam LIES (2 m of w), and that, with their sockets, is the whole difference between them. A ROOF'S PITCH IS A PARAMETER TOO: `shape.rise` is how far it climbs over its depth and defaults to the depth, which is the 45 degrees the kind is named for; 2 x 2 rising 1 is 26.6 degrees. The module is 1 m. The 1 m pieces are PANELS and the 2 m ones WALLS: the same kind, a different name and a different place in the build menu, because they are used for different work -- one is trim and detail, the other is a room. A piece with a `station` block lets things be built within radius_m of it; that is all a workbench is.",
+  "storage": {
+    "_note": "CRAFTING FROM CHESTS: how far off a piece with a `store` may stand from a player for what is in it to count as theirs to make, build and mend with. The bag is spent first. 0: only the bag.",
+    "craft_m": 10
+  },
   "cover": {
     "_note": "UNDER COVER (engine/build/cover.h), one rule for a station that needs_cover, a bed to be slept in and a fire in the rain: a roof overhead (4 of 5 upward rays) and `walls` of the horizon closed (24 rays), by anything built within reach_m or by rock -- rock to the side only within rock_m, unless the roof is rock too (a cave). From the middle of a room three walls of four close 0.75 and a two-walled corner 0.5, or 0.65 pushed right into it. An uncovered fire goes out after douse_s seconds of play in full rain, longer in a drizzle; its unburnt wood stays in it and E lights it again.",
     "reach_m": 20,
@@ -645,6 +649,24 @@
         "thickness": 0.42
       },
       "bed": true,
+      "occludes_light": false,
+      "placement": "surface"
+    },
+    {
+      "id": "chest",
+      "material": "wood",
+      "name": "Chest",
+      "category": "furniture",
+      "colour": "#86603a",
+      "health": 100,
+      "_note": "Somewhere to put things (`store`, its slots): E opens it, for anybody. Taken down or broken, what is in it lies on the ground round it. A bigger one is another row.",
+      "shape": {
+        "kind": "chest",
+        "w": 1.1,
+        "h": 0.66,
+        "thickness": 0.64
+      },
+      "store": {"slots": 10},
       "occludes_light": false,
       "placement": "surface"
     },

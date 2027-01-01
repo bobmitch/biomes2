@@ -335,8 +335,12 @@ struct ItemDef {
     float drop_colour[3] = {0.5f, 0.5f, 0.5f};
     // ... and its SHAPE there (items.json `drop_shape`, ADR-018 decision
     // 2): 0 bundle (three logs, the default), 1 branch, 2 haunch (a joint
-    // of meat on a bone), 3 fleece. Drops::Shape's values.
-    int drop_shape = 0;
+    // of meat on a bone), 3 fleece, 8 lump, 11 pouch. Drops::Shape's values.
+    // Not said, anything but the logs' own wood is a pouch.
+    int drop_shape = 11;
+    // Never despawns where it lies (Drops::lasts): a tool, a garment, and what there is
+    // one of -- a key, a trophy, a Gift.
+    bool lasts() const { return kind == ItemKind::Tool || kind == ItemKind::Wear || stack == 1 || !grants.empty(); }
     // CAPABILITIES (ADR-015 decision 0): what HOLDING this item lets its
     // holder do -- `"grants": ["dive"]`. A Gift is a capability, never an
     // item id: a harvest block asks for `"needs": "dive"`, and moving the
@@ -532,7 +536,12 @@ struct DropTuning {
     // fleece, gib_meat, gib_bone, gib_fleece, grave, lump, gib_pebble). A
     // drop's mass is nominal, so its density cannot come from its body.
     // Under the water's 1000 it floats, over it sinks.
-    float float_kg_m3[10] = {600.0f, 550.0f, 1060.0f, 250.0f, 1060.0f, 1900.0f, 250.0f, 2600.0f, 2600.0f, 2600.0f};
+    // (10 is a held thing's, which has its own: ThrowStats.)
+    static const int kFloats = 12;
+    float float_kg_m3[kFloats] = {600.0f, 550.0f, 1060.0f, 250.0f, 1060.0f, 1900.0f, 250.0f, 2600.0f, 2600.0f, 2600.0f, 600.0f, 500.0f};
+    // What lies within build range of one of these stations never despawns
+    // (items.json `drops.keep_by`); empty: everything does.
+    std::string keep_by = "workbench";
 };
 
 // What floats (items.json `buoyancy`, ADR-026 phase 0): the sea every

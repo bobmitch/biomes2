@@ -394,6 +394,15 @@ void Simulation::spill(uint32_t piece) {
     if (!q || !world_->drops().ready()) return;
     const float at[3] = {q->pos[0], q->pos[1], q->pos[2]};
     for (const std::string& item : builds_->cook_spill(piece)) world_->drops().add(item, 1, at, world_->game_time());
+    // What was in a chest, out of it all round: each slot a thing of its own.
+    const std::vector<player::Carried> store = q->store;
+    for (size_t i = 0; i < store.size(); ++i) {
+        if (store[i].count <= 0) continue;
+        const float a = 2.3999632f * float(i), c = std::cos(a), s = std::sin(a);
+        const float from[3] = {at[0] + 0.25f * c, at[1] + 0.5f, at[2] + 0.25f * s}, vel[3] = {1.3f * c, 2.2f, 1.3f * s};
+        world_->drops().toss(store[i].item, store[i].count, store[i].wear, from, vel, 0, world_->game_time());
+    }
+    if (!store.empty()) builds_->set_store(piece, {});
 }
 
 // Its full cost, whatever took it down (ADR-009 decision 12), onto the ground:

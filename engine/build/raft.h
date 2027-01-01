@@ -88,6 +88,9 @@ struct Raft {
     // Another machine moves her, to here: x, z and yaw.
     bool  told = false;
     float told_at[3] = {0, 0, 0};
+    bool  fresh = false;        // ... and nobody here has seen her anywhere yet
+    float told_v[2] = {0, 0};   // how fast that place goes, of which no sudden change is taken (put_at)
+    float seen_v[2] = {0, 0};   // ... and how fast she did, last step: `vel` is that smoothed
     // What she has still to be brought, the same three, for having changed hands: whoever
     // moves her now had her a little way off, and she is taken there over two or three seconds,
     // or she would be seen to leap; and how fast it is being given, from a standstill, or

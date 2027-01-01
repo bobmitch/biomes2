@@ -113,7 +113,14 @@ public:
     // comes to have held a thing, so it is where discovery happens
     // (ADR-009 decision 3) -- anything that hands the player an item must
     // come through here, or its recipes are never learned.
-    int give(int item, int count, float wear = 0.0f);
+    // `again`: out of a chest, or off the ground where somebody laid it, so to one who has
+    // had its like it is no find (a clue would reveal another place each time).
+    int give(int item, int count, float wear = 0.0f, bool again = false);
+    // ... and into that slot, which is empty, all of it. False, and nothing given, if not.
+    bool give_at(int slot, int item, int count, float wear);
+    // OUT of a slot, `n` of it (0 all): for a chest or the ground. What was in the hand
+    // is not any more.
+    bool take_out(int slot, int n, int& item, int& count, float& wear);
 
     // --- Crafting (ADR-009 decisions 1-3) -------------------------------
     // The recipe table; null means no crafting at all (headless modes that
@@ -157,9 +164,20 @@ public:
     // Could it be made right now -- known, station in reach, materials in
     // the bag, room for the result?
     CraftResult can_craft(int recipe) const;
+    using Holding = std::vector<std::pair<int, int> >;   // item, how many
+    // WHAT IS IN THE CHESTS BY THEM, by item, as the build layer finds it each frame
+    // (server/store.h): what they can make, build and mend counts it, and the bag is
+    // always spent first. Nothing is taken from here: the host is asked for `short_of`
+    // what the bag has not got, and craft and repair are handed it.
+    void set_chests(std::vector<int> held) { chests_ = std::move(held); }
+    int  in_chests(int item) const { return item >= 0 && size_t(item) < chests_.size() ? chests_[size_t(item)] : 0; }
+    int  at_hand(int item) const { return inv_.count_of(item) + in_chests(item); }
+    Holding short_of(int recipe) const;
+    Holding short_for_repair(int place) const;
     // ... and make it: spends the cost and gives the output, or changes
     // nothing at all. Never partial.
-    CraftResult craft(int recipe);
+    // `drawn`: what of its cost has been fetched from chests for it.
+    CraftResult craft(int recipe, const Holding& drawn = Holding());
     // A BUILD recipe's cost, taken for a piece about to be placed: the
     // same gates as craft() minus the output, which goes into the world
     // rather than the bag. The build layer calls this and `refund` when a
@@ -174,8 +192,8 @@ public:
     void refund(int recipe);
     // The same asked of a HOST: `held` is spoken for until settle() says it was
     // spent, or was not. Ok and nothing held with free materials.
-    using Holding = std::vector<std::pair<int, int> >;   // item, how many
-    CraftResult hold_for_build(int recipe, Holding& held);
+    // `drawn`: what the bag has not got of it, for the host to take from chests.
+    CraftResult hold_for_build(int recipe, Holding& held, Holding* drawn = nullptr);
     bool hold(int item, int count, Holding& held);
     void settle(const Holding& held, bool spent);
     static const char* craft_message(CraftResult r);
@@ -242,7 +260,7 @@ public:
     std::vector<Repair> repairs() const;
     bool mends_here() const;            // ... whether or not anything is worn
     // As far as the material goes: one unit is 1 / units of its durability.
-    CraftResult repair(int place);
+    CraftResult repair(int place, const Holding& drawn = Holding());
 
     int equipped() const { return equipped_; }   // a slot, -1 for empty hands
     // CLOTHING: the ITEM worn on each part of the body (head, chest, legs,
@@ -422,16 +440,19 @@ private:
     void refresh_known(bool announce, const std::string& because);
     // The craft performed on `inv`: on a copy it answers can_craft, on the
     // real inventory it is the craft.
-    CraftResult resolve_craft(int recipe, Inventory& inv) const;
+    // `more`: what of the cost does not come out of `inv`.
+    CraftResult resolve_craft(int recipe, Inventory& inv, const Holding& more) const;
+    Holding chests_for(int recipe) const;
     // The same for a BUILD recipe: on a copy it answers can_build, on the
     // real inventory it is take_for_build.
-    CraftResult resolve_build(int recipe, Inventory& inv) const;
+    CraftResult resolve_build(int recipe, Inventory& inv, const Holding& more) const;
 
     const ItemTable* table_ = nullptr;
     const RecipeTable* recipes_ = nullptr;
     std::set<std::string> held_;                 // every item id ever held
     std::vector<unsigned char> known_;           // parallel to the recipe table
     std::vector<std::pair<std::string, int> > stations_;
+    std::vector<int> chests_;            // by item, what the chests by them hold
     std::string at_station_;
     Journal journal_;
     Skills skills_;
