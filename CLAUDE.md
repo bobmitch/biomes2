@@ -7586,7 +7586,11 @@ nearest the crosshair and the way to pick another is to point at it.
   roles in order (straw, cloth, bark, rope, timber, hide), every slot always
   filled. A new piece of furniture is a builder there, on the same `Maker`.
   The bench is `occludes_light: false` now: it is open underneath.
-  `--build-test` 28h.
+  **Round things take the surface cache from ONE face, the top** (bench, bed,
+  campfire, spit, rack): by their own normals a triangle's points chose two,
+  and its coordinate crossed the atlas between them -- black and white stripes
+  down every leg, in a room only. Judge a new piece INDOORS. `--build-test`
+  28h, 28i.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

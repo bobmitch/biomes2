@@ -3875,6 +3875,28 @@ int run_build_test(const engine::TestRun& args) {
                               id, int(f.draw_idx.size() / 3), double(want[0]), double(want[1]), double(want[2]), double(side), double(over), bad, scans ? "all named" : "MISSING");
                 check(box && !f.draw_idx.empty() && side < 0.06f && over < 0.32f && bad == 0 && scans, buf);
             }
+            // 28i NO TRIANGLE OF A ROUND THING TAKES ITS LIGHT FROM TWO FACES: its
+            // coordinate would cross the atlas between them, and did, as stripes.
+            for (const char* id : {"workbench", "bed", "campfire", "cooking_station", "tanning_rack"}) {
+                const int t = g_pieces.find(id);
+                if (t < 0) { check(false, std::string("28i no ") + id); continue; }
+                const engine::build::PieceDef& f = g_pieces[t];
+                int across = 0;
+                for (size_t k = 0; k + 2 < f.draw_idx.size(); k += 3) {
+                    bool one = false;
+                    for (const auto& a : f.faces) {
+                        bool in = true;
+                        for (size_t c = 0; c < 3; ++c) {
+                            const float* lm = f.draw_verts[f.draw_idx[k + c]].lm;
+                            for (int q = 0; q < 2; ++q) in = in && lm[q] >= a.o[q] && lm[q] <= a.o[q] + float(a.n[q]);
+                        }
+                        one = one || in;
+                    }
+                    if (!one) ++across;
+                }
+                std::snprintf(buf, sizeof buf, "28i the %s: %d of %d triangles take their light from more than one face", id, across, int(f.draw_idx.size() / 3));
+                check(across == 0 && !f.draw_idx.empty(), buf);
+            }
             // 28g THE CAMPFIRE: a surface piece whose drawn fire sits
             // inside the box everything else is derived from, whose
             // flame is above its own logs and is a FLAME (sparks and

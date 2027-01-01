@@ -3453,6 +3453,14 @@ void PieceTable::build_geometry(PieceDef& d) {
         // own normal it would take the face that stands on the floor, which is black.
         const float sky[3] = {0.0f, 1.0f, 0.0f};
         if (x.mat > 19.5f && x.nrm[1] < -0.4f) nd = sky;
+        // ROUND THINGS STANDING IN THE OPEN TAKE ONE FACE, the top, all of them. By
+        // their own normals the points round a pole chose different faces, and across
+        // the triangle between two of those the coordinate ran over the atlas from one
+        // face's texels to the other's, through whatever lay between: a black and a
+        // white stripe down every leg, once in a room. (Out of doors every texel is
+        // near 1, and nothing shows.) What is dark under a bench is its own occlusion.
+        if (d.kind == PieceKind::Bench || d.kind == PieceKind::Bed || d.kind == PieceKind::Campfire ||
+            d.kind == PieceKind::Spit || d.kind == PieceKind::Rack) nd = sky;
         int best = 0;
         float bd = -2.0f;
         for (size_t f = 0; f < d.faces.size(); ++f) {
