@@ -525,13 +525,21 @@
       "material": "wood",
       "name": "Workbench",
       "category": "stations",
+      "_note": "Drawn as three split logs on two bearers and four lashed legs, with somebody's work left out on it (`kind: bench`, engine/build/furniture.cpp); everything the layer derives is its box. Its tools keep to the back and one end, so there is room to stand a candle. occludes_light false: it is open underneath.",
       "shape": {
-        "kind": "floor",
+        "kind": "bench",
         "w": 1.6,
         "h": 0.9,
         "thickness": 0.9
       },
       "colour": "#8a6038",
+      "scans": {
+        "_note": "CC0 ambientCG scans, each retinted to its colour. The roles are straw, cloth, bark, rope, timber and hide; one left out is the material's timber.",
+        "bark": {"scan": "Bark012", "colour": "#705d47"},
+        "rope": {"scan": "Rope001", "colour": "#b39c72"},
+        "timber": {"scan": "Wood059", "colour": "#a08259"}
+      },
+      "occludes_light": false,
       "health": 400,
       "station": {
         "name": "workbench",
@@ -641,12 +649,21 @@
       "category": "furniture",
       "colour": "#7c5a3c",
       "health": 80,
-      "_note": "Where you wake after a death (Valheim's bed). E on it claims it for the character, in this world: the claim is the CHARACTER's record (Survival::set_bed, keyed by the field id), and a bed taken down or destroyed simply stops being found there, so the next death wakes at the world's spawn. Sleeping in it wants cover (the `cover` block's rule, as the workbench's) and a burning source of heat in reach (a piece's `heat_m`: the campfire's 10 m); claiming it wants neither. Drawn as its box -- a low plank frame, 1 m by 2 m -- and placed on a surface, the ground or a floor.",
+      "_note": "Where you wake after a death (Valheim's bed). E on it claims it for the character, in this world: the claim is the CHARACTER's record (Survival::set_bed, keyed by the field id), and a bed taken down or destroyed simply stops being found there, so the next death wakes at the world's spawn. Sleeping in it wants cover (the `cover` block's rule, as the workbench's) and a burning source of heat in reach (a piece's `heat_m`: the campfire's 10 m); claiming it wants neither. Drawn as a pole frame lashed together, straw on it, a hide, a pillow and a homespun blanket (`kind: bed`, engine/build/furniture.cpp), its head at -z and standing a little over its box -- w across, h up to where you lie, thickness its length. Placed on a surface, the ground or a floor.",
       "shape": {
-        "kind": "floor",
+        "kind": "bed",
         "w": 1.0,
-        "h": 2.0,
-        "thickness": 0.42
+        "h": 0.42,
+        "thickness": 2.0
+      },
+      "scans": {
+        "_note": "As the workbench's.",
+        "straw": {"scan": "ThatchedRoof002A", "colour": "#b0965a"},
+        "cloth": {"scan": "Fabric001", "colour": "#b9aa8c"},
+        "bark": {"scan": "Bark012", "colour": "#705d47"},
+        "rope": {"scan": "Rope001", "colour": "#b39c72"},
+        "timber": {"scan": "Wood059", "colour": "#a08259"},
+        "hide": {"scan": "Leather030", "colour": "#6b5039"}
       },
       "bed": true,
       "occludes_light": false,

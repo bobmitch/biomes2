@@ -65,7 +65,10 @@ enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
                        Block,
                        // A CHEST: w long, h to the top of its lid, thickness deep, drawn in
                        // planks (build_chest).
-                       Chest };
+                       Chest,
+                       // A WORKBENCH and A BED: w across, h up, thickness deep (a bed's
+                       // length), a box to all but the eye (furniture.h).
+                       Bench, Bed };
 
 // HOW A RAFT SAILS (pieces.json `vessel`, ADR-023). Every speed is data,
 // because they get tuned in play. Forces in newtons, speeds in m/s, the
