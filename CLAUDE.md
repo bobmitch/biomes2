@@ -7577,6 +7577,16 @@ nearest the crosshair and the way to pick another is to point at it.
     with a valley, at both slopes, are how it was looked at.
     `--build-test`, `--craft-test` 0 failures; every `--leak-test`
     verdict unchanged to the digit.
+- **THE WORKBENCH AND THE BED ARE MODELLED** (2027-01-01, not yet played;
+  `engine/build/furniture.{h,cpp}`, kinds `bench` and `bed`): split logs,
+  poles in their bark, lashings, straw, a hide, a blanket, the bench's tools.
+  The BOX everything is derived from is what it was, so saves and placement
+  are too; what is drawn goes a little over it. A vertex's `mat` is 30 to 37
+  (`furniture_look`, build.hlsl), 30 to 35 being the row's own six `scans`
+  roles in order (straw, cloth, bark, rope, timber, hide), every slot always
+  filled. A new piece of furniture is a builder there, on the same `Maker`.
+  The bench is `occludes_light: false` now: it is open underneath.
+  `--build-test` 28h.
 - **Not done**: see gaps.md -- a 4 m hut with ONE course of wall and a
   roof on it has no navmesh inside it at all (2 m of wall less the roof
   plate's drop and the floor is 1.83 m of headroom against an agent

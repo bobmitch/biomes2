@@ -1,4 +1,5 @@
 #include "engine/build/piece_table.h"
+#include "engine/build/furniture.h"
 #include "engine/build/thatch.h"
 #include "worldgen/assign/json_lite.h"
 
@@ -3228,6 +3229,15 @@ void PieceTable::build_geometry(PieceDef& d) {
             build_chest(d);
             break;
         }
+        case PieceKind::Bench:
+        case PieceKind::Bed: {
+            const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
+            const float hi[3] = {0.5f * d.w, d.h, 0.5f * t};
+            add_box(d.verts, d.idx, lo, hi);
+            for (int k = 0; k < 3; ++k) { d.lo[k] = lo[k]; d.hi[k] = hi[k]; }
+            if (d.kind == PieceKind::Bed) build_bed(d); else build_bench(d);
+            break;
+        }
         // A BLOCK OF ASHLAR: the box, drawn as dressed stones.
         case PieceKind::Block: {
             const float lo[3] = {-0.5f * d.w, 0.0f, -0.5f * t};
@@ -3635,6 +3645,8 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "spit") d.kind = PieceKind::Spit;
             else if (kind == "rack") d.kind = PieceKind::Rack;
             else if (kind == "chest") d.kind = PieceKind::Chest;
+            else if (kind == "bench") d.kind = PieceKind::Bench;
+            else if (kind == "bed") d.kind = PieceKind::Bed;
             else if (kind == "raft") d.kind = PieceKind::Raft;
             else if (kind == "block") { d.kind = PieceKind::Block; d.lm_texel = kBlockTexel; }
             // A SHIP is a vessel like a raft, drawn and collided as a planked
@@ -3642,7 +3654,7 @@ bool PieceTable::load(const char* path, std::string& error) {
             else if (kind == "holkas") { d.kind = PieceKind::Raft; d.vessel.form = VesselForm::Holkas; }
             else throw std::runtime_error(d.id + ": shape.kind is wall, floor, roof_45, post, beam, "
                                                  "campfire, stair, gable, roof_cap, roof_ocorner, "
-                                                 "roof_icorner, spit, rack, block, raft or holkas");
+                                                 "roof_icorner, spit, rack, chest, bench, bed, block, raft or holkas");
             if (sh.has("w")) d.w = float(sh.number("w"));
             if (sh.has("h")) d.h = float(sh.number("h"));
             if (sh.has("rise")) d.rise = float(sh.number("rise"));
@@ -4005,6 +4017,28 @@ bool PieceTable::load(const char* path, std::string& error) {
                     case PieceKind::Campfire:
                     case PieceKind::Spit:
                     case PieceKind::Rack: break;
+                    // A WORKBENCH'S AND A BED'S are on their rows too, six roles in
+                    // the order furniture.h's materials come: straw and cloth, bark
+                    // and rope, dressed timber and hide. All six slots are filled,
+                    // so the shader may read any of them by its place.
+                    case PieceKind::Bench:
+                    case PieceKind::Bed: {
+                        if (timber.empty()) break;
+                        static const char* const kRoles[6] = {"straw", "cloth", "bark", "rope", "timber", "hide"};
+                        std::string* name[6] = {&d.scan_primary, &d.scan_secondary, &d.scan_detail, &d.scan_detail_b, &d.scan_extra, &d.scan_extra_b};
+                        float* tint[6] = {d.scan_primary_srgb, d.scan_secondary_srgb, d.scan_detail_srgb, d.scan_detail_b_srgb, d.scan_extra_srgb, d.scan_extra_b_srgb};
+                        for (int r = 0; r < 6; ++r) { *name[r] = timber; for (int k = 0; k < 3; ++k) tint[r][k] = d.colour[k]; }
+                        if (!e.has("scans")) break;
+                        for (const auto& kv : e.at("scans").obj) {
+                            if (kv.first == "_note") continue;
+                            int r = 0;
+                            while (r < 6 && kv.first != kRoles[r]) ++r;
+                            if (r == 6) throw std::runtime_error(d.id + ": scans: the roles are straw, cloth, bark, rope, timber and hide, not " + kv.first);
+                            *name[r] = kv.second.string("scan");
+                            if (kv.second.has("colour")) parse_colour(kv.second.string("colour"), tint[r]);
+                        }
+                        break;
+                    }
                     // A RAFT names its own (the row's `scans`): the dressed
                     // timber (mast, yard, poles, tiller) and the sail on its
                     // row, the logs' bark and the rope on the detail row --
@@ -4051,8 +4085,8 @@ bool PieceTable::load(const char* path, std::string& error) {
                     }
                 }
             }
-            if (e.has("scans") && d.kind != PieceKind::Raft)
-                throw std::runtime_error(d.id + ": only a raft names scans on its row (a material names a piece's)");
+            if (e.has("scans") && d.kind != PieceKind::Raft && d.kind != PieceKind::Bench && d.kind != PieceKind::Bed)
+                throw std::runtime_error(d.id + ": only a vessel, a bench or a bed names scans on its row (a material names a piece's)");
             const PieceDef proto = d;   // a raft's sail levels are built from it
             build_geometry(d);
             // A LIGHT MAY NOT SIT INSIDE ITS OWN PIECE. Every placed

@@ -3849,6 +3849,32 @@ int run_build_test(const engine::TestRun& args) {
                           double(cdd.light_height), double(cdd.hi[1]),
                           double(cdd.light_flicker));
             check(cdd.light_height > cdd.hi[1] && cdd.light_flicker > 0.0f, buf);
+            // 28h THE WORKBENCH AND THE BED (furniture.h): drawn over a box that is
+            // still the size every save and every room was built round, their
+            // drawing kept near it, of materials the shader knows, every scan
+            // slot filled.
+            for (const char* id : {"workbench", "bed"}) {
+                const int t = g_pieces.find(id);
+                if (t < 0) { check(false, std::string("28h no ") + id); continue; }
+                const engine::build::PieceDef& f = g_pieces[t];
+                const bool bed = f.kind == engine::build::PieceKind::Bed;
+                const float want[3] = {bed ? 1.0f : 1.6f, bed ? 0.42f : 0.9f, bed ? 2.0f : 0.9f};
+                bool box = f.faces.size() == 6 && f.hull_idx.size() == 36;
+                float side = 0.0f, over = 0.0f;
+                int bad = 0;
+                for (int k = 0; k < 3; ++k) box = box && std::fabs(f.hi[k] - f.lo[k] - want[k]) < 1e-4f;
+                for (const engine::build::PieceDef::Vertex& x : f.draw_verts) {
+                    for (int k = 0; k < 3; k += 2) side = (std::max)(side, std::fabs(x.pos[k]) - f.hi[k]);
+                    over = (std::max)(over, x.pos[1] - f.hi[1]);
+                    const float l = x.nrm[0] * x.nrm[0] + x.nrm[1] * x.nrm[1] + x.nrm[2] * x.nrm[2];
+                    if (!(l > 0.9f && l < 1.1f) || x.mat < 29.5f || x.mat > 37.5f) ++bad;
+                }
+                bool scans = true;
+                for (const std::string* n : {&f.scan_primary, &f.scan_secondary, &f.scan_detail, &f.scan_detail_b, &f.scan_extra, &f.scan_extra_b}) scans = scans && !n->empty();
+                std::snprintf(buf, sizeof buf, "28h the %s: %d triangles over its %.2f x %.2f x %.2f box, %.3f m past its sides and %.2f m over its top at most; %d bad vertices, scans %s",
+                              id, int(f.draw_idx.size() / 3), double(want[0]), double(want[1]), double(want[2]), double(side), double(over), bad, scans ? "all named" : "MISSING");
+                check(box && !f.draw_idx.empty() && side < 0.06f && over < 0.32f && bad == 0 && scans, buf);
+            }
             // 28g THE CAMPFIRE: a surface piece whose drawn fire sits
             // inside the box everything else is derived from, whose
             // flame is above its own logs and is a FLAME (sparks and

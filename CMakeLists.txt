@@ -271,6 +271,7 @@ if(BIOMES2_SERVER)
     engine/player/swing_volume.cpp
     engine/build/piece_table.cpp
     engine/build/thatch.cpp
+    engine/build/furniture.cpp
     engine/build/build_bvh.cpp
     engine/build/structures.cpp
     engine/build/cover.cpp

@@ -125,7 +125,9 @@ float3 qrot_build(float4 q, float3 v) {
 // (thatch.h): those vertices carry a group, and an instance whose edge another
 // roof carries on from collapses them to a point outside the view.
 bool is_stone(float mat) { return mat > 17.5f && mat < 18.5f; }
-bool is_chest(float mat) { return mat > 19.5f; }
+bool is_chest(float mat) { return mat > 19.5f && mat < 22.5f; }
+// A WORKBENCH'S OR A BED'S (furniture.h has the numbers).
+bool is_furniture(float mat) { return mat > 29.5f; }
 
 bool straw_hidden(float mat, float group, float mask) {
     if (!((mat > 3.5f && mat < 4.5f) || (mat > 5.5f && mat < 7.5f))) return false;
@@ -231,7 +233,7 @@ bool chest_hidden(float mat, float level, float straw) {
     return is_chest(mat) && level > 0.5f && (level > floor(straw / 1048576.0f) + 0.5f || fmod(straw, 1024.0f) < 0.5f);
 }
 void chest_lid(float mat, float look, float straw, bool was, inout float3 p, inout float3 n) {
-    if (mat < 20.9f) return;
+    if (mat < 20.9f || mat > 22.5f) return;
     const float packed = floor(look / 8.0f);
     const float y = fmod(packed, 512.0f) / 200.0f, z = -fmod(floor(packed / 512.0f), 512.0f) / 200.0f;
     const float a = fmod(was ? floor(straw / 1024.0f) : straw, 1024.0f) * (2.0f / 1023.0f);
@@ -375,7 +377,7 @@ bool straw_strands(float2 uv, float2 fw, out float shade, out float roll) {
     return false;
 }
 bool straw_cut(float mat, float2 uv, float2 fw) {
-    if (mat < 5.5f || mat > 6.5f) return false;
+    if (!(mat > 5.5f && mat < 6.5f) && !(mat > 35.5f && mat < 36.5f)) return false;
     float a, b;
     return !straw_strands(uv, fw, a, b);
 }
@@ -1047,6 +1049,100 @@ void straw_look(VSOut i, bool loose, float2 fuv, float2 duvx, float2 duvy, float
     n = normalize(qrot_build(i.qrot, sn));
 }
 
+// A WORKBENCH AND A BED (furniture.cpp): bark, cord, hewn wood, straw, hide and
+// homespun, each a photographed scan by its explicit uv -- `mat` 30 to 35 are the
+// row's six in order -- with what the scan cannot know over it: the rings of a sawn
+// end, the nicks in a bench's top, the blanket's woven bands.
+void furniture_look(VSOut i, float2 fuv, float2 duvx, float2 duvy, float3 dlx, float3 dly, float3 v,
+                    out float3 albedo, out float rough, out float3 n, out float ao) {
+    const float4 qi = float4(-i.qrot.xyz, i.qrot.w);
+    const float3 nl = normalize(qrot_build(qi, normalize(i.nrm)));
+    const uint m = uint(i.mat - 29.5f);
+    const float occ = saturate(i.ltan.x);
+    const bool sawn = i.ltan.y < -0.05f && m == 4u, loose = m == 6u;
+    const float tone = frac(abs(i.ltan.y) + (sawn ? 0.9f : 0.0f));
+    const float n1 = fire_noise(i.local * 7.0f + 3.0f), n2 = fire_noise(i.local * float3(23.0f, 31.0f, 27.0f));
+    static const float3 kBare[8] = {float3(0.42f, 0.31f, 0.13f), float3(0.45f, 0.38f, 0.27f), float3(0.12f, 0.085f, 0.055f),
+                                    float3(0.34f, 0.27f, 0.17f), float3(0.33f, 0.21f, 0.11f), float3(0.27f, 0.15f, 0.08f),
+                                    float3(0.42f, 0.31f, 0.13f), float3(0.17f, 0.17f, 0.18f)};
+    albedo = kBare[min(m, 7u)] * (0.75f + 0.5f * n2);
+    rough = 0.85f; ao = 1.0f;
+    n = nl;
+    // How often each repeats, and which way round: bark's fissures and a rope's lay
+    // run along the image's v, timber's grain and straw's stalks along its u or v.
+    const float tile = m == 2u ? 1.7f : (m == 3u ? 2.6f : (m == 4u ? 1.5f : (m == 1u ? 1.35f : 1.0f)));
+    const bool turn = m == 2u || m == 3u;
+    const float2 k = loose ? float2(kCardWide, kCardLong) : float2(1.0f, 1.0f);
+    const float2 uv = (turn ? i.uv.yx : i.uv) * k, ux = (turn ? duvx.yx : duvx) * k, uy = (turn ? duvy.yx : duvy) * k;
+    if (i.mode < -0.5f && m < 7u) {
+        const uint slot = loose ? 0u : m;
+        uv_scan(-i.mode - 1.0f + float(slot / 2u), (slot & 1u) == 1u, uv, tile, ux, uy, nl, dlx, dly, albedo, rough, n, ao);
+    }
+    if (m == 0u || loose) {
+        float shade = 0.5f, roll;
+        if (loose) { straw_strands(i.uv, fuv, shade, roll); ao = lerp(ao, 1.0f, 0.5f); }
+        albedo *= (0.82f + 0.46f * shade) * lerp(0.72f, 1.12f, n1);
+    } else if (m == 1u) {
+        if (i.ltan.y > 0.9f) albedo *= float3(0.80f, 0.70f, 0.56f) * lerp(0.82f, 1.08f, n1);      // the pillow: sacking
+        else {
+            // Undyed wool, brown bands woven in near its ends and a thin madder one.
+            const float e = abs(i.uv.y), w = fuv.y + 0.0015f;
+            const float d1 = abs(e - 0.115f), d2 = abs(e - 0.735f), dd = min(d1, d2);
+            const float brown = 1.0f - smoothstep(0.022f - w, 0.022f + w, dd);
+            const float red = (1.0f - smoothstep(0.0055f - w, 0.0055f + w, abs(dd - 0.038f)));
+            albedo = lerp(albedo, albedo * float3(0.20f, 0.145f, 0.11f), 0.92f * brown);
+            albedo = lerp(albedo, albedo * float3(0.52f, 0.13f, 0.085f), 0.90f * red);
+            albedo *= lerp(0.84f, 1.06f, n1);
+        }
+        rough = max(rough, 0.88f);
+    } else if (m == 2u) {
+        // Moss and dry grey in the bark, by patches.
+        albedo *= lerp(0.78f, 1.25f, tone) * lerp(float3(1.0f, 1.0f, 1.0f), float3(0.86f, 1.02f, 0.80f), smoothstep(0.55f, 0.8f, n1));
+    } else if (m == 3u) {
+        albedo *= lerp(0.8f, 1.15f, tone);
+    } else if (m == 4u) {
+        albedo *= lerp(0.80f, 1.18f, tone) * lerp(float3(1.05f, 1.0f, 0.92f), float3(0.96f, 1.0f, 1.03f), frac(tone * 5.0f));
+        if (sawn) {
+            // Rings round the heart, and checks running out from it.
+            const float r = length(i.uv), a = atan2(i.uv.y, i.uv.x);
+            const float far = saturate(0.010f / max(fuv.x + fuv.y, 1e-5f) - 0.6f);
+            const float ring = 0.5f + 0.5f * sin(r * 900.0f + 3.0f * n1 + 1.2f * sin(a * 3.0f + tone * 9.0f));
+            const float check = smoothstep(0.93f, 0.99f, sin(a * 2.5f + tone * 20.0f + 9.0f * n2 * r)) * smoothstep(0.004f, 0.02f, r);
+            albedo *= (0.86f + 0.22f * lerp(0.5f, ring, far)) * (1.0f - 0.55f * check);
+            n = nl;
+            rough = 0.9f;
+        } else if (nl.y > 0.9f && i.local.y > 0.5f) {
+            // A bench's top: rubbed smooth, and nicked where things were cut on it.
+            const float2 q = i.local.xz;
+            float nick = 0.0f;
+            [unroll] for (int j = 0; j < 2; ++j) {
+                const float2 g = q * (j ? 9.0f : 6.0f) + float(j) * 3.7f, c = floor(g);
+                const float h1 = straw_hash(c + 3.0f * j), h2 = straw_hash(c + 17.0f), h3 = straw_hash(c + 29.0f);
+                float sn, cs;
+                sincos(1.1f + 1.5f * (h1 - 0.5f), sn, cs);
+                const float2 o = frac(g) - 0.5f - 0.35f * (float2(h2, h3) - 0.5f);
+                const float2 l = float2(o.x * cs + o.y * sn, o.y * cs - o.x * sn);
+                const float wide = 0.012f + 1.2f * (fuv.x + fuv.y);
+                nick = max(nick, step(0.62f, h1) * (1.0f - smoothstep(0.5f * wide, wide, abs(l.y))) * (1.0f - smoothstep(0.16f, 0.24f, abs(l.x))) * saturate(0.02f / wide));
+            }
+            albedo *= (1.0f - 0.38f * nick) * lerp(0.86f, 1.08f, n1);
+            rough = lerp(rough, 0.55f, 0.5f * n1);
+        }
+    } else if (m == 5u) {
+        // A hide: paler where it is worn, darker down its spine.
+        albedo *= lerp(0.80f, 1.18f, n1) * lerp(0.72f, 1.0f, smoothstep(0.02f, 0.16f, abs(i.local.x + 0.03f * (n1 - 0.5f))));
+    } else {
+        const float s = fire_noise(i.local * 60.0f);
+        albedo = lerp(float3(0.085f, 0.088f, 0.095f), float3(0.24f, 0.235f, 0.225f), 0.55f * s + 0.35f * tone);
+        rough = 0.42f;
+    }
+    // Dirt from the floor, up its feet.
+    albedo *= 1.0f - 0.35f * (1.0f - smoothstep(0.02f, 0.18f, i.local.y + 0.08f * (n1 - 0.5f))) * (m == 4u ? 0.5f : 1.0f);
+    albedo *= lerp(0.7f, 1.0f, occ);
+    ao *= occ;
+    n = face_eye(normalize(qrot_build(i.qrot, n)), v, loose);
+}
+
 SceneOut build_pixel(VSOut i) {
     const float3 v = normalize(cam_pos - i.world);
     // UNCONDITIONALLY, before any branch: a derivative in non-uniform
@@ -1136,7 +1232,9 @@ SceneOut build_pixel(VSOut i) {
         float3 falb, fglow = float3(0.0f, 0.0f, 0.0f);
         float frough, fao = 1.0f;
         float stone_joint = is_stone(i.mat) ? saturate(i.ltan.y) : 0.0f;
-        if (is_stone(i.mat)) {
+        if (is_furniture(i.mat)) {
+            furniture_look(i, fuv, duvx, duvy, dlx, dly, v, falb, frough, fn, fao);
+        } else if (is_stone(i.mat)) {
             // ASHLAR (build_block, piece_table.cpp): dressed limestone in the
             // row's first scan by its explicit uv, every stone its own tone --
             // shifted by where the piece stands, so a wall of one block does not
@@ -1380,7 +1478,7 @@ SceneOut build_pixel(VSOut i) {
             }
             flm = ft.a;
             // A stone room is lit by its lamps as a timber one is.
-            if (is_stone(i.mat) || is_chest(i.mat)) flamp = ft.rgb;
+            if (is_stone(i.mat) || is_chest(i.mat) || is_furniture(i.mat)) flamp = ft.rgb;
         }
         if (is_stone(i.mat)) {
             // Lime and dirt in the joint: matt, a little darker than the stone.
