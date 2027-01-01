@@ -483,8 +483,22 @@ void logs_line(const std::function<void(bool, const char*)>& check, const LogLin
         const int had = o.held;
         // First only his places stop coming: nobody vouches for it any more.
         const uint64_t silent = s->lent.tally.silent, lost = A.own.tally.lost;
-        { const auto say = A.is.mirror.voice.say; A.is.mirror.voice.say = nullptr; run(5.0f, [&] { at_it(2, one, 0.5f); }); W.solid(one, o); A.is.mirror.voice.say = say; }
-        std::snprintf(line, sizeof line, "the one who had it (%d) says no more: the host takes it back (%d), and he %s", had, o.held, A.own.tally.lost > lost ? "knows" : "goes on as if it were his");
+        // The host waits LentLogs::kSilent, and then its word has the line to cross: at 20% loss
+        // it has been seen to take 0.7 s, where a tenth is usual.
+        float quit_at = -1.0f, knew_at = -1.0f, t = 0.0f;
+        {
+            const auto say = A.is.mirror.voice.say;
+            A.is.mirror.voice.say = nullptr;
+            run(LentLogs::kSilent + 1.0f + 2.0f * L.late, [&] {
+                at_it(2, one, 0.5f);
+                t += float(kStep);
+                if (quit_at < 0.0f && s->lent.tally.silent > silent) quit_at = t;
+                if (knew_at < 0.0f && A.own.tally.lost > lost) knew_at = t;
+            });
+            W.solid(one, o);
+            A.is.mirror.voice.say = say;
+        }
+        std::snprintf(line, sizeof line, "the one who had it (%d) says no more: the host takes it back after %.2f s, and he knows at %.2f (-1: never; %d has it now)", had, double(quit_at), double(knew_at), o.held);
         check(had == 2 && s->lent.tally.silent > silent && A.own.tally.lost > lost, line);
         run(1.0f + L.late, [&] { at_it(2, one, 3.0f); });
         s->host.forget(2);
