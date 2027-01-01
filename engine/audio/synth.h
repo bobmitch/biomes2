@@ -124,13 +124,13 @@ private:
 // nothing it is silent, costs nothing and holds its place.
 class LoopBed {
 public:
-    LoopBed(float fs, const int16_t* frames, uint32_t n) : fs_(fs), data_(frames), n_(n) {}
+    LoopBed(float fs, const int16_t* frames, uint32_t n, uint32_t at = 0) : fs_(fs), data_(frames), n_(n), at_(at) {}
     void set(float level, float muffle) { level_.set(level); muffle_.set(muffle); }
     void render(float* out, int frames, int ch);
 private:
     float fs_;
     const int16_t* data_;
-    uint32_t n_, at_ = 0;
+    uint32_t n_, at_;
     Param level_, muffle_;
     OnePole dull_[2];
 };

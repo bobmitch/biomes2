@@ -119,6 +119,7 @@ bool read_vessel(const Stores& s, uint64_t key, VesselState& v) {
     v.sinking = r->sinking;
     v.sink_s = r->sinking ? r->sink_t : 0.0f;
     v.moving = r->moving;
+    v.launching = r->launching();
     float at[3];
     build::Rafts::place(*r, at);
     if (!r->moving) copy(r->lay, at, 3);
@@ -459,6 +460,7 @@ bool put(const Stores& s, const Event& e) {
         r.sinking = v.sinking;
         r.sink_t = v.sink_s;
         r.moving = v.moving;
+        r.dropping = v.launching;
         r.pos[1] = s.world->ground().params().sea_level;
         r.lay[0] = v.at[0];
         r.lay[1] = v.at[1];
@@ -862,6 +864,7 @@ size_t compare(const Stores& a, const Stores& b, const float near_to[2], float r
         l.is("burning", p.burning, q.burning);
         l.is("off the map", p.hidden, q.hidden);
     });
+    // Not that one is being launched: it is over in a second, and each has its own second.
     each(What::Vessel, [&](uint64_t key, Look& l) {
         const build::Raft &p = *a.vessels->find(uint32_t(key)), &q = *b.vessels->find(uint32_t(key));
         l.is("type", p.type, q.type);

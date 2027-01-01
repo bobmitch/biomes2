@@ -1278,7 +1278,7 @@ bool all_of_it(const Event& a, const Event& b) {
           x.puller == y.puller && x.by == y.by && x.owner == y.owner && x.contents.size() == y.contents.size())) return false;
     if (!(a.person == b.person)) return false;
     const auto &v = a.vessel, &w = b.vessel;
-    if (!(v.type == w.type && v.health == w.health && v.helm == w.helm && v.sinking == w.sinking && v.moving == w.moving && v.sink_s == w.sink_s &&
+    if (!(v.type == w.type && v.health == w.health && v.helm == w.helm && v.sinking == w.sinking && v.moving == w.moving && v.launching == w.launching && v.sink_s == w.sink_s &&
           are(v.at, w.at, 2) && v.yaw == w.yaw && v.ladder == w.ladder)) return false;
     for (size_t i = 0; i < x.contents.size(); ++i)
         if (x.contents[i].item != y.contents[i].item || x.contents[i].count != y.contents[i].count || x.contents[i].wear != y.contents[i].wear) return false;
@@ -1401,7 +1401,7 @@ std::vector<Event> one_of_each() {
     add(Tell::Thing, What::Person).person = one_look();
     {
         Event& e = add(Tell::Thing, What::Vessel);
-        e.vessel.type = 12; e.vessel.health = 133.5f; e.vessel.helm = 3; e.vessel.sinking = e.vessel.moving = true; e.vessel.sink_s = 1.25f;
+        e.vessel.type = 12; e.vessel.health = 133.5f; e.vessel.helm = 3; e.vessel.sinking = e.vessel.moving = e.vessel.launching = true; e.vessel.sink_s = 1.25f;
         e.vessel.at[0] = -812.5f; e.vessel.at[1] = 77.0f; e.vessel.yaw = -2.5f; e.vessel.ladder = 4;
     }
     for (int k = 0; k < int(What::kCount); ++k) add(Tell::Gone, What(k));
@@ -5540,6 +5540,12 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
         for (auto& f : friends) have += f.second->vessels.list().size();
         std::snprintf(line, sizeof line, "a guest launches a ship: %s, and there is one here and one with each of them (%zu); 60 m off is %s, on top of her %s", up_there.ok ? "she floats" : why_text(up_there.why), have,
                       why_text(no_reach), why_text(on_top));
+        bool fell = true;
+        for (const Rafts* v : {&s->vessels, &friends[2]->vessels, &friends[3]->vessels}) {
+            const Raft* r = v->find(ship);
+            fell = fell && r && !r->dropping && r->launched < 100.0f;
+        }
+        check(!up_there.ok || fell, "and she fell in from above for each of them");
         check(up_there.ok && have == 3 && no_reach == Why::OutOfReach && on_top == Why::Taken, line);
         if (!up_there.ok) return;
 
@@ -5778,7 +5784,7 @@ void vessels_test(const std::function<void(bool, const char*)>& check) {
             how.clear();
             const size_t m = same(how);
             std::snprintf(line, sizeof line, "and coming again finds her there: %zu differences%s", m, how.c_str());
-            check(m == 0 && friends[pilot]->vessels.find(ship) != nullptr, line);
+            check(m == 0 && friends[pilot]->vessels.find(ship) != nullptr && friends[pilot]->vessels.find(ship)->launched > 100.0f, line);   // ... and does not see her launched
         }
         Friend& P2 = *friends[pilot];
         // SHE SINKS under him, by the host's word.

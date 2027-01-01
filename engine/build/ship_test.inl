@@ -12,7 +12,7 @@ int run_ship_test(const engine::TestRun&) {
     // way; F a save and a load; and stills. build/ship_test.txt, exit
     // code = failures.
     // BIOMES_SHIP_BOW_ONLY skips to section I, the water her bow throws:
-    // "measure" its numbers alone and "look" its pictures alone ("breeze" one
+    // "launch" section J, a vessel dropped in, alone; "measure" its numbers alone and "look" its pictures alone ("breeze" one
     // of them in a strong wind short of a storm), each to a
     // report of its own so the two can run at once; anything else both.
     const char* bow_env = std::getenv("BIOMES_SHIP_BOW_ONLY");
@@ -629,6 +629,79 @@ int run_ship_test(const engine::TestRun&) {
         check(worst_trim < 4.0f, buf);
     }
 
+    // --- J. launched: she falls in ------------------------------------------------------
+    // Both vessels through Rafts::drop and the window's own frames: free fall to the
+    // water, the plunge, the rings on the wakes' field off to one side, and at rest after.
+    if (!bow_only || bow_part == "launch") {
+        std::fprintf(f, "\nJ. launched from above the water\n");
+        g_renderer.set_particle_readback(true);
+        for (const int ty : {rt, st}) {
+            const bool ship_ = ty == st;
+            const std::string name = ship_ ? "ship" : "raft";
+            const engine::build::PieceDef& pd = g_pieces[ty];
+            g_rafts.clear();
+            g_bow.clear();
+            g_walk = false;
+            g_physics.set_character_held(false);
+            wind(0.5f, fw[0], fw[1]);
+            auto go = [&](int frames) {
+                for (int i = 0; i < frames; ++i) {
+                    T += dt;
+                    sync_sea(float(T));
+                    raft_frame(dt);
+                    water_frame(dt);
+                    render();
+                }
+            };
+            // Off to one side of where she goes in, as her builder stands.
+            const float away = ship_ ? 11.0f : 6.0f;
+            g_camera.x = mid[0] + rt2[0] * away - fw[0] * 0.5f * away;
+            g_camera.z = mid[2] + rt2[1] * away - fw[1] * 0.5f * away;
+            g_camera.y = sea + (ship_ ? 3.6f : 2.4f);
+            g_camera.yaw = std::atan2(mid[0] - g_camera.x, mid[2] - g_camera.z);
+            g_camera.pitch = -0.17f;
+            go(90);
+            const uint32_t id = g_rafts.add(ty, mid, yaw_m);
+            g_rafts.drop(id);
+            const float top = g_rafts.find(id)->pos[1] - sea;
+            const uint64_t cards0 = g_launch_cards;
+            const uint32_t heard0 = sound_posts("boat_launch"), slam0 = sound_posts("hull_splash");
+            const float gx = mid[0] + rt2[0] * (0.5f * pd.w + 2.5f), gz = mid[2] + rt2[1] * (0.5f * pd.w + 2.5f);
+            float fell = -1.0f, speed = 0.0f, low = 1e9f, ring = 0.0f;
+            int shot = 0;
+            const int at[5] = {12, 42, 66, 130, 220};
+            for (int i = 0; i < 60 * 10; ++i) {
+                go(1);
+                const engine::build::Raft* r = g_rafts.find(id);
+                for (const auto& p : g_rafts.plunges()) { fell = float(i + 1) * dt; speed = p.speed; }
+                low = (std::min)(low, r->pos[1] - sea);
+                float h = 0.0f, dx, dz;
+                if (i < 240 && g_renderer.wakes().sample(gx, gz, h, dx, dz)) ring = (std::max)(ring, std::fabs(h));
+                if (shot < 5 && i == at[shot]) {
+                    g_renderer.set_post_dt_override(0.0f);
+                    still(("build/launch_" + name + "_" + std::to_string(++shot) + ".bmp").c_str());
+                    g_renderer.set_post_dt_override(-1.0f);
+                }
+            }
+            const float want = std::sqrt(2.0f * pd.vessel.drop_m / 9.81f);
+            std::snprintf(buf, sizeof buf, "the %s is let go %.2f m up and meets the water after %.2f s (%.2f falling free) at %.1f m/s", name.c_str(),
+                          double(top), double(fell), double(want), double(speed));
+            check(std::fabs(fell - want) < 0.06f && speed > 0.85f * 9.81f * want, buf);
+            const engine::build::Raft* r = g_rafts.find(id);
+            std::snprintf(buf, sizeof buf, "she plunges %.2f m under where she floats, and ten seconds on lies %.3f m from it, %.1f deg over, in one place",
+                          double(-low), double(r->pos[1] - r->water_y), double((std::max)(std::fabs(r->pitch), std::fabs(r->roll)) * 57.3f));
+            check(low < -0.1f && low > -0.9f && std::fabs(r->pos[1] - r->water_y) < 0.05f && std::fabs(r->pitch) < 0.03f && std::fabs(r->roll) < 0.03f &&
+                  std::hypot(r->pos[0] - mid[0], r->pos[2] - mid[2]) < 0.05f && r->health == pd.health, buf);
+            std::snprintf(buf, sizeof buf, "%llu cards of water thrown, and rings %.2f m high 2.5 m off her side", (unsigned long long)(g_launch_cards - cards0), double(ring));
+            check(g_launch_cards > cards0 + 40 && ring > 0.06f && ring < 0.8f, buf);
+            check(sound_posts("boat_launch") == heard0 + 1 && sound_posts("hull_splash") == slam0, "heard to go in, once");
+        }
+        g_renderer.set_particle_readback(false);
+        g_rafts.clear();
+        g_walk = true;
+    }
+    if (bow_part == "launch") return finish();
+
     // --- I. what her bow throws (bow_spray.h) --------------------------------------
     // The impact against the sea and her way: nothing in a calm but what
     // her stem turns, more in a storm than a breeze, and in one storm more
@@ -788,6 +861,8 @@ int run_ship_test(const engine::TestRun&) {
                 r->vel[0] = std::sin(into) * 7.0f; r->vel[1] = std::cos(into) * 7.0f;
                 g_bow.clear();
             }
+            const uint32_t slam0 = sound_posts("hull_splash");
+            const double slam_t = T;
             sail_on(60 * 5, view);
             bool got = false;
             float peak = 0.0f;
@@ -830,6 +905,11 @@ int run_ship_test(const engine::TestRun&) {
                 std::fprintf(f, "      %s: strength %.2f, %d sheets, %d mist, %d drops alive\n", names[view][k], double(hardest()),
                              g_renderer.particle_live_kind("bow_sheet", zero, 200.0f), g_renderer.particle_live_kind("bow_mist", zero, 200.0f),
                              g_renderer.particle_live_kind("bow_drop", zero, 200.0f));
+            }
+            {
+                const uint32_t n = sound_posts("hull_splash") - slam0;
+                std::snprintf(buf, sizeof buf, "heard: %u big splashes in %.0f s", n, T - slam_t);
+                check(n >= 1 && double(n) <= (T - slam_t) / 3.0 + 1.0, buf);
             }
             std::snprintf(buf, sizeof buf, "the slam threw %llu cards and %llu drops", (unsigned long long)(g_splash_tally.slam_cards - cards0),
                           (unsigned long long)(g_splash_tally.slam_drops - drops0));

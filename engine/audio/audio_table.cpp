@@ -78,11 +78,12 @@ LoopDef parse_loop(const jsonlite::Value& v, const std::string& root) {
     l.id = v.string("id");
     const std::string who = "loop '" + l.id + "': ";
     for (const auto& kv : v.obj)
-        if (kv.first != "id" && kv.first != "file" && kv.first != "volume" && kv.first != "fade_s" && kv.first != "_note")
+        if (kv.first != "id" && kv.first != "file" && kv.first != "volume" && kv.first != "fade_s" && kv.first != "placed" && kv.first != "_note")
             throw std::runtime_error(who + "unknown key '" + kv.first + "'");
     l.file = v.string("file");
     if (!file_exists(root + "/" + l.file)) throw std::runtime_error(who + "no file " + root + "/" + l.file);
     if (v.has("volume")) l.volume = float(v.number("volume"));
+    if (v.has("placed")) l.placed = v.boolean("placed");
     if (v.has("fade_s")) l.fade_s = float(v.number("fade_s"));
     if (l.volume < 0.0f || l.volume > 16.0f) throw std::runtime_error(who + "volume is 0..16");
     if (l.fade_s < 0.0f || l.fade_s > 10.0f) throw std::runtime_error(who + "fade_s is 0..10");
@@ -168,6 +169,7 @@ bool load_soundscapes(const AudioTable& t, const std::string& archetypes, std::v
             int loop = -1;
             if (b.has("soundscape")) {
                 loop = t.find_loop(b.string("soundscape"));
+                if (loop >= 0 && t.loops[size_t(loop)].placed) throw std::runtime_error("soundscape '" + b.string("soundscape") + "' is a placed loop");
                 if (loop < 0) throw std::runtime_error("soundscape '" + b.string("soundscape") + "' is no loop in audio.json");
             }
             per.push_back(loop);

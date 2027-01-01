@@ -103,6 +103,13 @@ struct Raft {
     // Those who lean on her, and for how much longer (Rafts::shove).
     struct Shove { int player = 0; float f[2] = {0, 0}, left = 0.0f; };
     std::vector<Shove> shoves;
+    // LAUNCHED FROM ABOVE THE WATER (Rafts::drop): in the air till her keel meets it, then
+    // livelier on her springs for a few seconds. `launched` is how long ago, `wet` how much
+    // of her draft she has been in since: what she presses on the water with.
+    bool  dropping = false;
+    float launched = 1.0e9f, wet = 1.0f;
+    // Lately enough that whoever first hears of her should see her fall too.
+    bool launching() const { return dropping || launched < 1.0f; }
     int sail() const { return ladder >= 2 ? ladder - 1 : 0; }
 };
 
@@ -131,6 +138,9 @@ public:
     // A raft of `type` (any of its four sail types: the base is kept)
     // floating at `pos` heading `yaw`, at full health. Returns its id.
     uint32_t add(int type, const float pos[3], float yaw);
+    // LAUNCHED: held level with her keel `drop_m` over the water, and let go. Every machine
+    // drops her for itself, as it floats her for itself.
+    void drop(uint32_t id);
     bool remove(uint32_t id);
     void clear();
     Raft* find(uint32_t id);
@@ -206,6 +216,10 @@ public:
     // What happened, drained by the caller.
     struct Ram { uint32_t id = 0; float speed = 0.0f, damage = 0.0f; float at[3] = {0, 0, 0}; };
     std::vector<Ram>& rams() { return rams_; }
+    // A hull that fell into the water, and how fast: the last step's alone, so nobody need
+    // drain it.
+    struct Plunge { uint32_t id = 0; float speed = 0.0f; };
+    const std::vector<Plunge>& plunges() const { return plunges_; }
     // A raft that began to sink with someone aboard: they are thrown off.
     std::vector<uint32_t>& thrown() { return thrown_; }
     // A raft that has gone under for good.
@@ -279,6 +293,7 @@ private:
     bool copy_ = false;
     float dry_level_ = -1e30f;
     std::vector<Ram> rams_;
+    std::vector<Plunge> plunges_;
     std::vector<uint32_t> thrown_;
     std::vector<Sunk> sunk_;
 };

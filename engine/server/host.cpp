@@ -471,8 +471,12 @@ Why Host::launch(const Request& q, const Body& b, Answer& r) {
     int level = 0;
     const std::string& station = (*sim_->recipes)[recipe].station;
     if (!station.empty() && !builds_->station_for(station, b.at, at, level)) return Why::NoStation;
-    for (const build::Raft& o : vessels_->list()) if (!o.sinking && vessels_->hull_distance(o, at) < 0.3f) return Why::Taken;
+    for (const build::Raft& o : vessels_->list()) {
+        const float by[3] = {at[0], o.pos[1], at[2]};      // nor under one that is still falling in
+        if (!o.sinking && vessels_->hull_distance(o, by) < 0.3f) return Why::Taken;
+    }
     r.target = vessels_->add(q.type, at, yaw);
+    vessels_->drop(r.target);              // she falls in: build/raft.h
     return r.target ? Why::None : Why::Refused;
 }
 

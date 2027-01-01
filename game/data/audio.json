@@ -1,10 +1,11 @@
 {
   "_note": "Sound EVENTS (docs/adr-020-audio.md). The engine names events, never files. A row: files (under assets/audio/, one picked at random, never the same twice running), volume (linear, what is PLAYED), pitch [lo, hi], min_m / max_m (full level inside min_m, inverse distance out to max_m, nothing started past it), cooldown_s, voices (at most this many at once; the oldest is stolen), bus (world | ambience | ui) and spatial. db is what CREATURES hear, dB at 1 m: jump, land, axe_swing, punch and dig must carry one, and the stealth model raises its spike to it -- ONE TABLE for what the player hears and what a satyr hears. A row with only a _note is a comment. F12 reloads it.",
-  "_note_loops": "RECORDINGS that loop (rain, and the biomes' own ambience). id, file (under assets/audio/), volume (linear, 0..16: recordings come at very different levels), fade_s (how much of the end is laid over the beginning, so any file loops without a seam; 2 by default). rain_light and rain_heavy are the engine's, mixed by how hard it rains. Any other is a biome's: its row in worldgen/data/archetypes.json names one with soundscape.",
+  "_note_loops": "RECORDINGS that loop (rain, and the biomes' own ambience). id, file (under assets/audio/), volume (linear, 0..16: recordings come at very different levels), fade_s (how much of the end is laid over the beginning, so any file loops without a seam; 2 by default). rain_light and rain_heavy are the engine's, mixed by how hard it rains. Any other is a biome's: its row in worldgen/data/archetypes.json names one with soundscape -- except a PLACED one, heard from where it is: a vessel names it with its row's `sound` in pieces.json, and how loud follows her speed and the sea.",
   "loops": [
     {"id": "rain_light", "file": "lightrain.mp3", "volume": 1.8},
     {"id": "rain_heavy", "file": "heavyrain.mp3", "volume": 1.6},
-    {"id": "forest_ambience", "file": "Forest_Ambience.mp3", "volume": 5.0}
+    {"id": "forest_ambience", "file": "Forest_Ambience.mp3", "volume": 5.0},
+    {"id": "hull_water", "file": "splashes/hull_water.ogg", "volume": 1.8, "placed": true}
   ],
   "synth": {"_note": "How loud the synthesised beds are, over their own levels (engine/audio/synth.cpp).", "wind": 0.5, "surf": 0.5},
   "events": [
@@ -65,6 +66,16 @@
      "volume": 0.8, "pitch": [0.9, 1.05], "min_m": 2, "max_m": 50, "voices": 2},
     {"id": "dig", "files": ["kenney/impact/impactMining_000.ogg", "kenney/impact/impactMining_001.ogg", "kenney/impact/impactMining_002.ogg", "kenney/impact/impactMining_003.ogg", "kenney/impact/impactMining_004.ogg"],
      "db": 78, "volume": 0.8, "pitch": [0.85, 1.05], "min_m": 2, "max_m": 60, "voices": 3},
+
+    {"_note": "Water. splash_small is for what is small, and for a body going in; the big ones are a hull's (and a felled trunk's)."},
+    {"id": "splash_small", "files": ["splashes/smallsplash.ogg", "splashes/smallsplash2.ogg", "splashes/smallsplash3.ogg"],
+     "volume": 1.0, "pitch": [0.9, 1.12], "min_m": 2, "max_m": 40, "cooldown_s": 0.07, "voices": 4},
+    {"id": "hull_splash", "files": ["splashes/boatsplash.ogg", "splashes/boatsplash2.mp3", "splashes/boatsplash3.mp3"],
+     "_note": "Her bow driving into a wave, when that throws a sheet of spray. Few at once.",
+     "volume": 0.7, "pitch": [0.88, 1.05], "min_m": 5, "max_m": 110, "cooldown_s": 1.0, "voices": 2},
+    {"id": "boat_launch", "files": ["splashes/boatsplash.ogg", "splashes/boatsplash3.mp3"],
+     "_note": "A vessel dropped in. Not boatsplash2, which takes half a second to break.",
+     "volume": 1.0, "pitch": [0.9, 1.0], "min_m": 6, "max_m": 140, "voices": 2},
 
     {"_note": "Things in hand and things built."},
     {"id": "pickup", "files": ["kenney/impact/impactGlass_light_000.ogg", "kenney/impact/impactGlass_light_001.ogg", "kenney/impact/impactGlass_light_002.ogg", "kenney/impact/impactGlass_light_003.ogg", "kenney/impact/impactGlass_light_004.ogg"],

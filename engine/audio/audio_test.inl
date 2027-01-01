@@ -552,6 +552,52 @@ int run_audio_test(const engine::TestRun&) {
             hear(in, "forest_ambience", fo, zf);
             std::snprintf(buf, sizeof buf, "the forest's ambience, wanted: %.4f", fo);
             check(fo > 3e-3, buf);
+            // A HULL'S WATER: placed, so louder near than far and on the side it is on, and
+            // as loud as it is asked to be.
+            {
+                const int l = S.find_loop("hull_water");
+                check(l >= 0 && S.loops[size_t(l)].placed, "the hull's water is a placed loop");
+                auto hull = [&](float x, float level, double& left, double& right) {
+                    D.shutdown();
+                    std::string e2;
+                    D.init(&S, false, e2);
+                    const float ear[3] = {0, 0, 0}, fwd[3] = {0, 0, -1}, pos[3] = {x, 0, 0};
+                    D.set_listener(ear, fwd);
+                    D.set_placed(l, 0, pos, level);
+                    std::vector<float> b(size_t(rate) * 2);
+                    left = right = 0.0;
+                    for (int s2 = 0; s2 < 10; ++s2) {
+                        D.read(b.data(), rate);
+                        if (s2 < 3) continue;
+                        for (size_t i = 0; i < size_t(rate); ++i) { left += double(b[i * 2]) * b[i * 2]; right += double(b[i * 2 + 1]) * b[i * 2 + 1]; }
+                    }
+                    left = std::sqrt(left / (7.0 * double(rate)));
+                    right = std::sqrt(right / (7.0 * double(rate)));
+                };
+                double n0, n1, w0, w1, f0, f1, o0, o1;
+                hull(4.0f, 1.0f, n0, n1);
+                hull(4.0f, 0.3f, w0, w1);
+                hull(40.0f, 1.0f, f0, f1);
+                hull(4.0f, 0.0f, o0, o1);
+                std::snprintf(buf, sizeof buf, "a hull 4 m to the right: %.4f left, %.4f right; slower %.4f; 40 m off %.4f; none %.6f", n0, n1, w1, f1, o1);
+                check(n1 > 8e-3 && n1 > 1.3 * n0 && w1 > 0.2 * n1 && w1 < 0.4 * n1 && f1 < 0.3 * n1 && o0 + o1 < 1e-6, buf);
+                engine::build::PieceTable pieces;
+                std::string perr;
+                bool every = pieces.load("game/data/pieces.json", perr);
+                int vessels = 0;
+                for (int i = 0; every && i < pieces.size(); ++i) {
+                    if (!pieces[i].is_vessel() || pieces[i].vessel.sound.empty()) continue;
+                    const int at = S.find_loop(pieces[i].vessel.sound);
+                    every = at >= 0 && S.loops[size_t(at)].placed;
+                    ++vessels;
+                }
+                check(every && vessels >= 2, "every vessel's sound is a placed loop in the table " + perr);
+                const engine::build::VesselDef& V = pieces[pieces.find("holkas")].vessel;
+                std::snprintf(buf, sizeof buf, "a ship lying in a calm is %.2f loud, in a 2 m sea %.2f; at 3 m/s %.2f, at 8 %.2f, at 8 in that sea %.2f", hull_loudness(V, 0, 0),
+                              hull_loudness(V, 0, 2), hull_loudness(V, 3, 0), hull_loudness(V, 8, 0), hull_loudness(V, 8, 2));
+                check(hull_loudness(V, 0, 0) < 0.06f && hull_loudness(V, 0, 2) > 0.15f && hull_loudness(V, 3, 0) > 3.0f * hull_loudness(V, 0, 0) &&
+                      hull_loudness(V, 8, 0) > 2.0f * hull_loudness(V, 3, 0) && hull_loudness(V, 8, 2) > 1.2f * hull_loudness(V, 8, 0), buf);
+            }
             std::vector<int> per;
             std::string serr;
             const bool scok = engine::audio::load_soundscapes(S, "worldgen/data/archetypes.json", per, serr);
@@ -608,7 +654,7 @@ int run_audio_test(const engine::TestRun&) {
             // Every event the engine and the scripts name is in it.
             const char* named[] = {"footstep", "footstep_wood", "jump", "land", "axe_swing", "punch", "dig",
                                    "chop_wood", "chop_hard", "tree_fall", "log_land", "hit_creature", "hit_piece",
-                                   "pickup", "build_place", "build_remove", "player_hurt", "craft",
+                                   "pickup", "build_place", "build_remove", "player_hurt", "splash_small", "hull_splash", "boat_launch", "craft",
                                    "ui_open", "ui_close", "ui_click", "ui_error"};
             std::string missing;
             for (const char* n : named)

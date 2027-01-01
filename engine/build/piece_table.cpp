@@ -3843,12 +3843,13 @@ bool PieceTable::load(const char* path, std::string& error) {
                     {"push_n", &V.push_n}, {"push_speed", &V.push_speed}, {"moored_tau_s", &V.moored_tau_s},
                     {"ground_friction", &V.ground_friction}, {"hull_fr", &V.hull_fr}, {"wave_drag", &V.wave_drag},
                     {"wake_pressure", &V.wake_pressure}, {"wake_stir", &V.wake_stir}, {"wake_ride", &V.wake_ride},
-                    {"bow_spray", &V.bow_spray}};
+                    {"bow_spray", &V.bow_spray}, {"drop_m", &V.drop_m},
+                    {"sound_gain", &V.sound_gain}};
                 // A TYPO IS REFUSED, never ignored: a speed that silently kept
                 // its default is a tuning session spent on nothing.
                 for (const auto& kv : vs.obj) {
                     if (kv.first == "_note") continue;
-                    bool known = kv.first == "seat" || kv.first == "sail_levels" || kv.first == "gauge_icon";
+                    bool known = kv.first == "seat" || kv.first == "sail_levels" || kv.first == "gauge_icon" || kv.first == "sound";
                     for (const Key& k : keys)
                         if (kv.first == k.k) { known = true; *k.f = float(vs.number(k.k)); }
                     if (!known) throw std::runtime_error(d.id + ": vessel has no key '" + kv.first + "'");
@@ -3858,6 +3859,7 @@ bool PieceTable::load(const char* path, std::string& error) {
                     if (a.size() != 3) throw std::runtime_error(d.id + ": vessel.seat is [x, y, z]");
                     for (int k = 0; k < 3; ++k) V.seat[k] = float(a[size_t(k)].num);
                 }
+                if (vs.has("sound")) V.sound = vs.string("sound");
                 if (vs.has("gauge_icon")) V.gauge_icon = vs.string("gauge_icon");
                 if (vs.has("sail_levels")) {
                     const jsonlite::Array& a = vs.array("sail_levels");
@@ -3875,7 +3877,8 @@ bool PieceTable::load(const char* path, std::string& error) {
                     V.stall_deg <= 0.0f || V.stall_deg >= 90.0f || V.lift_max < 0.0f ||
                     V.drag_flat <= 0.0f || V.drag_min < 0.0f || V.brace_tau <= 0.0f || V.fill_wind <= 0.0f ||
                     V.moored_tau_s <= 0.0f || V.push_n < 0.0f || V.push_speed <= 0.0f || V.ground_friction < 0.0f ||
-                    V.bow_spray < 0.0f || V.bow_spray > 3.0f)
+                    V.bow_spray < 0.0f || V.bow_spray > 3.0f ||
+                    V.drop_m < 0.0f || V.drop_m > 5.0f || V.sound_gain < 0.0f || V.sound_gain > 4.0f)
                     throw std::runtime_error(d.id + ": vessel numbers out of range");
                 V.dead_deg = V.brace_deg;   // the apparent wind's dead zone, derived
                 // WHERE THE MAST IS STEPPED: the hull form's, not data.

@@ -71,6 +71,10 @@ public:
     // wanted here, 0..1 (`n` of them; the rain's are set_ambience's). Call it
     // before set_ambience, which applies the shelter round the ear to both.
     void set_soundscapes(const float* level, int n);
+    // A PLACED loop (LoopDef::placed), heard from `pos` at `level` 0..1 and over: a hull
+    // through the water. kPlaced of each loop at once, a slot kept by whoever asks.
+    static const int kPlaced = 2;
+    void set_placed(int loop, int slot, const float pos[3], float level);
     void set_fires(const float pos[][3], const float* lumens, int n, const float* muffle = nullptr);
     // THE SPACE ROUND THE EAR (phase 3): `cutoff_hz` on everything but the
     // interface (under water ~450, open 20000), and the room's reverb --
