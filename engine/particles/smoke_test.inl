@@ -10,9 +10,33 @@
 //
 // FOUR LIGHTS AT ONCE, which is what makes this cheap: one eight-second run
 // answers every question, because each light is its own subject and the
-// elements are attributed to the nearest one. Two campfires sixty metres
-// either side of the camera are the GUST pair; a torch and a STEADY light
+// elements are attributed to the nearest one ACROSS THE WIND. Two campfires
+// a hundred and twenty metres apart are the GUST pair; a torch and a STEADY light
 // are the other two.
+
+// Level ground near the start for section 6's ramp and tunnel, its floor clear of
+// the sea: (x, z) is where the ramp meets the tunnel, and both run along z.
+bool smoke_tunnel_site(float& x, float& z) {
+    const engine::SeedGround& wg = g_world.ground();
+    for (int ring = 0; ring <= 40; ++ring)
+        for (int k = -ring; k <= ring; ++k)
+            for (int side = 0; side < 4; ++side) {
+                const float a = 8.0f * float(k), b = 8.0f * float(ring);
+                const float sx = g_spawn.x + (side < 2 ? a : side == 2 ? b : -b);
+                const float sz = g_spawn.z + (side == 0 ? b : side == 1 ? -b : a);
+                const float h0 = wg.height(sx, sz);
+                bool ok = h0 > 8.0f;
+                for (int i = -14; ok && i <= 10; i += 2)
+                    for (int j = -4; ok && j <= 4; j += 4)
+                        ok = std::fabs(wg.height(sx + float(j), sz + float(i)) - h0) < 0.75f;
+                if (!ok) continue;
+                x = sx;
+                z = sz;
+                return true;
+            }
+    return false;
+}
+
 int run_smoke_test(const engine::TestRun&) {
     std::remove("build/smoke_test.txt");
     FILE* f = std::fopen("build/smoke_test.txt", "w");
@@ -66,20 +90,22 @@ int run_smoke_test(const engine::TestRun&) {
     for (int i = 0; i < 120; ++i) frame(0.0f);
 
     // --- the four subjects -------------------------------------------------
-    // Sixty metres out, which is inside smoke_frame's own 140 m reach and
-    // far enough apart that an element can never be mistaken for another
-    // fire's: a plume drifts under ten metres in the eight seconds here.
+    // IN A ROW ACROSS THE WIND, sixty metres between them and inside
+    // smoke_frame's own 140 m reach: a plume goes seventy metres downwind in an
+    // element's life and stays within a metre of its own line, so whose it is
+    // is a question of the line alone. Round the camera, the fire upwind blew
+    // over the others and its smoke was counted as theirs.
     struct Site { const char* name; float p[3]; float lumens; float flicker; int live = 0; unsigned id = 0; };
     const float R = 60.0f;
     Site site[4] = {
-        {"campfire A", {g_camera.x - R, 0, g_camera.z}, 1500.0f, 1.0f},
-        {"campfire B", {g_camera.x + R, 0, g_camera.z}, 1500.0f, 1.0f},
-        {"torch",      {g_camera.x, 0, g_camera.z + R}, 200.0f,  1.0f},
-        {"steady",     {g_camera.x, 0, g_camera.z - R}, 1500.0f, 0.0f},
+        {"campfire A", {g_camera.x, 0, g_camera.z - 0.5f * R}, 1500.0f, 1.0f},
+        {"campfire B", {g_camera.x, 0, g_camera.z + 1.5f * R}, 1500.0f, 1.0f},
+        {"torch",      {g_camera.x, 0, g_camera.z + 0.5f * R}, 200.0f,  1.0f},
+        {"steady",     {g_camera.x, 0, g_camera.z - 1.5f * R}, 1500.0f, 0.0f},
     };
     g_renderer.clear_lights();
     for (Site& s : site) {
-        s.p[1] = wg.height(s.p[0], s.p[2]) + 0.6f;
+        s.p[1] = (std::max)(0.0f, wg.height(s.p[0], s.p[2])) + 0.6f;
         engine::LocalLight l = engine::make_campfire();
         l.pos[0] = s.p[0]; l.pos[1] = s.p[1]; l.pos[2] = s.p[2];
         l.lumens = s.lumens;
@@ -133,17 +159,17 @@ int run_smoke_test(const engine::TestRun&) {
     // 1/drag is the time constant; past three of them an element is
     // within 5% of both, so only elements older than that are counted.
     double vy_sum = 0.0, vh_err = 0.0, vh_want = 0.0, vh_err_mean = 0.0;
-    int settled = 0;
+    int settled = 0, strays = 0, becalmed = 0;
     for (unsigned i = 0; i < pool_n; ++i) {
         if (P[i].life <= 0.0f || int(P[i].kind & 0xffffu) != kind) continue;
-        // The nearest fire owns it.
+        // The fire whose line downwind it is on owns it.
         int best = -1; float bd = 1e30f;
         for (int s = 0; s < 4; ++s) {
-            const float dx = P[i].pos[0] - site[s].p[0], dz = P[i].pos[2] - site[s].p[2];
-            const float d = dx * dx + dz * dz;
+            const float d = std::fabs((P[i].pos[2] - site[s].p[2]) * w.wind_dir[0] -
+                                      (P[i].pos[0] - site[s].p[0]) * w.wind_dir[1]);
             if (d < bd) { bd = d; best = s; }
         }
-        if (best < 0 || bd > 60.0f * 60.0f) continue;
+        if (best < 0 || bd > 15.0f) { ++strays; continue; }
         Site& s = site[best];
         ++s.live;
         const float dy = P[i].pos[1] - s.p[1];
@@ -167,6 +193,7 @@ int run_smoke_test(const engine::TestRun&) {
             const double got = std::sqrt(double(P[i].vel[0]) * double(P[i].vel[0]) +
                                          double(P[i].vel[2]) * double(P[i].vel[2]));
             vh_want += want;
+            if (got < 0.5 * want) ++becalmed;
             vh_err += std::fabs(got - want);
             // ...AND AGAINST THE MEAN WIND, which is the mutant written
             // into the measurement rather than run as a separate binary:
@@ -206,6 +233,9 @@ int run_smoke_test(const engine::TestRun&) {
                      got_vy, double(row.buoyancy), double(row.drag), want_vy,
                      mean_want, mean_err, mean_want > 1e-6 ? 100.0 * mean_err / mean_want : 0.0,
                      mean_err_flat);
+        std::fprintf(f, "   %d of the settled ones go at under half the wind where they stand; %d elements on no fire's line\n",
+                     becalmed, strays);
+        check(strays == 0, "every element is on the line of one fire");
         check(settled >= 10, "there are settled elements to measure at all");
         // 3%, measured at 0.5%. Neither end of this needs a mutant run as
         // a separate binary: with no buoyancy the rise relaxes to 0 and
@@ -314,8 +344,15 @@ int run_smoke_test(const engine::TestRun&) {
     {
         g_smoke_field.clear();
         g_renderer.clear_lights();
-        const float x0 = g_camera.x, z0 = g_camera.z;
+        // On LEVEL ground, so the ramp comes out: under a hillside its top
+        // end was still in the rock and there was no way out to find.
+        float x0 = g_camera.x, z0 = g_camera.z;
+        check(smoke_tunnel_site(x0, z0), "there is level ground near the start to dig a ramp in");
         const float h0 = wg.height(x0, z0);
+        g_camera.x = x0;
+        g_camera.y = h0 + 3.0f;
+        g_camera.z = z0;
+        for (int i = 0; i < 120; ++i) frame(0.0f);
         const float fx = 0.0f, fz = 1.0f;          // straight along +z
         const float floor_y = h0 - 6.0f, rad = 1.6f;
         // SIZED TO THE RULES, not to --dig-tunnel's own scene. An element
@@ -358,7 +395,7 @@ int run_smoke_test(const engine::TestRun&) {
             for (const engine::SmokeField::Element& e : g_smoke_field.elements()) {
                 const float along = (e.pos[0] - x0) * fx + (e.pos[2] - z0) * fz;
                 if (6.0f - along > reached) reached = 6.0f - along;
-                if (e.pos[1] > h0 + 0.5f) ++out;
+                if (e.pos[1] > wg.height(e.pos[0], e.pos[2]) + 0.5f) ++out;
             }
         }
         std::fprintf(f, "\ntunnel: a ramp from (%.1f, %.1f) down to %.1f, 8 m in, the fire at "
@@ -399,6 +436,9 @@ int run_smoke_test(const engine::TestRun&) {
             // well clear of section 6's tunnel.
             const float cx = g_spawn.x + 40.0f, cz = g_spawn.z + 40.0f;
             const float gy = wg.height(cx, cz);
+            g_camera.x = cx;                  // by the hut: a fire far from the eye does not smoke
+            g_camera.y = gy + 3.0f;
+            g_camera.z = cz - 12.0f;
             const float rot0[4] = {0, 0, 0, 1};
             auto yaw = [](float a, float out[4]) {
                 out[0] = 0; out[1] = std::sin(a * 0.5f); out[2] = 0; out[3] = std::cos(a * 0.5f);

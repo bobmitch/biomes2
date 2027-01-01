@@ -398,11 +398,6 @@ the data and script reload (ADR-015 phase 0) 2026-12-07.
   run since was clean, before and after the spray. The particles' request
   buffer was then shared by both frames in flight and is not now, but nothing
   ties the two together. [The holkas]
-- **`--smoke-test` fails two checks at seed 0's spawn** (found 2026-12-21, and
-  the same to the digit on 45feb2a): a plume's settled elements drift at 8.4
-  m/s, 30% off the gust field where each stands, against the 15% it allows. The
-  rise, the rate, the tunnel and the hut all pass. Not looked into; the spawn
-  has moved under that test since it was written. [Smoke]
 
 - **No drops on the camera lens.** [Volumetric clouds ... not done]
 - **Underwater is a first version**: no waterline across the lens (the
@@ -3824,7 +3819,6 @@ difference; not run down.
 Run with the world fully loaded first (`load_world_for_test`) and without, the
 same checks fail, most with the same numbers:
 
-- **`--smoke-test`**: the plume does not reach open air above the ground.
 - **`--ship-test`**: her wake trims her 4.2 degrees (limit 4), and no slam hard
   enough to photograph (0.74).
 - **`--fell-chain`**: the pair it picks, not the burst count alone. A 31.6 m

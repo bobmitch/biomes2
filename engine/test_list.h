@@ -225,7 +225,7 @@ inline const TestRunDef* test_runs(size_t& n) {
         {"shot", "shot-mushroom",    "--shot build/shot.bmp --mushroom-test",      "mushroom_test.txt"},
         {"shot", "shot-adapt",       "--shot build/shot.bmp --dig-tunnel --adapt-test", "adapt_test.txt"},
         {"dig-save",      "dig-save",       "--dig-save",            "dig_save.txt"},
-        {"dig-verify",    "dig-verify",     "--dig-verify",          "dig_verify.txt", "did NOT survive|save: NO", "dig-save"},
+        {"dig-verify",    "dig-verify",     "--dig-verify",          "dig_verify.txt", "did NOT survive|save: NO|m: NO", "dig-save"},
         {"leak-test",     "leak-test",      "--leak-test",           "leak_report.txt", "FAIL|LEAKS|VOID"},
         {"overhang",      "overhang",       "--overhang",            "overhang.txt", "COLLISION FAILURE|not a pass"},
         {"swim",          "swim",           "--swim",                "swim.txt", "FAIL|NOT TESTED"},

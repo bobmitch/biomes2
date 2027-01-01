@@ -122,8 +122,14 @@ int run_progress_test(const engine::TestRun& args) {
 
     // --- C. the Lua host, through the window's own path ---------------------
     std::fprintf(f, "\nC. events and verbs, through E and the swing (a fixture script and table)\n");
-    const engine::progress::SiteInfo* shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
-    const engine::progress::SiteInfo* ruin = nearest_site("ruin", g_spawn.x, g_spawn.z);
+    // COPIED out of the list: D's init_progression builds it again, and a pointer
+    // into the old one read freed memory (the player then stood at no shrine).
+    const engine::progress::SiteInfo* near_shrine = nearest_site("satyr_shrine", g_spawn.x, g_spawn.z);
+    const engine::progress::SiteInfo* near_ruin = nearest_site("ruin", g_spawn.x, g_spawn.z);
+    const engine::progress::SiteInfo shrine_is = near_shrine ? *near_shrine : engine::progress::SiteInfo();
+    const engine::progress::SiteInfo ruin_is = near_ruin ? *near_ruin : engine::progress::SiteInfo();
+    const engine::progress::SiteInfo* shrine = near_shrine ? &shrine_is : nullptr;
+    const engine::progress::SiteInfo* ruin = near_ruin ? &ruin_is : nullptr;
     if (!shrine || !ruin) {
         check(false, "this world has a shrine and a ruin to stand at");
     } else {

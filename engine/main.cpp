@@ -786,6 +786,20 @@ bool g_smoke_escape = true;   // --no-smoke-escape: phase 2's A/B and its MUTANT
 // into them.
 std::function<bool(const float[3], const float[3])> g_piece_blocked;
 
+// Over this height there is only air, for the 4 m column a smoke element is in. Kept:
+// it is 25 heights to work out, asked of every element every frame, and the generated
+// ground never changes.
+float smoke_air_above(float x, float z) {
+    constexpr float kCell = 4.0f;
+    const int i = int(std::floor(x / kCell)), j = int(std::floor(z / kCell));
+    static std::map<std::pair<int, int>, float> kept;
+    if (kept.size() > 4096) kept.clear();
+    const auto at = kept.find({i, j});
+    if (at != kept.end()) return at->second;
+    const float x0 = float(i) * kCell, z0 = float(j) * kCell;
+    return kept[{i, j}] = g_world.ground().air_above(x0, z0, x0 + kCell, z0 + kCell);
+}
+
 engine::SmokeField::Env smoke_env() {
     engine::SmokeField::Env env;
     env.no_sky = engine::SkyAccess::kNoSky;
@@ -811,7 +825,10 @@ engine::SmokeField::Env smoke_env() {
         // The flood's own label is the shelter: air with open sky above
         // it reads 0, and nothing under rock does.
         const unsigned char sky = g_renderer.near_field().sky_dist_at(x, y, z);
-        const float shelter = sky == 0 ? 1.0f : 0.0f;
+        // Not labelled is not sheltered: past the box of air asked for round the fire
+        // nothing answers, and what stands over all the ground there is in the wind.
+        const bool open = sky == 0 || (sky == engine::SkyAccess::kNoSky && y > smoke_air_above(x, z));
+        const float shelter = open ? 1.0f : 0.0f;
         const float s = w.wind_speed * g * shelter;
         out[0] = w.wind_dir[0] * s; out[1] = 0.0f; out[2] = w.wind_dir[1] * s;
     };
