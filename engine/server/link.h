@@ -95,6 +95,8 @@ public:
     // is told it was refused.
     void clear();
     void forget(int player);
+    // A test's: true, and this answer was lost on its way.
+    std::function<bool(const Answer&)> lose;
 
     // What a player is still waiting to hear about, oldest first.
     void waiting(int player, const std::function<void(const Request&)>& f) const;

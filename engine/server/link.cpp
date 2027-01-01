@@ -290,7 +290,7 @@ bool Link::arrived(const Parcel& p) {
     } else if (p.up && m.kind == Kind::Amiss) {
         if (on_amiss) for (uint64_t k : m.keys) on_amiss(p.player, m.what, k);
     } else if (!p.up && m.kind == Kind::Answer) {
-        answered(p.player, m.answer);
+        if (!lose || !lose(m.answer)) answered(p.player, m.answer);
     } else if (!p.up && m.kind == Kind::Events) {
         hear(p.player, m);
     } else if (m.kind == Kind::Places) {
