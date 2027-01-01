@@ -10755,6 +10755,7 @@ double sleep_wake_seconds() { return sv::wakes_at(g_clock, g_items); }
 bool sleeping() { return g_sleep.phase != 0; }
 
 void fall_asleep(bool company);
+bool morning_already();
 void lie_down(uint32_t bed);
 void rise_from(const float at[3]);
 void night_goes();
@@ -10779,7 +10780,8 @@ void fall_asleep(bool company) {
     g_sleep.dark = 0.0f;
     g_sleep.was_paused = g_paused;
     g_sleep.company = company;
-    g_sleep.day = int(sleep_wake_seconds() / 86400.0) + 1;
+    // The morning of the night that goes: the clock may have been told of it already.
+    g_sleep.day = int((morning_already() ? g_clock.seconds() : sleep_wake_seconds()) / 86400.0) + 1;
     g_swing.clear();
 }
 
@@ -10791,6 +10793,9 @@ struct Abed {
     float back[3] = {0, 0, 0};      // where they stood
     float health = 0.0f;
     int in_bed = 0, wanted = 0;     // of everybody, as the host last said
+    // They have asked to lie down and not been answered; and the night began to pass
+    // meanwhile. The word of that goes another road than the answer and may be here first.
+    bool asked = false, passes = false;
 } g_abed;
 bool abed() { return g_me.abed; }
 std::string abed_prompt() {
@@ -10817,7 +10822,10 @@ void lie_down(uint32_t bed) {
     if (!bed_place(bed, at, yaw)) return;
     sv::Request q = asking(sv::Ask::Sleep, bed);
     for (int k = 0; k < 3; ++k) q.point[k] = at[k];
+    g_abed.asked = true;
+    g_abed.passes = false;
     ask(q, [=](const sv::Answer& a) {
+        g_abed.asked = false;
         if (!a.ok) { hud_say(a.why == sv::Why::Taken ? "Somebody is in this bed" : "You cannot sleep now"); return; }
         if (!g_walk || g_surv.dead()) { rise_from(g_feet); return; }
         g_abed.bed = bed;
@@ -10833,6 +10841,7 @@ void lie_down(uint32_t bed) {
         g_physics.set_character_held(true, at);
         g_physics.place_character(at[0], at[1], at[2]);
         g_feed.let_jump(g_me.id);
+        if (g_abed.passes && !sleeping()) fall_asleep(true);
     });
 }
 void rise_from(const float at[3]) {
@@ -10864,7 +10873,8 @@ void night_told(int in_bed, int wanted, bool passing) {
     g_abed.in_bed = in_bed;
     g_abed.wanted = wanted;
     if (!passing) return;
-    if (g_me.abed && !sleeping()) fall_asleep(true);
+    if (g_abed.asked) g_abed.passes = true;      // once they lie there
+    else if (g_me.abed && !sleeping()) fall_asleep(true);
     else if (!sleeping()) hud_say("The night passes");
 }
 

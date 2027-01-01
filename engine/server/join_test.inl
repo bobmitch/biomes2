@@ -432,6 +432,9 @@ void script_company(std::vector<ScriptStep>& s) {
         g_night.was = g_clock.seconds();
         const std::string why = sleep_refusal(bed);
         script_check(why.empty(), "... at " + std::to_string(g_clock.hour()) + " h it can be slept in " + why);
+        // On a bad line the answer is the last to come: the night has begun to pass by then, and
+        // the clock gone to morning.
+        if (g_session.keep_flags.find("--net-rough") != std::string::npos) g_link.lose = [](const sv::Answer& a) { return a.ask == sv::Ask::Sleep && !morning_already(); };
         g_want_pick = true;
     }, nullptr, nullptr});
     s.push_back({12.0f, nullptr, [] { g_night.lay = g_night.lay || abed(); g_night.dark = g_night.dark || g_sleep.dark > 0.99f; }, [] { return g_night.dark && !sleeping() && !abed(); }});
@@ -441,6 +444,7 @@ void script_company(std::vector<ScriptStep>& s) {
                       double(g_night.health), double(g_surv.health()));
         script_check(g_night.lay && g_night.dark && g_clock.hour() > 5.9f && g_clock.hour() < 9.0f && g_clock.seconds() > g_night.was && g_surv.health() == g_surv.max_health() && !g_paused &&
                          std::hypot(g_feet[0] - g_night.stood[0], g_feet[2] - g_night.stood[2]) < 0.3f, b);
+        g_link.lose = nullptr;
         script_mark("slept");
     }, nullptr, nullptr});
 }
@@ -822,6 +826,7 @@ void script_pushes(std::vector<ScriptStep>& s, int which, const char* laid, cons
     s.push_back({0.1f, [which, least] {
         g_script_ahead = 0.0f;
         const ScriptLogs& L = g_logs;
+        if (!which) { const float went[3] = {L.went, 0.0f, 0.0f}; script_place("log_went", went); }
         // Afloat he may only brush it at first, as a wave has them.
         char b[260];
         std::snprintf(b, sizeof b, "%s it is its own to move %.3f s after it is touched, gives after %.3f s and goes %.2f m, at most %.2f m in a frame past what 4 m/s make; %d of them its own to move",
@@ -912,15 +917,21 @@ void script_logs_host(std::vector<ScriptStep>& s) {
     s.push_back({3.0f, nullptr, nullptr, nullptr});
     s.push_back({0.1f, [] { float m[3]; if (script_log_middle(g_logs.key[0], m)) script_place("log_down", m); }, nullptr, nullptr});
     script_lets_jump_once(s, "_log");
-    s.push_back({120.0f, nullptr, nullptr, [] { return script_there("log_ended"); }});
+    // How far it goes from where it lay, at the most: knocked, it may well roll back.
+    static float lay[3], most;
+    s.push_back({120.0f, [] { most = 0.0f; script_log_middle(g_logs.key[0], lay); }, [] {
+        float m[3];
+        if (script_log_middle(g_logs.key[0], m)) most = (std::max)(most, std::hypot(m[0] - lay[0], m[2] - lay[2]));
+    }, [] { return script_there("log_ended"); }});
     s.push_back({0.1f, [] {
-        float g[3] = {0, 0, 0}, m[3] = {9, 9, 9};
+        float g[3] = {0, 0, 0}, m[3] = {9, 9, 9}, his[3] = {0, 0, 0};
         script_placed("log_ended", g);
+        script_placed("log_went", his);
         script_log_middle(g_logs.key[0], m);
-        const float d = std::hypot(std::hypot(g[0] - m[0], g[1] - m[1]), g[2] - m[2]), went = std::hypot(m[0] - g_logs.down[0], m[2] - g_logs.down[2]);
+        const float d = std::hypot(std::hypot(g[0] - m[0], g[1] - m[1]), g[2] - m[2]);
         char b[160];
-        std::snprintf(b, sizeof b, "the log the guest pushed went %.2f m here too, and lies %.3f m from where he has it; %d lent", double(went), double(d), int(g_lent.lent()));
-        script_check(d < 0.05f && went > 0.05f && g_lent.lent() == 0, b);
+        std::snprintf(b, sizeof b, "the log the guest pushed went %.2f m here too, of his %.2f, and lies %.3f m from where he has it; %d lent", double(most), double(his[0]), double(d), int(g_lent.lent()));
+        script_check(d < 0.05f && most > 0.05f && most > his[0] - 0.05f && g_lent.lent() == 0, b);
         // The other in the sea, off to one side of where the ship went.
         float sea[3] = {0, 0, 0};
         if (!script_placed("sea", sea)) script_check(script_open_water(sea), "there is open water for the other");   // nobody has sailed
