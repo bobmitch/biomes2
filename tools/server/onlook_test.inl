@@ -125,13 +125,19 @@ void onlook_test(const std::function<void(bool, const char*)>& check) {
         s->feed.let_jump(3);
         *s->person(2) = own;
         *s->person(3) = third;
-        s->stream(true);
-        for (auto& f : friends) {
-            f.second->world.stream_trees(x, z, 64.0f, true);
-            f.second->world.stream_rocks(x, z, 64.0f, true);
-            f.second->world.stream_forage(x, z, 64.0f, true);
-        }
+        // Waited for, and again after: word of where they were before is still on its way, and
+        // sends what stands here off to be fetched again, by threads that keep no step with this.
+        auto all_in = [&] {
+            s->stream(true);
+            for (auto& f : friends) {
+                f.second->world.stream_trees(x, z, 64.0f, true);
+                f.second->world.stream_rocks(x, z, 64.0f, true);
+                f.second->world.stream_forage(x, z, 64.0f, true);
+            }
+        };
+        all_in();
         wait(1.2f);
+        all_in();
         quiet();
     };
     auto eye = [&](float e[3]) { for (int k = 0; k < 3; ++k) e[k] = own.feet[k]; e[1] += 1.6f; };
