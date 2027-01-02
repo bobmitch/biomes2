@@ -68,7 +68,9 @@ enum class PieceKind { Wall, Floor, Roof45, Post, Beam, Campfire, Stair,
                        Chest,
                        // A WORKBENCH and A BED: w across, h up, thickness deep (a bed's
                        // length), a box to all but the eye (furniture.h).
-                       Bench, Bed };
+                       Bench, Bed,
+                       // AN OLIVE PRESS, as they are: w along its beam.
+                       Press };
 
 // HOW A RAFT SAILS (pieces.json `vessel`, ADR-023). Every speed is data,
 // because they get tuned in play. Forces in newtons, speeds in m/s, the
@@ -354,6 +356,14 @@ struct StationDef {
     // Used only under cover (engine/build/cover.h). USED, never "built
     // near": the walls and roof that cover a workbench need one in reach.
     bool  needs_cover = false;
+};
+
+// What stands BESIDE a station and lets more be made there (pieces.json
+// `upgrades`): each kind of one within `within_m` adds its `levels`, once.
+struct UpgradeDef {
+    std::string station;               // empty: it upgrades nothing
+    int   levels = 1;
+    float within_m = 4.0f;
 };
 
 // What counts as covered, and what rain does to a fire that is not
@@ -647,6 +657,7 @@ struct PieceDef {
         return -1;
     }
     StationDef station;
+    UpgradeDef upgrades;
     // WHAT IT HOLDS (pieces.json `store`): so many slots, for anybody to use.
     int   store_slots = 0;
     bool  stores() const { return store_slots > 0; }

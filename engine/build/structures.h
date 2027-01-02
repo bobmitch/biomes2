@@ -342,6 +342,9 @@ public:
     // what it offers.
     uint32_t station_for(const std::string& name, const float player[3], const float at[3],
                          int& level) const;
+    // A station's own level, and what stands beside it (UpgradeDef). 0 for a piece
+    // that is no station.
+    int station_level(uint32_t id) const;
     // Every station in reach of ONE point, as (name, best level): what
     // the player can use right now. This is the crafting side of the same
     // question -- a recipe made at a bench only asks where the PLAYER is,
@@ -407,6 +410,9 @@ private:
     mutable std::shared_mutex mu_;                 // see read_lock()
     uint32_t next_id_ = 1;
     uint64_t gen_ = 1;
+    // station_level's answers, as the map stood at `levels_gen_`.
+    mutable std::unordered_map<uint32_t, int> levels_;
+    mutable uint64_t levels_gen_ = 0;
     uint64_t fuel_gen_ = 1;
     // Held by pointer so this header does not have to include the tree's,
     // which includes this one.

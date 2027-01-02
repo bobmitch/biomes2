@@ -69,6 +69,10 @@ bool PropShapes::build(const worldgen::ArchetypeTable& t, const char* json_path,
                 species[s].nominal_height = looks[s].nominal_height;
                 species[s].roots = looks[s].roots;
                 species[s].hardness = looks[s].hardness;
+                species[s].fruit = looks[s].fruit;
+                species[s].fruit_chance = looks[s].fruit_chance;
+                species[s].fruit_min = looks[s].fruit_min;
+                species[s].fruit_max = looks[s].fruit_max;
                 for (uint32_t v = 0; v < kTreeVariants; ++v)
                     trees[s * kTreeVariants + v] = tree_shape(build_tree_model(looks[s], uint32_t(s), v));
             }

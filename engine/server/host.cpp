@@ -399,7 +399,7 @@ Why Host::place(const Request& q, const Body& b, Answer& r) {
     if (!reaches(q, q.point, kBuildReach + kPieceSpan)) return Why::OutOfReach;
     const player::RecipeDef& d = (*sim_->recipes)[recipe];
     int level = 0;
-    if (!d.station.empty() && !builds_->station_for(d.station, b.at, q.point, level)) return Why::NoStation;
+    if (!d.station.empty() && (!builds_->station_for(d.station, b.at, q.point, level) || level < d.station_level)) return Why::NoStation;
     const float turn[4] = {0.0f, q.turn[0], 0.0f, q.turn[1]};
     const bool grounded = build::stands_on(q.point[1], world_->ground_below(q.point[0], q.point[2], q.point[1] + 2.0f));
     std::vector<uint32_t> touch;

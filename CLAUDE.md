@@ -8665,6 +8665,36 @@ behaviour scripts): every phase of the ADR.**
   bit for bit, the clock where it stood), and `build/mob_test.bmp`, the
   nearest from 5 m.
 
+### Olives, the press and the oil
+
+Built 2027-01-01, not yet played. All numbers are data.
+
+- **A tree may BEAR** (a species' `fruit` in archetypes.json: item, chance, count; the engine's,
+  outside the hash, as `hardness` is). Half of olive trees bear 3-6 olives. Which and how many is a
+  roll of the tree's own id (`TreeFelling::fruit_of`), and they leave it as its crown breaks up
+  (`bear`), thrown through the drop layer by `Simulation::step_bodies`.
+- **A piece may UPGRADE a station beside it** (pieces.json `upgrades`: station, levels, within_m;
+  `olive_press`, 4 m, +1). Each kind counts once. Ask `Structures::station_level(id)`, never
+  `station.level`. What is made AT a station goes by THAT one's level (`set_at_station(name, level)`),
+  not the best in reach; short of it, `CraftResult::LowStation`.
+- The press is drawn by `build_press` (furniture.cpp, mats 38 to 41); nothing is made at it, and E
+  does nothing there. Its row's scan roles are a bench's, with `stone` for hide and `clay` for cloth.
+- Olive trees grow in the Rift alone, for now (gaps.md).
+- Guards: `server --self-test felling`, `--build-test` 1b and 28h, `--craft-test` B.
+
+### Under the sea: sponges, and the weed round them
+
+Built and played 2027-01-01. Outside the golden hash: retuning it moves no world.
+
+- **A sponge is forage the ENGINE places** (`engine/props/sea_beds.h`; archetypes.json `sea_forage`):
+  beds of 2-4, 18-28 m down, 1-2 sponges each, regrowing in 4 game days from a stub. **Depth is the
+  gate**: a 20 s breath drowns an unfed character there, Naiad's Breath does not.
+- Its ids are counted down from species 15. Ask `Forage::species_of` and `cell_of`, never `id >> 28`.
+- **Weed** is undergrowth with a depth (`sea_m`, `sea_density`): ribbon grass, wrack and kelp. Kelp
+  rings every bed (`beds_m`), which is how one is found: nothing on screen says so. It is moved by
+  the sea (`water_lean`), takes the caustics, and is each machine's own.
+- 0.4-0.5 ms of GPU at 4K in the densest views. `--sponge-test` is the guard.
+
 ### Forage (layer 10): things to pick, and the zones they live in
 
 **Placement is layer 10, in `worldgen/`, under the golden hash (v20)**, in

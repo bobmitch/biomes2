@@ -316,6 +316,44 @@ int run_build_test(const engine::TestRun& args) {
         const engine::player::CraftResult made = r_sa >= 0 ? g_surv.craft(r_sa) : engine::player::CraftResult::NoRecipe;
         check(made == engine::player::CraftResult::Ok && sax >= 0 && g_surv.inventory().count_of(sax) == had + 1,
               "... and the stone axe is made there " + g_surv.craft_why(r_sa, made));
+        // A PRESS BESIDE IT makes it a better bench, from four metres and no further, once
+        // however many there are, for as long as one stands.
+        {
+            const int t_press = g_pieces.find("olive_press"), r_oil = g_recipes.find("olive_oil"), olives = g_items.find("olives"), oil = g_items.find("olive_oil");
+            check(t_press >= 0 && r_oil >= 0 && olives >= 0 && oil >= 0, "the olive press, the oil and its recipe are in the tables");
+            if (t_press >= 0 && r_oil >= 0 && olives >= 0 && oil >= 0) {
+                const float q[4] = {0, 0, 0, 1};
+                auto press = [&](float off) {
+                    const float at[3] = {bench_at[0] + off, bench_at[1], bench_at[2]};
+                    return g_structures.place(t_press, at, q, 0.0, true);
+                };
+                auto level = [&] { station_frame(); return g_structures.station_level(bench_id); };
+                g_surv.give(olives, 8);
+                const int l0 = level();
+                const engine::player::CraftResult plain = g_surv.can_craft(r_oil);
+                const uint32_t far_off = press(4.3f);
+                const int l1 = level();
+                g_structures.remove(far_off);
+                const uint32_t a = press(1.9f);
+                build_frame(0.0f);
+                const int l2 = level();
+                const engine::player::CraftResult oiled = g_surv.craft(r_oil);
+                const uint32_t b = press(-1.9f);
+                const int l3 = level();
+                g_structures.remove(a);
+                const int l4 = level();
+                g_structures.remove(b);
+                build_frame(0.0f);
+                const int l5 = level();
+                std::snprintf(buf, sizeof buf, "the bench's level: %d alone, %d with a press 4.3 m off, %d at 1.9 m, %d with two, %d with one again, %d with none", l0, l1, l2, l3, l4, l5);
+                check(l0 == 1 && l1 == 1 && l2 == 2 && l3 == 2 && l4 == 2 && l5 == 1, buf);
+                check(plain == engine::player::CraftResult::LowStation && oiled == engine::player::CraftResult::Ok && g_surv.inventory().count_of(oil) == 1 &&
+                          g_surv.can_craft(r_oil) == engine::player::CraftResult::LowStation,
+                      "oil is made there with it, and not without: " + g_surv.craft_why(r_oil, plain));
+                g_surv.inventory().remove(olives, g_surv.inventory().count_of(olives));
+                g_surv.inventory().remove(oil, g_surv.inventory().count_of(oil));
+            }
+        }
         // Walk off it.
         g_feet[0] = bench_at[0] + ax * (kStationLeaveM + 2.0f);
         g_feet[2] = bench_at[2] + az * (kStationLeaveM + 2.0f);
@@ -3853,12 +3891,12 @@ int run_build_test(const engine::TestRun& args) {
             // still the size every save and every room was built round, their
             // drawing kept near it, of materials the shader knows, every scan
             // slot filled.
-            for (const char* id : {"workbench", "bed"}) {
+            for (const char* id : {"workbench", "bed", "olive_press"}) {
                 const int t = g_pieces.find(id);
                 if (t < 0) { check(false, std::string("28h no ") + id); continue; }
                 const engine::build::PieceDef& f = g_pieces[t];
-                const bool bed = f.kind == engine::build::PieceKind::Bed;
-                const float want[3] = {bed ? 1.0f : 1.6f, bed ? 0.42f : 0.9f, bed ? 2.0f : 0.9f};
+                const bool bed = f.kind == engine::build::PieceKind::Bed, press = f.kind == engine::build::PieceKind::Press;
+                const float want[3] = {bed ? 1.0f : (press ? 1.9f : 1.6f), bed ? 0.42f : (press ? 1.1f : 0.9f), bed ? 2.0f : (press ? 1.0f : 0.9f)};
                 bool box = f.faces.size() == 6 && f.hull_idx.size() == 36;
                 float side = 0.0f, over = 0.0f;
                 int bad = 0;
@@ -3867,7 +3905,7 @@ int run_build_test(const engine::TestRun& args) {
                     for (int k = 0; k < 3; k += 2) side = (std::max)(side, std::fabs(x.pos[k]) - f.hi[k]);
                     over = (std::max)(over, x.pos[1] - f.hi[1]);
                     const float l = x.nrm[0] * x.nrm[0] + x.nrm[1] * x.nrm[1] + x.nrm[2] * x.nrm[2];
-                    if (!(l > 0.9f && l < 1.1f) || x.mat < 29.5f || x.mat > 37.5f) ++bad;
+                    if (!(l > 0.9f && l < 1.1f) || x.mat < 29.5f || x.mat > 41.5f) ++bad;
                 }
                 bool scans = true;
                 for (const std::string* n : {&f.scan_primary, &f.scan_secondary, &f.scan_detail, &f.scan_detail_b, &f.scan_extra, &f.scan_extra_b}) scans = scans && !n->empty();
@@ -3877,7 +3915,7 @@ int run_build_test(const engine::TestRun& args) {
             }
             // 28i NO TRIANGLE OF A ROUND THING TAKES ITS LIGHT FROM TWO FACES: its
             // coordinate would cross the atlas between them, and did, as stripes.
-            for (const char* id : {"workbench", "bed", "campfire", "cooking_station", "tanning_rack"}) {
+            for (const char* id : {"workbench", "bed", "olive_press", "campfire", "cooking_station", "tanning_rack"}) {
                 const int t = g_pieces.find(id);
                 if (t < 0) { check(false, std::string("28i no ") + id); continue; }
                 const engine::build::PieceDef& f = g_pieces[t];

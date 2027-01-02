@@ -1062,10 +1062,11 @@ void furniture_look(VSOut i, float2 fuv, float2 duvx, float2 duvy, float3 dlx, f
     const bool sawn = i.ltan.y < -0.05f && m == 4u, loose = m == 6u;
     const float tone = frac(abs(i.ltan.y) + (sawn ? 0.9f : 0.0f));
     const float n1 = fire_noise(i.local * 7.0f + 3.0f), n2 = fire_noise(i.local * float3(23.0f, 31.0f, 27.0f));
-    static const float3 kBare[8] = {float3(0.42f, 0.31f, 0.13f), float3(0.45f, 0.38f, 0.27f), float3(0.12f, 0.085f, 0.055f),
+    static const float3 kBare[12] = {float3(0.42f, 0.31f, 0.13f), float3(0.45f, 0.38f, 0.27f), float3(0.12f, 0.085f, 0.055f),
                                     float3(0.34f, 0.27f, 0.17f), float3(0.33f, 0.21f, 0.11f), float3(0.27f, 0.15f, 0.08f),
-                                    float3(0.42f, 0.31f, 0.13f), float3(0.17f, 0.17f, 0.18f)};
-    albedo = kBare[min(m, 7u)] * (0.75f + 0.5f * n2);
+                                    float3(0.42f, 0.31f, 0.13f), float3(0.17f, 0.17f, 0.18f),
+                                     float3(0.36f, 0.33f, 0.28f), float3(0.38f, 0.16f, 0.08f), float3(0.42f, 0.31f, 0.13f), float3(0.10f, 0.11f, 0.03f)};
+    albedo = kBare[min(m, 11u)] * (0.75f + 0.5f * n2);
     rough = 0.85f; ao = 1.0f;
     n = nl;
     // How often each repeats, and which way round: bark's fissures and a rope's lay
@@ -1074,8 +1075,8 @@ void furniture_look(VSOut i, float2 fuv, float2 duvx, float2 duvy, float3 dlx, f
     const bool turn = m == 2u || m == 3u;
     const float2 k = loose ? float2(kCardWide, kCardLong) : float2(1.0f, 1.0f);
     const float2 uv = (turn ? i.uv.yx : i.uv) * k, ux = (turn ? duvx.yx : duvx) * k, uy = (turn ? duvy.yx : duvy) * k;
-    if (i.mode < -0.5f && m < 7u) {
-        const uint slot = loose ? 0u : m;
+    if (i.mode < -0.5f && m != 7u && m < 11u) {
+        const uint slot = loose || m == 10u ? 0u : (m == 8u ? 5u : (m == 9u ? 1u : m));
         uv_scan(-i.mode - 1.0f + float(slot / 2u), (slot & 1u) == 1u, uv, tile, ux, uy, nl, dlx, dly, albedo, rough, n, ao);
     }
     if (m == 0u || loose) {
@@ -1111,7 +1112,7 @@ void furniture_look(VSOut i, float2 fuv, float2 duvx, float2 duvy, float3 dlx, f
             albedo *= (0.86f + 0.22f * lerp(0.5f, ring, far)) * (1.0f - 0.55f * check);
             n = nl;
             rough = 0.9f;
-        } else if (nl.y > 0.9f && i.local.y > 0.5f) {
+        } else if (nl.y > 0.9f && i.local.y > 0.5f && i.ltan.y < 1.5f) {
             // A bench's top: rubbed smooth, and nicked where things were cut on it.
             const float2 q = i.local.xz;
             float nick = 0.0f;
@@ -1131,6 +1132,29 @@ void furniture_look(VSOut i, float2 fuv, float2 duvx, float2 duvy, float3 dlx, f
     } else if (m == 5u) {
         // A hide: paler where it is worn, darker down its spine.
         albedo *= lerp(0.80f, 1.18f, n1) * lerp(0.72f, 1.0f, smoothstep(0.02f, 0.16f, abs(i.local.x + 0.03f * (n1 - 0.5f))));
+    } else if (m == 8u) {
+        // Dressed stone, stained dark where oil has run.
+        albedo *= lerp(0.78f, 1.16f, tone) * lerp(0.84f, 1.10f, n1);
+        const float2 q = float2(i.local.x + 0.26f, i.local.z);
+        const float oil = smoothstep(0.215f, 0.245f, length(q)) * smoothstep(0.37f, 0.39f, i.local.y) * step(abs(i.local.x + 0.26f), 0.40f) * (1.0f - smoothstep(0.405f, 0.418f, i.local.y));
+        albedo *= lerp(float3(1.0f, 1.0f, 1.0f), float3(0.34f, 0.28f, 0.12f), oil);
+        rough = lerp(max(rough, 0.7f), 0.28f, oil);
+    } else if (m == 9u) {
+        albedo *= lerp(0.84f, 1.10f, n1) * (i.local.y < 0.262f && dot(nl.xz, i.local.xz - float2(-0.26f, 0.382f)) < 0.0f && i.local.y > 0.21f ? 0.25f : 1.0f);
+        rough = max(rough, 0.6f);
+    } else if (m == 10u) {
+        // Plaited: strands over and under, a band at a time, dark with juice.
+        const float2 g = i.uv * float2(38.0f, 62.0f);
+        const float over = 0.5f + 0.5f * sin(3.14159f * g.x + 3.14159f * floor(g.y));
+        const float rib = abs(frac(g.y) * 2.0f - 1.0f), fine = saturate(1.2f - 1.4f * max(fuv.x * 38.0f, fuv.y * 62.0f));
+        albedo *= lerp(0.62f, (0.55f + 0.55f * over) * (1.0f - 0.55f * rib * rib * rib), fine) * lerp(0.75f, 1.2f, n1);
+        albedo *= lerp(float3(1.0f, 1.0f, 1.0f), float3(0.58f, 0.50f, 0.34f), i.local.y > 0.35f ? 0.55f + 0.45f * n1 : 0.15f);
+        rough = 0.85f;
+    } else if (m == 11u) {
+        // Olives: green, turning, and ripe.
+        albedo = tone < 0.45f ? float3(0.17f, 0.20f, 0.04f) : (tone < 0.7f ? float3(0.13f, 0.065f, 0.045f) : float3(0.032f, 0.020f, 0.030f));
+        albedo *= lerp(0.8f, 1.25f, n2);
+        rough = 0.35f;
     } else {
         const float s = fire_noise(i.local * 60.0f);
         albedo = lerp(float3(0.085f, 0.088f, 0.095f), float3(0.24f, 0.235f, 0.225f), 0.55f * s + 0.35f * tone);

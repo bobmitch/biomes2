@@ -4205,7 +4205,7 @@ void use_station(uint32_t id, const engine::build::PieceDef& d) {
     if (!g_surv_ok) return;
     const std::string wants = station_wants(id, d);
     if (!wants.empty()) { hud_say("The " + lower_case(d.name) + " " + wants); return; }
-    g_surv.set_at_station(d.station.name);
+    g_surv.set_at_station(d.station.name, g_structures.station_level(id));
     g_station_name = d.name;
     g_station_piece = id;
     if (g_ui.ready()) g_ui.run("inventory.open_station()");
@@ -4225,6 +4225,9 @@ void station_frame() {
         if (!q || !wants.empty() || !p->on_foot || dx * dx + dz * dz > kStationLeaveM * kStationLeaveM) {
             leave_station(*p);
             if (p == &g_me && g_ui.ready()) g_ui.run("inventory.close()");
+        } else {
+            // What stands beside it may have gone up, or come down, meanwhile.
+            p->surv.set_at_station(p->surv.at_station(), g_structures.station_level(q->id));
         }
     }
 }
@@ -5260,7 +5263,8 @@ void fill_prop_shapes() {
     if (tr.ready()) {
         ps.variants = int(engine::kTreeVariants);
         for (size_t s = 0; s < g_world.ground().table().trees.species.size(); ++s) {
-            ps.species.push_back({tr.look(uint32_t(s)).nominal_height, tr.look(uint32_t(s)).roots, tr.look(uint32_t(s)).hardness});
+            const engine::TreeLook& l = tr.look(uint32_t(s));
+            ps.species.push_back({l.nominal_height, l.roots, l.hardness, l.fruit, l.fruit_chance, l.fruit_min, l.fruit_max});
             for (uint32_t v = 0; v < engine::kTreeVariants; ++v)
                 ps.trees.push_back(engine::tree_shape(tr.model(uint32_t(s), v)));
         }

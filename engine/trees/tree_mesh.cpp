@@ -820,6 +820,15 @@ bool load_tree_looks(const worldgen::ArchetypeTable& table, const char* json_pat
                 if (l.hardness < 1 || l.hardness > 9)
                     throw std::runtime_error("tree species " + std::to_string(i) + ": hardness is 1 to 9");
             }
+            if (sp[i].has("fruit")) {
+                const jsonlite::Value& fr = sp[i].at("fruit");
+                l.fruit = fr.string("item");
+                l.fruit_chance = float(fr.number("chance"));
+                const jsonlite::Array& n = fr.array("count");
+                if (n.size() == 2) { l.fruit_min = int(n[0].num); l.fruit_max = int(n[1].num); }
+                if (l.fruit.empty() || l.fruit_chance <= 0.0f || l.fruit_chance > 1.0f || l.fruit_min < 1 || l.fruit_max < l.fruit_min)
+                    throw std::runtime_error("tree species " + std::to_string(i) + ": fruit is an item, a chance over 0 to 1 and a count [least, most]");
+            }
             const worldgen::TreeSpecies& ts = table.trees.species[i];
             l.nominal_height = 0.5f * (ts.height_min + ts.height_max);
             out.push_back(l);

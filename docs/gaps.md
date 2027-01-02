@@ -4179,6 +4179,25 @@ seconds, so nobody has seen it.
 - **No server setting yet for "the bag only"**: pieces.json `storage.craft_m` 0 is it, and the host's table and the
   guests' must be the same.
 
+## Sponges, olives and oil
+
+Parts 1 (sponges, seaweed) and 2 (olives, the press, oil) are built. Decided 2027-01-01, and not built:
+
+- **Healing**: 1 sponge + 1 oil makes 2 oiled sponges; +1 health a second for 30 s, ended by a blow.
+- **Padded wool**, at a level 2 workbench: a wool piece + 2 sponges; +60% armour, x2 poise, blunt
+  x0.7, and a full set still a light load.
+- **Foods**: oiled mutton and goat (cooked meat + 1 oil, about +25% health and stamina, 25 min);
+  olives and berries (3 olives + 4 berries; 12 health, 28 stamina, 15 min).
+- **Olive trees nearer the start**, the next time the generator version moves anyway. Today they
+  grow in the Rift alone, so oil is a mid-game find.
+
+Open:
+
+- Nothing lives in the sea but the sponges, and the weed does not answer a swimmer.
+- Sponges cast no shadow.
+- The press does not move or make a sound when oil is made, and E on it does nothing.
+- Nobody has felled an olive tree where it grows: the test gives an oak its fruit.
+
 ## Multiplayer: to discuss, nothing decided (2026-12-28)
 
 Two ideas of the user's, for around phase 4, when two machines show what the lag is really like.

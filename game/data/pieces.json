@@ -621,6 +621,37 @@
       "placement": "surface"
     },
     {
+      "id": "olive_press",
+      "material": "wood",
+      "name": "Olive press",
+      "category": "stations",
+      "_note": "Nothing is made AT it: standing within `upgrades.within_m` of a workbench it raises that bench a level (Structures::station_level), and the bench then makes what recipes.json gives `station_level` 2. A second one adds nothing. Drawn (`kind: press`, engine/build/furniture.cpp) as a weighted beam over plaited bags on a stone bed; everything the layer derives is its box.",
+      "shape": {
+        "kind": "press",
+        "w": 1.9,
+        "h": 1.1,
+        "thickness": 1.0
+      },
+      "colour": "#8a6038",
+      "scans": {
+        "_note": "As the workbench's, but for `stone` and `clay` where a bench has hide and cloth.",
+        "straw": {"scan": "ThatchedRoof002A", "colour": "#a88a50"},
+        "bark": {"scan": "Bark012", "colour": "#705d47"},
+        "rope": {"scan": "Rope001", "colour": "#b39c72"},
+        "timber": {"scan": "Wood059", "colour": "#a08259"},
+        "stone": {"scan": "Rock060", "colour": "#a59c8b"},
+        "clay": {"scan": "Clay002", "colour": "#a4623f"}
+      },
+      "upgrades": {
+        "station": "workbench",
+        "levels": 1,
+        "within_m": 4
+      },
+      "occludes_light": false,
+      "placement": "surface",
+      "health": 240
+    },
+    {
       "id": "tanning_rack",
       "material": "wood",
       "name": "Tanning rack",

@@ -797,6 +797,32 @@ void felling_test(const std::function<void(bool, const char*)>& check) {
     if (!room) return;
     TreeFelling& F = s->sim.felling;
     check(trunk_ahead(*s, tree) != 0, "its trunk stands in the way");
+    // WHAT A TREE BEARS (archetypes.json `fruit`): by its own id, so the same wherever it
+    // is asked; of a real thing; and none from the kinds that bear nothing.
+    int bears = -1, stray = 0;
+    for (size_t k = 0; k < s->sim.props.species.size(); ++k) {
+        const engine::PropShapes::Species& sp = s->sim.props.species[k];
+        if (sp.fruit.empty()) { for (uint32_t id = 0; id < 500; ++id) stray += F.fruit_of(id * 7919u, int(k)) != 0; continue; }
+        bears = int(k);
+        int with = 0, least = 99, most = 0;
+        for (uint32_t id = 0; id < 20000; ++id) {
+            const int n = F.fruit_of(id * 65537u + 11u, int(k));
+            if (n <= 0) continue;
+            ++with;
+            least = (std::min)(least, n);
+            most = (std::max)(most, n);
+        }
+        std::snprintf(line, sizeof line, "%.1f%% of trees of kind %d bear %s (%.0f%% meant), %d to %d of them", with / 200.0, int(k), sp.fruit.c_str(), double(sp.fruit_chance) * 100.0, least, most);
+        check(std::fabs(with / 20000.0 - sp.fruit_chance) < 0.02 && least == sp.fruit_min && most == sp.fruit_max && s->sim.items && s->sim.items->find(sp.fruit) >= 0, line);
+    }
+    check(bears >= 0 && stray == 0, "and no other kind bears anything");
+    // No olive grows near the start: the one felled here is given its fruit.
+    if (bears >= 0) {
+        engine::PropShapes::Species& sp = s->sim.props.species[size_t(tree.species)];
+        const engine::PropShapes::Species& o = s->sim.props.species[size_t(bears)];
+        sp.fruit = o.fruit; sp.fruit_chance = 1.0f; sp.fruit_min = o.fruit_min; sp.fruit_max = o.fruit_max;
+    }
+    const int due = F.fruit_of(tree.id, int(tree.species));
     // An axe's blows, from beside it.
     const float eye[3] = {tree.x - lean[2] * 1.5f, tree.y + 1.4f, tree.z + lean[0] * 1.5f}, at_it[3] = {lean[2], 0.0f, -lean[0]};
     int blows = 0, r = TreeFelling::kChopNothing;
@@ -809,6 +835,19 @@ void felling_test(const std::function<void(bool, const char*)>& check) {
         s->step(kStep);
         if (shed < 0.0f && F.debris() > 0) shed = float(i + 1) * float(kStep);
         if (F.log_pose(tree.id, pos, rot, active) && !active && shed >= 0.0f) rested = float(i + 1) * float(kStep);
+    }
+    {
+        int lots = 0, n = 0;
+        float off = 0.0f, up = 0.0f;
+        for (const engine::Drops::Drop& d : s->world.drops().drops()) {
+            if (bears < 0 || d.item != s->sim.props.species[size_t(bears)].fruit) continue;
+            ++lots;
+            n += d.count;
+            off = std::hypot(d.pos[0] - tree.x, d.pos[2] - tree.z);
+            up = d.pos[1] - s->world.ground_below(d.pos[0], d.pos[2], d.pos[1] + 1.0f);
+        }
+        std::snprintf(line, sizeof line, "its crown leaves %d of the %d it bore, in %d lot, %.1f m from the stump and %.2f m over the ground", n, due, lots, double(off), double(up));
+        check(due > 0 && n == due && lots == 1 && off > 0.3f * tall && off < 2.0f * tall && up > -0.2f && up < 1.0f, line);
     }
     auto log_of = [&](Server& w, TreeFelling::Shape& out) {
         std::vector<TreeFelling::Shape> sh;

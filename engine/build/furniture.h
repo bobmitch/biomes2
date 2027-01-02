@@ -18,9 +18,13 @@ namespace build {
 // KEEP IN STEP WITH build.hlsl. The first six are the row's scans, in order.
 constexpr float kMatStrawBed = 30.0f, kMatCloth = 31.0f, kMatBark = 32.0f, kMatCord = 33.0f,
                 kMatHewn = 34.0f, kMatSkin = 35.0f, kMatLooseStraw = 36.0f, kMatFlint = 37.0f;
+// A PRESS'S: dressed stone in the hide's slot and fired clay in the cloth's; plaited
+// straw in the straw's; and olives, which have no scan.
+constexpr float kMatStone = 38.0f, kMatClay = 39.0f, kMatPlait = 40.0f, kMatOlive = 41.0f;
 
 void build_bench(PieceDef& d);
 void build_bed(PieceDef& d);
+void build_press(PieceDef& d);
 
 }  // namespace build
 }  // namespace engine

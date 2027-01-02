@@ -1,6 +1,7 @@
 #include "engine/build/furniture.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <vector>
@@ -351,6 +352,76 @@ struct Maker {
             }
     }
 
+    // TURNED about an upright: a profile of (radius, height), from its middle below, out,
+    // up and in again. Sharp where the profile turns sharply. `rough` is how far from
+    // round, a share of the radius.
+    void turned(V3 c, const std::vector<std::array<float, 2> >& pr, int sides, float mat, float tone, float rough) {
+        const uint32_t seed = uint32_t(rng.next() * 1e6f);
+        const int S = int(pr.size()) - 1;
+        auto out = [&](int i, float* n) {
+            const float a = pr[size_t(i + 1)][0] - pr[size_t(i)][0], b = pr[size_t(i + 1)][1] - pr[size_t(i)][1];
+            const float l = (std::max)(1e-6f, std::sqrt(a * a + b * b));
+            n[0] = b / l; n[1] = -a / l;
+        };
+        float along = 0.0f;
+        for (int i = 0; i < S; ++i) {
+            float n[2], e[2][2];
+            out(i, n);
+            for (int k = 0; k < 2; ++k) {
+                float o[2] = {n[0], n[1]};
+                const int j = k ? i + 1 : i - 1;
+                if (j >= 0 && j < S) out(j, o);
+                if (o[0] * n[0] + o[1] * n[1] < 0.70f) { o[0] = n[0]; o[1] = n[1]; }
+                e[k][0] = o[0] + n[0]; e[k][1] = o[1] + n[1];
+            }
+            const float da = pr[size_t(i + 1)][0] - pr[size_t(i)][0], db = pr[size_t(i + 1)][1] - pr[size_t(i)][1], l = std::sqrt(da * da + db * db);
+            const float wide = (std::max)(pr[size_t(i)][0], pr[size_t(i + 1)][0]);
+            const uint32_t base = uint32_t(d.draw_verts.size());
+            for (int k = 0; k < 2; ++k)
+                for (int q = 0; q <= sides; ++q) {
+                    const float ph = kTau * float(q % sides) / float(sides), cs = std::cos(ph), sn = std::sin(ph);
+                    const float* p = pr[size_t(i + k)].data();
+                    const float w = rough * noise2(2.2f * cs + 7.0f * p[1], 2.2f * sn + 3.0f * p[1], seed), r = p[0] * (1.0f + w);
+                    vert(c + V3{r * cs, p[1] + 0.25f * w * p[0], r * sn}, unit(V3{e[k][0] * cs, e[k][1], e[k][0] * sn}),
+                         kTau * wide * float(q) / float(sides), along + l * float(k), tone, mat);
+                }
+            for (int q = 0; q < sides; ++q) {
+                const uint32_t a = base + uint32_t(q), b = a + 1, g = a + uint32_t(sides + 1), h = g + 1;
+                tri(a, b, h);
+                tri(a, h, g);
+            }
+            along += l;
+        }
+    }
+
+    // A LUMP: a rounded stone, or an olive.
+    void lump(V3 c, V3 r, float mat, float tone, float rough, int NU, int NV) {
+        const uint32_t seed = uint32_t(rng.next() * 1e6f), base = uint32_t(d.draw_verts.size());
+        auto at = [&](int i, int j) {
+            const float th = 3.14159265f * float(j) / float(NV), ph = kTau * float(i % NU) / float(NU);
+            const V3 u = {std::sin(th) * std::cos(ph), -std::cos(th), std::sin(th) * std::sin(ph)};
+            const float k = 1.0f + rough * (noise2(1.9f * u.x + 4.0f * u.y, 1.9f * u.z - 3.0f * u.y, seed) + 0.4f * noise2(5.0f * u.x + 3.0f * u.y, 5.0f * u.z, seed + 9u));
+            return V3{u.x * r.x * k, u.y * r.y * k, u.z * r.z * k};
+        };
+        for (int j = 0; j <= NV; ++j)
+            for (int i = 0; i <= NU; ++i) {
+                const V3 p = at(i, j);
+                const V3 out = unit(V3{p.x / (r.x * r.x), p.y / (r.y * r.y), p.z / (r.z * r.z)});
+                V3 n = out;
+                if (rough > 0.0f && j > 0 && j < NV) {
+                    n = unit(cross(at(i + 1, j) - at(i + NU - 1, j), at(i, j + 1) - at(i, j - 1)), out);
+                    if (dot(n, out) < 0.0f) n = n * -1.0f;
+                }
+                vert(c + p, n, kTau * r.x * float(i) / float(NU), 3.14159265f * r.y * float(j) / float(NV), tone, mat);
+            }
+        for (int j = 0; j < NV; ++j)
+            for (int i = 0; i < NU; ++i) {
+                const uint32_t a = base + uint32_t(j * (NU + 1) + i), b = a + 1, g = a + uint32_t(NU + 1), h = g + 1;
+                tri(a, b, h);
+                tri(a, h, g);
+            }
+    }
+
     // A SHAVING: a thin curl of wood lying on its side.
     void shaving(V3 c, float yaw, float w, float r0, float turns) {
         const V3 a = {std::cos(yaw), 0.0f, std::sin(yaw)}, s = {-a.z, 0.0f, a.x};
@@ -590,6 +661,88 @@ void build_bed(PieceDef& d) {
                     [&](float u, float v, float* t) { t[0] = 2.0f * pw * u; t[1] = 4.0f + 2.0f * pd * v; }, {0, float(side), 0}, 0.0f, 1.0f, kMatCloth);
         for (int i = 0; i < 9; ++i) m.straw({0.02f + pw * 0.95f, heap(0.0f, zc) + 0.058f, zc + m.rng.in(-0.07f, 0.09f)}, unit({1.0f, m.rng.in(-0.2f, 0.4f), m.rng.in(-0.5f, 0.5f)}), {0, 1, 0}, m.rng.in(0.04f, 0.08f), 0.04f, 0.015f);
     }
+}
+
+// AN OLIVE PRESS: a beam held down at one end between two posts, a stone hung from the
+// other, and under it flat plaited bags of crushed olives on a stone bed, whose channel
+// runs to a jar. A basket waiting its turn beside it.
+void build_press(PieceDef& d) {
+    const float X = 0.5f * d.w, Z = 0.5f * d.thickness, H = d.h;
+    Maker m{d, Rng{0x0117Eu}, nullptr};
+    const float bx = -0.26f, bed = 0.40f;            // the bed: where, and how high its top
+    m.shade = [&](V3 p, V3 n) {
+        const float dx = p.x - bx, r = std::sqrt(dx * dx + p.z * p.z);
+        const float under = (1.0f - smooth(0.16f, 0.34f, r)) * (1.0f - smooth(0.24f, 0.30f, p.y));
+        return lerp(1.0f, 0.42f, under) * (n.y < -0.5f ? 0.72f : 1.0f) * lerp(0.62f, 1.0f, smooth(-0.02f, 0.18f, p.y));
+    };
+    // Three stones, and the bed on them: a rim, a channel inside it, and a raised middle.
+    for (int i = 0; i < 3; ++i) {
+        const float a = kTau * (float(i) + 0.25f) / 3.0f;
+        m.lump({bx + 0.19f * std::cos(a), 0.125f, 0.19f * std::sin(a)}, {0.135f, 0.165f, 0.125f}, kMatStone, m.rng.in(0.1f, 0.5f), 0.22f, 18, 11);
+    }
+    const float R = 0.335f;
+    m.turned({bx, 0.0f, 0.0f}, {{0.0f, bed - 0.145f}, {R - 0.045f, bed - 0.145f}, {R - 0.006f, bed - 0.115f}, {R, bed - 0.04f}, {R - 0.008f, bed + 0.012f},
+                                {R - 0.020f, bed + 0.020f}, {R - 0.050f, bed + 0.018f}, {R - 0.062f, bed - 0.014f}, {R - 0.088f, bed - 0.014f},
+                                {R - 0.100f, bed + 0.002f}, {0.0f, bed + 0.004f}}, 40, kMatStone, 0.65f, 0.030f);
+    // Its lip, out over the jar.
+    m.lump({bx, bed - 0.030f, R + 0.010f}, {0.050f, 0.030f, 0.062f}, kMatStone, 0.62f, 0.10f, 14, 9);
+    // The jar: open at the top, its inside dark.
+    m.turned({bx, 0.0f, Z - 0.118f}, {{0.0f, 0.0f}, {0.056f, 0.0f}, {0.078f, 0.030f}, {0.103f, 0.100f}, {0.106f, 0.140f}, {0.090f, 0.200f}, {0.066f, 0.232f},
+                                      {0.064f, 0.248f}, {0.080f, 0.264f}, {0.080f, 0.274f}, {0.068f, 0.274f}, {0.054f, 0.246f}, {0.056f, 0.222f}, {0.0f, 0.215f}},
+             28, kMatClay, 0.5f, 0.012f);
+    // The bags, each squeezed a little off the one under it.
+    float y = bed + 0.004f;
+    for (int i = 0; i < 5; ++i) {
+        const float r = 0.205f + m.rng.in(-0.012f, 0.014f), h = 0.050f - 0.003f * float(i);
+        m.turned({bx + m.rng.in(-0.012f, 0.012f), y, m.rng.in(-0.012f, 0.012f)},
+                 {{0.0f, 0.0f}, {r - 0.022f, 0.0f}, {r - 0.004f, 0.25f * h}, {r, 0.5f * h}, {r - 0.004f, 0.75f * h}, {r - 0.022f, h}, {0.0f, h}},
+                 30, kMatPlait, m.rng.in(0.1f, 0.9f), 0.035f);
+        y += h - 0.003f;
+    }
+    // A board over them and a block on that, which the beam bears on.
+    m.turned({bx, y, 0.0f}, {{0.0f, 0.0f}, {0.196f, 0.0f}, {0.200f, 0.006f}, {0.200f, 0.030f}, {0.194f, 0.036f}, {0.0f, 0.036f}}, 24, kMatHewn, 0.4f, 0.020f);
+    y += 0.036f;
+    m.pole({bx, y + 0.045f, -0.150f}, {bx, y + 0.045f, 0.150f}, 0.052f, 0.050f, kMatHewn, 0.0f, 12, 5);
+    y += 0.094f;
+    // The beam, rising from its pin to where the weight hangs.
+    const float br = 0.064f, slope = 0.115f;
+    auto beam = [&](float x) { return V3{x, y + br - 0.006f + slope * (x - bx), 0.0f}; };
+    m.pole(beam(-X + 0.02f), beam(X - 0.02f), br, br * 0.84f, kMatBark, 0.006f, 13, 15);
+    // Its posts, and the pin through them that will not let it up.
+    const float px = -X + 0.155f, pz = 0.135f;
+    for (int s = -1; s <= 1; s += 2) m.pole({px + 0.006f, -0.06f, float(s) * (pz + 0.012f)}, {px, H - 0.01f + m.rng.in(-0.02f, 0.015f), float(s) * pz}, 0.058f, 0.050f, kMatBark, 0.006f);
+    const float pin = beam(px).y + br + 0.026f;
+    m.pole({px, pin, -pz - 0.125f}, {px, pin + 0.006f, pz + 0.115f}, 0.028f, 0.025f, kMatHewn, 0.0f, 10, 6);
+    m.pole({px, 0.155f, -pz - 0.095f}, {px, 0.155f, pz + 0.095f}, 0.030f, 0.027f, kMatBark, 0.004f, 10, 6);
+    for (int s = -1; s <= 1; s += 2) m.wrap({px, pin - 0.075f, float(s) * pz}, {0, 1, 0}, 0.051f, 4);
+    // The weight: a river stone roped twice round, slung from the beam.
+    const float wx = X - 0.185f;
+    const V3 top = beam(wx), stone = {wx, 0.345f, 0.0f}, sr = {0.148f, 0.172f, 0.135f};
+    m.lump(stone, sr, kMatStone, 0.25f, 0.10f, 26, 16);
+    for (int k = 0; k < 2; ++k) {
+        std::vector<V3> p;
+        const float ax = k ? 1.0f : 0.0f, az = k ? 0.0f : 1.0f, g = 0.008f;
+        for (int i = 0; i <= 28; ++i) {
+            const float ph = kTau * float(i) / 28.0f - 1.5707963f;
+            p.push_back(stone + V3{ax * (1.05f * sr.x + g) * std::cos(ph), (1.05f * sr.y + g) * std::sin(ph), az * (1.05f * sr.z + g) * std::cos(ph)});
+        }
+        m.cord(p, 0.0085f);
+    }
+    const float knot = stone.y + 1.05f * sr.y + 0.010f;
+    for (int s = -1; s <= 1; s += 2) m.cord({{wx, knot, 0.0f}, {wx + 0.004f * float(s), 0.5f * (knot + top.y), 0.030f * float(s)}, {wx, top.y, 0.062f * float(s)}}, 0.0080f);
+    m.wrap({wx - 0.018f, top.y + 0.002f, 0.0f}, unit(beam(1.0f) - beam(0.0f)), br * 0.90f, 4, 0.0080f);
+    m.wrap({wx, knot - 0.008f, 0.0f}, {0, 1, 0}, 0.016f, 4, 0.0065f);
+    // The basket, heaped.
+    const V3 bk = {0.285f, 0.0f, Z - 0.205f};
+    m.turned(bk, {{0.0f, 0.0f}, {0.110f, 0.0f}, {0.124f, 0.014f}, {0.150f, 0.090f}, {0.160f, 0.168f}, {0.170f, 0.180f}, {0.160f, 0.192f}, {0.148f, 0.182f}, {0.142f, 0.130f}, {0.0f, 0.125f}},
+             30, kMatPlait, 0.5f, 0.020f);
+    for (int i = 0; i < 90; ++i) {
+        const float a = m.rng.in(0.0f, kTau), r = 0.138f * std::sqrt(m.rng.next()), k = r / 0.138f;
+        m.lump(bk + V3{r * std::cos(a), 0.158f + 0.050f * (1.0f - k * k) + m.rng.in(-0.006f, 0.004f), r * std::sin(a)},
+               {m.rng.in(0.011f, 0.015f), m.rng.in(0.010f, 0.012f), m.rng.in(0.011f, 0.015f)}, kMatOlive, m.rng.next(), 0.0f, 8, 5);
+    }
+    for (int i = 0; i < 5; ++i)
+        m.lump({bk.x + m.rng.in(-0.25f, 0.12f), 0.010f, bk.z + m.rng.in(-0.22f, 0.12f)}, {0.013f, 0.011f, 0.012f}, kMatOlive, m.rng.next(), 0.0f, 8, 5);
 }
 
 }  // namespace build

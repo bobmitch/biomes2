@@ -62,6 +62,11 @@ struct TreeLook {
     // tool.tier) that bites into it -- 1 a wooden axe, 2 stone, 3 none yet.
     // Gameplay, read by felling; worldgen never sees it.
     int   hardness = 1;
+    // What a felled one's crown gives, if anything (archetypes.json `fruit`): an
+    // item, the share of trees that bear, and how many of it one does.
+    std::string fruit;
+    float fruit_chance = 0.0f;
+    int   fruit_min = 0, fruit_max = 0;
     // A CC0 bark scan (assets/textures/scans.json), retinted to `bark`;
     // empty keeps the procedural bark. The renderer fills the rest from the
     // scan library before the trees initialise.

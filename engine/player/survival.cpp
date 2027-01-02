@@ -762,7 +762,8 @@ CraftResult Survival::resolve_build(int recipe, Inventory& inv, const Holding& m
     if (!known(recipe)) return CraftResult::Unknown;
     const RecipeDef& d = (*recipes_)[recipe];
     if (!d.builds()) return CraftResult::NoRecipe;
-    if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
+    if (!d.station.empty() && station_level(d.station) < d.station_level)
+        return station_level(d.station) > 0 ? CraftResult::LowStation : CraftResult::NoStation;
     if (free_materials_) return CraftResult::Ok;   // nothing wanted, nothing taken
     for (size_t k = 0; k < d.cost.size(); ++k) {
         const int it = table_->find(d.cost[k].item);
@@ -849,6 +850,7 @@ const char* Survival::craft_message(CraftResult r) {
         case CraftResult::NoRecipe: return "No such recipe";
         case CraftResult::Unknown: return "You do not know how to make that";
         case CraftResult::NoStation: return "You need a workbench for that";
+        case CraftResult::LowStation: return "It wants more than is here";
         case CraftResult::AtStation: return "Made at its station: use it with E";
         case CraftResult::Missing: return "Not enough materials";
         case CraftResult::NoRoom: return "No room for it";
@@ -872,6 +874,11 @@ std::string Survival::craft_why(int recipe, CraftResult r) const {
         return r == CraftResult::NoStation ? "You need " + std::string(a) + st + " for that"
                                            : "Made at " + std::string(a) + st + ": use it with E";
     }
+    if (r == CraftResult::LowStation && recipes_ && recipes_->valid(recipe)) {
+        std::string st = (*recipes_)[recipe].station;
+        for (char& c : st) if (c == '_') c = ' ';
+        return "More than this " + st + " can do as it is";
+    }
     return craft_message(r);
 }
 
@@ -883,9 +890,11 @@ CraftResult Survival::resolve_craft(int recipe, Inventory& inv, const Holding& m
     // A build recipe is placed with the hammer, not made in a bag. Until
     // the build layer exists (ADR-009 phase 2) nothing can take the output.
     if (d.builds()) return CraftResult::NeedsBuilding;
-    if (!d.station.empty() && station_level(d.station) < d.station_level) return CraftResult::NoStation;
+    if (!d.station.empty() && station_level(d.station) <= 0) return CraftResult::NoStation;
     // MADE AT the station, not merely near it: E on it is using it.
     if (!d.station.empty() && at_station_ != d.station) return CraftResult::AtStation;
+    // ... and at one with what the work wants standing beside it.
+    if (!d.station.empty() && (at_level_ > 0 ? at_level_ : station_level(d.station)) < d.station_level) return CraftResult::LowStation;
     const int out = table_->find(d.item);
     if (out < 0) return CraftResult::NoRecipe;
     // Free materials waives the cost; the OUTPUT still has to go
