@@ -29,6 +29,7 @@
 #ifndef ENGINE_UNDERGROWTH_H
 #define ENGINE_UNDERGROWTH_H
 
+#include "engine/props/sea_beds.h"
 #include "worldgen/world.h"
 
 #include <d3d12.h>
@@ -69,6 +70,9 @@ struct UndergrowthFrameInputs {
     float time = 0.0f, prev_time = 0.0f;
     float wind_v[4] = {}, prev_wind_v[4] = {};
     float wind_drift[2] = {}, prev_wind_drift[2] = {};
+    // The sea over the weed: its level, how high it runs (significant, m) and
+    // the heading it runs on (unit, x and z).
+    float sea_level = 0.0f, sea_hs = 0.0f, sea_dir[2] = {1.0f, 0.0f};
     float trample_m = 0.0f;
     float far_plane = 1.0f;
     float range = 150.0f;       // the ground cover's draw distance: this layer reaches with it
@@ -93,12 +97,18 @@ public:
     static constexpr float kTileM = 32.0f;
     static const int kVariants = 3;
 
-    enum class Form { Shrub, Fern, Rosette, Leafy, Cranesbill, Daisy, Poppy, Spire, SeedGrass, Heather, Reed };
+    enum class Form { Shrub, Fern, Rosette, Leafy, Cranesbill, Daisy, Poppy, Spire, SeedGrass, Heather, Reed,
+                      SeaGrass, Wrack, Kelp };
 
     struct Kind {
         std::string name;
         Form  form = Form::Shrub;
         bool  bush() const { return health > 0.0f; }
+        // WEED: it grows by the depth of the sea floor, whatever land is near,
+        // and moves with the water over it instead of the wind.
+        bool  weed() const { return form == Form::SeaGrass || form == Form::Wrack || form == Form::Kelp; }
+        // Seen as far off as a bush is; the rest stop where they are a few pixels.
+        bool  far_seen() const { return bush() || (weed() && height[1] > 2.5f); }
         // Growth.
         float cell = 2.0f;                         // the candidate grid, metres
         float height[2] = {0.5f, 1.0f};
@@ -106,6 +116,9 @@ public:
         float shade = 0.0f;                        // -1 only in the open .. 1 only under trees
         float sea_m[2] = {0.6f, 1.0e9f};           // metres over the sea it grows between
         float max_slope = 0.8f;
+        // Weed alone: plants a square metre of a patch, and round a bed of
+        // something to pick (sea_beds.h), within beds_m of its middle.
+        float sea_density = 0.0f, beds_m = 0.0f, beds_density = 0.0f;
         float clear_m = 0.0f;                      // grass kept off its foot (at its nominal size)
         // Looks.
         std::vector<std::string> leaf;             // cards (build_foliage.py's names)
@@ -153,7 +166,7 @@ public:
 
     // `srv` is the first of two heap slots for the cards, `trample_srv` the
     // trample map's; both offsets from the start of the shared heap.
-    bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, UINT srv, UINT trample_srv,
+    bool init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, UINT srv, UINT trample_srv, UINT wake_fine_srv,
               const char* archetypes_path, std::string& error);
     void shutdown();
     bool ready() const { return ready_; }
@@ -211,7 +224,7 @@ public:
     // Public for the mesh builders in undergrowth.cpp.
     // mat: the card's layer (-1 a plain colour), how far it gives in the wind
     // (metres at full lean), its share of the open sky, and what it is: 0
-    // leaf, 1 wood, 2 petal, 3 stalk. col: a linear tint and a phase.
+    // leaf, 1 wood, 2 petal, 3 stalk, 4 a weed's strap, 5 its stipe. col: a linear tint and a phase.
     struct Vertex { float pos[3]; float nrm[3]; float uv[2]; float mat[4]; float col[4]; };
     struct Mesh { std::vector<Vertex> v; std::vector<uint32_t> i; };
 
@@ -233,7 +246,7 @@ private:
     bool load_cards(ID3D12Device* device, ID3D12CommandQueue* queue, D3D12_CPU_DESCRIPTOR_HANDLE at, std::string& error);
     void build_model(int kind, int variant, int level, Mesh& out, Crown& crown) const;
     int  layer(const std::string& name) const;
-    bool pipelines(ID3D12Device* device, UINT srv, UINT trample_srv, std::string& error);
+    bool pipelines(ID3D12Device* device, UINT srv, UINT trample_srv, UINT wake_fine_srv, std::string& error);
     void worker();
     void place(Key k, std::vector<Inst>& out) const;
     void bind(ID3D12GraphicsCommandList* cmd, UINT frame);
@@ -242,7 +255,9 @@ private:
     std::string note_;
     std::vector<Kind> kinds_;
     std::vector<std::vector<float> > per_biome_;   // [biome][kind], plants a square metre in a patch
-    std::vector<float> most_;                      // [kind], over the biomes
+    std::vector<float> most_;                      // [kind], over the biomes; weed's own density
+    std::vector<SeaSpecies> sea_;
+    float weed_floor_ = 0.0f, weed_top_ = -1.0e9f;  // the depths any weed grows between, metres over the sea
     std::map<std::string, int> layers_;
 
     const worldgen::SeedWorld* world_ = nullptr;

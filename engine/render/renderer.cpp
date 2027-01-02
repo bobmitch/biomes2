@@ -4580,7 +4580,7 @@ bool Renderer::init(HWND hwnd, std::string& error, bool debug_layer) {
     });
     startup_log().push_back(std::make_pair(std::string("phase: foliage pipelines"), startup_now_ms() - t0));
     t0 = startup_now_ms();
-    if (!undergrowth_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kPlantCardsSrv, kTrampleSrv,
+    if (!undergrowth_.init(device_.Get(), queue_.Get(), srv_heap_.Get(), kPlantCardsSrv, kTrampleSrv, kWakeFineSrv,
                            "worldgen/data/archetypes.json", error))
         return false;
     undergrowth_.set_blocked_fn([this](float x, float y, float z) { return undergrowth_blocked(x, y, z); });
@@ -6760,6 +6760,15 @@ void Renderer::record_scene(const ViewConstants& view, D3D12_CPU_DESCRIPTOR_HAND
         for (int k = 0; k < 2; ++k) {
             ui.wind_drift[k] = foliage_settings_.wind_drift[k];
             ui.prev_wind_drift[k] = foliage_settings_.prev_wind_drift[k];
+        }
+        {
+            // The sea the weed is under: the wind's own and the swell, as one
+            // height running on the heading of the bigger.
+            const WeatherState& s = wx();
+            const float chop = (std::min)(0.0213f * s.sea_wind * s.sea_wind, 0.2f * s.sea_wind);
+            ui.sea_level = ground().params().sea_level;
+            ui.sea_hs = std::sqrt(chop * chop + s.swell_hs * s.swell_hs);
+            for (int k = 0; k < 2; ++k) ui.sea_dir[k] = s.swell_hs >= chop ? s.swell_dir[k] : s.sea_dir[k];
         }
         ui.trample_m = foliage_settings_.trample_m;
         ui.far_plane = kFarPlane;

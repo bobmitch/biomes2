@@ -3,6 +3,8 @@
 #endif
 #include "engine/foliage/undergrowth.h"
 #include "engine/render/near_field.h"   // NearField::kSrvVis
+#include "engine/render/ocean_detail.h"
+#include "engine/render/wakes.h"
 #include "engine/render/scene_targets.h"
 #include "engine/render/shader_compile.h"
 #include "worldgen/assign/json_lite.h"
@@ -118,8 +120,9 @@ struct Frame {
     float wind_drift[2]; float prev_drift[2];
     float prev_time; float trample_m; float far_plane; float debug;
     float look[4];      // scatter, through, gloss, spare
+    float sea[4];       // its level, significant height, heading
 };
-static_assert(sizeof(Frame) == 160, "PlantFrame in undergrowth.hlsl");
+static_assert(sizeof(Frame) == 176, "PlantFrame in undergrowth.hlsl");
 
 }  // namespace
 
@@ -140,12 +143,13 @@ bool Undergrowth::load_config(const char* path, std::string& error) {
         static const std::map<std::string, Form> forms = {
             {"shrub", Form::Shrub}, {"fern", Form::Fern}, {"rosette", Form::Rosette}, {"leafy", Form::Leafy},
             {"cranesbill", Form::Cranesbill}, {"daisy", Form::Daisy}, {"poppy", Form::Poppy}, {"spire", Form::Spire},
-            {"seed_grass", Form::SeedGrass}, {"heather", Form::Heather}, {"reed", Form::Reed}};
+            {"seed_grass", Form::SeedGrass}, {"heather", Form::Heather}, {"reed", Form::Reed},
+            {"sea_grass", Form::SeaGrass}, {"wrack", Form::Wrack}, {"kelp", Form::Kelp}};
         // A closed set of keys, refused on a typo: a misspelt one would
         // otherwise be a setting that does nothing.
         static const char* known[] = {"name", "form", "cell", "height", "patch_m", "cover", "shade", "sea_m", "max_slope", "clear_m",
                                       "leaf", "flower", "width", "card", "cards", "stems", "flowers", "droop", "flex", "gloss",
-                                      "dense", "tint", "health", "item", "yield", "burst", "_note"};
+                                      "dense", "tint", "health", "item", "yield", "burst", "sea_density", "beds_m", "beds_density", "_note"};
         for (const jsonlite::Value& e : root.at("undergrowth").array("kinds")) {
             if (!e.has("name")) {
                 if (e.has("_note")) continue;
@@ -173,6 +177,7 @@ bool Undergrowth::load_config(const char* path, std::string& error) {
             num("shade", k.shade); pair("sea_m", k.sea_m); num("max_slope", k.max_slope); num("clear_m", k.clear_m);
             num("width", k.width); num("card", k.card); whole("cards", k.cards); whole("stems", k.stems);
             whole("flowers", k.flowers); num("droop", k.droop); num("flex", k.flex); num("gloss", k.gloss);
+            num("sea_density", k.sea_density); num("beds_m", k.beds_m); num("beds_density", k.beds_density);
             num("dense", k.dense); num("health", k.health); whole("yield", k.yield);
             if (e.has("item")) k.item = e.string("item");
             if (e.has("burst")) k.burst = e.string("burst");
@@ -184,6 +189,11 @@ bool Undergrowth::load_config(const char* path, std::string& error) {
                 for (int s = 0; s < 2; ++s) for (int c = 0; c < 3; ++c) k.tint[s][c] = float(a[size_t(s)].arr[size_t(c)].num);
             }
             if (k.cell < 0.5f || k.height[0] <= 0.0f || k.height[1] < k.height[0]) throw std::runtime_error(k.name + ": cell of 0.5 m or more, height [lo, hi]");
+            if (!k.weed() && (k.sea_density > 0.0f || k.beds_m > 0.0f || k.beds_density > 0.0f))
+                throw std::runtime_error(k.name + ": sea_density and beds are the weeds' (sea_grass, wrack, kelp)");
+            if (k.weed() && (k.sea_m[1] >= 0.0f || k.sea_m[0] >= k.sea_m[1] || k.bush() ||
+                             std::max(k.sea_density, k.beds_density) * k.cell * k.cell > 1.0f || k.beds_m > 40.0f))
+                throw std::runtime_error(k.name + ": weed wants sea_m [deepest, shallowest] under the sea, no health, at most one to a cell, beds_m of 40 or less");
             for (const Kind& o : kinds_) if (o.name == k.name) throw std::runtime_error(k.name + " is listed twice");
             kinds_.push_back(k);
         }
@@ -195,6 +205,7 @@ bool Undergrowth::load_config(const char* path, std::string& error) {
                     size_t k = 0;
                     while (k < kinds_.size() && kinds_[k].name != kv.first) ++k;
                     if (k == kinds_.size()) throw std::runtime_error("a biome grows " + kv.first + ", which undergrowth.kinds does not list");
+                    if (kinds_[k].weed()) throw std::runtime_error("a biome grows " + kv.first + ", which grows by depth (sea_density)");
                     d[k] = float(kv.second.num);
                     if (d[k] * kinds_[k].cell * kinds_[k].cell > 1.0f)
                         throw std::runtime_error(kv.first + ": more than one to a cell; give it a smaller `cell`");
@@ -202,6 +213,14 @@ bool Undergrowth::load_config(const char* path, std::string& error) {
                 }
             per_biome_.push_back(d);
         }
+        load_sea_species(path, sea_);
+        weed_floor_ = 0.0f; weed_top_ = -1.0e9f;
+        for (size_t k = 0; k < kinds_.size(); ++k)
+            if (kinds_[k].weed()) {
+                most_[k] = std::max(kinds_[k].sea_density, kinds_[k].beds_density);
+                weed_floor_ = std::min(weed_floor_, kinds_[k].sea_m[0]);
+                weed_top_ = std::max(weed_top_, kinds_[k].sea_m[1]);
+            }
     } catch (const std::exception& e) {
         error = std::string("archetypes.json undergrowth: ") + e.what();
         return false;
@@ -325,14 +344,16 @@ bool Undergrowth::load_cards(ID3D12Device* device, ID3D12CommandQueue* queue, D3
     return true;
 }
 
-bool Undergrowth::pipelines(ID3D12Device* device, UINT srv, UINT trample_srv, std::string& error) {
+bool Undergrowth::pipelines(ID3D12Device* device, UINT srv, UINT trample_srv, UINT wake_fine_srv, std::string& error) {
     // The tables every lit pipeline declares over the shared heap
     // (FoliageRenderer::init), then this layer's cards and the trample map.
-    const struct { UINT reg, n, at; } want[10] = {
+    const struct { UINT reg, n, at; } want[13] = {
         {8, 1, 0}, {20, 5, 24}, {25, 1, 38}, {26, 3, 40}, {29, 1, 45}, {38, 5, 48}, {43, 1, 65}, {30, 1, NearField::kSrvVis},
-        {1, 2, srv}, {4, 1, trample_srv}};
-    D3D12_DESCRIPTOR_RANGE r[10] = {};
-    for (int k = 0; k < 10; ++k) {
+        {1, 2, srv}, {4, 1, trample_srv},
+        // What the waves focus on a weed (caustics.hlsli), as the floor it stands on reads it.
+        {32, 1, OceanDetail::kSrvSlot}, {33, 1, Wakes::kSrvSlot}, {34, 1, wake_fine_srv}};
+    D3D12_DESCRIPTOR_RANGE r[13] = {};
+    for (int k = 0; k < 13; ++k) {
         r[k].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         r[k].BaseShaderRegister = want[k].reg;
         r[k].NumDescriptors = want[k].n;
@@ -343,7 +364,7 @@ bool Undergrowth::pipelines(ID3D12Device* device, UINT srv, UINT trample_srv, st
     p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].Descriptor.ShaderRegister = 2;
     p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[2].Descriptor.ShaderRegister = 0;
     p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    p[3].DescriptorTable.NumDescriptorRanges = 10;
+    p[3].DescriptorTable.NumDescriptorRanges = 13;
     p[3].DescriptorTable.pDescriptorRanges = r;
     p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[4].Constants.ShaderRegister = 3;
@@ -421,14 +442,14 @@ bool Undergrowth::pipelines(ID3D12Device* device, UINT srv, UINT trample_srv, st
            make("vs_plant_shadow", "ps_plant_shadow", D3D12_COMPARISON_FUNC_LESS, true, false, shadow_pso_);
 }
 
-bool Undergrowth::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, UINT srv, UINT trample_srv,
+bool Undergrowth::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12DescriptorHeap* heap, UINT srv, UINT trample_srv, UINT wake_fine_srv,
                        const char* archetypes_path, std::string& error) {
     if (!load_config(archetypes_path, error)) return false;
     D3D12_CPU_DESCRIPTOR_HANDLE at = heap->GetCPUDescriptorHandleForHeapStart();
     at.ptr += SIZE_T(srv) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     if (!load_cards(device, queue, at, error)) return false;
     if (kinds_.empty()) return true;
-    if (!pipelines(device, srv, trample_srv, error)) return false;
+    if (!pipelines(device, srv, trample_srv, wake_fine_srv, error)) return false;
 
     Mesh all;
     models_.assign(kinds_.size() * kVariants * 3, Model{});
@@ -530,6 +551,8 @@ void Undergrowth::place(Key key, std::vector<Inst>& out) const {
     const worldgen::WorldParams& wp = *wp_;
     const worldgen::ArchetypeTable& table = *table_;
     const float x0 = float(key.x) * kTileM, z0 = float(key.z) * kTileM, x1 = x0 + kTileM, z1 = z0 + kTileM;
+    auto ground = [&](float x, float z) { return worldgen::terrain_height(w, wp, table, x, z, std::sqrt(x * x + z * z) / wp.radius); };
+    bool land = false, sea = false;
     {
         const float mx = 0.5f * (x0 + x1), mz = 0.5f * (z0 + z1);
         if (mx * mx + mz * mz > wp.radius * wp.radius) return;
@@ -541,14 +564,20 @@ void Undergrowth::place(Key key, std::vector<Inst>& out) const {
                 for (float d : per_biome_[size_t(bio[b])]) any = any || d > 0.0f;
         // A tile is a sixteenth of the narrowest blend: nothing at its middle
         // means nothing worth having at its corner. (Open sea, mostly.)
-        if (!any) return;
+        land = any;
+        // Weed, where the floor under any of nine points is at a depth some of it keeps to.
+        for (int q = 0; q < 9 && weed_top_ > -1.0e8f && !sea; ++q) {
+            const float up = ground(x0 + 0.5f * kTileM * float(q % 3), z0 + 0.5f * kTileM * float(q / 3)) - table.sea_level;
+            sea = up > weed_floor_ - 4.0f && up < weed_top_ + 4.0f;
+        }
+        if (!land && !sea) return;
     }
     // What a plant keeps clear of: trunks, rocks, and the plants there are to
     // pick, which must not be lost under one there is not.
     struct Disc { float x, z, r; };
     std::vector<Disc> trunks, clear;
     const float reach = 6.0f;
-    {
+    if (land) {
         const float c = table.trees.cell;
         std::vector<worldgen::TreeInstance> t;
         worldgen::trees_in_cells(w, wp, table, int(std::floor((x0 - reach) / c)), int(std::floor((z0 - reach) / c)),
@@ -573,11 +602,28 @@ void Undergrowth::place(Key key, std::vector<Inst>& out) const {
             for (const worldgen::ForageInstance& q : f) clear.push_back({q.x, q.z, 0.35f});
         }
 
+    // The beds on the sea floor: what is in one kept clear, its middle for the
+    // weed that stands round it.
+    std::vector<Disc> beds;
+    if (sea)
+        for (size_t s = 0; s < sea_.size(); ++s) {
+            const float c = sea_[s].cell, m = 41.0f;
+            for (int j = int(std::floor((z0 - m) / c)); j <= int(std::floor((z1 + m) / c)); ++j)
+                for (int i = int(std::floor((x0 - m) / c)); i <= int(std::floor((x1 + m) / c)); ++i) {
+                    Disc b = {0, 0, sea_[s].patch_radius};
+                    if (!sea_bed_at(w, wp, table, sea_[s], int(s), i, j, b.x, b.z)) continue;
+                    beds.push_back(b);
+                    std::vector<worldgen::ForageInstance> f;
+                    sea_bed_plants(w, wp, table, sea_[s], int(s), 0, i, j, f);
+                    for (const worldgen::ForageInstance& q : f) clear.push_back({q.x, q.z, 0.55f});
+                }
+        }
+
     const uint32_t seed = w.s_tree_patch ^ 0x51ED270Bu;     // presentation: derived, not a worldgen feature id
     std::vector<Disc> bushes;                                // this tile's, which the smaller plants grow round
     for (size_t kk = 0; kk < kinds_.size(); ++kk) {
         const Kind& K = kinds_[kk];
-        if (most_[kk] <= 0.0f) continue;
+        if (most_[kk] <= 0.0f || !(K.weed() ? sea : land)) continue;
         const uint32_t sk = seed ^ (uint32_t(kk + 1) * 0x9E3779B1u);
         const float c = K.cell, top = most_[kk] * c * c * (1.0f + std::fabs(K.shade));
         const int i0 = int(std::ceil(x0 / c)), i1 = int(std::ceil(x1 / c)), j0 = int(std::ceil(z0 / c)), j1 = int(std::ceil(z1 / c));
@@ -588,13 +634,29 @@ void Undergrowth::place(Key key, std::vector<Inst>& out) const {
                 const float x = (float(i) + 0.08f + 0.84f * unit(roll(i, j, sk, 1))) * c;
                 const float z = (float(j) + 0.08f + 0.84f * unit(roll(i, j, sk, 2))) * c;
                 float chance = K.patch_m > 0.0f ? tree_patch(x, z, 1.0f / K.patch_m, K.cover, 0.10f, sk) : 1.0f;
-                if (keep >= top * chance) continue;
+                if (K.weed()) {
+                    chance *= K.sea_density;
+                    for (const Disc& b : beds) {
+                        const float q = std::sqrt((b.x - x) * (b.x - x) + (b.z - z) * (b.z - z));
+                        // A ring: thick just outside the bed, thinning to its reach, and a few inside.
+                        if (q < K.beds_m) chance = std::max(chance, K.beds_density * (q < b.r ? 0.25f : 1.0f - (q - b.r) / (K.beds_m - b.r)));
+                    }
+                    chance *= c * c;
+                    if (keep >= chance) continue;
+                    const float h0 = ground(x, z) - table.sea_level;
+                    // It thins towards both ends of its depths: none of it ends on a contour.
+                    const float band = 0.22f * (K.sea_m[1] - K.sea_m[0]);
+                    chance *= std::max(0.0f, std::min(1.0f, std::min(h0 - K.sea_m[0], K.sea_m[1] - h0) / band));
+                }
+                if (!K.weed() && keep >= top * chance) continue;
                 int bio[4]; float bw[4];
-                const int n = worldgen::biome_mix(w, wp, x, z, bio, bw);
-                float d = 0.0f;
-                for (int b = 0; b < n; ++b)
-                    if (bio[b] >= 0 && size_t(bio[b]) < per_biome_.size()) d += bw[b] * per_biome_[size_t(bio[b])][kk];
-                chance *= d * c * c;
+                if (!K.weed()) {
+                    const int n = worldgen::biome_mix(w, wp, x, z, bio, bw);
+                    float d = 0.0f;
+                    for (int b = 0; b < n; ++b)
+                        if (bio[b] >= 0 && size_t(bio[b]) < per_biome_.size()) d += bw[b] * per_biome_[size_t(bio[b])][kk];
+                    chance *= d * c * c;
+                }
                 if (K.shade != 0.0f) {
                     float near_t = 0.0f;
                     for (const Disc& t : trunks) {
@@ -618,6 +680,7 @@ void Undergrowth::place(Key key, std::vector<Inst>& out) const {
                 float y = worldgen::terrain_height(w, wp, table, x, z, rr);
                 const float up = y - table.sea_level;
                 if (up < K.sea_m[0] || up > K.sea_m[1]) continue;
+                if (K.weed() && up + 1.15f * h > -0.3f) continue;     // under the water, tips and all
                 const float hx = worldgen::terrain_height(w, wp, table, x + 0.6f, z, rr) - worldgen::terrain_height(w, wp, table, x - 0.6f, z, rr);
                 const float hz = worldgen::terrain_height(w, wp, table, x, z + 0.6f, rr) - worldgen::terrain_height(w, wp, table, x, z - 0.6f, rr);
                 const float slope = std::sqrt(hx * hx + hz * hz) / 1.2f;
@@ -636,6 +699,8 @@ void Undergrowth::place(Key key, std::vector<Inst>& out) const {
                     y = b;
                 }
                 if (rock(y + 1.8f)) continue;
+                // Layer 6 may have moved the floor metres off the height asked above.
+                if (K.weed() && (y - table.sea_level < K.sea_m[0] || y - table.sea_level > K.sea_m[1] || y - table.sea_level + 1.15f * h > -0.3f)) continue;
                 Inst q = {};
                 q.x = x; q.y = y; q.z = z;
                 q.yaw = unit(roll(i, j, sk, 4)) * 2.0f * kPi;
@@ -668,14 +733,15 @@ bool Undergrowth::update(float x, float z, float range, bool settle, const BoxFn
             for (Inst& i : d.second) i.hidden = blocked_ && blocked_(i.x, i.y, i.z);
             if (on_new && !d.second.empty()) {
                 float lo = 1e30f, hi = -1e30f;
-                for (const Inst& i : d.second) { lo = std::min(lo, i.y); hi = std::max(hi, i.y); }
+                // Only what keeps the grass off its foot: a tile of weed has none to re-bake.
+                for (const Inst& i : d.second) if (kinds_[i.kind].clear_m > 0.0f) { lo = std::min(lo, i.y); hi = std::max(hi, i.y); }
                 const float a[3] = {d.first.x * kTileM, lo - 1, d.first.z * kTileM};
                 const float b[3] = {a[0] + kTileM - 0.01f, hi + 1, a[2] + kTileM - 0.01f};
-                on_new(a, b);
+                if (hi >= lo) on_new(a, b);
             }
             // Bushes first: they are seen twice as far as what stands between
             // them, so a far tile's walk stops at the first small plant.
-            std::stable_partition(d.second.begin(), d.second.end(), [&](const Inst& i) { return kinds_[i.kind].bush(); });
+            std::stable_partition(d.second.begin(), d.second.end(), [&](const Inst& i) { return kinds_[i.kind].far_seen(); });
             tiles_[d.first] = std::move(d.second);
             changed = true;
         }
@@ -902,6 +968,7 @@ void Undergrowth::prepare(UINT frame, const UndergrowthFrameInputs& in) {
     fr.far_plane = in.far_plane;
     fr.debug = look.debug;
     fr.look[0] = look.scatter; fr.look[1] = look.through; fr.look[2] = look.gloss;
+    fr.sea[0] = in.sea_level; fr.sea[1] = in.sea_hs; fr.sea[2] = in.sea_dir[0]; fr.sea[3] = in.sea_dir[1];
     std::memcpy(cb_cpu_[frame], &fr, sizeof fr);
 
     float planes[6][4];
@@ -917,10 +984,13 @@ void Undergrowth::prepare(UINT frame, const UndergrowthFrameInputs& in) {
 
     struct Draw { const Inst* i; uint32_t model; float fade; };
     std::vector<Draw> list[4];
+    const float bush1 = lod1;
     auto consider = [&](const Inst& q, float die) {
         const Kind& K = kinds_[q.kind];
+        // Water hides what a strap is made of long before the air would.
+        const float lod1 = K.weed() ? std::min(bush1, K.far_seen() ? 24.0f : 13.0f) : bush1;
         const float dx = q.x - in.cam_pos[0], dy = q.y - in.cam_pos[1], dz = q.z - in.cam_pos[2];
-        const float flat = std::sqrt(dx * dx + dz * dz), far_m = K.bush() ? bush_far : plant_far;
+        const float flat = std::sqrt(dx * dx + dz * dz), far_m = K.far_seen() ? bush_far : plant_far;
         if (flat > far_m) return;
         const size_t c = size_t(q.kind) * kVariants + q.variant;
         const Crown& C = crowns_[c];
@@ -960,7 +1030,7 @@ void Undergrowth::prepare(UINT frame, const UndergrowthFrameInputs& in) {
         if (near2 > bush_far * bush_far) continue;
         const bool small_too = near2 <= plant_far * plant_far;
         for (const Inst& q : t.second) {
-            if (!small_too && !kinds_[q.kind].bush()) break;
+            if (!small_too && !kinds_[q.kind].far_seen()) break;
             if (q.hidden || (!broken_.empty() && broken_.count(q.id))) continue;
             if (dens < 1.0f && q.r1 >= dens && !kinds_[q.kind].bush()) continue;
             consider(q, 1.0f);

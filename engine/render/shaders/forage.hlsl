@@ -56,7 +56,25 @@ struct VSOut {
     nointerpolation float2 bk  : TEXCOORD6;   // the plant's scale, its bark's scan row
     float4 mv_now  : TEXCOORD7;   // motion vectors (motion.hlsli)
     float4 mv_prev : TEXCOORD8;
+    float3 own     : TEXCOORD9;   // where on the plant it is, in metres of its own
 };
+
+float3 pore_hash(float3 p) {
+    p = frac(p * float3(0.1031f, 0.1030f, 0.0973f));
+    p += dot(p, p.yxz + 33.33f);
+    return frac((p.xxy + p.yxx) * p.zyx);
+}
+// How near the middle of a pore: 1 there, 0 past its rim; cells of one unit.
+float pores(float3 p) {
+    const float3 c = floor(p);
+    float best = 9.0f;
+    [loop] for (int k = 0; k < 27; ++k) {
+        const float3 q = c + float3(k % 3, (k / 3) % 3, k / 9) - 1.0f;
+        const float3 d = q + 0.15f + 0.7f * pore_hash(q) - p;
+        best = min(best, dot(d, d) / (0.35f + 0.65f * frac(q.x * 0.37f + q.z * 0.71f + q.y * 0.53f)));
+    }
+    return saturate(1.15f - best * 3.6f);
+}
 
 float3 qrot(float4 q, float3 v) {
     const float3 t = 2.0f * cross(q.xyz, v);
@@ -101,6 +119,7 @@ VSOut vs_forage(VSIn v, uint iid : SV_InstanceID) {
           : v.kind > 5.5f ? v.col * lerp(1.0f, m.tint, 0.5f) : v.col;
     o.fade = m.fade;
     o.bk = float2(m.scale, m.sway.w);
+    o.own = v.pos * m.scale;
     return o;
 }
 
@@ -192,7 +211,29 @@ SceneOut ps_forage(VSOut i) {
         albedo = lerp(albedo, float3(0.30f, 0.33f, 0.18f), 0.45f * lichen);
         rough = 0.8f;
     }
-    const float wet = wet_at(i.world, ng);
+    if (kind == 9) {
+        // A SPONGE: pores of two sizes all over it, each a small dark pit with
+        // its rim caught by the light; gone into their mean with distance. uv.x
+        // is how open it is there (dark in a mouth), uv.y 1 on a fresh cut.
+        const float foot = length(fwidth(i.own));
+        const float k1 = saturate(1.6f - foot * 130.0f), k2 = saturate(1.6f - foot * 330.0f);
+        float pit = 0.34f * (1.0f - k1) + 0.14f * (1.0f - k2);
+        if (k1 > 0.0f) {
+            const float e = 0.0012f;
+            const float a = pores(i.own * 62.0f);
+            const float2 w = float2(pores((i.own + ddx(i.own) * (e / max(length(ddx(i.own)), 1e-6f))) * 62.0f),
+                                    pores((i.own + ddy(i.own) * (e / max(length(ddy(i.own)), 1e-6f))) * 62.0f)) - a;
+            n = normalize(n + k1 * 0.9f * (normalize(ddx(i.world)) * w.x + normalize(ddy(i.world)) * w.y));
+            pit += k1 * a;
+        }
+        if (k2 > 0.0f) pit += 0.45f * k2 * pores(i.own * 165.0f + 7.0f);
+        albedo *= (1.0f - 0.78f * saturate(pit) * (1.0f - 0.5f * i.uv.y)) * lerp(0.12f, 1.0f, i.uv.x);
+        // Soft at its edges, as anything of fine fibres is.
+        const float side = 1.0f - saturate(dot(ng, v));
+        albedo *= 1.0f + 0.55f * side * side;
+        rough = 0.92f;
+    }
+    const float wet = kind == 9 ? 0.0f : wet_at(i.world, ng);
     float3 ns = n;
     wet_surface(albedo, rough, ns, ng, kind == 2 ? 0.1f : kind == 6 ? 0.6f : kind == 7 ? 0.3f : 0.5f, wet);
     // (kind 8, a sapling's leaf, is lit as a leaf below with the rest)
@@ -201,7 +242,7 @@ SceneOut ps_forage(VSOut i) {
     const float sh = shadow_factor(i.world, ng) * saturate(abs(lam) * 10.0f + 0.2f);
     const Surface s = make_surface(albedo, rough, ns, v);
     float3 direct, local;
-    if (kind == 2 || kind == 5 || kind == 6 || kind == 7) {
+    if (kind == 2 || kind == 5 || kind == 6 || kind == 7 || kind == 9) {
         direct = sun_light(s, lam > 0.0f ? sh : 0.0f);
         local = local_lights(s, i.world, i.clip);
     } else {
@@ -209,8 +250,8 @@ SceneOut ps_forage(VSOut i) {
         local = local_lights_leaf(albedo, ns, v, 0.35f, 0.5f, i.world, i.clip);
     }
     SceneOut so = scene_out(direct, ambient_light(s, i.world) + local + flash_light(s, i.world),
-                            i.world, cam_pos, far_plane, kind == 2 || kind == 6 || kind == 7 ? 1.0f : 0.3f,
-                            kind == 7 ? 1.0f : 0.7f);
+                            i.world, cam_pos, far_plane, kind == 2 || kind == 6 || kind == 7 || kind == 9 ? 1.0f : 0.3f,
+                            kind == 7 || kind == 9 ? 1.0f : 0.7f);
     so.motion = motion_uv(i.mv_now, i.mv_prev);
     return so;
 }

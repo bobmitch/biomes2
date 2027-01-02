@@ -29,6 +29,7 @@
 #ifndef ENGINE_FORAGE_H
 #define ENGINE_FORAGE_H
 
+#include "engine/props/sea_beds.h"
 #include "engine/world/stream_at.h"
 #include "engine/world/touched.h"
 #include "worldgen/world.h"
@@ -59,8 +60,9 @@ public:
     // STRUCK -- by any swing, bare fists included -- and each blow knocks
     // `yield` of its item onto the ground at its foot, until `strikes`
     // blows have stripped it. A Stone lies on the ground like a branch and
-    // is picked with E; it never comes back (regrow_days 0).
-    enum class Form { Plant, Sapling, Branch, Stone };
+    // is picked with E; it never comes back (regrow_days 0). A Sponge is cut
+    // from the sea floor with E and grows again from the stub it leaves.
+    enum class Form { Plant, Sapling, Branch, Stone, Sponge };
     struct Species {
         std::string name;
         std::string item;              // an id in game/data/items.json
@@ -74,6 +76,7 @@ public:
         float flower[3] = {0.96f, 0.95f, 0.90f};
         float bark[3] = {0.40f, 0.31f, 0.22f};
         float stone[3] = {0.50f, 0.48f, 0.45f};
+        float sponge[3] = {0.72f, 0.55f, 0.24f};
     };
 
     struct Hit {
@@ -86,7 +89,8 @@ public:
     Forage();
     ~Forage();
 
-    // The species, out of archetypes.json's `forage` block.
+    // The species, out of archetypes.json's `forage` block and then its
+    // `sea_forage` block's (sea_beds.h), which worldgen knows nothing of.
     bool init(const char* archetypes_path, std::string& error);
     void shutdown();
     bool ready() const { return ready_; }
@@ -170,6 +174,14 @@ public:
 
     size_t tiles() const { return tiles_.size(); }
     size_t picked_count() const { return picked_.size(); }
+    // The sea floor's species (sea_beds.h): they follow layer 10's in `species`.
+    const std::vector<SeaSpecies>& sea() const { return sea_; }
+    int sea_species(int k) const { return land_ + k; }
+    bool at_sea(int s) const { return s >= land_ && s < int(species_.size()); }
+    // Whose a plant's id is (-1: nobody's), and the middle of its cell: known
+    // of an id alone, whether or not its tile is here.
+    int species_of(uint32_t id) const;
+    bool cell_of(uint32_t id, float at[2]) const;
     bool struck_kind(int s) const { return s >= 0 && s < int(species_.size()) && species_[size_t(s)].strikes > 0; }
     bool settled() const { return settled_; }
     // How big one stands: its model's scale, and what it is to the player.
@@ -195,6 +207,8 @@ private:
 
     bool ready_ = false;
     std::vector<Species> species_;
+    std::vector<SeaSpecies> sea_;
+    int land_ = 0;                  // how many of species_ are layer 10's
     const worldgen::SeedWorld* world_ = nullptr;
     const worldgen::WorldParams* wp_ = nullptr;
     const worldgen::ArchetypeTable* table_ = nullptr;

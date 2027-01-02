@@ -4889,6 +4889,7 @@ void update_prompt() {
         const int item = g_items.find(sp.item);
         g_prompt = "[E] Pick " + (sp.form == engine::Forage::Form::Branch  ? std::string("up a fallen branch")
                                   : sp.form == engine::Forage::Form::Stone ? std::string("up a stone")
+                                  : sp.form == engine::Forage::Form::Sponge ? std::string("a sponge")
                                                                            : lower_case(item >= 0 ? g_items[item].name : sp.name));
         return;
     }
@@ -13928,6 +13929,7 @@ namespace {
 #include "engine/build/ship_test.inl"
 #include "engine/build/raft_test.inl"
 #include "engine/player/dive_test.inl"
+#include "engine/player/sponge_test.inl"
 #include "engine/render/wake_test.inl"
 #include "engine/physics/float_test.inl"
 #include "engine/character/pose_sheet.inl"
