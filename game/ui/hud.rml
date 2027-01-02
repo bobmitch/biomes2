@@ -158,6 +158,8 @@
 		.cnd.on { opacity: 1; }
 		.cnd.bleed { border-color: #d23a2a; }
 		.cnd.burn { border-color: #ff9a30; }
+		.cnd.heal { border-color: #8fb84a; }
+		.cnd.heal .time { background-color: #8fb84a; }
 		#poise { position: relative; height: 5dp; margin-top: 3dp; background-color: #17100bc0; opacity: 0; }
 		#poise-fill { position: absolute; left: 0; top: 0; bottom: 0; background-color: #e8dcb0; }
 		#poise.broken { background-color: #d86a30; }

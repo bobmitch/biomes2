@@ -8682,6 +8682,19 @@ Built 2027-01-01, not yet played. All numbers are data.
 - Olive trees grow in the Rift alone, for now (gaps.md).
 - Guards: `server --self-test felling`, `--build-test` 1b and 28h, `--craft-test` B.
 
+**What sponges and oil are for** (built 2027-01-01, played):
+
+- **A REMEDY is an item kind** (`"kind": "remedy"`, `remedy` {heal_s, duration_s}; the oiled sponge): used up, it
+  heals by the second until a blow lands. One at a time; refused, and not spent, by the unhurt or while one is at
+  work. Saved with the character; gone at death.
+- **Whatever hurts a player by HITTING them calls `Survival::struck`** beside `damage` (`hit` does it itself;
+  a falling tree and a fall do). Bleeding, burning and drowning are no blow, nor is one parried or dodged.
+- **Padded wool** is the wool piece made over at a level 2 bench, mended with wool. `garment.quilt_m` is what
+  makes any garment look padded: channels of stitching that far apart (`Maker::quilt`, garment.cpp).
+- A vertex's colour is not interpolated (`mat`, nointerpolation): shade cloth by `uv.x` (creased within 2 cm of
+  an edge or a stitch line) and how open it is, never by tinting vertices.
+- Guards: `--survival-test` A1d, `--craft-test` B, `--combat-test` 1c, `--join-test 0 --only fights`.
+
 ### Under the sea: sponges, and the weed round them
 
 Built and played 2027-01-01. Outside the golden hash: retuning it moves no world.

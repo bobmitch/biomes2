@@ -25,7 +25,7 @@ namespace jsonlite { struct Value; }
 namespace engine {
 namespace player {
 
-enum class ItemKind { Resource, Food, Tool, Wear };
+enum class ItemKind { Resource, Food, Tool, Wear, Remedy };
 
 // CLOTHING (items.json kind "wear"): worn on one part of the body, one
 // garment a part. `armor` takes the edge off a physical blow (Survival::hit,
@@ -108,6 +108,10 @@ struct FoodStats {
     float regen = 0.0f;        // health a regeneration tick
     float duration_s = 600.0f; // seconds of play it lasts
 };
+
+// A REMEDY (items.json kind "remedy"): used up, it gives back heal_s of health a
+// second for duration_s, until a blow lands (Survival::struck).
+struct RemedyStats { float heal_s = 1.0f, duration_s = 30.0f; };
 
 // One shape of an icon, in a unit square with y DOWN. Ellipse: centre and
 // radii; rect: corners, turned by rot degrees about its middle; poly: points.
@@ -316,6 +320,7 @@ struct ItemDef {
     ToolUse use = ToolUse::None;
     int hands = kHandsOne;     // a tool's; one unless its row says otherwise
     FoodStats food;
+    RemedyStats remedy;
     ToolStats tool;
     WearStats wear;
     HeldShape held;

@@ -117,6 +117,37 @@ struct Maker {
         const float k = len(v3(q.x / r.x, q.y / r.y, q.z / r.z)), k1 = len(v3(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)));
         return k1 > 1e-5f ? k * (k - 1.0f) / k1 : -(std::min)(r.x, (std::min)(r.y, r.z));
     }
+    // PADDED (quilt_m): channels run the way the cloth hangs -- down the body and
+    // the legs, out along the sleeves -- fat between their stitching. `n` of them
+    // round an axis, a whole number, so none is cut short where they meet.
+    V3 arm = v3(0, 1.42f, -0.02f), knee = v3(0.1f, 0.5f, 0), ankle = v3(0.1f, 0.09f, 0);   // on +X, at the man's heights
+    struct Quilt { float fat = 0.0f, line = 0.0f; };       // out of the cloth, metres; how near a line of stitching
+    void channel(Quilt& k, float a, float b, float r, float here) const {
+        if (here <= 0.0f) return;
+        const float n = (std::max)(4.0f, std::floor(2.0f * kPi * r / g.quilt_m + 0.5f));
+        const float s = std::sin(0.5f * n * std::atan2(a, b));
+        k.fat += here * 0.30f * g.quilt_m * (std::sqrt(s * s + 0.02f) - 0.141f);
+        k.line += here * smooth(0.42f, 0.05f, std::fabs(s));
+    }
+    Quilt quilt(V3 p) const {
+        Quilt k;
+        if (g.quilt_m <= 0.0f) return k;
+        const float ax = std::fabs(p.x);
+        if (is(GarmentCut::Hood)) channel(k, p.x, p.z + 0.035f, 0.115f, smooth(1.81f, 1.74f, p.y));
+        if (is(GarmentCut::Trousers)) {
+            const float* h = body.joints[size_t(thigh[0])].rest_p;
+            const V3 hip = v3(std::fabs(h[0]), 0.93f, h[2]);
+            const V3 c = p.y > knee.y ? mix(knee, hip, clamp01((p.y - knee.y) / (hip.y - knee.y))) : mix(ankle, knee, clamp01((p.y - ankle.y) / (knee.y - ankle.y)));
+            channel(k, ax - c.x, p.z - c.z, 0.075f, smooth(0.83f, 0.76f, p.y));
+            channel(k, p.x, p.z + 0.02f, 0.155f, smooth(0.88f, 0.95f, p.y));
+        }
+        if (is(GarmentCut::Tunic)) {
+            // A plain yoke over the shoulders, where the two would cross.
+            channel(k, p.x, p.z + 0.02f, 0.155f, smooth(0.205f, 0.175f, ax) * smooth(1.47f, 1.40f, p.y) * (1.0f - 0.85f * belt_near(p.y)));
+            channel(k, p.y - arm.y, p.z - arm.z, 0.060f, smooth(0.215f, 0.245f, ax));
+        }
+        return k;
+    }
     float trousers(V3 p, const float q[3]) const {
         // Close at the hips, where a tunic goes over them; bagging at the knee,
         // and either loose at the ankle or drawn in under the cords.
@@ -130,6 +161,7 @@ struct Maker {
         e += g.fold_m * (f1 * 1.6f * ruck + 0.8f * f2) * lerpf(1.0f, 0.35f, smooth(0.75f, 0.9f, p.y));
         // Bound, it bags over each turn of the cord.
         e = lerpf(e, 0.55f * e + 0.003f * (vnoise(v3(p.x * 26.0f, p.y * 26.0f, p.z * 26.0f)) - 0.3f), bound);
+        e += quilt(p).fat;
         const float d = smin(soft.at(q) - e, skin.at(q) - 0.4f * e, 0.012f);
         // THE FORK. The thighs are 2 cm apart under the body and the blur fills
         // that half way to the knee, so between them the cloth is cut to the
@@ -152,7 +184,7 @@ struct Maker {
         const float f1 = vnoise(v3(p.x * 17.0f, p.y * 6.0f, p.z * 17.0f)) - 0.5f;
         const float f2 = vnoise(v3(p.x * 9.0f + 7.0f, p.y * 24.0f, p.z * 9.0f)) - 0.5f;
         // Slack round the neck, in rolls; hanging below it.
-        const float e = g.ease_m + g.fold_m * (1.4f * f1 * down + 2.0f * f2 * smooth(0.10f, 0.02f, std::fabs(p.y - 1.56f)));
+        const float e = g.ease_m + g.fold_m * (1.4f * f1 * down + 2.0f * f2 * smooth(0.10f, 0.02f, std::fabs(p.y - 1.56f))) + quilt(p).fat;
         float d = smin(soft.at(q) - e, egg(p - v3(0, 1.700f, 0.000f), v3(0.108f, 0.128f, 0.128f)) - (e - g.ease_m), 0.03f);
         d = smin(d, cone(p, v3(0, 1.655f, -0.030f), v3(0, 1.500f, -0.040f), 0.094f, 0.118f) - (e - g.ease_m), 0.055f);
         return smin(d, cone(p, v3(0, 1.760f, -0.060f), v3(0, 1.800f, -0.142f), 0.070f, 0.022f), 0.05f);
@@ -179,9 +211,9 @@ struct Maker {
         const bool leg = p.y - heel.y > (p.z - heel.z) * 0.75f;
         const float along = leg ? a.y : -a.z * 0.75f;
         const float turn = (leg ? std::atan2(p.x - foot.x, p.z - foot.z) : std::atan2(p.x - ball.x, p.y - 0.035f)) * float(side) / (2.0f * kPi);
-        float s = along / 0.034f + turn;
+        float s = along / (0.034f + 0.25f * g.quilt_m) + turn;
         s -= std::floor(s);
-        return 0.0055f * (s < 0.22f ? smooth(0.0f, 0.22f, s) : 1.0f - 0.85f * (s - 0.22f) / 0.78f);
+        return (0.0055f + 0.12f * g.quilt_m) * (s < 0.22f ? smooth(0.0f, 0.22f, s) : 1.0f - 0.85f * (s - 0.22f) / 0.78f);
     }
     float footprint(V3 p) const {          // out from the foot's outline, on the level
         p.y = floor_ + 0.020f;
@@ -217,7 +249,7 @@ struct Maker {
         const float f2 = vnoise(v3(p.x * 13.0f, p.y * 11.0f + 3.0f, p.z * 13.0f)) - 0.5f;
         const float gather = g.belt_y > 0.0f ? smooth(0.16f, 0.03f, std::fabs(p.y - g.belt_y)) : 0.0f;
         const float hang = smooth(1.0f, 0.85f, p.y);
-        e += g.fold_m * (f1 * lerpf(0.5f, 1.7f, (std::max)(gather, 0.7f * hang)) + 0.8f * f2) * (1.0f - 0.8f * tied);
+        e += g.fold_m * (f1 * lerpf(0.5f, 1.7f, (std::max)(gather, 0.7f * hang)) + 0.8f * f2) * (1.0f - 0.8f * tied) + quilt(p).fat;
         float d = smin(soft.at(q) - e, skin.at(q) - 0.35f * e, 0.014f);
         if (p.y < 1.06f) {
             // The skirt: an oval round both thighs, closing on the hips.
@@ -524,7 +556,12 @@ struct Maker {
                 const int i = T[size_t(k)];
                 if (to[size_t(i)] < 0) {
                     const P& p = pts[size_t(i)];
-                    to[size_t(i)] = int(add(p.p, p.n, g.sole_m > 0.0f && p.p.y < floor_ + 0.0052f ? g.belt : g.colour, (std::max)(p.c, 0.0f), open_at(p.p, p.n), skin_at(p.p)));
+                    // A line of stitching is creased as the cloth is behind a hem's
+                    // (cloth_surface, by uv.x), and sees less sky.
+                    const float line = quilt(v3(p.p.x, his(p.p.y), p.p.z)).line;
+                    float edge = (std::max)(p.c, 0.0f);
+                    if (line > 0.0f) edge = (std::min)(edge, 0.0125f + 0.03f * (1.0f - line));
+                    to[size_t(i)] = int(add(p.p, p.n, g.sole_m > 0.0f && p.p.y < floor_ + 0.0052f ? g.belt : g.colour, edge, open_at(p.p, p.n) * (1.0f - 0.45f * line), skin_at(p.p)));
                 }
                 const int j = T[size_t((k + 1) % 3)];
                 ++once[std::make_pair(std::min(i, j), std::max(i, j))];
@@ -1029,6 +1066,15 @@ bool build_garment(const GarmentShape& g, const CharacterModel& body, int scan_r
     float crown = 0.0f;
     for (uint32_t i = 0; i < is_skin.size(); ++i) if (is_skin[i]) crown = (std::max)(crown, body.vertices[i].pos[1]);
     k.mark[kMarkN - 1] = crown;
+    auto onto_man = [&](const char* name, V3& out_) {
+        const int j = body.find(name);
+        if (j < 0) return;
+        out_ = vec(body.joints[size_t(j)].rest_p);
+        out_ = v3(std::fabs(out_.x), k.his(out_.y), out_.z);
+    };
+    onto_man("lowerarm_l", k.arm);
+    onto_man("calf_l", k.knee);
+    onto_man("foot_l", k.ankle);
     const bool on_head = g.cut == GarmentCut::Cap || g.cut == GarmentCut::Hood;
     for (uint32_t i = 0; i < is_skin.size(); ++i) if (is_skin[i] && (on_head || body.vertices[i].pos[1] < k.mine(1.62f))) k.verts.push_back(i);
     // The bind pose's own field, about the middle of what is covered.

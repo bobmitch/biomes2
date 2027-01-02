@@ -172,6 +172,7 @@ struct ScriptFight {
     float peak_in = 0.0f, peak_out = 0.0f, worst_in = 0.0f;
     int samples = 0;
     uint64_t met[4] = {0, 0, 0, 0}, dodged = 0;
+    bool healing = false;                    // its oiled sponge, up to the blow
 } g_fight;
 int g_flesh_heard = 0;                       // of the other's blows at creatures, before this one
 // How it stands with it, and always face to face.
@@ -214,7 +215,16 @@ void script_fights(std::vector<ScriptStep>& s) {
         g_fight.kb_in = -g_run.kb_in;
         g_fight.kb_out = -g_run.kb_out;
         g_fight.samples = -g_run.samples;
-    }, [] {
+        // Hurt, with an oiled sponge at work: a guest's healing is its own machine's.
+        g_surv.damage(6.0f);
+        const int salve = g_items.find("oiled_sponge");
+        g_surv.give(salve, 1);
+        for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+            if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == salve) { use_hotbar_slot(i); break; }
+        g_fight.healing = g_surv.remedy().item == salve;
+        script_check(g_fight.healing, "it uses an oiled sponge");
+    }, [met] {
+        if (met(Met::Body) == 0) g_fight.healing = g_surv.remedy().item >= 0;
         // Up to it, or it need not have noticed them.
         script_foe();
         g_script_ahead = g_fight.there && std::hypot(g_fight.at[0] - g_feet[0], g_fight.at[2] - g_feet[2]) > 3.0f && g_fight.lands > 1.0f ? 1.0f : 0.0f;
@@ -224,6 +234,7 @@ void script_fights(std::vector<ScriptStep>& s) {
         char b[160];
         std::snprintf(b, sizeof b, "a satyr's blow lands: %.1f health to %.1f", double(g_fight.was), double(g_surv.health()));
         script_check(met(Met::Body) >= 1 && g_surv.health() < g_fight.was, b);
+        script_check(g_fight.healing && g_surv.remedy().item < 0, "... and ends the sponge, which was healing it till then");
     }, script_foe, nullptr});
     // Rolled through: crouch goes down, at a run, a tenth of a second before it lands.
     s.push_back({60.0f, from_here, [] {

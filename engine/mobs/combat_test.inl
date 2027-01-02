@@ -349,6 +349,44 @@ int run_combat_test(const engine::TestRun&) {
         check(g_surv.armor() == 0.0f, "... and off again");
     }
 
+    // 1c. In PADDED WOOL, with an oiled sponge at work: the blow is turned by the
+    // types and then the armour, and ends the sponge.
+    std::fprintf(f, "\n1c. in padded wool, an oiled sponge at work\n");
+    {
+        auto use = [&](const char* id) {
+            const int it = g_items.find(id);
+            if (it < 0) return false;
+            g_surv.give(it, 1);
+            for (int i = 0; i < engine::player::Inventory::kSlots; ++i)
+                if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == it) { use_hotbar_slot(i); return true; }
+            return false;
+        };
+        bool all = true;
+        for (const char* id : {"padded_hood", "padded_tunic", "padded_leggings", "padded_wraps"}) all = use(id) && all;
+        std::snprintf(buf, sizeof buf, "the padded set is worn: armour %.2f, %.1f kg, poise %.1f, a %s load", g_surv.armor(), g_surv.worn_kg(), g_surv.poise_max(), g_surv.load().name.c_str());
+        check(all && std::fabs(g_surv.armor() - 4.0f) < 1e-3f && std::fabs(g_surv.worn_kg() - 5.0f) < 1e-3f && std::fabs(g_surv.poise_max() - 18.0f) < 1e-3f && g_surv.load().name == "light", buf);
+        g_surv.rest();
+        g_surv.damage(4.0f);
+        const int salve = g_items.find("oiled_sponge");
+        check(use("oiled_sponge") && g_surv.remedy().item == salve && g_surv.inventory().count_of(salve) == 0, "hurt, and an oiled sponge used from the hotbar");
+        // The health just before it lands: the sponge heals up to then.
+        const unsigned long long n0 = g_combat.blows_landed();
+        float before = g_surv.health();
+        bool healing = false;
+        run(MK.attack.recover_s + MK.attack.windup_s + 3.0f, [&] {
+            if (g_combat.blows_landed() > n0) return true;
+            before = g_surv.health();
+            healing = g_surv.remedy().item == salve;
+            return false;
+        });
+        const float want = engine::player::Survival::armor_reduce(MK.attack.damage * engine::damage_through(MK.attack.types, g_surv.takes()), 4.0f);
+        std::snprintf(buf, sizeof buf, "its %.0f-point blow took %.2f health (want %.2f, leather let %.2f by)", MK.attack.damage, before - g_surv.health(), want,
+                      engine::player::Survival::armor_reduce(MK.attack.damage, 6.0f));
+        check(g_combat.blows_landed() > n0 && std::fabs((before - g_surv.health()) - want) < 0.06f, buf);
+        check(healing && g_surv.remedy().item < 0, "... and the sponge, at work until then, is ended by it");
+        for (int p = 0; p < engine::player::kWearSlots; ++p) g_surv.take_off(p);
+    }
+
     // 2. The player swings back: the axe takes it down.
     std::fprintf(f, "\n2. the player swings back\n");
     {

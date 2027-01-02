@@ -9376,6 +9376,7 @@ void felling_hits_frame(float dt) {
         g_felled_on[asks_for_himself(*p) ? 1 : 0] += dmg;
         if (p->surv.dead() || asks_for_himself(*p)) continue;      // his own machine sees it fall (guest_struck)
         p->surv.damage(dmg);
+        p->surv.struck();
         if (p == &g_me) g_hurt = 1.0f;
         // Blood at the chest. The HUD line is said once for a dozen frames of
         // one tree bearing down (below), but the BLEEDING is not one event --
@@ -12929,6 +12930,7 @@ void setup_ui(HWND hwnd) {
                 p.conditions.push_back({engine::condition_name(c), a.left[c] / g_items.conditions.row[c].time_s,
                                         (std::min)(1.0f, a.meter[c] / (std::max)(1e-3f, g_items.conditions.player[c]))});
             }
+            if (g_surv.remedy().item >= 0) p.conditions.push_back({"heal", g_surv.remedy_share(), 0.0f, g_items[g_surv.remedy().item].id});
             for (const engine::player::ActiveFood& f : g_surv.foods()) {
                 engine::ui::FoodView v;
                 v.id = g_items[f.item].id;
@@ -12965,7 +12967,8 @@ void setup_ui(HWND hwnd) {
             v.description = d.description;
             v.kind = d.kind == engine::player::ItemKind::Food ? "food"
                    : d.kind == engine::player::ItemKind::Tool ? "tool"
-                   : d.kind == engine::player::ItemKind::Wear ? "wear" : "resource";
+                   : d.kind == engine::player::ItemKind::Wear ? "wear"
+                   : d.kind == engine::player::ItemKind::Remedy ? "remedy" : "resource";
             if (d.kind == engine::player::ItemKind::Wear) {
                 v.wear_slot = engine::player::wear_slot_name(d.wear.slot);
                 v.armor = d.wear.armor;
@@ -12998,6 +13001,7 @@ void setup_ui(HWND hwnd) {
             v.stamina = d.food.stamina;
             v.regen = d.food.regen;
             v.duration = d.food.duration_s;
+            if (d.kind == engine::player::ItemKind::Remedy) { v.heal = d.remedy.heal_s; v.duration = d.remedy.duration_s; }
             return v;
         };
         g_host.take_off = [](int part) { if (body_locked()) return; const std::string m = g_surv.take_off(part); if (!m.empty()) hud_say(m); };

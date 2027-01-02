@@ -25,6 +25,7 @@ struct GarmentShape {
     float open_m = 0.13f;       // the laced opening, down from the neck
     float fold_m = 0.006f;      // creases
     float thick_m = 0.005f;
+    float quilt_m = 0.0f;       // PADDED: stitched in channels this far apart, stuffed between (wraps: how fat the strips are), 0 none
     float belt_y = 1.065f;      // 0 for none
     float belt_h = 0.042f;
     float colour[3] = {0.45f, 0.29f, 0.17f};        // sRGB

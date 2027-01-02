@@ -276,6 +276,7 @@ int l_player(lua_State* L) {
         set_str(L, "id", p.conditions[i].id);
         set_num(L, "left", p.conditions[i].left);
         set_num(L, "meter", p.conditions[i].meter);
+        set_str(L, "icon", p.conditions[i].icon);
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     lua_setfield(L, -2, "conditions");
@@ -343,6 +344,7 @@ int l_item(lua_State* L) {
     set_num(L, "stamina", v.stamina);
     set_num(L, "regen", v.regen);
     set_num(L, "duration", v.duration);
+    set_num(L, "heal", v.heal);
     set_str(L, "wear_slot", v.wear_slot);
     lua_pushnumber(L, v.guard);
     lua_setfield(L, -2, "guard");
