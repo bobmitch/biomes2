@@ -403,6 +403,60 @@ int run_craft_test(const engine::TestRun&) {
                               SI[sk].use == ToolUse::Weapon,
                           "a leather-wrapped spear, made at the bench, swings as a weapon");
                     sp.set_at_station("");
+                    // PADDED WOOL: each wool piece made over with two sponges, at a bench
+                    // that has a press beside it. More of everything, and still light.
+                    const int sponge = SI.find("sponge"), oil2 = SI.find("olive_oil");
+                    const char* pads[] = {"padded_hood", "padded_tunic", "padded_leggings", "padded_wraps"};
+                    float pa = 0.0f, pk = 0.0f, pp = 0.0f, lp = 0.0f, through = 0.0f, plain = 0.0f;
+                    bool padded = sponge >= 0 && oil2 >= 0;
+                    for (int k = 0; k < engine::player::kWearCloth && padded; ++k) {
+                        const int a = SI.find(pads[k]), b = SI.find(light[k]), ra = SR.find(pads[k]);
+                        padded = a >= 0 && b >= 0 && ra >= 0 && SR[ra].station == "workbench" && SR[ra].station_level == 2 && SI[a].wear.slot == k && SR[ra].cost.size() == 2 &&
+                                 SR[ra].cost[0].item == light[k] && SR[ra].cost[1].item == "sponge" && SR[ra].cost[1].count == 2 && SI[a].wear.look.quilt_m > 0.0f && SI[a].durability > SI[b].durability;
+                        if (!padded) break;
+                        pa += SI[a].wear.armor; pk += SI[a].wear.weight_kg; pp += SI[a].wear.poise; lp += SI[b].wear.poise;
+                        through += SI.wear.body[k] * SI[a].wear.takes.by[engine::kBlunt];
+                        plain += SI.wear.body[k] * SI[b].wear.takes.by[engine::kBlunt];
+                    }
+                    std::snprintf(b3, sizeof b3, "padded wool: armour %.2f (wool %.2f), poise %.1f (%.1f), blunt x%.2f of wool's, %.1f kg, a %s load", pa, la, pp, lp, through / (std::max)(plain, 1e-3f), pk, SI.tuning.load_for(pk).name.c_str());
+                    check(padded && std::fabs(pa - 1.6f * la) < 1e-3f && std::fabs(pp - 2.0f * lp) < 1e-3f && std::fabs(through / plain - 0.7f) < 0.02f && std::fabs(pk - 5.0f) < 1e-3f && SI.tuning.load_for(pk).name == "light", b3);
+                    if (padded) {
+                        const int r_pt = SR.find("padded_tunic"), t_wool = SI.find("wool_tunic"), t_pad = SI.find("padded_tunic");
+                        check(!sp.known(r_pt), "with no sponge ever held, no padding");
+                        sp.give(sponge, 3);
+                        check(sp.known(r_pt), "a wool tunic and a sponge teach the padded one");
+                        sp.set_stations({{"workbench", 2}});
+                        sp.set_at_station("workbench", 1);
+                        check(sp.craft(r_pt) == CraftResult::LowStation, "not at a plain bench");
+                        sp.set_at_station("workbench", 2);
+                        check(sp.craft(r_pt) == CraftResult::Ok && sp.inventory().count_of(t_wool) == 0 && sp.inventory().count_of(sponge) == 1 && sp.inventory().count_of(t_pad) == 1,
+                              "with the press beside it: the wool tunic and two sponges are a padded tunic");
+                        const Survival::RepairRule mend = sp.repair_rule(t_pad);
+                        check(mend.item == wool && mend.station == "workbench", "and it is mended with wool, at any bench");
+                        sp.set_at_station("");
+                    }
+                    // What the oil is for, all by hand.
+                    sp.give(oil2, 3);
+                    const int r_os = SR.find("oiled_sponge"), os = SI.find("oiled_sponge");
+                    check(r_os >= 0 && os >= 0 && SI[os].kind == engine::player::ItemKind::Remedy && SI[os].remedy.heal_s == 1.0f && SI[os].remedy.duration_s == 30.0f &&
+                              sp.craft(r_os) == CraftResult::Ok && sp.inventory().count_of(os) == 2 && sp.inventory().count_of(sponge) == 0 && sp.inventory().count_of(oil2) == 2,
+                          "a sponge and an oil are two oiled sponges, made by hand");
+                    const char* meats[][2] = {{"cooked_mutton", "oiled_mutton"}, {"cooked_goat", "oiled_goat"}};
+                    for (const auto& m : meats) {
+                        const int raw = SI.find(m[0]), oiled = SI.find(m[1]), rm = SR.find(m[1]);
+                        bool good = raw >= 0 && oiled >= 0 && rm >= 0;
+                        if (good) sp.give(raw, 1);
+                        good = good && sp.craft(rm) == CraftResult::Ok && sp.inventory().count_of(raw) == 0 && sp.inventory().count_of(oiled) == 1;
+                        const engine::player::FoodStats p0 = good ? SI[raw].food : engine::player::FoodStats(), p1 = good ? SI[oiled].food : engine::player::FoodStats();
+                        std::snprintf(b3, sizeof b3, "%s, by hand: health %.0f (plain %.0f), stamina %.0f (%.0f), %.0f min", m[1], p1.health, p0.health, p1.stamina, p0.stamina, p1.duration_s / 60.0f);
+                        check(good && std::fabs(p1.health - 1.25f * p0.health) <= 0.5f && std::fabs(p1.stamina - 1.25f * p0.stamina) <= 0.5f && p1.duration_s == 1500.0f, b3);
+                    }
+                    const int r_ob = SR.find("olives_and_berries"), ob = SI.find("olives_and_berries");
+                    sp.give(SI.find("olives"), 3);
+                    sp.give(SI.find("strawberry"), 4);
+                    check(r_ob >= 0 && ob >= 0 && sp.craft(r_ob) == CraftResult::Ok && sp.inventory().count_of(SI.find("olives")) == 0 && sp.inventory().count_of(SI.find("strawberry")) == 0 &&
+                              SI[ob].food.health == 12.0f && SI[ob].food.stamina == 28.0f && SI[ob].food.duration_s == 900.0f,
+                          "three olives and four berries, by hand: 12 health, 28 stamina, 15 min");
                 }
             }
         }

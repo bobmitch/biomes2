@@ -209,7 +209,7 @@ struct PlayerView {
     std::vector<FoodView> foods;
     // What they have, or are on the way to (engine/conditions.h): `left` a share
     // of its time, 0 while it is only building, `meter` how near that is.
-    struct ConditionView { std::string id; float left = 0.0f, meter = 0.0f; };
+    struct ConditionView { std::string id; float left = 0.0f, meter = 0.0f; std::string icon; };   // icon: an item's, for a remedy's "heal"
     std::vector<ConditionView> conditions;
     // The player as creatures hear and see them (engine/player/stealth.h).
     bool crouching = false;
@@ -248,7 +248,7 @@ struct ItemView {
     bool found = false;
     std::string id, name, description, kind;
     int stack = 1;
-    float health = 0.0f, stamina = 0.0f, regen = 0.0f, duration = 0.0f;
+    float health = 0.0f, stamina = 0.0f, regen = 0.0f, duration = 0.0f, heal = 0.0f;
     // A garment: where it is worn ("head", "chest", "legs"), its armour,
     // its weight (kg) and the dB it adds to a step; a tool's share of a run with it in the hand; a tool or weapon: its damage and reach.
     std::string wear_slot;

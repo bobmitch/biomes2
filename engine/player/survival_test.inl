@@ -54,6 +54,7 @@ int run_survival_test(const engine::TestRun& args) {
                          "  {\"id\": \"heavy\", \"name\": \"Heavy\", \"kind\": \"wear\", \"wear\": {\"slot\": \"chest\", \"armor\": 6, \"weight_kg\": 14, \"noise_db\": 4}},\n"
                          "  {\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"wear\": {\"slot\": \"head\", \"armor\": 2, \"weight_kg\": 5, \"noise_db\": 1}},\n"
                          "  {\"id\": \"boot\", \"name\": \"Boot\", \"kind\": \"wear\", \"wear\": {\"slot\": \"feet\", \"armor\": 0.25, \"weight_kg\": 1}},\n"
+                         "  {\"id\": \"salve\", \"name\": \"Salve\", \"kind\": \"remedy\", \"stack\": 20, \"remedy\": {\"heal_s\": 1, \"duration_s\": 30}},\n"
                          "  {\"id\": \"gift\", \"name\": \"Gift\", \"stack\": 1, \"grants\": [\"dive\"]}\n"
                          " ]}\n");
         std::fclose(jf);
@@ -388,6 +389,135 @@ int run_survival_test(const engine::TestRun& args) {
                 check(!took_it && !why.empty(), std::string("refused, ") + b.what + ": " + why);
             }
         }
+    }
+
+    // --- A1d. a remedy: healing over time, until a blow (items.json `remedy`) ---
+    std::fprintf(f, "\nA1d. a remedy (1 a second for 30 s, until a blow)\n");
+    {
+        ItemTable T;
+        std::string err;
+        T.load("build/survival_test_items.json", err);
+        const int SALVE = T.find("salve");
+        check(SALVE >= 0 && T[SALVE].kind == ItemKind::Remedy, "the table's remedy loads");
+        Motion idle;
+        auto run = [&](Survival& s, float secs, const Motion& m) {
+            for (float t = 0.0f; t < secs - 1e-4f; t += 0.1f) s.update((std::min)(0.1f, secs - t), m);
+        };
+        int at = -1;
+        // Somebody at 5 of a most of 55 (B and A eaten), with `n` salves and one at work.
+        auto hurt = [&](Survival& s, int n) {
+            s.init(&T);
+            s.new_character();
+            s.eat(T.find("b"));
+            s.eat(T.find("a"));
+            s.damage(s.health() - 5.0f);
+            s.give(SALVE, n);
+            for (int i = 0; i < Inventory::kSlots; ++i) if (s.inventory().at(i).item == SALVE && !s.inventory().at(i).empty()) at = i;
+            s.use_slot(at);
+            s.take_messages();
+        };
+        {
+            Survival s;
+            s.init(&T);
+            s.new_character();
+            s.give(SALVE, 2);
+            for (int i = 0; i < Inventory::kSlots; ++i) if (!s.inventory().at(i).empty() && s.inventory().at(i).item == SALVE) at = i;
+            const std::string no = s.use_slot(at);
+            check(s.remedy().item < 0 && s.inventory().count_of(SALVE) == 2, "unhurt: refused, none used (" + no + ")");
+        }
+        Survival s;
+        hurt(s, 3);
+        check(s.remedy().item == SALVE && s.inventory().count_of(SALVE) == 2, "hurt: one used, and at work");
+        const float h0 = s.health();
+        s.update(0.0f, idle);
+        check(s.health() == h0 && s.remedy().time_left == 30.0f, "paused, nothing runs");
+        run(s, 9.5f, idle);
+        check(close_to(s.health() - h0, 9.5, 1e-2), num("9.5 s: +%.2f health", s.health() - h0));
+        const std::string still = s.use_slot(at);
+        check(s.inventory().count_of(SALVE) == 2 && close_to(s.remedy().time_left, 20.5, 1e-2), "a second while it is at work: refused, none used (" + still + ")");
+        {
+            Survival r;
+            std::string e;
+            const bool ok = s.save("build/survival_test_remedy.txt", e);
+            r.init(&T);
+            r.new_character();
+            check(ok && r.load("build/survival_test_remedy.txt", e) && r.remedy().item == SALVE && close_to(r.remedy().time_left, 20.5, 1e-2), "through a save, its time with it " + e);
+            r.new_character();
+            check(r.remedy().item < 0, "a new character has none");
+        }
+        {
+            Survival q = s;
+            run(q, 40.0f, idle);
+            bool told = false;
+            for (const std::string& m : q.take_messages()) told = told || m.find("is spent") != std::string::npos;
+            // 20.5 more of it, and four ticks of A's and B's regen, 3 each.
+            check(q.remedy().item < 0 && told && close_to(q.health() - s.health(), 20.5 + 12.0, 0.1), num("it stops after its 30 s, and says so: +%.1f more, 12 of it the food's", q.health() - s.health()));
+        }
+        {
+            Survival q = s;
+            q.damage(2.0f);
+            check(q.remedy().item == SALVE, "bleeding and burning (damage, no blow) leave it at work");
+            Motion under;
+            under.body = true; under.swimming = true; under.in_water = true; under.head_under = true;
+            run(q, 21.0f, under);
+            Survival w = s;
+            for (int i = 0; i < 205 && w.remedy().item >= 0 && w.breath() > 0.0f; ++i) w.update(0.1f, under);
+            w.update(0.1f, under);
+            check(w.remedy().item == SALVE && w.breath() <= 0.0f, "so does drowning");
+        }
+        {
+            Survival q = s;
+            const float was = q.health();
+            q.hit(1.0f);
+            bool told = false;
+            for (const std::string& m : q.take_messages()) told = told || m.find("knocked loose") != std::string::npos;
+            check(q.remedy().item < 0 && told && close_to(was - q.health(), 1.0, 1e-3), "any blow, however small, ends it, and it says so");
+            const float h = q.health();
+            run(q, 0.4f, idle);
+            check(close_to(q.health(), h, 1e-3), "... and no more comes of it");
+            q.use_slot(at);
+            check(q.remedy().item == SALVE && q.inventory().count_of(SALVE) == 1, "... but another can be used at once");
+            q.hit(0.0f);
+            check(q.remedy().item == SALVE, "a blow of nothing (parried) is no blow");
+        }
+        {
+            Survival q = s;
+            Motion g;
+            g.body = true; g.grounded = true;
+            q.update(0.016f, g);
+            g.grounded = false; g.feet_y = 3.0f;
+            q.update(0.016f, g);
+            g.grounded = true; g.feet_y = 0.0f;
+            q.update(0.016f, g);
+            const bool low = q.remedy().item == SALVE;
+            g.grounded = false; g.feet_y = 6.0f;
+            q.update(0.016f, g);
+            g.grounded = true; g.feet_y = 0.0f;
+            q.update(0.016f, g);
+            check(low && q.last_fall_damage() > 0.0f && q.remedy().item < 0, "a 3 m drop leaves it, a fall that hurts ends it");
+        }
+        {
+            Survival q = s;
+            q.damage(1000.0f);
+            const bool gone = q.dead() && q.remedy().item < 0;
+            const std::string dead = q.use_slot(at);
+            check(gone && dead.empty() && q.inventory().count_of(SALVE) == 2, "death ends it, and the dead use none");
+            q.respawn();
+            check(q.remedy().item < 0, "nor is it there on waking");
+        }
+        {
+            Survival q = s;
+            q.rest();
+            run(q, 1.0f, idle);
+            check(q.remedy().item == SALVE && q.health() <= q.max_health() + 1e-3f, "healed meanwhile, it runs on and never past the most");
+        }
+        FILE* bf = std::fopen("build/survival_test_bad.json", "w");
+        std::fputs("{\"items\": [{\"id\": \"x\", \"name\": \"X\", \"kind\": \"remedy\", \"remedy\": {\"heal_s\": 0, \"duration_s\": 5}}]}", bf);
+        std::fclose(bf);
+        ItemTable X;
+        std::string why;
+        const bool took = X.load("build/survival_test_bad.json", why);
+        check(!took && !why.empty(), "refused, a remedy that heals nothing: " + why);
     }
 
     // --- A1c. breath, and the capabilities a Gift grants (ADR-015 decision 0) --
@@ -1438,7 +1568,7 @@ int run_survival_test(const engine::TestRun& args) {
             ++want;
             if (!g_garments[size_t(i)].mesh.indices.empty()) ++cut; else none += " " + g_items[i].id;
         }
-        check(want >= 8 && cut == want, num("%.0f garments of %.0f cut for this body", cut, want) + none);
+        check(want >= 12 && cut == want, num("%.0f garments of %.0f cut for this body", cut, want) + none);
         // The trousers go into the boots, and over the wraps.
         const int legs = g_items.find("leather_trousers"), boots = g_items.find("leather_boots"), wraps = g_items.find("wool_wraps");
         if (legs >= 0 && boots >= 0 && wraps >= 0) {
@@ -1764,6 +1894,14 @@ int run_survival_test(const engine::TestRun& args) {
         if (straw >= 0) { g_surv.give(straw, 7); g_surv.eat(straw); }
         if (mush >= 0) { g_surv.give(mush, 3); g_surv.eat(mush); }
         g_surv.use_slot(0);
+        g_surv.damage(12.0f);
+        const int salve = g_items.find("oiled_sponge");
+        if (salve >= 0) {
+            g_surv.give(salve, 2);
+            for (int i = 0; i < Inventory::kSlots; ++i) if (!g_surv.inventory().at(i).empty() && g_surv.inventory().at(i).item == salve) g_surv.use_slot(i);
+            for (int i = 0; i < 80; ++i) g_surv.update(0.1f, Motion());
+            check(g_surv.remedy().item == salve && close_to(g_surv.remedy().time_left, 22.0, 0.05), "the oiled sponge at work, for the HUD");
+        }
         g_surv.spend(25.0f);
         g_surv.take_messages();
         hud_say("+3 Strawberries");

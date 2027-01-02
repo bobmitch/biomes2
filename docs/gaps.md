@@ -4181,13 +4181,9 @@ seconds, so nobody has seen it.
 
 ## Sponges, olives and oil
 
-Parts 1 (sponges, seaweed) and 2 (olives, the press, oil) are built. Decided 2027-01-01, and not built:
+All three parts are built: sponges and seaweed; olives, the press and oil; and what the two are for
+(the oiled sponge, padded wool, oiled meat, olives and berries). Decided 2027-01-01, and not built:
 
-- **Healing**: 1 sponge + 1 oil makes 2 oiled sponges; +1 health a second for 30 s, ended by a blow.
-- **Padded wool**, at a level 2 workbench: a wool piece + 2 sponges; +60% armour, x2 poise, blunt
-  x0.7, and a full set still a light load.
-- **Foods**: oiled mutton and goat (cooked meat + 1 oil, about +25% health and stamina, 25 min);
-  olives and berries (3 olives + 4 berries; 12 health, 28 stamina, 15 min).
 - **Olive trees nearer the start**, the next time the generator version moves anyway. Today they
   grow in the Rift alone, so oil is a mid-game find.
 
@@ -4197,6 +4193,12 @@ Open:
 - Sponges cast no shadow.
 - The press does not move or make a sound when oil is made, and E on it does nothing.
 - Nobody has felled an olive tree where it grows: the test gives an oak its fruit.
+- **Against a club padded wool beats leather**, and is light: a satyr's 8 takes 1.4 through it and 2.7 through
+  leather. The blunt share comes off before the armour, whose curve then squares it. Leather is the better
+  against blades. To be judged in play.
+- A worn or broken wool piece makes a padded one as good as new: a recipe does not ask how worn a thing is.
+- Using an oiled sponge has no sound, and nothing is seen on the body, by them or by anybody else.
+- That a falling tree ends one is a line in `felling_hits_frame` no test reaches.
 
 ## Multiplayer: to discuss, nothing decided (2026-12-28)
 

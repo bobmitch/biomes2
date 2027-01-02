@@ -190,13 +190,14 @@ local function update_vitals(p)
 	set("foods", table.concat(rows))
 
 	-- Bleeding and burning (docs/adr-034): faint with a bar filling while one is
-	-- building, then lit with the bar as the time it has left.
+	-- building, then lit with the bar as the time it has left. A remedy at work is
+	-- one too, by its item's icon.
 	rows = {}
 	for _, c in ipairs(p.conditions or {}) do
 		local on = c.left > 0
 		rows[#rows + 1] = string.format(
-			'<div class="cnd%s"><img src="icon:ui.%s"/><div class="time" style="width: %ddp;"></div></div>',
-			on and " on " .. c.id or "", c.id, math.floor(30 * (on and c.left or c.meter) + 0.5))
+			'<div class="cnd%s"><img src="icon:%s"/><div class="time" style="width: %ddp;"></div></div>',
+			on and " on " .. c.id or "", c.icon ~= "" and c.icon or "ui." .. c.id, math.floor(30 * (on and c.left or c.meter) + 0.5))
 	end
 	set("conds", table.concat(rows))
 

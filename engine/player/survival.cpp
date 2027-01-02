@@ -25,6 +25,7 @@ void Survival::init(const ItemTable* table) {
 void Survival::new_character() {
     inv_.clear();
     foods_.clear();
+    remedy_ = ActiveRemedy();
     equipped_ = -1;
     for (int& w : worn_) w = -1;
     for (float& w : worn_wear_) w = 0.0f;
@@ -129,8 +130,20 @@ void Survival::damage(float hp) {
     if (health_ <= 0.0f) {
         health_ = 0.0f;
         dead_ = true;
+        remedy_ = ActiveRemedy();
         say("You died");
     }
+}
+
+float Survival::remedy_share() const {
+    if (!table_->valid(remedy_.item)) return 0.0f;
+    return std::max(0.0f, std::min(1.0f, remedy_.time_left / (*table_)[remedy_.item].remedy.duration_s));
+}
+
+void Survival::struck() {
+    if (remedy_.item < 0) return;
+    say("The " + lower((*table_)[remedy_.item].name) + " is knocked loose");
+    remedy_ = ActiveRemedy();
 }
 
 void Survival::train(int skill, float xp) {
@@ -149,6 +162,7 @@ void Survival::respawn() {
     // level, never a level reached.
     skills_.on_death();
     foods_.clear();
+    remedy_ = ActiveRemedy();
     dead_ = false;
     airborne_ = false;
     health_ = tuning().base_health;
@@ -260,6 +274,7 @@ float Survival::hit(float dmg, const DamageMix& types) {
     const float taken = armor_reduce(dmg * damage_through(types, takes()), armor());
     damage(taken);
     if (dmg > 0.0f) {
+        struck();
         // Where it lands, from a count of the blows, so a test can reproduce it.
         uint32_t h = ++blows_ * 2654435761u;
         h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
@@ -452,6 +467,15 @@ void Survival::update(float dt, const Motion& m) {
         for (const ActiveFood& f : foods_) r += (*table_)[f.item].food.regen;
         health_ += r;
     }
+    if (remedy_.item >= 0) {
+        const ItemDef& d = (*table_)[remedy_.item];
+        health_ += d.remedy.heal_s * std::min(dt, remedy_.time_left);
+        remedy_.time_left -= dt;
+        if (remedy_.time_left <= 1e-4f) {
+            say("The " + lower(d.name) + " is spent");
+            remedy_ = ActiveRemedy();
+        }
+    }
 
     // The body: drains, drowning and falls. Flying spends nothing.
     since_use_ += dt;
@@ -498,6 +522,7 @@ void Survival::update(float dt, const Motion& m) {
                     const float k = std::min(1.0f, (last_fall_ - t.fall_safe_m) / (t.fall_lethal_m - t.fall_safe_m));
                     last_fall_damage_ = k * t.fall_max_damage;
                     damage(last_fall_damage_);
+                    struck();
                 }
             }
             airborne_ = false;
@@ -574,6 +599,15 @@ std::string Survival::use_slot(int slot) {
         const EatResult r = eat(s.item);
         if (r == EatResult::Eaten || r == EatResult::Refreshed || r == EatResult::Replaced) inv_.take(slot, 1);
         return "";
+    }
+    if (d.kind == ItemKind::Remedy) {
+        if (dead_) return "";
+        if (remedy_.item >= 0) return "The " + lower((*table_)[remedy_.item].name) + " is still at work";
+        if (health_ >= max_health() - 0.01f) return "You are not hurt";
+        if (inv_.take(slot, 1) < 1) return "";      // spoken for
+        remedy_.item = s.item;
+        remedy_.time_left = d.remedy.duration_s;
+        return "Used the " + lower(d.name);
     }
     if (broken(s.item, s.wear) && equipped_ != slot) return "The " + lower(d.name) + needs_mending(s.item);
     if (d.kind == ItemKind::Wear) {
@@ -958,6 +992,7 @@ bool Survival::save(const char* path, std::string& error) const {
     for (int w = 0; w < kWearSlots; ++w)
         if (!look_[w].empty()) std::fprintf(f, "look %d %s\n", w, look_[w].c_str());
     for (const ActiveFood& a : foods_) std::fprintf(f, "food %s %.3f\n", (*table_)[a.item].id.c_str(), a.time_left);
+    if (remedy_.item >= 0) std::fprintf(f, "remedy %s %.3f\n", (*table_)[remedy_.item].id.c_str(), remedy_.time_left);
     for (int i = 0; i < Inventory::kSlots; ++i) {
         const Slot& s = inv_.at(i);
         if (!s.empty()) std::fprintf(f, "slot %d %s %d %.5f\n", i, (*table_)[s.item].id.c_str(), s.count, s.wear);
@@ -1129,6 +1164,8 @@ void Survival::remap_items(const ItemTable& previous) {
         foods.push_back(f);
     }
     foods_.swap(foods);
+    remedy_.item = carry(remedy_.item);
+    if (remedy_.item < 0 || (*table_)[remedy_.item].kind != ItemKind::Remedy) remedy_ = ActiveRemedy();
     fix_slots();
     // The maxima are the foods' and the tuning's, both of which just moved.
     clamp_to_max();
@@ -1146,6 +1183,7 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
     }
     inv_.clear();
     foods_.clear();
+    remedy_ = ActiveRemedy();
     equipped_ = -1;
     for (int& w : worn_) w = -1;
     for (float& w : worn_wear_) w = 0.0f;
@@ -1192,6 +1230,9 @@ bool Survival::load(const char* path, std::string& error, double* legacy_clock) 
                 af.time_left = float(v);
                 foods_.push_back(af);
             }
+        } else if (k == "remedy" && std::sscanf(line, "%*s %95s %lf", id, &v) == 2) {
+            const int it = table_->find(id);
+            if (it >= 0 && (*table_)[it].kind == ItemKind::Remedy && v > 0.0) { remedy_.item = it; remedy_.time_left = float(v); }
         } else if (k == "slot" && std::sscanf(line, "%*s %d %95s %d %lf", &a, id, &b, &v) >= 3) {   // no wear: an older save
             const int it = table_->find(id);
             if (it >= 0) inv_.add_at(a, it, b, float(v));

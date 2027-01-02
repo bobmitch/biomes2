@@ -363,6 +363,10 @@ local function info_rml(s)
 		r[#r + 1] = string.format('<div class="stat">Healing <span>%g</span> / tick</div>', it.regen)
 		r[#r + 1] = string.format('<div class="stat">Lasts <span>%s</span></div>', hud.duration(it.duration))
 		r[#r + 1] = '<p>Right click to eat.</p>'
+	elseif it.kind == "remedy" then
+		r[#r + 1] = string.format('<div class="stat">Healing <span>%g</span> a second</div>', it.heal)
+		r[#r + 1] = string.format('<div class="stat">Lasts <span>%s</span>, or until a blow lands</div>', hud.duration(it.duration))
+		r[#r + 1] = '<p>Right click to use.</p>'
 	elseif it.kind == "tool" then
 		if it.damage > 0 then
 			-- What it does as worn as it is.

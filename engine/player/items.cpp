@@ -219,7 +219,7 @@ void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape
     if (cloth != "leather" && cloth != "wool") throw std::runtime_error(who + ": cloth is leather or wool");
     g.wool = cloth == "wool";
     const bool tunic = g.cut == GarmentCut::Tunic, legs = g.cut == GarmentCut::Trousers;
-    held_keys(v, who, {"cut", "cloth", "bind_m", "hem_m", "sleeve_m", "ease_m", "smooth_m", "flare_m", "slit_m", "neck_m", "open_m", "fold_m", "thick_m",
+    held_keys(v, who, {"cut", "cloth", "bind_m", "hem_m", "sleeve_m", "ease_m", "smooth_m", "flare_m", "slit_m", "neck_m", "open_m", "fold_m", "thick_m", "quilt_m",
                        "belt_y", "belt_h", "sole_m", "colour", "cord", "belt"});
     g.has = true;
     const bool foot = g.cut == GarmentCut::Boots || g.cut == GarmentCut::Wraps;
@@ -242,6 +242,7 @@ void parse_garment(const jsonlite::Value& v, const std::string& id, GarmentShape
     num("open_m", g.open_m, 0.0f, 0.25f);
     num("fold_m", g.fold_m, 0.0f, 0.015f);
     num("thick_m", g.thick_m, 0.002f, 0.012f);
+    num("quilt_m", g.quilt_m, 0.0f, 0.09f);
     num("belt_y", g.belt_y, 0.0f, 1.15f);
     num("belt_h", g.belt_h, 0.02f, 0.09f);
     auto colour = [&](const char* k, float* out) {
@@ -800,7 +801,8 @@ bool ItemTable::load(const char* path, std::string& error) {
             else if (kind == "tool") d.kind = ItemKind::Tool;
             else if (kind == "resource") d.kind = ItemKind::Resource;
             else if (kind == "wear") d.kind = ItemKind::Wear;
-            else throw std::runtime_error(d.id + ": kind is food, tool, wear or resource");
+            else if (kind == "remedy") d.kind = ItemKind::Remedy;
+            else throw std::runtime_error(d.id + ": kind is food, tool, wear, remedy or resource");
             if (d.kind == ItemKind::Wear) {
                 const jsonlite::Value& w = e.at("wear");
                 const std::string sl = w.string("slot");
@@ -830,6 +832,14 @@ bool ItemTable::load(const char* path, std::string& error) {
                 d.food.regen = f.has("regen") ? float(f.number("regen")) : 0.0f;
                 d.food.duration_s = float(f.number("duration_s"));
                 if (d.food.duration_s <= 0.0f) throw std::runtime_error(d.id + ": food.duration_s must be positive");
+            }
+            if (d.kind == ItemKind::Remedy) {
+                const jsonlite::Value& r = e.at("remedy");
+                held_keys(r, d.id + ": remedy", {"heal_s", "duration_s"});
+                d.remedy.heal_s = float(r.number("heal_s"));
+                d.remedy.duration_s = float(r.number("duration_s"));
+                if (d.remedy.heal_s <= 0.0f || d.remedy.duration_s <= 0.0f)
+                    throw std::runtime_error(d.id + ": remedy.heal_s and duration_s must be positive");
             }
             if (d.kind == ItemKind::Tool) {
                 const std::string use = e.string("use");

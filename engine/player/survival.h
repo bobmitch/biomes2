@@ -50,6 +50,12 @@ struct ActiveFood {
     float time_left = 0.0f;   // seconds of play
 };
 
+// What is healing them (items.json `remedy`), one at a time. item -1: nothing.
+struct ActiveRemedy {
+    int item = -1;
+    float time_left = 0.0f;
+};
+
 // What the body did this frame.
 struct Motion {
     bool  body = false;        // a character exists (walking, not flying)
@@ -103,8 +109,17 @@ public:
 
     // Eats one of `item` (does not touch the inventory).
     EatResult eat(int item);
+    // A REMEDY running: one at a time, a second refused while it is, as one is by
+    // somebody unhurt. Its time runs on at full health.
+    const ActiveRemedy& remedy() const { return remedy_; }
+    float remedy_share() const;        // 0..1 of its time left
+    // SOMETHING HIT THEM -- a creature, guarded or not, a falling tree, the ground
+    // after a fall -- and that ends it. Bleeding, burning and drowning are no blow,
+    // nor is one parried or dodged. hit() says so itself; what calls damage() for
+    // a blow must.
+    void struck();
     // What 1-8, or a right click in the inventory, does with a slot: eats a
-    // food (taking one) or equips / unequips a tool. A message, or "".
+    // food or uses a remedy (taking one) or equips / unequips a tool. A message, or "".
     std::string use_slot(int slot);
     // Inventory moves that keep the equipped slot with its item.
     bool move_slot(int from, int to);
@@ -461,6 +476,7 @@ private:
     Skills skills_;
     Inventory inv_;
     std::vector<ActiveFood> foods_;
+    ActiveRemedy remedy_;
     float health_ = 25.0f, stamina_ = 50.0f;
     float breath_ = 25.0f;
     float regen_timer_ = 0.0f;
