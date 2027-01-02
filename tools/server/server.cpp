@@ -2408,6 +2408,9 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
                           double(theirs), double(left), static_cast<unsigned long long>(s->feed.tally.things - words));
             check(wrong == 0 && burning > 60 && late < 1.0f + 4.0f * L.loss && left < whole - 1.0f && theirs == left, line);
         }
+        // How long word of it may take, in steps. At 30% a message is lost several times
+        // running now and then: 6 of 1,500 came after more than 90, the last after 188.
+        const int kArrives = 900;
         // One is put somewhere else, thirty metres off: there, and never between.
         {
             Mob* m = S.creatures.find_live(other);
@@ -2420,7 +2423,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
             S.loco.clear();                                 // its body with it
             float between = 0.0f;
             bool there = false;
-            for (int i = 0; i < 90; ++i) {
+            for (int i = 0; i < 90 || (!there && i < kArrives); ++i) {
                 step(1);
                 Tracks::Seen q;
                 if (!friends[3]->mirror.tracks.drawn(Place::Of::Creature, who, q)) continue;
@@ -2443,7 +2446,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
             D.put(d);
             float between = 0.0f;
             bool there = false;
-            for (int i = 0; i < 90; ++i) {
+            for (int i = 0; i < 90 || (!there && i < kArrives); ++i) {
                 step(1);
                 Tracks::Seen q;
                 if (!friends[3]->mirror.tracks.drawn(Place::Of::Drop, id, q)) continue;
@@ -2460,7 +2463,7 @@ void moving_test(const std::function<void(bool, const char*)>& check) {
             s->feed.restart();
             between = 0.0f;
             there = false;
-            for (int i = 0; i < 90; ++i) {
+            for (int i = 0; i < 90 || (!there && i < kArrives); ++i) {
                 step(1);
                 Tracks::Seen q;
                 if (!friends[3]->mirror.tracks.drawn(Place::Of::Drop, id, q)) continue;
