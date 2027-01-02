@@ -55,6 +55,11 @@ struct RecipeDef {
     // tongs grant `forge`, so the furnace waits for him however much ore is
     // in the bag. Derived like the rest: from what has ever been held.
     std::string needs;
+    // MADE OVER FROM ANOTHER THING (`upgrade_of`, an item in the cost): the one
+    // they have on or in hand is what it is made from, before any spare, and the
+    // new one takes its place there, as worn as it was (Survival::upgraded). ""
+    // for a recipe that is not one, which never takes the clothes off anybody.
+    std::string upgrade_of;
     std::vector<Ingredient> cost;
 
     bool builds() const { return !piece.empty(); }

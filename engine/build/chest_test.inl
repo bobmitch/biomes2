@@ -445,6 +445,30 @@ int run_chest_test(const engine::TestRun& args) {
         const std::string no = repair_here(0);
         check(no.empty() && bag.at(0).wear == 0.0f && at(0).count < 5 && at(0).count >= 3, "a broken tunic is mended with leather out of it");
         g_surv.set_at_station("");
+        // Made over: the one they have on, with what goes into it out of the chest.
+        empty_bag();
+        {
+            const int wool = item("wool_tunic"), padded = item("padded_tunic"), sponge = item("sponge"), r_pad = g_recipes.find("padded_tunic");
+            g_surv.give(sponge, 1);
+            g_surv.give(wool, 1, 0.5f);
+            for (int k = 0; k < 32; ++k) if (bag.at(k).item == wool) { g_surv.use_slot(k); break; }
+            g_surv.give(wool, 1);
+            g_structures.set_store(chest, {{"sponge", 5, 0.0f}});
+            build_frame(0.0f);
+            g_surv.set_stations({{"workbench", 2}});
+            g_surv.set_at_station("workbench", 2);
+            bool counted = false;
+            for (const engine::ui::RecipeView& v : recipe_views(false))
+                if (v.id == "padded_tunic") counted = v.can_make && v.cost[0].have == 2 && v.cost[0].worn == 1 && v.cost[1].have == 6;
+            check(counted, "the list counts the wool tunic they have on beside the spare");
+            const std::string no_pad = craft_here(r_pad);
+            check(no_pad.empty() && g_surv.worn(engine::player::kWearChest) == padded && g_surv.worn_wear(engine::player::kWearChest) == 0.5f && bag.count_of(wool) == 1 &&
+                      bag.count_of(padded) == 0 && bag.count_of(sponge) == 0 && at(0).count == 4,
+                  "half worn, it is padded where it is and still half worn, with one sponge of the bag's and one of the chest's; the spare is there " + no_pad);
+            g_surv.set_at_station("");
+            g_surv.take_off(engine::player::kWearChest);
+            empty_bag();
+        }
         // Out of reach.
         g_structures.set_store(chest, {{"wood", 40, 0.0f}});
         const float r = g_pieces.craft_from_m();

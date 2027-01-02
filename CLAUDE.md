@@ -8689,6 +8689,10 @@ Built 2027-01-01, not yet played. All numbers are data.
   work. Saved with the character; gone at death.
 - **Whatever hurts a player by HITTING them calls `Survival::struck`** beside `damage` (`hit` does it itself;
   a falling tree and a fall do). Bleeding, burning and drowning are no blow, nor is one parried or dodged.
+- **A recipe that makes a thing OVER says so** (recipes.json `upgrade_of`, one ingredient; `Survival::upgraded`): the one
+  worn or in hand is taken before any spare, the new one takes its place there, and damage carries over. Any later
+  upgrade is that key and no code. Ask `have_for(recipe, item)` what somebody has for a recipe; no other recipe counts
+  or takes what is worn.
 - **Padded wool** is the wool piece made over at a level 2 bench, mended with wool. `garment.quilt_m` is what
   makes any garment look padded: channels of stitching that far apart (`Maker::quilt`, garment.cpp).
 - A vertex's colour is not interpolated (`mat`, nointerpolation): shade cloth by `uv.x` (creased within 2 cm of

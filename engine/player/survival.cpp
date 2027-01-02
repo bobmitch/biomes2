@@ -344,10 +344,14 @@ Survival::RepairRule Survival::repair_rule(int item) const {
     for (int i = 0; recipes_ && i < recipes_->size(); ++i) {
         const RecipeDef& c = (*recipes_)[i];
         if (c.item != d.id || c.cost.empty()) continue;
-        const Ingredient* most = &c.cost[0];
-        for (const Ingredient& g : c.cost) if (g.count > most->count) most = &g;
-        r.item = table_->find(most->item);
-        r.units = std::min(r.units, most->count);
+        // Of what went into it, not the thing it was made over from.
+        const Ingredient* most = nullptr;
+        for (const Ingredient& g : c.cost)
+            if (g.item != c.upgrade_of && (!most || g.count > most->count)) most = &g;
+        if (most) {
+            r.item = table_->find(most->item);
+            r.units = std::min(r.units, most->count);
+        }
         if (!c.station.empty()) r.station = c.station;
         break;
     }
@@ -614,7 +618,7 @@ std::string Survival::use_slot(int slot) {
         const int part = d.wear.slot;
         const std::string was = load().name;
         const int old = worn(part);
-        inv_.take(slot, 1);              // garments do not stack: the slot is empty now
+        if (inv_.take(slot, 1) < 1) return "";      // spoken for; else, as garments do not stack, the slot is empty now
         if (old >= 0) inv_.add_at(slot, old, 1, worn_wear_[part]);
         worn_[part] = s.item;
         worn_wear_[part] = s.wear;
@@ -819,10 +823,35 @@ Survival::Holding Survival::short_of(int recipe) const {
     Holding out;
     if (free_materials_ || !recipes_ || !recipes_->valid(recipe)) return out;
     for (const Ingredient& g : (*recipes_)[recipe].cost) {
-        const int it = table_->find(g.item), n = g.count - inv_.count_of(it);
+        const int it = table_->find(g.item), n = g.count - inv_.count_of(it) - worn_for(recipe, it);
         if (it >= 0 && n > 0) out.push_back(std::make_pair(it, n));
     }
     return out;
+}
+
+int Survival::worn_for(int recipe, int item) const {
+    if (!recipes_ || !recipes_->valid(recipe) || !table_->valid(item) || (*recipes_)[recipe].upgrade_of != (*table_)[item].id) return 0;
+    return (*table_)[item].kind == ItemKind::Wear && worn((*table_)[item].wear.slot) == item ? 1 : 0;
+}
+
+Survival::Upgraded Survival::upgraded(int recipe, const Holding& more) const {
+    Upgraded u;
+    if (free_materials_ || !recipes_ || !recipes_->valid(recipe) || (*recipes_)[recipe].upgrade_of.empty()) return u;
+    const int from = table_->find((*recipes_)[recipe].upgrade_of);
+    if (from < 0 || part_of(more, from) > 0) return u;
+    if (worn_for(recipe, from) > 0) {
+        u.part = (*table_)[from].wear.slot;
+        u.wear = worn_wear_[u.part];
+    } else if (Inventory::valid(equipped_) && inv_.at(equipped_).item == from) {
+        u.slot = equipped_;
+    } else {
+        for (int i = 0; i < Inventory::kSlots; ++i)
+            if (!inv_.at(i).empty() && inv_.at(i).item == from && (u.slot < 0 || inv_.at(i).wear < inv_.at(u.slot).wear)) u.slot = i;
+    }
+    if (u.slot >= 0) u.wear = inv_.at(u.slot).wear;
+    const int made = table_->find((*recipes_)[recipe].item);
+    if (made < 0 || (*table_)[made].durability <= 0.0f) u.wear = 0.0f;      // it never wears
+    return u;
 }
 
 CraftResult Survival::can_build(int recipe) const {
@@ -934,15 +963,23 @@ CraftResult Survival::resolve_craft(int recipe, Inventory& inv, const Holding& m
     // Free materials waives the cost; the OUTPUT still has to go
     // somewhere, so the room check stays exactly as honest as ever --
     // and with nothing coming out of the bag first, a full bag is full.
+    const Upgraded from = upgraded(recipe, more);
     if (!free_materials_) {
         for (size_t k = 0; k < d.cost.size(); ++k) {
             const int it = table_->find(d.cost[k].item);
-            if (it < 0 || inv.count_of(it) + part_of(more, it) < d.cost[k].count) return CraftResult::Missing;
+            const int on = from.part >= 0 && d.cost[k].item == d.upgrade_of ? 1 : 0;
+            if (it < 0 || inv.count_of(it) + on + part_of(more, it) < d.cost[k].count) return CraftResult::Missing;
         }
-        for (size_t k = 0; k < d.cost.size(); ++k)
+        for (size_t k = 0; k < d.cost.size(); ++k) {
+            if (d.cost[k].item == d.upgrade_of && from.part >= 0) continue;     // on them: craft() changes it
+            if (d.cost[k].item == d.upgrade_of && from.slot >= 0) { inv.take(from.slot, 1); continue; }
             inv.remove(table_->find(d.cost[k].item), d.cost[k].count - part_of(more, table_->find(d.cost[k].item)));
+        }
     }
-    if (inv.add(out, d.count) > 0) return CraftResult::NoRoom;
+    if (from.part >= 0) return CraftResult::Ok;         // it goes on, and wants no room
+    // One in hand is changed in the hand; any other goes where a new thing goes.
+    if (from.slot >= 0 && from.slot == equipped_) return inv.add_at(from.slot, out, 1, from.wear) > 0 ? CraftResult::NoRoom : CraftResult::Ok;
+    if (inv.add(out, d.count, from.wear) > 0) return CraftResult::NoRoom;
     return CraftResult::Ok;
 }
 
@@ -958,15 +995,23 @@ CraftResult Survival::craft(int recipe, const Holding& drawn) {
     const CraftResult asked = resolve_craft(recipe, copy, drawn);
     if (asked != CraftResult::Ok) return asked;
     const RecipeDef& d = (*recipes_)[recipe];
+    const int made = table_->find(d.item);
+    const Upgraded from = upgraded(recipe, drawn);      // asked while it is still there
     const CraftResult done = resolve_craft(recipe, inv_, drawn);
     if (done != CraftResult::Ok) return done;
+    const std::string was = load().name;
+    if (from.part >= 0) {
+        worn_[from.part] = made;
+        worn_wear_[from.part] = from.wear;
+    }
     // The equipped tool may have just been spent as an ingredient.
     fix_slots();
-    const int made = table_->find(d.item);
     note_held(made, true);   // making a thing is holding it
     const std::string what = d.count > 1 ? d.name + " x" + std::to_string(d.count) : d.name;
     journal_.add(now(), JournalCat::Craft, "Made " + what + ".", d.item, false);
-    say("Made " + lower(what));
+    if (d.upgrade_of.empty()) say("Made " + lower(what));
+    else say("Made the " + lower((*table_)[made].name) + " from your " + lower((*table_)[table_->find(d.upgrade_of)].name) +
+             (load().name != was ? " -- a " + load().name + " load" : std::string()));
     // ... and it ENTERED THE BAG, which the world hears as it hears a find
     // or a Gift (on_item_received). It did not: a pick MADE at a workbench
     // never asked for the eagle's hermit visit, because --guide-test handed

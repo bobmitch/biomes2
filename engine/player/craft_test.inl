@@ -412,7 +412,7 @@ int run_craft_test(const engine::TestRun&) {
                     for (int k = 0; k < engine::player::kWearCloth && padded; ++k) {
                         const int a = SI.find(pads[k]), b = SI.find(light[k]), ra = SR.find(pads[k]);
                         padded = a >= 0 && b >= 0 && ra >= 0 && SR[ra].station == "workbench" && SR[ra].station_level == 2 && SI[a].wear.slot == k && SR[ra].cost.size() == 2 &&
-                                 SR[ra].cost[0].item == light[k] && SR[ra].cost[1].item == "sponge" && SR[ra].cost[1].count == 2 && SI[a].wear.look.quilt_m > 0.0f && SI[a].durability > SI[b].durability;
+                                 SR[ra].cost[0].item == light[k] && SR[ra].upgrade_of == light[k] && SR[ra].cost[1].item == "sponge" && SR[ra].cost[1].count == 2 && SI[a].wear.look.quilt_m > 0.0f && SI[a].durability > SI[b].durability;
                         if (!padded) break;
                         pa += SI[a].wear.armor; pk += SI[a].wear.weight_kg; pp += SI[a].wear.poise; lp += SI[b].wear.poise;
                         through += SI.wear.body[k] * SI[a].wear.takes.by[engine::kBlunt];
@@ -602,6 +602,118 @@ int run_craft_test(const engine::TestRun&) {
             }
             check(all, "everything in the shipping table that wears can be mended, at a station that can be built");
         } else check(false, "the shipping tables load " + es);
+    }
+
+    std::fprintf(f, "\nD. a thing made over from another (upgrade_of), on a table this test writes\n");
+    {
+        FILE* jf = std::fopen("build/craft_test_upgrade.json", "w");
+        std::fprintf(jf, "{\"items\": ["
+                         "{\"id\": \"wood\", \"name\": \"Wood\", \"world\": true, \"stack\": 50},"
+                         "{\"id\": \"coat\", \"name\": \"Coat\", \"kind\": \"wear\", \"durability\": 10, \"wear\": {\"slot\": \"chest\", \"armor\": 1}},"
+                         "{\"id\": \"mail\", \"name\": \"Mail\", \"kind\": \"wear\", \"durability\": 40, \"wear\": {\"slot\": \"chest\", \"armor\": 3}},"
+                         "{\"id\": \"hat\", \"name\": \"Hat\", \"kind\": \"wear\", \"durability\": 10, \"wear\": {\"slot\": \"head\", \"armor\": 1}},"
+                         "{\"id\": \"axe\", \"name\": \"Axe\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 10},"
+                         "{\"id\": \"good_axe\", \"name\": \"Good axe\", \"kind\": \"tool\", \"use\": \"axe\", \"durability\": 20}]}\n");
+        std::fclose(jf);
+        ItemTable U;
+        RecipeTable UR;
+        std::string e;
+        const auto rows = [&](const std::string& body, RecipeTable& out) {
+            FILE* rf = std::fopen("build/craft_test_upgrade_recipes.json", "w");
+            std::fprintf(rf, "{\"recipes\": [%s]}\n", body.c_str());
+            std::fclose(rf);
+            e.clear();
+            return out.load("build/craft_test_upgrade_recipes.json", U, e);
+        };
+        const bool ok = U.load("build/craft_test_upgrade.json", e) &&
+            rows("{\"id\": \"mail\", \"item\": \"mail\", \"upgrade_of\": \"coat\", \"cost\": [{\"item\": \"coat\"}, {\"item\": \"wood\", \"count\": 1}]},"
+                 "{\"id\": \"good_axe\", \"item\": \"good_axe\", \"upgrade_of\": \"axe\", \"cost\": [{\"item\": \"axe\"}, {\"item\": \"wood\", \"count\": 1}]},"
+                 "{\"id\": \"hat\", \"item\": \"hat\", \"cost\": [{\"item\": \"coat\"}]}", UR);
+        check(ok, "the tables load " + e);
+        if (ok) {
+            const int wood = U.find("wood"), coat = U.find("coat"), mail = U.find("mail"), axe = U.find("axe"), good = U.find("good_axe");
+            const int r_mail = UR.find("mail"), r_good = UR.find("good_axe"), r_hat = UR.find("hat");
+            auto near_to = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+            const auto fresh = [&](Survival& p) { p.init(&U); p.set_recipes(&UR); p.new_character(); p.give(wood, 5); };
+            Survival p;
+            fresh(p);
+            p.give(coat, 1);
+            p.use_slot(1);
+            p.wear_garment(kWearChest, 5.0f);
+            check(p.worn(kWearChest) == coat && p.have_for(r_mail, coat) == 1 && p.at_hand(coat) == 0 && p.short_of(r_mail).empty() && p.can_craft(r_mail) == CraftResult::Ok,
+                  "the coat they have on counts towards what it is made over into");
+            check(p.have_for(r_hat, coat) == 0 && p.craft(r_hat) == CraftResult::Missing && p.worn(kWearChest) == coat, "... and towards nothing else: a hat is not cut from it");
+            {
+                Survival q = p;                 // a whole spare in the bag
+                q.give(coat, 1);
+                check(q.craft(r_mail) == CraftResult::Ok && q.worn(kWearChest) == mail && near_to(q.worn_wear(kWearChest), 0.5f) && q.inventory().count_of(coat) == 1 &&
+                          q.inventory().count_of(mail) == 0 && q.inventory().count_of(wood) == 4,
+                      "half worn, it is half worn mail, on them; the spare is left alone");
+                check(q.armor() == 3.0f, "and it turns blows as mail does");
+            }
+            {
+                Survival q = p;                 // a bag with no room at all
+                for (int i = 0; i < Inventory::kSlots; ++i) if (q.inventory().at(i).empty()) q.inventory().add_at(i, axe, 1);
+                check(q.craft(r_mail) == CraftResult::Ok && q.worn(kWearChest) == mail, "with the bag full it wants no room");
+            }
+            {
+                Survival q = p;
+                q.inventory().remove(wood, 5);
+                check(q.craft(r_mail) == CraftResult::Missing && q.worn(kWearChest) == coat && near_to(q.worn_wear(kWearChest), 0.5f), "short of the rest, nothing changes");
+            }
+            {
+                Survival q;                     // none on: the least worn in the bag
+                fresh(q);
+                q.give(coat, 1, 0.75f);
+                q.give(coat, 1, 0.25f);
+                float wear = -1.0f, left = -1.0f;
+                const bool made = q.craft(r_mail) == CraftResult::Ok;
+                for (int i = 0; i < Inventory::kSlots; ++i) {
+                    if (q.inventory().at(i).item == mail) wear = q.inventory().at(i).wear;
+                    if (q.inventory().at(i).item == coat) left = q.inventory().at(i).wear;
+                }
+                check(made && q.worn(kWearChest) < 0 && near_to(wear, 0.25f) && near_to(left, 0.75f), "with none on, the less worn of two in the bag, and it stays in the bag");
+            }
+            {
+                Survival q;                     // the one out of a chest, a worn one in the bag's stead
+                fresh(q);
+                q.give(coat, 1);
+                q.inventory().remove(coat, 1);
+                std::vector<int> held(size_t(U.size()), 0);
+                held[size_t(coat)] = 1;
+                q.set_chests(held);
+                const Survival::Holding lack = q.short_of(r_mail);
+                check(q.can_craft(r_mail) == CraftResult::Ok && lack.size() == 1 && lack[0].first == coat && q.craft(r_mail, lack) == CraftResult::Ok && q.inventory().count_of(mail) == 1,
+                      "with none on and none in the bag, the one in a chest");
+            }
+            {
+                Survival q;                     // a tool, in the hand, with a spare before it in the bag
+                fresh(q);
+                q.give(axe, 1);
+                q.give(axe, 1);
+                q.use_slot(2);
+                q.wear_hand(4.0f);
+                check(q.craft(r_good) == CraftResult::Ok && q.equipped() == 2 && q.inventory().at(2).item == good && near_to(q.inventory().at(2).wear, 0.4f) &&
+                          q.inventory().at(1).item == axe && q.inventory().at(1).wear == 0.0f, "the axe in hand, not the spare, and the better one is in hand");
+            }
+            check(p.repair_rule(mail).item == wood, "it is mended with what went into it, not with another coat");
+            {
+                Survival q = p;
+                q.set_free_materials(true);
+                check(q.craft(r_mail) == CraftResult::Ok && q.worn(kWearChest) == coat && q.inventory().count_of(mail) == 1, "with free materials nothing is taken, off them or otherwise");
+            }
+            const char* wrong[][2] = {
+                {"an upgrade of what is not in its cost", "{\"id\": \"x\", \"item\": \"mail\", \"upgrade_of\": \"coat\", \"cost\": [{\"item\": \"wood\"}]}"},
+                {"an upgrade of two", "{\"id\": \"x\", \"item\": \"mail\", \"upgrade_of\": \"coat\", \"cost\": [{\"item\": \"coat\", \"count\": 2}]}"},
+                {"an upgrade worn somewhere else", "{\"id\": \"x\", \"item\": \"hat\", \"upgrade_of\": \"coat\", \"cost\": [{\"item\": \"coat\"}]}"},
+                {"an upgrade of a tool into a garment", "{\"id\": \"x\", \"item\": \"hat\", \"upgrade_of\": \"axe\", \"cost\": [{\"item\": \"axe\"}]}"},
+                {"an upgrade that makes two", "{\"id\": \"x\", \"item\": \"mail\", \"count\": 2, \"upgrade_of\": \"coat\", \"cost\": [{\"item\": \"coat\"}]}"}};
+            for (const auto& x : wrong) {
+                RecipeTable B;
+                const bool took = rows(x[1], B);
+                check(!took, std::string("refused: ") + x[0] + " (" + e + ")");
+            }
+        }
     }
 
     std::fprintf(f, "\n%d failure%s\n", fails, fails == 1 ? "" : "s");

@@ -63,6 +63,21 @@ bool RecipeTable::load(const char* path, const ItemTable& items, std::string& er
                     if (o.item == g.item) throw std::runtime_error(d.id + ": " + g.item + " twice in one cost");
                 d.cost.push_back(g);
             }
+            if (e.has("upgrade_of")) {
+                d.upgrade_of = e.string("upgrade_of");
+                const Ingredient* from = nullptr;
+                for (const Ingredient& g : d.cost) if (g.item == d.upgrade_of) from = &g;
+                if (!from || from->count != 1)
+                    throw std::runtime_error(d.id + ": upgrade_of '" + d.upgrade_of + "' must be one of its ingredients, and one of it");
+                if (d.item.empty() || d.count != 1)
+                    throw std::runtime_error(d.id + ": an upgrade makes one item");
+                // It goes where the old one was, so it has to go there.
+                const ItemDef &a = items[items.find(d.upgrade_of)], &b = items[items.find(d.item)];
+                if (a.kind != b.kind || (a.kind != ItemKind::Wear && a.kind != ItemKind::Tool) || a.stack != 1 || b.stack != 1 ||
+                    (a.kind == ItemKind::Wear && a.wear.slot != b.wear.slot))
+                    throw std::runtime_error(d.id + ": " + d.item + " cannot take the place of " + d.upgrade_of +
+                                             " (both must be tools, or worn on the same part)");
+            }
             if (find(d.id) >= 0) throw std::runtime_error(d.id + " twice");
             r_.push_back(d);
         }

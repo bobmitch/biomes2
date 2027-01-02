@@ -269,6 +269,7 @@ struct RecipeCostView {
     std::string id, name;
     int need = 1, have = 0;     // in the bag and the chests in reach together
     int stored = 0;             // ... of which in chests
+    int worn = 0;               // ... and of which on them, for an upgrade
 };
 
 // The chest that is open, its slots empty or not.

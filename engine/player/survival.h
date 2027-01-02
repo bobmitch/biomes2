@@ -189,6 +189,9 @@ public:
     void set_chests(std::vector<int> held) { chests_ = std::move(held); }
     int  in_chests(int item) const { return item >= 0 && size_t(item) < chests_.size() ? chests_[size_t(item)] : 0; }
     int  at_hand(int item) const { return inv_.count_of(item) + in_chests(item); }
+    // ... and for a recipe, which may be made over from what they have ON as well.
+    int  have_for(int recipe, int item) const { return at_hand(item) + worn_for(recipe, item); }
+    int  worn_for(int recipe, int item) const;      // ... how many of those are on them
     Holding short_of(int recipe) const;
     Holding short_for_repair(int place) const;
     // ... and make it: spends the cost and gives the output, or changes
@@ -460,6 +463,14 @@ private:
     // `more`: what of the cost does not come out of `inv`.
     CraftResult resolve_craft(int recipe, Inventory& inv, const Holding& more) const;
     Holding chests_for(int recipe) const;
+    // WHAT AN UPGRADE IS MADE FROM (RecipeDef::upgrade_of), and so where the new one
+    // goes: a part of the body, else a slot -- the hand's, else the least worn in the
+    // bag. Neither: it came out of a chest (`more`), or there is none.
+    struct Upgraded {
+        int part = -1, slot = -1;
+        float wear = 0.0f;           // and the new one's
+    };
+    Upgraded upgraded(int recipe, const Holding& more) const;
     // The same for a BUILD recipe: on a copy it answers can_build, on the
     // real inventory it is take_for_build.
     CraftResult resolve_build(int recipe, Inventory& inv, const Holding& more) const;
