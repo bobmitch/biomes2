@@ -1,5 +1,5 @@
 {
-  "_note": "What can be made, from what, and where (engine/player/recipes.h, docs/adr-009-materials-recipes-construction.md). Gameplay data, never in the golden hash. A recipe makes an ITEM (crafting) or a PIECE (building) -- the only structural difference between the two: the cost, the station and the discovery rule are the same and share one evaluator. `station` empty or absent means the hands, craftable from the inventory screen with nothing else; otherwise a station of at least `station_level` must be within its radius. DISCOVERY IS A PROPERTY OF MATERIALS: a recipe is known once the player has HELD every item in its `cost`, which is a set saved on the player, so a recipe added to this table later unlocks retroactively in an older save. Nothing stores which recipes are known. `hidden` is for something granted rather than learned: never announced, never in the journal, never in the craft list. `needs` names one of items.json's capabilities the player must have as well (ADR-028: the furnace and every metal thing wait for Hephaestus). Costs name items by id (game/data/items.json) and pieces by id (game/data/pieces.json, phase 2).",
+  "_note": "What can be made, from what, and where (engine/player/recipes.h, docs/adr-009-materials-recipes-construction.md). Gameplay data, never in the golden hash. A recipe makes an ITEM (crafting) or a PIECE (building) -- the only structural difference between the two: the cost, the station and the discovery rule are the same and share one evaluator. `station` empty or absent means the hands, craftable from the inventory screen with nothing else; otherwise a station of at least `station_level` must be within its radius. DISCOVERY IS A PROPERTY OF MATERIALS: a recipe is known once the player has HELD every item in its `cost`, which is a set saved on the player, so a recipe added to this table later unlocks retroactively in an older save. Nothing stores which recipes are known. `hidden` is for something granted rather than learned: never announced, never in the journal, never in the craft list. `needs` names one of items.json's capabilities the player must have as well (ADR-028: the furnace and every metal thing wait for Hephaestus). `upgrade_of` names the one ingredient a thing is MADE OVER from (both tools, or both worn on the same part, one of each): the one they have on or in hand is taken before any spare, the new one takes its place there, and it is as worn as the old one was. Without it a recipe never takes what somebody has on. Costs name items by id (game/data/items.json) and pieces by id (game/data/pieces.json, phase 2).",
   "recipes": [
     {
       "id": "hammer",
@@ -94,15 +94,19 @@
     {"id": "padded_hood", "name": "Padded hood", "item": "padded_hood",
      "station": "workbench", "station_level": 2, "category": "clothing",
      "_note": "PADDED WOOL: the wool piece made over, still a light load. Mended with wool (items.json `repair`), not with more sponge.",
+     "upgrade_of": "wool_hood",
      "cost": [{"item": "wool_hood", "count": 1}, {"item": "sponge", "count": 2}]},
     {"id": "padded_tunic", "name": "Padded tunic", "item": "padded_tunic",
      "station": "workbench", "station_level": 2, "category": "clothing",
+     "upgrade_of": "wool_tunic",
      "cost": [{"item": "wool_tunic", "count": 1}, {"item": "sponge", "count": 2}]},
     {"id": "padded_leggings", "name": "Padded leggings", "item": "padded_leggings",
      "station": "workbench", "station_level": 2, "category": "clothing",
+     "upgrade_of": "wool_leggings",
      "cost": [{"item": "wool_leggings", "count": 1}, {"item": "sponge", "count": 2}]},
     {"id": "padded_wraps", "name": "Padded foot wraps", "item": "padded_wraps",
      "station": "workbench", "station_level": 2, "category": "clothing",
+     "upgrade_of": "wool_wraps",
      "cost": [{"item": "wool_wraps", "count": 1}, {"item": "sponge", "count": 2}]},
 
     {

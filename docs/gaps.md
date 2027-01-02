@@ -4196,7 +4196,8 @@ Open:
 - **Against a club padded wool beats leather**, and is light: a satyr's 8 takes 1.4 through it and 2.7 through
   leather. The blunt share comes off before the armour, whose curve then squares it. Leather is the better
   against blades. To be judged in play.
-- A worn or broken wool piece makes a padded one as good as new: a recipe does not ask how worn a thing is.
+- **A damaged wool piece in a CHEST cannot be padded until it is taken out**: chests count only what is whole
+  (`stores_hold`), and an upgrade is no exception. On them or in the bag it can, and stays as damaged.
 - Using an oiled sponge has no sound, and nothing is seen on the body, by them or by anybody else.
 - That a falling tree ends one is a line in `felling_hits_frame` no test reaches.
 

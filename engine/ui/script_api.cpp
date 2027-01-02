@@ -452,6 +452,7 @@ void push_recipes(lua_State* L, const std::vector<RecipeView>& v) {
             set_num(L, "need", r.cost[k].need);
             set_num(L, "have", r.cost[k].have);
             set_num(L, "stored", r.cost[k].stored);
+            set_num(L, "worn", r.cost[k].worn);
             lua_rawseti(L, -2, lua_Integer(k + 1));
         }
         lua_setfield(L, -2, "cost");

@@ -2201,7 +2201,8 @@ std::vector<engine::ui::RecipeView> recipe_views(bool want_builds) {
             cv.need = g.count;
             const int it = g_items.find(g.item);
             cv.name = it >= 0 ? g_items[it].name : g.item;
-            cv.have = it >= 0 ? g_surv.at_hand(it) : 0;
+            cv.have = it >= 0 ? g_surv.have_for(i, it) : 0;
+            cv.worn = g_surv.worn_for(i, it);
             cv.stored = g_surv.in_chests(it);
             v.cost.push_back(cv);
         }
@@ -4477,7 +4478,7 @@ std::string craft_here(int r) {
     if (lack.empty()) { done(g_surv.craft(r)); return std::string(); }
     engine::player::Survival::Holding bag;
     for (const engine::player::Ingredient& g : g_recipes[r].cost) {
-        int n = g.count;
+        int n = g.count - g_surv.worn_for(r, g_items.find(g.item));
         for (const auto& p : lack) if (p.first == g_items.find(g.item)) n -= p.second;
         if (n > 0) bag.push_back(std::make_pair(g_items.find(g.item), n));
     }
