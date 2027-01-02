@@ -778,8 +778,40 @@ void TreeFelling::comes_apart(const LogState& l) {
     }
 }
 
+int TreeFelling::fruit_of(uint32_t tree, int species) const {
+    if (!shapes_ || species < 0 || size_t(species) >= shapes_->species.size()) return 0;
+    const PropShapes::Species& s = shapes_->species[size_t(species)];
+    if (s.fruit.empty()) return 0;
+    uint64_t h = uint64_t(tree) * 0x9E3779B97F4A7C15ull + 0x0117E5ull;
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ull;
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EBull;
+    h ^= h >> 31;
+    if (float(h & 0xFFFFFFu) / 16777216.0f >= s.fruit_chance) return 0;
+    return s.fruit_min + int((h >> 32) % uint64_t(s.fruit_max - s.fruit_min + 1));
+}
+
+// Out of the middle of the crown, going the way that part of the tree was. Called while
+// it still has its crown and its body.
+void TreeFelling::bear(const Piece& p) {
+    const int species = int(p.model / kTreeVariants), n = fruit_of(p.tree, species);
+    if (n <= 0) return;
+    Fruit f;
+    f.item = shapes_->species[size_t(species)].fruit;
+    f.count = n;
+    float pos[3], rot[4];
+    bool active = false;
+    physics_->body_pose(p.body, pos, rot, active);
+    model_point(pos, rot, p.scale, 0.0f, 0.5f * (p.hi + (std::max)(p.hi, shapes_->model(p.model).top)), 0.0f, f.pos);
+    physics_->body_point_velocity(p.body, f.pos, f.vel);
+    for (int k = 0; k < 3; ++k) f.vel[k] *= tune_.debris_toss;
+    // Against the ground by now: up clear of it, or it starts under the grass.
+    f.pos[1] = (std::max)(f.pos[1], world_->ground_below(f.pos[0], f.pos[2], f.pos[1] + 3.0f) + 0.4f);
+    fruit_.push_back(f);
+}
+
 void TreeFelling::shed_crown(Piece& p) {
     release_hinge(p);
+    bear(p);
     const TreeShape& m = shapes_->model(p.model);
     float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0};
     bool active = false;
@@ -1826,6 +1858,7 @@ int TreeFelling::chop_piece(uint64_t key, float time, float damage, Blow* out, i
 // log had there, so one lying on a slope does not simply sit still.
 void TreeFelling::split(Piece& p, float time) {
     release_hinge(p);                // it may still be mid-fall on its stump
+    if (p.crowned) bear(p);
     const Piece parent = p;          // copied: pieces_ is about to change
     const float at = parent.lo + (parent.hi - parent.lo) * tune_.split_at;
     float vel[3] = {0, 0, 0}, spin[3] = {0, 0, 0};

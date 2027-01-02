@@ -73,7 +73,7 @@ enum class EatResult { Eaten, Refreshed, Replaced, SameFood, TooFull, NotFood };
 // AtStation: the station is in reach, but the thing is MADE AT it -- E on the
 // station opens its crafting -- and the player is not using it.
 // (NothingToMend is a repair's.)
-enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, AtStation, Missing, NoRoom, NeedsBuilding, Dead, NothingToMend };
+enum class CraftResult { Ok, NoRecipe, Unknown, NoStation, AtStation, LowStation, Missing, NoRoom, NeedsBuilding, Dead, NothingToMend };
 
 class Survival {
 public:
@@ -138,7 +138,9 @@ public:
     // for the hands (the inventory opened with Tab). An ITEM recipe with a
     // station is made only there: in reach is not enough (AtStation). A
     // build recipe is the hammer's and only needs the station in reach.
-    void set_at_station(const std::string& s) { at_station_ = s; }
+    // `level` is THAT station's, where it is known: what is made there goes by it and
+    // not by a better one further off. 0 takes the best in reach.
+    void set_at_station(const std::string& s, int level = 0) { at_station_ = s; at_level_ = level; }
     const std::string& at_station() const { return at_station_; }
     // craft_message with the station named: "Made at a tanning rack".
     std::string craft_why(int recipe, CraftResult r) const;
@@ -454,6 +456,7 @@ private:
     std::vector<std::pair<std::string, int> > stations_;
     std::vector<int> chests_;            // by item, what the chests by them hold
     std::string at_station_;
+    int at_level_ = 0;
     Journal journal_;
     Skills skills_;
     Inventory inv_;

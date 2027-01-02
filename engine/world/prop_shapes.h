@@ -34,7 +34,9 @@ bool trunk_capsule(const worldgen::TreeInstance& t, const TreeShape& s, float no
 void rock_collision_mesh(const RockMeshes& m, size_t model, std::vector<float>& verts, std::vector<unsigned>& idx);
 
 struct PropShapes {
-    struct Species { float nominal_height = 15.0f, roots = 1.0f; int hardness = 1; };
+    struct Species { float nominal_height = 15.0f, roots = 1.0f; int hardness = 1;
+        // What a felled one bears (TreeLook::fruit).
+        std::string fruit; float fruit_chance = 0.0f; int fruit_min = 0, fruit_max = 0; };
     int variants = 1;
     std::vector<Species>   species;
     std::vector<TreeShape> trees;        // species x variants

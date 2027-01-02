@@ -551,10 +551,7 @@ bool place_of(const Stores& s, What w, uint64_t key, float at[2]) {
         const size_t kind = size_t(key >> 48);
         return kind < t.rocks.kinds.size() && cell(int((key >> 24) & 0xFFFFFF) - 8388608, int(key & 0xFFFFFF) - 8388608, t.rocks.kinds[kind].cell);
     }
-    case What::Plant: {
-        const size_t kind = size_t((key >> 28) & 15);
-        return kind < t.forage.species.size() && cell(int((key >> 13) & 0x1FFF) - 4096, int(key & 0x1FFF) - 4096, t.forage.species[kind].cell);
-    }
+    case What::Plant: return s.world->forage().cell_of(uint32_t(key), at);
     case What::Piece: {
         const build::Placed* q = built(s) ? s.builds->find(uint32_t(key)) : nullptr;
         if (q) { at[0] = q->pos[0]; at[1] = q->pos[2]; }

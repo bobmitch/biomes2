@@ -29,12 +29,12 @@ Forage::~Forage() { shutdown(); }
 
 bool Forage::load_config(const char* path, std::string& error) {
     species_.clear();
+    sea_.clear();
+    land_ = 0;
     try {
         const jsonlite::Value root = jsonlite::parse_file(path);
-        if (!root.has("forage")) return true;
-        const jsonlite::Array& sp = root.at("forage").array("species");
-        for (size_t i = 0; i < sp.size(); ++i) {
-            const jsonlite::Value& e = sp[i];
+        // What one is to the player, for layer 10's and the sea floor's alike.
+        auto read = [&](const jsonlite::Value& e, bool wet) {
             Species s;
             s.name = e.string("name");
             s.item = e.has("item") ? e.string("item") : s.name;
@@ -51,8 +51,11 @@ bool Forage::load_config(const char* path, std::string& error) {
                 else if (f == "sapling") s.form = Form::Sapling;
                 else if (f == "branch") s.form = Form::Branch;
                 else if (f == "stone") s.form = Form::Stone;
-                else throw std::runtime_error(s.name + ".form is plant, sapling, branch or stone, not " + f);
+                else if (f == "sponge") s.form = Form::Sponge;
+                else throw std::runtime_error(s.name + ".form is plant, sapling, branch, stone or sponge, not " + f);
             }
+            if (wet != (s.form == Form::Sponge))
+                throw std::runtime_error(s.name + (wet ? ": what grows on the sea floor is a sponge" : ": a sponge belongs in sea_forage"));
             if (e.has("strikes")) s.strikes = int(e.number("strikes"));
             // A sapling is struck and nothing else is: a struck plant picked
             // with E would be two ways to empty one thing.
@@ -73,9 +76,18 @@ bool Forage::load_config(const char* path, std::string& error) {
                 col("flower", s.flower);
                 col("bark", s.bark);
                 col("stone", s.stone);
+                col("sponge", s.sponge);
             }
             species_.push_back(s);
-        }
+        };
+        if (root.has("forage"))
+            for (const jsonlite::Value& e : root.at("forage").array("species")) read(e, false);
+        land_ = int(species_.size());
+        load_sea_species(path, sea_);
+        if (!sea_.empty())
+            for (const jsonlite::Value& e : root.at("sea_forage").array("species")) read(e, true);
+        // Sixteen kinds to an id's four bits, one lot counted from each end.
+        if (species_.size() > 16) throw std::runtime_error("more than 16 species, land and sea together");
     } catch (const std::exception& e) {
         error = std::string("archetypes.json forage: ") + e.what();
         return false;
@@ -119,7 +131,7 @@ void Forage::set_world(const worldgen::SeedWorld* w, const worldgen::WorldParams
     in_flight_.clear();
     round_ = StreamSet();
     stop_ = false;
-    if (world_ && table_ && table_->forage.present && !table_->forage.species.empty())
+    if (world_ && table_ && !species_.empty())
         threads_.push_back(std::thread(&Forage::worker, this));
 }
 
@@ -138,11 +150,17 @@ void Forage::worker() {
         std::vector<worldgen::ForageInstance> out;
         // Each species' cells whose ORIGIN lies in the tile: one tile owns each.
         const float x0 = k.x * kTileM, x1 = x0 + kTileM, z0 = k.z * kTileM, z1 = z0 + kTileM;
-        for (size_t s = 0; s < table_->forage.species.size(); ++s) {
+        for (size_t s = 0; table_->forage.present && s < table_->forage.species.size(); ++s) {
             const float c = table_->forage.species[s].cell;
             const int i0 = int(std::ceil(x0 / c)), i1 = int(std::ceil(x1 / c));
             const int j0 = int(std::ceil(z0 / c)), j1 = int(std::ceil(z1 / c));
             if (i1 > i0 && j1 > j0) worldgen::forage_in_cells(*world_, *wp_, *table_, int(s), i0, j0, i1, j1, out);
+        }
+        for (size_t s = 0; s < sea_.size(); ++s) {
+            const float c = sea_[s].cell;
+            for (int j = int(std::ceil(z0 / c)); j < int(std::ceil(z1 / c)); ++j)
+                for (int i = int(std::ceil(x0 / c)); i < int(std::ceil(x1 / c)); ++i)
+                    sea_bed_plants(*world_, *wp_, *table_, sea_[s], int(s), sea_species(int(s)), i, j, out);
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -220,15 +238,32 @@ float Forage::pick_height(const worldgen::ForageInstance& f) const {
     case Form::Branch: return 0.012f * scale_of(f);
     case Form::Stone: return 0.08f * scale_of(f);
     case Form::Sapling: return 0.3f * scale_of(f);
+    case Form::Sponge: return 0.18f * scale_of(f);
     default: return 0.12f * scale_of(f);
     }
+}
+
+int Forage::species_of(uint32_t id) const {
+    const int k = int(id >> 28);
+    if (k < land_) return k;
+    const int sea = sea_id_species(k);          // its own inverse
+    return sea >= 0 && sea < int(sea_.size()) ? land_ + sea : -1;
+}
+
+bool Forage::cell_of(uint32_t id, float at[2]) const {
+    const int s = species_of(id);
+    if (s < 0 || !table_ || (s < land_ && size_t(s) >= table_->forage.species.size())) return false;
+    const float c = s < land_ ? table_->forage.species[size_t(s)].cell : sea_[size_t(s - land_)].cell;
+    at[0] = (float(int((id >> 13) & 0x1FFF) - 4096) + 0.5f) * c;
+    at[1] = (float(int(id & 0x1FFF) - 4096) + 0.5f) * c;
+    return true;
 }
 
 bool Forage::ripe(uint32_t id, double now) const {
     const auto it = picked_.find(id);
     if (it == picked_.end()) return true;
-    const int s = int(id >> 28);
-    const float days = s < int(species_.size()) ? species_[size_t(s)].regrow_days : 3.0f;
+    const int s = species_of(id);
+    const float days = s >= 0 ? species_[size_t(s)].regrow_days : 3.0f;
     if (days <= 0.0f) return false;   // used up for good
     return now - it->second >= double(days) * kDay;
 }
@@ -236,8 +271,8 @@ bool Forage::ripe(uint32_t id, double now) const {
 double Forage::ripe_at(uint32_t id) const {
     const auto it = picked_.find(id);
     if (it == picked_.end()) return 0.0;
-    const int s = int(id >> 28);
-    const float days = s < int(species_.size()) ? species_[size_t(s)].regrow_days : 3.0f;
+    const int s = species_of(id);
+    const float days = s >= 0 ? species_[size_t(s)].regrow_days : 3.0f;
     if (days <= 0.0f) return 1.0e300;
     return it->second + double(days) * kDay;
 }
@@ -260,7 +295,7 @@ bool Forage::aim(const float eye[3], const float dir[3], const float hand[3], fl
         }
         // A sapling is struck, never picked (aim_strike).
         if (form_of(f) == Form::Sapling) continue;
-        const float tol = (form_of(f) == Form::Branch ? 0.22f : form_of(f) == Form::Stone ? 0.36f : 0.32f) * scale_of(f);
+        const float tol = (form_of(f) == Form::Branch ? 0.22f : form_of(f) == Form::Stone || form_of(f) == Form::Sponge ? 0.36f : 0.32f) * scale_of(f);
         if (perp2 > tol * tol) continue;
         if (!ripe(f.id, now)) continue;
         const float score = t + 3.0f * std::sqrt(perp2);

@@ -335,6 +335,31 @@ int run_craft_test(const engine::TestRun&) {
                       "using the rack, a skin becomes leather");
                 sp.set_at_station("");
 
+                // OLIVES, THE PRESS AND THE OIL: the press is built, and the oil is made
+                // at a workbench that has one beside it (pieces.json `upgrades`: level 2).
+                const int r_oil = SR.find("olive_oil"), r_press = SR.find("olive_press"), olives = SI.find("olives"), oil = SI.find("olive_oil");
+                check(r_oil >= 0 && r_press >= 0 && olives >= 0 && oil >= 0, "olives, their oil and the press are in the tables");
+                if (r_oil >= 0 && r_press >= 0 && olives >= 0 && oil >= 0) {
+                    check(!sp.known(r_oil) && SI[olives].kind == engine::player::ItemKind::Food, "with no olive ever held, no oil; and an olive is food");
+                    sp.give(olives, 9);
+                    sp.give(w, 10);
+                    sp.give(stone, 8);
+                    check(sp.known(r_oil) && SR[r_press].builds() && sp.can_build(r_press) == CraftResult::Ok, "olives teach the oil, and the press can be built by a workbench");
+                    sp.set_at_station("workbench", 1);
+                    const CraftResult low = sp.craft(r_oil);
+                    check(low == CraftResult::LowStation && sp.inventory().count_of(olives) == 9, "a plain workbench: " + sp.craft_why(r_oil, low));
+                    check(sp.can_craft(r_sa) != CraftResult::LowStation, "... which is no less good for the rest");
+                    std::vector<std::pair<std::string, int> > two = {{"workbench", 2}};
+                    sp.set_stations(two);
+                    check(sp.can_craft(r_oil) == CraftResult::LowStation, "nor by a better one further off");
+                    sp.set_at_station("workbench", 2);
+                    check(sp.craft(r_oil) == CraftResult::Ok && sp.inventory().count_of(olives) == 5 && sp.inventory().count_of(oil) == 1, "at that one, four olives are an oil");
+                    sp.set_at_station("");
+                    sp.set_stations(st);
+                    sp.inventory().remove(olives, 5);
+                    sp.inventory().remove(oil, 1);
+                }
+
                 // CLOTHING AND THE SPEAR, made at the workbench: leather is
                 // a medium load, wool a light one, and the trade between
                 // them is armour against weight.

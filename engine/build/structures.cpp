@@ -817,6 +817,35 @@ void Structures::touching(int type, const float pos[3], const float rot[4],
     }
 }
 
+int Structures::station_level(uint32_t id) const {
+    if (levels_gen_ != gen_) {
+        levels_gen_ = gen_;
+        levels_.clear();
+        std::vector<const Placed*> beside;
+        for (const Placed& q : p_) {
+            const PieceDef& d = (*table_)[q.type];
+            if (d.station.is) levels_[q.id] = d.station.level;
+            if (!d.upgrades.station.empty()) beside.push_back(&q);
+        }
+        if (!beside.empty())
+            for (const Placed& q : p_) {
+                const PieceDef& d = (*table_)[q.type];
+                if (!d.station.is) continue;
+                std::vector<int> had;              // a second of the same adds nothing
+                for (const Placed* u : beside) {
+                    const UpgradeDef& up = (*table_)[u->type].upgrades;
+                    const float dx = u->pos[0] - q.pos[0], dy = u->pos[1] - q.pos[1], dz = u->pos[2] - q.pos[2];
+                    if (up.station != d.station.name || dx * dx + dy * dy + dz * dz > up.within_m * up.within_m ||
+                        std::find(had.begin(), had.end(), int(u->type)) != had.end()) continue;
+                    had.push_back(int(u->type));
+                    levels_[q.id] += up.levels;
+                }
+            }
+    }
+    const auto it = levels_.find(id);
+    return it == levels_.end() ? 0 : it->second;
+}
+
 uint32_t Structures::station_for(const std::string& name, const float player[3], const float at[3],
                                  int& level) const {
     level = 0;
@@ -833,9 +862,10 @@ uint32_t Structures::station_for(const std::string& name, const float player[3],
         const float ax = q.pos[0] - at[0], ay = q.pos[1] - at[1], az = q.pos[2] - at[2];
         const float ad = ax * ax + ay * ay + az * az;
         if (ad > r2) continue;
-        if (ad < bestd || d.station.level > level) {
+        const int lv = station_level(q.id);
+        if (ad < bestd || lv > level) {
             bestd = ad;
-            level = d.station.level;
+            level = lv;
             best = q.id;
         }
     }
@@ -854,9 +884,9 @@ void Structures::stations_near(const float player[3],
         for (size_t i = 0; i < out.size(); ++i)
             if (out[i].first == d.station.name) {
                 had = true;
-                if (d.station.level > out[i].second) out[i].second = d.station.level;
+                out[i].second = (std::max)(out[i].second, station_level(q.id));
             }
-        if (!had) out.push_back(std::make_pair(d.station.name, d.station.level));
+        if (!had) out.push_back(std::make_pair(d.station.name, station_level(q.id)));
     }
 }
 

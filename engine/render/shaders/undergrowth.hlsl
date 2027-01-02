@@ -39,6 +39,7 @@ cbuffer PlantFrame : register(b0) {
     float2 wind_drift;  float2 prev_drift;
     float  prev_time;   float trample_m;  float far_plane;  float debug;
     float4 look;        // scattering through a crown, light through a leaf, gloss
+    float4 sea;         // its level, how high it runs (significant, m), its heading
 };
 cbuffer PlantDraw : register(b3) {
     row_major float4x4 cast_vp;   // a shadow pass's
@@ -58,6 +59,11 @@ Texture2DArray<float4>      g_card_b  : register(t2);   // normal xy, roughness,
 Texture2D<float4>           g_trample : register(t4);
 SamplerState                g_card_s    : register(s0);
 SamplerState                g_trample_s : register(s2);
+
+// The weeds read what the waves focus on the floor they stand on; the wrapping
+// sampler it wants is the trample map's.
+#define g_scan_samp g_trample_s
+#include "engine/render/shaders/caustics.hlsli"
 
 struct VSIn {
     float3 pos : POSITION;
@@ -97,11 +103,36 @@ float2 lean_at(float2 p, float t, float4 wv, float2 wd) {
     return wv.xy * (1.3f * s2 / (s2 + 45.0f) + sway) + float2(-wv.y, wv.x) * (0.5f * sway);
 }
 
+// THE WATER MOVES A WEED, not the wind: the swell's to and fro, dying with the
+// depth as a 110 m swell's does and passing down the bed as a wave, so a meadow
+// of it bows in turn; under that a slow idle sway and a steady lean with the
+// current. A share of what the plant gives, `y` metres up it: the tip of a tall
+// one follows its foot late.
+float2 water_lean(float3 foot, float y, float tall, float t, float own) {
+    const float2 d = sea.zw, c = float2(-d.y, d.x);
+    const float deep = max(sea.x - foot.y - y, 0.0f);
+    const float ph = 0.785f * t - 0.057f * dot(d, foot.xz) - 0.28f * y + 0.5f * own;
+    const float amp = 0.95f * sea.y * exp(-0.057f * deep);        // metres, half the to and fro
+    const float s = amp / (amp + 0.35f * tall + 0.10f) * 0.95f;
+    const float idle = 0.16f * sin(0.47f * t - 0.09f * dot(c, foot.xz) - 0.35f * y + 5.0f * own);
+    return d * (s * (sin(ph) + 0.25f * sin(2.0f * ph + 1.1f)) + 0.20f) + c * (idle + 0.20f * s * sin(1.27f * ph + 2.0f));
+}
+
 // Where a vertex stands with the wind, a boot and a blow on it. One function
 // for this frame and the last.
 float3 plant_at(PlantInst m, VSIn v, float2 lean, float2 push, float2 shake, float t, float gust) {
     const float3 rest = qrot(m.rot, v.pos * m.scale);
     const float give = v.mat.y * m.scale;
+    if (v.mat.w > 3.5f) {
+        const float own = frac(dot(m.pos.xz, float2(0.731f, 0.417f)));
+        const float2 w = water_lean(m.pos, rest.y, 2.0f * m.crown.z, t, own) * give;
+        float3 q = m.pos + rest;
+        q.xz += w;
+        q.y -= min(0.5f * dot(w, w) / max(rest.y, 0.10f), 0.5f * max(rest.y, 0.0f));
+        // Each strap ripples along itself, slowly: it is in water.
+        if (v.mat.w < 4.5f) q += v.nrm * (sin(1.9f * t + 40.0f * v.col.w - 5.0f * v.uv.y) * min(0.035f, 0.20f * give) * saturate(1.0f - v.uv.y));
+        return q;
+    }
     const float up = saturate(rest.y / max(m.crown.x + m.crown.z, 0.05f));
     float2 d = (lean + push) * give + shake * (up * up);
     float3 p = m.pos + rest;
@@ -131,7 +162,7 @@ PlantOut vs_plant(VSIn v, uint iid : SV_InstanceID) {
     o.uv = v.uv;
     o.ao = v.mat.z;
     o.what = float2(v.mat.x, v.mat.w);
-    o.tint = v.col.rgb * (v.mat.w < 0.5f ? m.tint : float3(1.0f, 1.0f, 1.0f));
+    o.tint = v.col.rgb * (v.mat.w < 0.5f || v.mat.w > 3.5f ? m.tint : float3(1.0f, 1.0f, 1.0f));
     o.fade = m.fade;
     o.mid = float4(m.pos + float3(0.0f, m.crown.x, 0.0f), m.crown.w);
     o.size = m.crown.yz;
@@ -187,6 +218,21 @@ SceneOut ps_plant(PlantOut i) {
         rough = b.z;
         thin = b.w;
     }
+    const bool weed = kind >= 4;
+    if (kind == 5) { rough = 0.6f; thin = 0.1f; }
+    if (kind == 4) {
+        // A rib down the middle and fine veins beside it, paler worn tips with
+        // a crust of white on the old ones, and a strap's puckered edge.
+        const float u = i.uv.x * 2.0f - 1.0f, tip = 1.0f - i.uv.y;
+        const float near = saturate(1.5f - length(fwidth(i.uv)) * 6.0f);
+        const float rib = saturate(1.0f - abs(u) * 7.0f), veins = 0.5f + 0.5f * cos(u * 19.0f);
+        albedo *= 1.0f + near * (0.30f * rib + 0.12f * veins - 0.10f);
+        albedo *= lerp(0.70f, 1.12f, smoothstep(0.0f, 0.55f, tip));
+        albedo = lerp(albedo, float3(0.34f, 0.33f, 0.25f), 0.45f * smoothstep(0.80f, 1.0f, tip));
+        tn = near * float2(0.10f * sin(u * 19.0f), 0.30f * abs(u) * sin(i.uv.y * 62.0f + 9.0f * u));
+        rough = 0.5f;
+        thin = 0.62f;
+    }
     // The face the eye is on, its card's detail over it, and the crown's own
     // direction, which carries the light over the bush as one thing.
     float3 face = normalize(cross(dpx, dpy));
@@ -207,11 +253,13 @@ SceneOut ps_plant(PlantOut i) {
         n = normalize(crown_n * (in_crown ? 1.0f : 0.7f) + leaf_n * 0.55f + detail * 0.5f);
     }
 
-    const float wet = l_wet.x;
+    const float wet = weed ? 0.0f : l_wet.x;
     albedo *= lerp(1.0f, wood ? 0.55f : 0.82f, wet);
     rough = lerp(rough, 0.28f, 0.7f * wet);
     const float ao = i.ao;
-    const float sh = shadow_factor(i.world, wood ? n : crown_n);
+    float sh = shadow_factor(i.world, wood ? n : crown_n);
+    const float across = length(fwidth(i.world.xz));
+    if (weed) sh *= caustic_gain(i.world, kSunDir, across);
     g_gi_vertex = i.gi;
     float3 dir, amb;
 
@@ -256,7 +304,7 @@ SceneOut ps_plant(PlantOut i) {
         // Wax: a tight sheen of the sun and the sky on the face alone.
         // Off, with distance: a far card's normals have averaged flat, and a
         // whole bush of them flashes white at once.
-        const float gloss = look.z * (petal ? 0.3f : 1.0f) * saturate(1.15f - length(cam_pos - i.world) / 40.0f);
+        const float gloss = look.z * (petal || weed ? 0.3f : 1.0f) * saturate(1.15f - length(cam_pos - i.world) / 40.0f);
         const Surface s = make_surface(albedo, clamp(rough, 0.40f, 0.9f), normalize(leaf_n + 0.35f * crown_n), v);
         const float nls = dot(s.n, kSunDir);
         if (nls > 0.0f && gloss > 0.0f) {

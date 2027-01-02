@@ -50,7 +50,7 @@ TestFn run_sky_report, run_sea_report, run_check_dialect,
        run_session_carry, run_progress_test, run_progress_carry, run_reload_test, run_guide_test,
        run_smith_test, run_boss_test, run_map_test, run_bush_test, run_survival_test,
        run_build_stress, run_build_test, run_chest_test, run_dig_settle, run_fell_chain, run_fell, run_tab_test,
-       run_dig_water, run_swim, run_ship_test, run_raft_test, run_dive_test, run_wake_test,
+       run_dig_water, run_swim, run_ship_test, run_raft_test, run_dive_test, run_sponge_test, run_wake_test,
        run_float_test, run_hair_test, run_move_sheet, run_pose_sheet, run_walk, run_flight;
 
 // A test that leaves shutting down to whoever ran it.
@@ -195,6 +195,8 @@ inline const TestDef* test_list(size_t& n) {
         {"ship-test",      "", T::Loaded,  T::Wall,  T::Check,  run_ship_test},
         {"raft-test",      "", T::Loaded,  T::Wall,  T::Check,  run_raft_test},
         {"dive-test",      "", T::Loaded,  T::Wall,  T::Check,  run_dive_test},
+        // Sponges on the sea floor, and the weed round them (engine/props/sea_beds.h).
+        {"sponge-test",    "", T::Loaded,  T::Wall,  T::Check,  over<run_sponge_test>},
         {"wake-test",      "", T::Shown,   T::Wall,  T::Check,  run_wake_test},
         {"float-test",     "", T::Loaded,  T::Wall,  T::Check,  run_float_test},
         {"hair-test",      "", T::Shown,   T::Wall,  T::Check,  run_hair_test},

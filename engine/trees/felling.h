@@ -422,6 +422,17 @@ public:
         float pos[3] = {0, 0, 0};
         int   wood = 0;
     };
+    // FRUIT out of a crown as it breaks up, where the species bears any. Whether
+    // this tree does, and how much, is a roll of the tree's own id: felled twice, in
+    // two sessions or on two machines, it is the same tree.
+    struct Fruit {
+        std::string item;
+        int   count = 0;
+        float pos[3] = {0, 0, 0}, vel[3] = {0, 0, 0};
+    };
+    const std::vector<Fruit>& fruit() const { return fruit_; }
+    void clear_fruit() { fruit_.clear(); }
+    int fruit_of(uint32_t tree, int species) const;
     const std::vector<Dropped>& dropped() const { return dropped_; }
     void clear_dropped() { dropped_.clear(); }
     // How long a round takes to go once it has become wood.
@@ -650,6 +661,8 @@ private:
     std::vector<Debris>                    debris_;
     DebrisStats                            debris_stats_;
     std::vector<Dropped>                   dropped_;
+    std::vector<Fruit>                     fruit_;
+    void bear(const Piece& p);             // its crown is coming off: what it bore
     std::vector<Impact>                    impacts_;
     std::vector<PlayerHit>                 player_hits_;
     FxStats                                fx_;

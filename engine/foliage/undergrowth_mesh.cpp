@@ -58,7 +58,7 @@ struct Rng {
 using Vertex = Undergrowth::Vertex;
 using Mesh = Undergrowth::Mesh;
 
-enum { kLeaf = 0, kWood = 1, kPetal = 2, kStalk = 3 };
+enum { kLeaf = 0, kWood = 1, kPetal = 2, kStalk = 3, kWeed = 4, kStipe = 5 };
 
 // What one strip or tube is made of.
 struct Look {
@@ -161,7 +161,10 @@ void leaf(Mesh& m, V3 p, float az, float a0, float a1, float length, float half,
     for (size_t i = 0; i < at.size(); ++i) {
         const V3 d = norm(at[std::min(i + 1, at.size() - 1)] - at[i > 0 ? i - 1 : 0]);
         const V3 u = cross(s0, d);
-        side.push_back((s0 * std::cos(roll) + u * std::sin(roll)) * half);
+        // A card carries its own outline; a weed has none, and is drawn to a tip.
+        const float t = float(i) / float(at.size() - 1);
+        const float w = k.kind == float(kWeed) ? std::max(0.10f, std::sqrt(std::max(0.0f, 1.0f - t * t * t * t))) * std::min(1.0f, 0.55f + 2.5f * t) : 1.0f;
+        side.push_back((s0 * std::cos(roll) + u * std::sin(roll)) * (half * w));
     }
     strip(m, at, side, fold, k, b, [&](V3, V3 n, float s) {
         if (n.y < 0) n = n * -1.0f;
@@ -541,6 +544,84 @@ void Undergrowth::build_model(int kind, int variant, int level, Mesh& m, Crown& 
             leaf(m, p, a, 0.10f + 0.50f * f, 0.15f, L, L * (fine ? 0.38f : 0.52f), fine ? 2 : 1, 0.0f, k, b, rng.in(-1.4f, 1.4f), 1.2f);
         }
         crown.mid = 0.35f * H; crown.rad = R * 1.2f; crown.half = 0.7f * H; crown.dense = K.dense;
+        break;
+    }
+    // THE WEEDS: no card, a plain colour the shader draws the ribs and the
+    // worn tips on (uv.x across, uv.y 0 at the tip).
+    case Form::SeaGrass: {                                     // ribbons from one foot, leaning every way
+        b.foot_ao = 0.30f;
+        b.flex = 0.75f * K.flex;
+        const int n = fine ? K.cards : std::max(7, K.cards * 40 / 100);
+        for (int i = 0; i < n; ++i) {
+            Look k;
+            k.kind = kWeed;
+            k.phase = rs.uni();
+            const float t = rs.in(0.72f, 1.25f), old = rs.uni() < 0.18f ? rs.in(0.3f, 0.8f) : 0.0f;   // some browned
+            colour(k, t * (1.0f + 1.1f * old), t * (1.0f - 0.10f * old), t * (1.0f - 0.35f * old));
+            const float a = rs.uni() * 2 * kPi, d = 0.5f * K.width * std::sqrt(rs.uni()), L = H * rs.in(0.55f, 1.15f);
+            leaf(m, v3(std::cos(a) * d, -0.03f, std::sin(a) * d), a + rs.in(-0.9f, 0.9f), rs.in(0.0f, 0.22f), rs.in(0.10f, 0.95f), L,
+                 (fine ? 0.0062f : 0.0135f) * rs.in(0.8f, 1.2f), fine ? 7 : 3, 0.0f, k, b, rs.in(-0.8f, 0.8f), 0.9f);
+        }
+        break;
+    }
+    case Form::Wrack: {                                        // a brown bush of forking straps
+        b.foot_ao = 0.35f;
+        b.flex = 0.55f * K.flex;
+        const int n = fine ? K.cards : std::max(5, K.cards * 55 / 100);
+        for (int i = 0; i < n; ++i) {
+            Look k;
+            k.kind = kWeed;
+            k.phase = rs.uni();
+            const float t = rs.in(0.75f, 1.25f);
+            colour(k, t * rs.in(0.9f, 1.15f), t, t * rs.in(0.8f, 1.1f));
+            const float a = az0 + float(i) * 2.399963f, L = H * rs.in(0.65f, 1.10f), half = (fine ? 0.016f : 0.026f) * rs.in(0.8f, 1.2f);
+            const float a0 = rs.in(0.10f, 0.55f), a1 = rs.in(0.2f, 0.7f);
+            const std::vector<V3> at = arch(v3(0, -0.02f, 0), a, a0, a1, 0.5f * L, 3);
+            leaf(m, v3(0, -0.02f, 0), a, a0, a1, 0.5f * L, half, fine ? 3 : 1, 0.0f, k, b, rs.in(-0.6f, 0.6f), 0.8f);
+            const int forks = fine ? 3 : 2;
+            for (int f = 0; f < forks; ++f) {
+                const float fa = a + (float(f) - 0.5f * float(forks - 1)) * 0.75f + rs.in(-0.15f, 0.15f);
+                k.phase = rs.uni();
+                leaf(m, at.back(), fa, a0 + 0.6f * a1 + rs.in(-0.25f, 0.15f), rs.in(-0.3f, 0.4f), L * rs.in(0.38f, 0.60f), half * 0.85f, fine ? 3 : 2, 0.0f,
+                     k, b, rs.in(-0.6f, 0.6f), 0.8f);
+            }
+        }
+        break;
+    }
+    case Form::Kelp: {                                         // stipes to near the light, a strap at every joint
+        b.foot_ao = 0.55f;
+        b.flex = 0.30f * K.flex;
+        const int stipes = std::max(1, K.stems);
+        for (int i = 0; i < stipes; ++i) {
+            const float a = az0 + (float(i) + rs.in(-0.3f, 0.3f)) * 2 * kPi / float(stipes), h = H * (i == 0 ? 1.0f : rs.in(0.55f, 0.95f));
+            const V3 foot = v3(std::cos(a) * 0.10f, -0.05f, std::sin(a) * 0.10f);
+            const int segs = fine ? 12 : 6;
+            std::vector<V3> at;
+            const float wob = rs.in(0.10f, 0.22f), ph = rs.uni() * 6.28f, out = rs.in(0.2f, 0.7f) * K.width;
+            for (int s = 0; s <= segs; ++s) {
+                const float t = float(s) / float(segs);
+                at.push_back(foot + v3(std::cos(a) * out * t + wob * std::sin(4.0f * t + ph) * t, h * t, std::sin(a) * out * t + wob * std::cos(3.3f * t + ph) * t));
+            }
+            Look st;
+            st.kind = kStipe;
+            st.phase = rs.uni();
+            colour(st, 0.72f, 0.66f, 0.55f);
+            tube(m, at, 0.014f, 0.006f, fine ? 5 : 3, st, b);
+            const int straps = std::max(4, K.cards * (fine ? 100 : 55) / (100 * stipes));
+            for (int s = 0; s < straps; ++s) {
+                // Bare low down, where there is no light to spend a leaf on.
+                const float t = 0.16f + 0.84f * std::pow((float(s) + rs.in(0.0f, 0.8f)) / float(straps), 0.85f), q = std::min(t, 0.999f) * float(segs);
+                const V3 p = at[size_t(q)] + (at[size_t(q) + 1] - at[size_t(q)]) * (q - std::floor(q));
+                Look k;
+                k.kind = kWeed;
+                k.phase = rs.uni();
+                const float c = rs.in(0.78f, 1.22f);
+                colour(k, c * rs.in(0.92f, 1.12f), c, c * rs.in(0.85f, 1.1f));
+                const float L = K.card * rs.in(0.70f, 1.20f) * (1.0f - 0.35f * t);
+                leaf(m, p, a + float(s) * 2.399963f, rs.in(0.35f, 0.95f), rs.in(-0.55f, 0.55f), L, L * (fine ? 0.050f : 0.075f), fine ? 5 : 2, fine ? 0.25f : 0.0f, k, b,
+                     rs.in(-0.9f, 0.9f), 0.7f);
+            }
+        }
         break;
     }
     case Form::Reed: {

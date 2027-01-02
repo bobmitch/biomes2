@@ -96,6 +96,11 @@ void Simulation::step_bodies(float dt, float left) {
     for (const TreeFelling::Dropped& g : felling.dropped())
         world_->drops().add(felling.tuning().wood_item, g.wood, g.pos, world_->game_time());
     felling.clear_dropped();
+    for (const TreeFelling::Fruit& g : felling.fruit()) {
+        const float spin[3] = {1.1f, 0.4f, -0.8f};
+        world_->drops().throw_out(g.item, g.count, g.pos, g.vel, spin, world_->game_time());
+    }
+    felling.clear_fruit();
     world_->drops().update(dt, world_->game_time());
     for (size_t i = 0; i < owed_.size();) {
         if ((owed_[i].t += dt) < owed_[i].waits) { ++i; continue; }

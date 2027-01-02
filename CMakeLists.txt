@@ -221,6 +221,7 @@ if(BIOMES2_SERVER)
     engine/rocks/rock_look.cpp
     engine/rocks/mining.cpp
     engine/props/forage.cpp
+    engine/props/sea_beds.cpp
     engine/props/drops.cpp
     engine/props/drop_mesh.cpp
     engine/player/items.cpp

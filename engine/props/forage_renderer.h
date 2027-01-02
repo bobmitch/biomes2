@@ -90,6 +90,7 @@ private:
     void build_sapling(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_branch(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void build_stone(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
+    void build_sponge(const Species& sp, std::vector<Vertex>& v, std::vector<uint32_t>& idx);
     void plant_sway(const Forage& plants, const worldgen::ForageInstance& f, float out[4]);
 
     bool ready_ = false;

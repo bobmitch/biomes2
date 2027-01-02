@@ -104,6 +104,7 @@ static float look_kind(PieceKind k) {
         case PieceKind::Chest:
         case PieceKind::Bench:
         case PieceKind::Bed:
+        case PieceKind::Press:
         case PieceKind::Block:
         case PieceKind::Raft: return float(int(PieceKind::Campfire));   // drawn detail only
         default: return float(int(k));

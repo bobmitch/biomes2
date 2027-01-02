@@ -103,6 +103,26 @@
       "cost": [{"item": "skin", "count": 1}]
     },
     {
+      "id": "olive_press",
+      "name": "Olive press",
+      "description": "A heavy beam over a stack of plaited bags. A workbench close by is the better for it.",
+      "piece": "olive_press",
+      "station": "workbench",
+      "category": "building/stations",
+      "cost": [{"item": "wood", "count": 10}, {"item": "stone", "count": 8}]
+    },
+    {
+      "id": "olive_oil",
+      "name": "Olive oil",
+      "_note": "station_level 2: a workbench with an olive press beside it (pieces.json `upgrades`).",
+      "description": "Crushed, pressed, and run off into a jar.",
+      "item": "olive_oil",
+      "station": "workbench",
+      "station_level": 2,
+      "category": "materials",
+      "cost": [{"item": "olives", "count": 4}]
+    },
+    {
       "id": "furnace",
       "name": "Furnace",
       "needs": "forge",

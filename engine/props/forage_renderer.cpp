@@ -100,6 +100,7 @@ void ForageRenderer::build_models(const Species& sp, std::vector<Vertex>& vtx, s
     if (sp.form == Form::Sapling) { build_sapling(sp, vtx, idx); return; }
     if (sp.form == Form::Branch) { build_branch(sp, vtx, idx); return; }
     if (sp.form == Form::Stone) { build_stone(sp, vtx, idx); return; }
+    if (sp.form == Form::Sponge) { build_sponge(sp, vtx, idx); return; }
     float leaf[3], berry[3], flower[3];
     for (int k = 0; k < 3; ++k) {
         leaf[k] = srgb_to_linear(sp.leaf[k]);
@@ -680,6 +681,114 @@ void ForageRenderer::build_stone(const Species& sp, std::vector<Vertex>& vtx, st
     }
 }
 
+// A bath sponge, 0.6 across at scale 1: a few soft lobes run together on one
+// foot, each with the wide mouths it breathes out through (the shader cuts the
+// small pores). Ripe it is the whole of it (kBerries); cut, the stub it grows
+// again from (kFlowers). Shrink-wrapped: an icosphere drawn in from outside on
+// to the lobes' own smooth distance, its normals that distance's gradient.
+void ForageRenderer::build_sponge(const Species& sp, std::vector<Vertex>& vtx, std::vector<uint32_t>& idx) {
+    float col[3];
+    for (int k = 0; k < 3; ++k) col[k] = srgb_to_linear(sp.sponge[k]);
+    std::vector<V3> dirs;
+    std::vector<uint32_t> faces;
+    {
+        // A cube's faces, each a grid, pushed out to a sphere: even enough here.
+        const int N = 22;
+        for (int f = 0; f < 6; ++f) {
+            const uint32_t first = uint32_t(dirs.size());
+            for (int a = 0; a <= N; ++a)
+                for (int b = 0; b <= N; ++b) {
+                    const float u = std::tan((2.0f * float(a) / float(N) - 1.0f) * kPi / 4), v = std::tan((2.0f * float(b) / float(N) - 1.0f) * kPi / 4);
+                    const V3 p = f == 0 ? v3(1, u, v) : f == 1 ? v3(-1, v, u) : f == 2 ? v3(v, 1, u) : f == 3 ? v3(u, -1, v) : f == 4 ? v3(u, v, 1) : v3(v, u, -1);
+                    dirs.push_back(norm(p));
+                }
+            for (int a = 0; a < N; ++a)
+                for (int b = 0; b < N; ++b) {
+                    const uint32_t q = first + uint32_t(a * (N + 1) + b), r = q + uint32_t(N + 1);
+                    const uint32_t t[6] = {q, r, r + 1, q, r + 1, q + 1};
+                    faces.insert(faces.end(), t, t + 6);
+                }
+        }
+    }
+    for (int var = 0; var < kVariants; ++var) {
+        Rng rng(0x53504f4eull * uint64_t(var + 3) ^ uint64_t(std::hash<std::string>()(sp.name)));
+        struct Ball { V3 c; float r; };
+        std::vector<Ball> lobes, mouths;
+        const int n = 4 + var;
+        const float turn = rng.in(0.0f, 2.0f * kPi);
+        lobes.push_back({v3(0, 0.13f, 0), 0.125f});
+        for (int k = 0; k < n; ++k) {
+            const float a = turn + 2.0f * kPi * (float(k) + rng.in(-0.2f, 0.2f)) / float(n);
+            const float r = rng.in(0.070f, 0.118f), out = rng.in(0.15f, 0.205f);
+            lobes.push_back({v3(std::cos(a) * out, rng.in(0.07f, 0.25f), std::sin(a) * out), r});
+        }
+        const V3 mid = v3(0, 0.13f, 0);
+        for (const Ball& b : lobes) {
+            // A mouth or two on top of each, looking up and out.
+            const int m = b.r > 0.11f ? 2 : 1;
+            for (int k = 0; k < m; ++k) {
+                const V3 d = norm(norm(b.c - mid) * 0.5f + v3(rng.in(-0.6f, 0.6f), rng.in(0.7f, 1.2f), rng.in(-0.6f, 0.6f)));
+                mouths.push_back({b.c + d * (b.r * 1.02f), rng.in(0.022f, 0.040f)});
+            }
+        }
+        auto bump = [](V3 p) {
+            return 0.009f * std::sin(p.x * 41.0f + 1.3f * std::sin(p.y * 33.0f)) * std::sin(p.z * 37.0f + 1.1f * std::sin(p.x * 29.0f)) +
+                   0.003f * std::sin(p.y * 83.0f + p.x * 61.0f) * std::sin(p.z * 79.0f - p.y * 47.0f);
+        };
+        // `cut`: the stub, the same foot taken down to a low pale pad.
+        auto dist = [&](V3 p, bool cut) {
+            float e = 0.0f;
+            const V3 q = cut ? v3(p.x * 1.5f, p.y * 3.6f, p.z * 1.5f) : p;
+            for (const Ball& b : lobes) { const V3 d = q - b.c; e += std::exp(-52.0f * (std::sqrt(dot(d, d)) - b.r)); }
+            float s = -std::log(std::max(e, 1e-30f)) / 52.0f + bump(q);
+            if (!cut)
+                for (const Ball& m : mouths) {
+                    const V3 d = q - m.c;
+                    const float h = m.r - std::sqrt(dot(d, d)), k = 0.012f;      // cut out, its lip rounded
+                    const float t = std::max(k - std::fabs(s - h), 0.0f) / k;
+                    s = std::max(s, h) + t * t * k * 0.25f;
+                }
+            return s;
+        };
+        for (int part = 0; part < kParts; ++part) {
+            Model m;
+            m.first = uint32_t(idx.size());
+            if (part != kLeaves) {
+                const bool cut = part == kFlowers;
+                const V3 from = cut ? v3(0, 0.035f, 0) : mid;
+                const uint32_t base = uint32_t(vtx.size());
+                for (const V3& d : dirs) {
+                    float r = 0.42f;
+                    for (int s = 0; s < 60 && r > 0.01f; ++s) {
+                        const float q = dist(from + d * r, cut);
+                        if (q < 0.0004f) break;
+                        r -= 0.6f * q * (cut ? 0.35f : 1.0f);
+                    }
+                    const V3 p = from + d * r;
+                    const float e = 0.003f;
+                    const V3 g = norm(v3(dist(p + v3(e, 0, 0), cut) - dist(p - v3(e, 0, 0), cut), dist(p + v3(0, e, 0), cut) - dist(p - v3(0, e, 0), cut),
+                                         dist(p + v3(0, 0, e), cut) - dist(p - v3(0, 0, e), cut)));
+                    // Dark down a mouth and under the lobes, where no light gets.
+                    float open = 1.0f;
+                    if (!cut)
+                        for (const Ball& b : mouths) { const V3 o = p - b.c; open = std::min(open, 0.16f + 0.84f * std::min(1.0f, std::max(0.0f, (std::sqrt(dot(o, o)) - 0.75f * b.r) / (0.55f * b.r)))); }
+                    open *= 0.45f + 0.55f * std::min(1.0f, std::max(0.0f, p.y / 0.12f));
+                    Vertex x;
+                    x.pos[0] = p.x; x.pos[1] = p.y - 0.01f; x.pos[2] = p.z;
+                    x.nrm[0] = g.x; x.nrm[1] = g.y; x.nrm[2] = g.z;
+                    x.uv[0] = open; x.uv[1] = cut ? 1.0f : 0.0f;
+                    x.kind = 9.0f;
+                    for (int k = 0; k < 3; ++k) x.col[k] = cut ? 0.5f * col[k] + 0.10f : col[k];
+                    vtx.push_back(x);
+                }
+                for (uint32_t i : faces) idx.push_back(base + i);
+            }
+            m.count = uint32_t(idx.size()) - m.first;
+            models_.push_back(m);
+        }
+    }
+}
+
 bool ForageRenderer::init(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12RootSignature* mesh_root,
                   const Forage& plants, std::string& error) {
     if (plants.species_count() == 0) return true;   // nothing to forage: not ready, nothing drawn
@@ -788,7 +897,7 @@ void ForageRenderer::plant_sway(const Forage& plants, const worldgen::ForageInst
     out[0] = out[1] = 0.0f;
     out[2] = 0.0f;
     out[3] = (fm == Form::Sapling || fm == Form::Branch) ? float(scan_row_) : -1.0f;
-    if (fm == Form::Branch || fm == Form::Stone) return;
+    if (fm == Form::Branch || fm == Form::Stone || fm == Form::Sponge) return;
     const bool sap = fm == Form::Sapling;
     const float H = sap ? 0.6f : 0.2f;                    // nominal model height
     const float h = H * plants.scale_of(f);                      // metres
